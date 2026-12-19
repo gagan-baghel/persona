@@ -50,9 +50,7 @@ type todoPage struct {
 }
 
 var (
-	errTodoPageLimit   = todolist.ErrPageLimit
-	errTodoPageCursor  = todolist.ErrPageCursor
-	errTodoClosedLimit = todolist.ErrClosedLimit
+	errTodoPageCursor = todolist.ErrPageCursor
 )
 
 func todoListPageQuery(v url.Values) (int, *todoPageCursor, bool, error) {

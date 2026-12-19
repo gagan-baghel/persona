@@ -35,7 +35,6 @@ const admissionSettingsKey = "assistant.admission"
 // the tighter memory line and its own process cap; every other computer gets the generic line. All are overridable in
 // the setting, per machine, without naming any machine in code.
 const (
-	admissionMaxSwapPercent      = admissionline.DefaultMaxSwapPercent
 	admissionDarwinSwapBudgetNum = admissionline.DarwinSwapBudgetNum
 	admissionDarwinSwapBudgetDen = admissionline.DarwinSwapBudgetDen
 	recommendMinMemoryBytes      = placementrank.RecommendMinMemoryBytes

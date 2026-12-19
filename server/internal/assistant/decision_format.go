@@ -15,7 +15,6 @@ const (
 	decisionCardRecommendMaxRunes   = decisionformat.CardRecommendMaxRunes
 	decisionCardMetaMaxRunes        = decisionformat.CardMetaMaxRunes
 	decisionCardVerdictPrefixMargin = decisionformat.CardVerdictPrefixMargin
-	decisionOptionMinLeadsRunes     = decisionformat.OptionMinLeadsRunes
 	decisionCardFirstScreenMaxRunes = decisionformat.CardFirstScreenMaxRunes
 )
 
