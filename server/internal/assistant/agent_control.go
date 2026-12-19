@@ -1535,10 +1535,11 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	}
 	done := effectiveKind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
 	if done {
-		if current.ID != "" {
-			t = current
+		src := t
+		if current.Supervision != nil {
+			src = current
 		}
-		s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
+		s.recordBriefCompletion(ctx, src, briefCompletionReport, now)
 	}
 	s.progressReported(machine, session, len(evidence), step, now) // evidence or a later step is progress (supervise_progress.go)
 	g := superviseSignal{Todo: t.ID, Kind: sigReport, Key: now.UTC().Format(time.RFC3339Nano), At: now, Machine: machine, Session: session, Report: effectiveKind, Detail: signalText, Evidence: evidence, Step: step, Steps: steps, SourcePermission: devicewire.SourcePermissionFrom(ctx)}
