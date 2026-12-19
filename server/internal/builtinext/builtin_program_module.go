@@ -24,7 +24,11 @@ package builtinext
 // presence-tracked here because extmgr's module gate (programModuleOn) only consults this registry for the
 // seam-migrated ego/cua programs.
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/nwverse/persona/server/internal/moduleswitch"
+)
 
 var (
 	builtinProgramModuleMu sync.RWMutex
@@ -60,10 +64,20 @@ func BuiltinProgramModule(programID string) (string, bool) {
 // RegisterBuiltinProgramModulePresent records that moduleID's provider is linked into this binary. The tagged
 // composition file for a module calls this only in builds that include the module; a trimmed build omits the call.
 // Idempotent, so the composition root and a test harness may both register the full-build state.
+//
+// The first registration also records the module's seam (moduleswitch.Provided): the programs it owns are available
+// while it is present and switched on, and withdrawn once it is switched off, the rule extmgr's programModuleOn
+// applies. internal/moduleswitch/switchtest checks the composition root against it.
 func RegisterBuiltinProgramModulePresent(moduleID string) {
 	builtinProgramModuleMu.Lock()
 	defer builtinProgramModuleMu.Unlock()
+	if builtinProgramModulePresent[moduleID] {
+		return
+	}
 	builtinProgramModulePresent[moduleID] = true
+	moduleswitch.Provided("builtinext.RegisterBuiltinProgramModulePresent", moduleID, func(s moduleswitch.Set) bool {
+		return BuiltinProgramModulePresent(moduleID) && s.On(moduleID)
+	})
 }
 
 // BuiltinProgramModulePresent reports whether moduleID's provider is compiled into this binary. It returns false for

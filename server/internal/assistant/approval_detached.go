@@ -29,7 +29,7 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 	// The journal lookup records the winning candidate's entry so the inline
 	// retire hook can remove that same record. Consume calls the lookup at most
 	// once for the candidate it goes on to consume.
-	var journal approvalJournalEntry
+	var journal approvaldurable.JournalEntry
 	return s.approvals.detached.Consume(ctx, s.store(), ix,
 		func(ctx context.Context, id, fingerprint string, createdAt time.Time) (string, string, bool, bool, error) {
 			entry, found, err := s.approvalJournalGrantRecord(ctx, id, fingerprint, createdAt)
@@ -44,29 +44,29 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 
 // Older entries have only an update-time cutoff. The original node can replay
 // with a fresh display timestamp; use the creation time of its exact stored call.
-func (s *Service) detachedReplayJournal(ctx context.Context, ix proto.Interaction) (approvalJournalEntry, bool, error) {
+func (s *Service) detachedReplayJournal(ctx context.Context, ix proto.Interaction) (approvaldurable.JournalEntry, bool, error) {
 	entry, found, err := s.approvalJournalRecord(ctx, ix)
 	if found || err != nil {
 		return entry, found, err
 	}
-	legacy, found, err := s.findApprovalJournal(ctx, func(a approvalJournalEntry) bool {
+	legacy, found, err := s.findApprovalJournal(ctx, func(a approvaldurable.JournalEntry) bool {
 		return a.ID == ix.ID && a.MachineID == ix.MachineID && a.SessionID == ix.SessionID &&
 			a.CreatedAt.IsZero() && a.Fingerprint == ""
 	})
 	if !found || err != nil {
-		return approvalJournalEntry{}, false, err
+		return approvaldurable.JournalEntry{}, false, err
 	}
 	st, ok := s.store().(interactionRecorder)
 	if !ok {
-		return approvalJournalEntry{}, false, nil
+		return approvaldurable.JournalEntry{}, false, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, historyTimeout)
 	defer cancel()
 	rec, err := st.InteractionRecord(readCtx, ix.ID)
 	if err != nil || rec == nil || !sameApprovalOccurrence(ix, rec.Interaction) {
-		return approvalJournalEntry{}, false, err
+		return approvaldurable.JournalEntry{}, false, err
 	}
-	return legacy, approvalJournalMatches(legacy, rec.Interaction), nil
+	return legacy, legacy.Matches(rec.Interaction), nil
 }
 
 // journaledDetachedReplay handles a recovered original before it can reach an
@@ -81,7 +81,7 @@ func (s *Service) journaledDetachedReplay(ctx context.Context, ix proto.Interact
 	}
 	// An original hook may reconnect before either startup pass. It has
 	// already released its turn and must never spend the continuation itself.
-	if !entry.live && entry.unansweredDetached() {
+	if !entry.Live && entry.UnansweredDetached() {
 		waiting, err := s.retainDetachedWaiting(ctx, entry)
 		if err == nil && waiting && !s.ownsDetachedWaiting(entry) {
 			// An original hook can arrive before either startup pass. Complete
@@ -186,7 +186,7 @@ func (s *Service) detachedOriginalReplay(ctx context.Context, ix proto.Interacti
 
 // revokeDetachedGrant is the root adapter for the book's fail-closed revocation
 // re-read; the journal occurrence match is the moved pure rule.
-func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvalJournalEntry) error {
+func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvaldurable.JournalEntry) error {
 	return s.approvals.detached.Revoke(ctx, s.store(), entry.ID, func(fingerprint string, createdAt time.Time) bool {
 		return approvaldurable.DetachedGrantMatchesJournal(fingerprint, createdAt, entry.Fingerprint, entry.UpdatedAt, entry.Status)
 	})
@@ -205,21 +205,21 @@ func (s *Service) detachedNodeEndAfterRelease(ctx context.Context, ix proto.Inte
 		return false, nil
 	}
 	entry, found, err := s.approvalJournalRecord(ctx, ix)
-	return found && entry.matchesStored(ix) &&
-		(entry.canResumeDetached(ix) || entry.Status == "applying" || entry.Result != ""), err
+	return found && entry.MatchesStored(ix) &&
+		(entry.CanResumeDetached(ix) || entry.Status == "applying" || entry.Result != ""), err
 }
 
 // prepareRestoredDetached runs before the validated pending card is visible.
 // Journaled commands use their retained deadline and late-decision path. Leave
 // terminal and unreconstructable journal entries to the startup finalizer.
-func (s *Service) prepareRestoredDetached(p *pending, stored proto.Interaction, entry approvalJournalEntry) bool {
+func (s *Service) prepareRestoredDetached(p *pending, stored proto.Interaction, entry approvaldurable.JournalEntry) bool {
 	if !p.ix.Detachable || entry.ID == "" {
 		return true
 	}
-	if !entry.matchesStored(stored) {
+	if !entry.MatchesStored(stored) {
 		return true // another pending occurrence reused the runtime ID
 	}
-	if !p.ix.CreatedAt.Equal(stored.CreatedAt) || !entry.canResumeDetached(stored) || !entry.WaitingUntil.After(time.Now()) {
+	if !p.ix.CreatedAt.Equal(stored.CreatedAt) || !entry.CanResumeDetached(stored) || !entry.WaitingUntil.After(time.Now()) {
 		return false
 	}
 	p.ix.ExpiresAt = stored.ExpiresAt

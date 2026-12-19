@@ -333,17 +333,18 @@ func (s *store) putArtifactWithImageLocked(id string, a storedArtifact, imageDat
 }
 
 // bumpArtifactsRev moves recording id's PartArtifacts revision (its minutes changed which artifacts they cite). The
-// caller holds recMu; the same files-lock, gone-recording and fail-closed rules as bumpPhotosRev apply.
+// caller holds recMu; the files write lock is held across the read-modify-write with the same gone-recording and
+// fail-closed rules as bumpPhotosRev, so a concurrent CAS book commit cannot be overwritten.
 func (s *store) bumpArtifactsRev(id string, start time.Time) error {
 	zone := s.Zone()
-	b, err := s.readArtifacts(id)
-	if err != nil {
-		return err
-	}
 	s.recFilesMu.Lock()
 	defer s.recFilesMu.Unlock()
 	if !s.photosHereLocked(id) {
 		return nil
+	}
+	b, err := s.readArtifactsBookLocked(id)
+	if err != nil {
+		return err
 	}
 	b.Rev++
 	return s.putArtifactsLocked(id, &b, start, zone)

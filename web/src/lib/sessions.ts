@@ -5,6 +5,7 @@ import { CompleteSessions } from "./complete-sessions";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
 import { heldOnlyNeeds } from "./attention-reads";
 import { supervisorHeldOnly } from "./supervisor-held";
+import { quietUnread } from "./agent-filter";
 import { activityOf, backgroundWaiting, stateOf } from "./format";
 import { legacyAgentViews } from "./legacy-agent-view";
 import type { AgentView } from "./agent-view-wire";
@@ -326,7 +327,7 @@ export function stateCounts(all: Session[], interactions: readonly Interaction[]
       if (backgroundWaiting(s)) c.waiting++;
       else c.working++;
     } else if (activityOf(s) === "unread") {
-      if (!hideAgentIntroducedUnread || !(s.background_unread ?? (s.agent_introduced || s.is_subagent))) c.unread++;
+      if (!hideAgentIntroducedUnread || !quietUnread(s)) c.unread++;
     }
   }
   return c;
@@ -335,14 +336,15 @@ export function stateCounts(all: Session[], interactions: readonly Interaction[]
 /** A paging hub's counts as the lists read them (useCounts). Its State needs_you has in it the agents that wait only on
  *  cards a task's supervisor holds (`supervisor_held`, apart from `held_needs`): Working here, as stateCounts counts
  *  them, in neither the number nor the badge, graded or not. */
-export function boundedCounts(counts: Pick<ListCounts, "state" | "background_waiting" | "held_needs" | "supervisor_held" | "agent_introduced_unread">, grading: boolean, hideAgentIntroducedUnread = false) {
+export function boundedCounts(counts: Pick<ListCounts, "state" | "background_waiting" | "held_needs" | "supervisor_held" | "agent_introduced_unread" | "background_unread">, grading: boolean, hideAgentIntroducedUnread = false, selectiveOnly = false) {
   const supervised = Math.max(0, Math.min(counts.supervisor_held ?? 0, counts.state.needs_you ?? 0));
   const needs = Math.max(0, (counts.state.needs_you ?? 0) - supervised);
   // the hub leaves the ones that only wait in the background in state.working for older apps (protocol.md "Counts")
   const waiting = Math.min(counts.background_waiting ?? 0, counts.state.working ?? 0);
   const badge = grading ? Math.max(0, needs - (counts.held_needs ?? 0)) : needs;
   const rawUnread = counts.state.unread ?? 0;
-  const unread = hideAgentIntroducedUnread ? Math.max(0, rawUnread - (counts.agent_introduced_unread ?? 0)) : rawUnread;
+  const foldedUnread = selectiveOnly ? (counts.background_unread ?? 0) : (counts.agent_introduced_unread ?? 0);
+  const unread = hideAgentIntroducedUnread ? Math.max(0, rawUnread - foldedUnread) : rawUnread;
   return { needs, working: (counts.state.working ?? 0) - waiting + supervised, waiting, unread, badge };
 }
 

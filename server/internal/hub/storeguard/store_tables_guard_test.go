@@ -169,13 +169,17 @@ func dbFuncsIn(t *testing.T, dir string) map[string]dbFunc {
 // tablesTouched are the tables of all the SQL method m of *DB runs, the db functions it calls and the constants they
 // read included.
 func tablesTouched(funcs map[string]dbFunc, m string, all []string) []string {
+	return tablesTouchedSkipping(funcs, m, all, nil)
+}
+
+func tablesTouchedSkipping(funcs map[string]dbFunc, m string, all []string, skip map[string]bool) []string {
 	seen := map[string]bool{}
 	var out []string
 	var walk func(key string)
 	walk = func(key string) {
 		// The side's own settings table, by how the database was opened; and the copy of the hub's keys kept for a hub
 		// build from before hub_settings on a database shared with the default manager (db.go keepForOlderHub).
-		if seen[key] || key == "DB.settingsTable" || key == "DB.keepForOlderHub" || key == "DB.sharedWithOlderHub" {
+		if seen[key] || skip[key] || key == "DB.settingsTable" || key == "DB.keepForOlderHub" || key == "DB.sharedWithOlderHub" {
 			return
 		}
 		seen[key] = true
@@ -203,6 +207,34 @@ func tablesTouched(funcs map[string]dbFunc, m string, all []string) []string {
 	walk("DB." + m)
 	sort.Strings(out)
 	return out
+}
+
+// assertPutSettingGuardsWriterLeaseForHub verifies PutSetting still excludes HubSet before calling checkWriterLeaseTx.
+func assertPutSettingGuardsWriterLeaseForHub(t *testing.T) {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("..", "..", "db", "settings.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "settings.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range f.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Recv == nil || fd.Name.Name != "PutSetting" || fd.Body == nil {
+			continue
+		}
+		body := string(src[fset.Position(fd.Body.Pos()).Offset:fset.Position(fd.Body.End()).Offset])
+		guardIdx := strings.Index(body, "d.sets != HubSet")
+		callIdx := strings.Index(body, "checkWriterLeaseTx")
+		if callIdx >= 0 && (guardIdx < 0 || guardIdx > callIdx) {
+			t.Fatalf("DB.PutSetting calls checkWriterLeaseTx without gating on d.sets != HubSet")
+		}
+		return
+	}
+	t.Fatal("DB.PutSetting not found in internal/db/settings.go")
 }
 
 // internalPath is dir (relative to internal/hub/storeguard) as a path under internal/.
@@ -385,6 +417,9 @@ func TestStoresTouchTheirOwnTables(t *testing.T) {
 	if got := tablesTouched(funcs, "InsertMetric", all); !slices.Equal(got, []string{"machine_metrics"}) {
 		t.Fatalf("InsertMetric touches %v, want [machine_metrics]: the scan misses SQL kept in a constant", got)
 	}
+	// PutSetting checks the manager writer lease only when d.sets != HubSet (#34829), so the hub side never reaches
+	// manager_writer_leases through PutSetting.
+	assertPutSettingGuardsWriterLeaseForHub(t)
 	for _, side := range []struct {
 		dirs   []string
 		tables []string
@@ -395,7 +430,11 @@ func TestStoresTouchTheirOwnTables(t *testing.T) {
 	} {
 		for _, dir := range side.dirs {
 			for _, m := range storeMethods(t, dir) {
-				for _, tb := range tablesTouched(funcs, m, all) {
+				var skip map[string]bool
+				if side.set == "hub" && m == "PutSetting" {
+					skip = map[string]bool{"DB.checkWriterLeaseTx": true}
+				}
+				for _, tb := range tablesTouchedSkipping(funcs, m, all, skip) {
 					if !slices.Contains(side.tables, tb) {
 						t.Errorf("Violated: internal/%s calls %s, which touches %s outside the %s table set.\n"+
 							"Fix: Request the data over the bus from the owning store. Never edit committed SQL.\n"+

@@ -230,6 +230,14 @@ the node answers from the sending tool calls in the transcripts on its disk (its
 | Timeout, a search stopped at its deadline, another error | As an older node for that computer's lines, and the computer is named under `incomplete`. |
 | A line under six runes asked with `delivered` (#28730), and a node before it | The node ignores the field and counts every call in the short lookback carrying the words: a short line may be taken for an Agent's, never the other way round. A node before it does not look its own short lines up either, so the manager judges them `unverified` and keeps none until that node is updated. |
 
+### Antigravity automatic compaction quota (#19409)
+
+A new node asks for `agy_idle_quotas` in `state.load`. Only a manager supporting revision-checked writes returns
+the object with the machine's current revision and account scopes. Only then may the node call
+`state.agy_idle_quotas`. A stale revision returns the current state and denies the attempted reservation. An older
+node never asks for the field. With an older manager the node keeps cooldowns and recovery pacing in memory for
+that connection, so a restart loses those limits until both sides are upgraded.
+
 ### Sessions started by Persona
 
 A manager sends the boolean `persona_started_sessions_only` in `node.configure` only to nodes that announce the

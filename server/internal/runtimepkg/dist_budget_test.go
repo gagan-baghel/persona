@@ -758,7 +758,9 @@ func TestDistBudget(t *testing.T) {
 	// adds 147 B packed (533,716 B -> 533,863 B, exact measured size).
 	// Preserving live-to-export step identities across whole-second CLI timestamp shifts and branched rewrites
 	// (`integrations/antigravity/lib/{map,runtime}.js`) adds 2,308 B packed (533,863 B -> 536,171 B, exact measured size).
-	const budget = 536_171
+	// Keeping Antigravity workers alive on quota exhaustion (#19409) saves 104 B against
+	// main at bb8890cf02 (533,986 B -> 533,882 B packed with Go 1.27.1).
+	const budget = 533_882
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

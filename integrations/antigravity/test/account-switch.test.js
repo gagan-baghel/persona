@@ -114,35 +114,37 @@ test('a sign-in during a running turn waits for the turn to end, then replaces t
   await f.replied(id, 'OK (second)')
 })
 
-test('a quota error replaces the process once idle when the sign-in change is not visible', async (t) => {
-  // No token file: the CLI keeps its sign-in where Persona cannot stamp it, so only the quota error tells.
-  const f = await fixture(t, { tokenFile: false, quota: 'exhausted' })
+test('a visible sign-in change after quota exhaustion still replaces the old worker', async (t) => {
+  const f = await fixture(t, { quota: 'exhausted' })
   const id = await f.start()
   await f.failedWithQuota(id)
   f.signIn('second')
   const [old] = f.processes()
   await until('the old agy acp process to exit', () => !f.alive(old), WAIT)
-  assert.ok(f.logs.some((line) => /replacing the process \(agy reported a quota or sign-in error\)/.test(line)))
+  assert.ok(f.logs.some((line) => /replacing the process \(the Antigravity CLI signed in again\)/.test(line)))
 
   await f.send(id, 'Again')
   await f.replied(id, 'OK (second)')
   assert.equal(f.processes().length, 2)
 })
 
-test('an account that really is out of quota is not replaced again and again', async (t) => {
+test('quota alone never replaces a worker even when a credential stamp is unavailable', async (t) => {
   const f = await fixture(t, { tokenFile: false, quota: 'exhausted' })
-  const id = await f.start()
-  await f.failedWithQuota(id)
+  const id = await f.start({})
+  await f.send(id, '/compact', { silent_compaction: true })
+  const result = await until('silent compact result', () => f.n.last('session.compaction.settled'), WAIT)
+  assert.equal(result.session_id, id)
+  assert.match(result.error, QUOTA)
   const [old] = f.processes()
-  await until('the first replacement', () => !f.alive(old), WAIT)
 
   for (const text of ['Again', 'And again']) {
     await f.send(id, text)
     await until(`the quota error after ${text}`, () => f.calls().filter((call) => call.method === 'session/prompt').length === (text === 'Again' ? 2 : 3), WAIT)
     await until('the turn to settle', () => f.row(id)?.status !== 'working', WAIT)
   }
-  assert.equal(f.processes().length, 2, 'the fresh process on the same account stays')
-  assert.equal(f.logs.filter((line) => /replacing the process/.test(line)).length, 1)
+  assert.deepEqual(f.processes(), [old])
+  assert.equal(f.alive(old), true)
+  assert.deepEqual(f.logs.filter((line) => /replacing the process/.test(line)), [])
 })
 
 test('the sign-in stamp follows who the token file belongs to, not each rewrite of it', async (t) => {
@@ -367,7 +369,7 @@ test('Verification Required replaces only the agy acp process that reported it',
   await until('the verification error', () => /Verification Required/.test(f.row(id)?.turn_error || ''), WAIT)
   const failed = f.processes().find((pid) => pid !== idle)
   await until('the failed agy acp process to exit', () => !f.alive(failed), WAIT)
-  assert.ok(f.logs.some((line) => /replacing the process \(agy reported a quota or sign-in error\)/.test(line)))
+  assert.ok(f.logs.some((line) => /replacing the process \(agy reported a sign-in error\)/.test(line)))
   assert.equal(f.alive(idle), true, 'the idle assistant process keeps running')
 })
 

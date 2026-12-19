@@ -301,10 +301,10 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 }
 
 func (h *Hub) touchDeviceToken(id string) {
-	if !h.quiesce.begin() {
+	store, tokens := h.store, &h.devtok
+	if store == nil || !h.quiesce.begin() {
 		return
 	}
-	tokens := &h.devtok
 	tokens.mu.Lock()
 	if tokens.isRevoked(id) || time.Since(tokens.touched[id]) <= 5*time.Minute {
 		tokens.mu.Unlock()
@@ -333,7 +333,7 @@ func (h *Hub) touchDeviceToken(id string) {
 		defer h.quiesce.end()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = h.store.TouchDeviceToken(ctx, id)
+		_ = store.TouchDeviceToken(ctx, id)
 	}()
 }
 

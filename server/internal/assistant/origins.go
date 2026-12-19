@@ -264,8 +264,12 @@ func (s *Service) conversationOriginOf(ctx context.Context, machine, id string) 
 	return "", "", "", "", false, nil
 }
 
-func (s *Service) recordExternalAgentOrigin(ctx context.Context, p assistantwire.AgentExternalOriginParams) error {
-	return s.origins.extAgents.Record(ctx, s.store(), s.logf, s.canonical(strings.TrimSpace(string(p.MachineID))), p)
+func (s *Service) recordExternalAgentOrigin(ctx context.Context, p assistantwire.AgentExternalOriginParams) (assistantwire.AgentExternalOriginResult, error) {
+	res, err := s.origins.extAgents.RecordWithResult(ctx, s.store(), s.logf, s.canonical(strings.TrimSpace(string(p.MachineID))), p)
+	if err == nil {
+		s.publishSoon()
+	}
+	return res, err
 }
 
 func (s *Service) externalAgentOriginOf(ctx context.Context, canonMachine, session string) (role, ext string, external bool, err error) {

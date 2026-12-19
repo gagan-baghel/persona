@@ -2118,8 +2118,14 @@ Signals that only cover a sign-out or a missing model miss the common case (#178
 account because the first one ran out of quota, discovery never fails, and every turn fails with `RESOURCE_EXHAUSTED`.
 A caller that retries every few minutes keeps the stale process from ever idling out. On macOS the sign-in lives in the
 login keychain, so a check on `antigravity-oauth-token` never fires there. Stamp where the CLI keeps its sign-in by
-metadata only (file stat, keychain item dates), compare it per process, treat quota and sign-in errors as a reason to
-replace, rate-limit that, and remember that terminal `agy` sessions on the old account write it back too.
+metadata only (file stat, keychain item dates) and compare it per process. Rate-limit replacement on a sign-in
+failure and remember that terminal `agy` sessions on the old account write it back too.
+
+Quota alone can leave perfectly good credentials in the worker (#19409). Recycling it on every quota error
+disrupts other conversations and spends the same exhausted account again. Pause automatic compaction across
+the affected launcher's conversations. A concurrency limit still lets a long queue run back to back, so reserve
+one recovery probe before starting it and pace the backlog only after its final success. Keep that decision
+outside the session record, which can change or disappear during the pause.
 
 ## Saving to the keyring deletes agy's token file (#19904)
 

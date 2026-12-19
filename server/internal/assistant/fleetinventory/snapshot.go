@@ -37,8 +37,39 @@ func ChangedMachines(old, now map[string]assistantwire.SessionView) []string {
 func SameListView(a, b assistantwire.SessionView) bool {
 	return a.MachineID == b.MachineID && a.Title == b.Title && a.Archived == b.Archived &&
 		a.Origin == b.Origin && a.OriginRef == b.OriginRef && a.OpenedBy == b.OpenedBy && a.Supervising == b.Supervising &&
+		(a.Direction != nil) == (b.Direction != nil) &&
 		slices.Equal(a.Tags, b.Tags) && slices.Equal(a.Queued, b.Queued) &&
 		slices.EqualFunc(a.Undelivered, b.Undelivered, sameUndelivered) && sameModelPick(a.ModelPick, b.ModelPick)
+}
+
+// ProfileProtectionChanged reports whether profile fields governing Unread quiet/protection rules changed.
+func ProfileProtectionChanged(old, cur *assistantwire.Profile) bool {
+	if old == cur {
+		return false
+	}
+	if old == nil || cur == nil {
+		return true
+	}
+	samePtr := func(a, b *string) bool {
+		return a == b || (a != nil && b != nil && *a == *b)
+	}
+	return old.Main != cur.Main ||
+		old.SupervisedTasksQuietUnread != cur.SupervisedTasksQuietUnread ||
+		!samePtr(old.BackgroundSupervisor, cur.BackgroundSupervisor) ||
+		!slices.Equal(old.PinnedConversations, cur.PinnedConversations)
+}
+
+// InboxChanged reports whether the set of inbox-owned agent session IDs changed.
+func InboxChanged(old, cur map[string]bool) bool {
+	if len(old) != len(cur) {
+		return true
+	}
+	for k, v := range cur {
+		if old[k] != v {
+			return true
+		}
+	}
+	return false
 }
 
 func sameModelPick(a, b *proto.ModelPick) bool {

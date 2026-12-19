@@ -6,7 +6,7 @@ import {
 } from "../../agents/agent-chunk-loaders";
 import { pendingPlanCounts } from "../../../lib/pending-plan-counts";
 import { loadFeed, useFeed } from "../../../lib/feed";
-import { chooseAgentRowStyle, chooseAgentSort, useAgentRowStyle, type AgentRowStyle, shareGrouping, useAgentSort, useAgentsDisplay, useBotmuxHidden, useHideAgentIntroducedUnread, useHubGrouping, type AgentSort, type AgentsDisplay } from "../../../lib/agents-display";
+import { chooseAgentRowStyle, chooseAgentSort, useAgentRowStyle, type AgentRowStyle, shareGrouping, useAgentSort, useAgentsDisplay, useBotmuxHidden, useHideAgentIntroducedUnread, useHubGrouping, useSelectiveOnlyUnread, type AgentSort, type AgentsDisplay } from "../../../lib/agents-display";
 import { priorityOrder, priorityTrees, useActivityDates, useActivityPhases, useActivityRanks, useStabilizedActivityOrder } from "../../../lib/agent-sort";
 import { smartAgentOrder, smartPriorityTrees, useSmartFocusRevision } from "../../../lib/smart-agent-sort";
 import { endSplitDrag, startSplitDrag } from "../../../lib/split-drag";
@@ -1700,7 +1700,8 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
   }, [todos]);
   const quickFilters = useStore((s) => s.features.includes(SESSIONS_QUICK_FILTERS_FEATURE));
   const agentIntroducedSupported = useStore((s) => s.features.includes(SESSIONS_AGENT_INTRODUCED_FEATURE));
-  const hideAgentIntroducedPref = useHideAgentIntroducedUnread(), [showHiddenAgentIntroduced, setShowHiddenAgentIntroduced] = useState(false), [agentIntroducedUnread, setAgentIntroducedUnread] = useState(0);
+  const bgUnreadSupported = useStore((s) => s.features.includes("sessions_background_unread"));
+  const hideAgentIntroducedPref = useHideAgentIntroducedUnread(), selectiveOnly = useSelectiveOnlyUnread() && bgUnreadSupported, [showHiddenAgentIntroduced, setShowHiddenAgentIntroduced] = useState(false), [agentIntroducedUnread, setAgentIntroducedUnread] = useState(0);
   const reportAgentIntroducedUnread = useCallback((n: number | undefined) => setAgentIntroducedUnread(n ?? 0), []);
   // an agent opened here is seen at once in the chips' numbers and By state's sections too, not only on its row, while
   // the list's last read still counts it Unread (lib/seen-outbox.ts heldCounts)
@@ -1725,13 +1726,14 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
   });
   const effectiveHideAgentIntroduced = hideAgentIntroducedPref && !showHiddenAgentIntroduced && agentIntroducedSupported;
   const quick = useMemo((): PagedQuickFilters | undefined => quickFilters || botmuxHidden ? {
-    select: quickFilters ? (filter === "unread" && effectiveHideAgentIntroduced ? { state: "unread", agent_introduced: "0" } : QUICK_SELECT[filter]) : SHOW_ALL,
+    select: quickFilters ? (filter === "unread" && effectiveHideAgentIntroduced ? (selectiveOnly ? { state: "unread", background_unread: "0" } : { state: "unread", agent_introduced: "0" }) : QUICK_SELECT[filter]) : SHOW_ALL,
     exclude: botmuxHidden ? HIDE_BOTMUX : SHOW_ALL,
     onCounts: reportCounts,
     hideAgentIntroducedUnread: effectiveHideAgentIntroduced,
+    selectiveOnly,
     onAgentIntroducedUnread: reportAgentIntroducedUnread,
     bar: (counts) => quickFilters ? <FilterBar selection={filter} counts={counts ?? NO_COUNTS} onChoose={chooseFilter} /> : null,
-  } : undefined, [quickFilters, filter, effectiveHideAgentIntroduced, botmuxHidden, chooseFilter, reportCounts, reportAgentIntroducedUnread]);
+  } : undefined, [quickFilters, filter, effectiveHideAgentIntroduced, selectiveOnly, botmuxHidden, chooseFilter, reportCounts, reportAgentIntroducedUnread]);
   const groupsRef = useRef<HTMLDivElement>(null);
   // the words ⌘K's "Filter Agents list" put on the list, its search (#6589): only its words, which the hub matches as
   // text; the Filter menu's choices are the complete list's, so a chip shows here only what this list is narrowed by
@@ -1841,7 +1843,7 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
     const effective = tallyScoped
       ? (scopedTally?.path === tallyPath ? scopedTally.counts : null)
       : (rootAgents.counts && runtimeAgents.usesPageCounts() ? holdCounts(rootAgents.counts, rootRows) : rootAgents.counts);
-    const base = effective ? boundedCounts(effective, false, effectiveHideAgentIntroduced) : { needs: 0, working: 0, waiting: 0, unread: 0 };
+    const base = effective ? boundedCounts(effective, false, effectiveHideAgentIntroduced, selectiveOnly) : { needs: 0, working: 0, waiting: 0, unread: 0 };
     const terms = trimmedQuery ? trimmedQuery.toLowerCase().split(/\s+/) : null;
     const pendingLaunches = (!quickSelect.state || quickSelect.state === "working") && quickSelect.waiting !== "1" && !quickSelect.pane_source
       ? launches.filter((l) =>
@@ -1857,7 +1859,7 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
       bg_waiting: base.waiting,
       unread: base.unread,
     };
-  }, [tallyScoped, scopedTally, tallyPath, rootAgents.counts, rootRows, holdCounts, effectiveHideAgentIntroduced, quickSelect, launches, dimFilters.machines, trimmedQuery, machines]);
+  }, [tallyScoped, scopedTally, tallyPath, rootAgents.counts, rootRows, holdCounts, effectiveHideAgentIntroduced, selectiveOnly, quickSelect, launches, dimFilters.machines, trimmedQuery, machines]);
   const locateSession = useMemo(() => {
     if (!locateReq?.session) return undefined;
     const { machineId, sessionId } = locateReq.session;
@@ -2257,7 +2259,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   }, [listedShellTrees]);
   const { needs, unread, working, bg_waiting, feishu, terminal, agent_introduced_unread: legacyAgentIntroducedUnread = 0 } = useMemo(() => filterCounts(live, mutes, effectiveHideAgentIntroduced), [live, mutes, effectiveHideAgentIntroduced]);
   // A session can change its text or timestamp without changing any filter's count.
-  const filterTotals = useMemo(() => ({ needs, unread, working, bg_waiting, feishu, terminal }), [needs, unread, working, bg_waiting, feishu, terminal]);
+  const filterTotals = useMemo(() => ({ needs, unread, working, bg_waiting, feishu, terminal, agent_introduced_unread: legacyAgentIntroducedUnread }), [needs, unread, working, bg_waiting, feishu, terminal, legacyAgentIntroducedUnread]);
   const shown = useMemo(() => applyFilter(live, filter, mutes, kept, effectiveHideAgentIntroduced), [live, filter, mutes, kept, effectiveHideAgentIntroduced]);
   // a pinned agent shows once, under "Pinned" (an offline one too, unless a filter is on); the groups below are the rest
   const pinnedAgents = useMemo(() => pinnedSessions(filter !== "all" ? shown : [...shown, ...offline], pins), [filter, shown, offline, pins]);

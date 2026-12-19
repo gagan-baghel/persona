@@ -218,6 +218,8 @@
   "item_agents_row_open_split_desc": "分割ビューで他のセッションと並べて開く。",
   "item_agents_row_pin": "ピン留め",
   "item_agents_row_pin_desc": "このエージェントを一覧の上部に固定または解除。",
+  "item_agents_row_promote_unread": "未読に戻す",
+  "item_agents_row_promote_unread_desc": "折りたたまれた未読エージェントを、確認済みにするまで未読一覧へ戻す。",
   "item_agents_row_rename": "名前を変更",
   "item_agents_row_rename_desc": "このエージェントセッションの表示タイトルを編集。",
   "item_agents_row_seen": "確認済みにする",

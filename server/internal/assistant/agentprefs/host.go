@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -48,14 +49,28 @@ type Owner interface {
 // Component is the Agents display settings with the hub's pins and deleted-session notes. Its state is the quiet
 // mode's cache and the hub's last pins and notes; the settings themselves are in the store.
 type Component struct {
-	host Host
+	host        Host
+	canonical   func(string) string
+	liveSession func(machine, sid string) (proto.Session, bool)
+	clock       func() time.Time
 
 	// hideAgentIntro packs (generation << 2) | state (0=unloaded, 1=off, 2=on) for lock-free reads (#19545).
 	hideAgentIntro   atomic.Uint64
 	hideAgentIntroAt atomic.Int64
-	backgroundUnread atomic.Bool          // local fallback, also warmed on reconnect
-	sharedBackground atomic.Pointer[bool] // nil on the manager that owns display settings
-	backgroundMu     sync.Mutex           // serialize the startup read and explicit writes
+	localKeepSeen    atomic.Bool
+	keepSeenLoaded   atomic.Bool
+	sharedKeepSeen   atomic.Int32                                     // 0=unset (use local), 1=false, 2=true
+	localPolicy      atomic.Pointer[fleetinventory.UnreadQuietPolicy] // local fallback, warmed on reconnect
+	sharedPolicy     atomic.Pointer[fleetinventory.UnreadQuietPolicy] // nil on the manager that owns display settings
+	backgroundMu     sync.Mutex                                       // serialize startup reads and explicit writes
+
+	promotedWriteMu  sync.Mutex
+	promotedSnap     atomic.Pointer[map[string]unreadPromoteEntry] // nil until loaded when Store() != nil
+	promotedRetrying atomic.Bool
+	promotedRetryAt  atomic.Int64 // UnixNano cooldown for retryPromotedLoad
+
+	foldedMu sync.RWMutex
+	folded   map[string]map[string]struct{}
 
 	pinsMu sync.Mutex
 	pins   *assistantwire.Pins
@@ -66,5 +81,31 @@ type Component struct {
 	// hubDeleted are the hub's sessions.deleted notes by machine → conversation id → deleted_at (#21216).
 }
 
+// Option configures an agentprefs Component at construction.
+type Option func(*Component)
+
+// WithCanonicalMachine supplies the manager's canonical machine ID resolver.
+func WithCanonicalMachine(fn func(string) string) Option {
+	return func(c *Component) { c.canonical = fn }
+}
+
+// WithLiveSession supplies the manager's decorated active-inventory lookup (reflecting archived/deleted state).
+func WithLiveSession(fn func(machine, sid string) (proto.Session, bool)) Option {
+	return func(c *Component) { c.liveSession = fn }
+}
+
+// WithClock overrides the clock used for promotion timestamps and retention cutoffs (tests).
+func WithClock(fn func() time.Time) Option {
+	return func(c *Component) { c.clock = fn }
+}
+
 // New is the component on h.
-func New(h Host) *Component { return &Component{host: h} }
+func New(h Host, opts ...Option) *Component {
+	c := &Component{host: h}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}

@@ -40,6 +40,30 @@ type Profile struct {
 	// SupervisedTasksQuietUnread opts supervised task Agent sessions (agent_start / task_plan) out of Unread and
 	// agent_done notifications unless escalated (needs_you) or personally replied to by the owner. Default false.
 	SupervisedTasksQuietUnread bool `json:"supervised_tasks_quiet_unread,omitempty"`
+	// BackgroundSupervisor identifies the assistant's background supervisor conversation (non-nil empty string confirms none).
+	BackgroundSupervisor *string `json:"background_supervisor,omitempty"`
+	// PinnedConversations lists pinned assistant conversation IDs so secondary managers protect them from Unread folding.
+	PinnedConversations []string `json:"pinned_conversations,omitempty"`
+}
+
+// ConversationPinIDs returns deduplicated session IDs from pins for Profile snapshots.
+func ConversationPinIDs(pins []ConversationPin) []string {
+	if len(pins) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(pins))
+	seen := make(map[string]struct{}, len(pins))
+	for _, p := range pins {
+		id := string(p.ConversationID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // LabsEventType is the client event discriminator for Labs receipts.

@@ -503,3 +503,39 @@ func TestSessionLineageWireRoundTrip(t *testing.T) {
 		t.Fatalf("decoded lineage session = %+v (pm=%q)", decoded, decoded.ParentMachineID())
 	}
 }
+
+func TestProjectUnreadQuietMatrix(t *testing.T) {
+	mk := func(intro bool) Session {
+		s := Session{SessionID: "s1", State: StateUnread, Status: StatusDone}
+		s.Hierarchy = &SessionHierarchy{AgentIntroduced: intro, ScheduledRun: true, RuntimeFollowup: true}
+		return s
+	}
+	for _, tc := range []struct {
+		name      string
+		intro     bool
+		selective bool
+		quiet     bool
+		promoted  bool
+		want      OptionalBool
+	}{
+		{"quiet folds ordinary", false, false, true, false, BoolTrue},
+		{"quiet folds introduced", true, false, true, false, BoolTrue},
+		{"selective keeps handoff visible", true, true, false, false, BoolFalse},
+		{"non-selective preserves broad mode", true, false, false, false, BoolUnset},
+		{"promoted clears quiet on ordinary", false, true, true, true, BoolUnset},
+		{"promoted overrides broad on introduced", true, false, true, true, BoolFalse},
+	} {
+		s := mk(tc.intro)
+		s.ProjectUnreadQuiet(tc.selective, tc.quiet, tc.promoted)
+		got := BoolUnset
+		if s.Hierarchy != nil {
+			if s.Hierarchy.ScheduledRun || s.Hierarchy.RuntimeFollowup {
+				t.Errorf("%s: runtime hints not cleared", tc.name)
+			}
+			got = s.Hierarchy.BackgroundUnread
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

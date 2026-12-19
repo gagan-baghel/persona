@@ -117,7 +117,8 @@ assistant.review_sample_percent assistant.question_timeout_minutes assistant.tod
 assistant.todos_v2_fold_children assistant.todos_v2_digest_window_minutes assistant.memory_applicability`)
 
 var layoutKeys = strings.Fields(`navigation look workspace_board.settings modules agents.prefs agents.grouping agents.sort agents.row_style
-agents.sort_by_activity agents.show_filter agents.keep_seen_unread agents.hide_agent_introduced_unread agents.hide_background_unread agents.show_botmux
+agents.sort_by_activity agents.show_filter agents.keep_seen_unread agents.hide_agent_introduced_unread agents.hide_background_unread
+agents.hide_routine_task_unread agents.unread_quiet_origins agents.unread_quiet_prefixes agents.unread_settle_hours agents.show_botmux
 agents.use_herdr_tab_name agents.persona_started_sessions_only agents.triage`)
 
 var modelKeys = strings.Fields(`assistant.launcher assistant.model model_profiles model_profiles.bindings model_profiles.tiers launchers.managed execution.channels`)

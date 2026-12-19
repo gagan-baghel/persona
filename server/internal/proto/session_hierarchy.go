@@ -872,15 +872,33 @@ func (s *Session) BackgroundUnread() bool {
 // ProjectBackgroundUnread consumes node hints on the manager's copy. A false
 // override lets an introduced session stay visible. Unset keeps legacy behavior.
 func (s *Session) ProjectBackgroundUnread(enabled, background bool) {
-	decided := enabled && s.State == StateUnread && (background || s.IsAgentIntroduced())
-	if !decided && (s.Hierarchy == nil || !s.Hierarchy.ScheduledRun && !s.Hierarchy.RuntimeDispatch && !s.Hierarchy.RuntimeFollowup && s.Hierarchy.BackgroundUnread == BoolUnset) {
+	s.ProjectUnreadQuiet(enabled, enabled && background, false)
+}
+
+// ProjectUnreadQuiet projects configurable Unread quiet rules and per-session promotion onto the
+// manager's copy while clearing runtime-only hints. Promoted sessions clear quiet folding (and
+// force false on agent-introduced rows so broad quiet mode still shows them). Quiet sessions set
+// true so all clients fold them. Selective quiet mode forces false on non-quiet
+// agent-introduced rows so handoffs stay visible. Otherwise BackgroundUnread stays unset.
+func (s *Session) ProjectUnreadQuiet(selective, quiet, promoted bool) {
+	next := BoolUnset
+	if s.State == StateUnread {
+		switch {
+		case promoted:
+			if s.IsAgentIntroduced() {
+				next = BoolFalse
+			}
+		case quiet:
+			next = BoolTrue
+		case selective && s.IsAgentIntroduced():
+			next = BoolFalse
+		}
+	}
+	if next == BoolUnset && (s.Hierarchy == nil || !s.Hierarchy.ScheduledRun && !s.Hierarchy.RuntimeDispatch && !s.Hierarchy.RuntimeFollowup && s.Hierarchy.BackgroundUnread == BoolUnset) {
 		return
 	}
 	h := s.hierarchy()
-	h.ScheduledRun, h.RuntimeDispatch, h.RuntimeFollowup, h.BackgroundUnread = false, false, false, BoolUnset
-	if decided {
-		h.BackgroundUnread = BoolOf(background)
-	}
+	h.ScheduledRun, h.RuntimeDispatch, h.RuntimeFollowup, h.BackgroundUnread = false, false, false, next
 	s.setHierarchy(h)
 }
 

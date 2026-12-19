@@ -20,8 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/screenport"
 )
 
-// swap replaces a package variable for the test and restores it on cleanup. It lives in the root test package because
-// many staying node tests share it; the screen-share module keeps its own copy in nodescreen.
+// swap replaces a package var for the test and restores it on cleanup; many staying node tests share it.
 func swap[T any](t *testing.T, v *T, to T) {
 	t.Helper()
 	old := *v
@@ -29,8 +28,23 @@ func swap[T any](t *testing.T, v *T, to T) {
 	t.Cleanup(func() { *v = old })
 }
 
-// Wire constants mirror the screen-share module's RFB record parser (nodescreen.rfbinput); the root test builds raw
-// records to hand the core Input session without importing the module.
+// mustErr fails the test with err when it is non-nil, keeping setup blocks to one call.
+func mustErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testScreenShareWrap is the set-aware parser fake: present only while screen-share is on, mirroring screenport.InputWrapFor.
+func testScreenShareWrap(s moduleswitch.Set) screenport.InputWrap {
+	if s.On("screen-share") {
+		return func(c net.Conn, _ screenport.InputSink) net.Conn { return c }
+	}
+	return nil
+}
+
+// Wire constants mirror nodescreen.rfbinput's RFB record parser; raw records hand the core Input session without importing the module.
 const (
 	testInputRecordType    = 200
 	testInputRecordVersion = 1
@@ -69,23 +83,14 @@ func (f *fakeSigner) Meets(_ context.Context, path string) bool {
 func fakeInputBundle(t *testing.T, dir, bundleID, code string) string {
 	t.Helper()
 	app := filepath.Join(dir, inputHelperName)
-	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte(code), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plist := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + bundleID + `</string></dict></plist>`
-	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755))
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte(code), 0o755))
+	plist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + bundleID + `</string></dict></plist>`
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644))
 	return app
 }
 
-// inputWorld is a Mac with Persona Input installed whose permission is `permission`: what was launched (asks), how
-// often the helper was started, and the helpers' ends of their sockets.
+// inputWorld is a Mac with Persona Input installed at `permission`, tracking launches, starts and helper sockets.
 type inputWorld struct {
 	inputs   *screenInputs
 	app      string
@@ -130,6 +135,10 @@ func newInputWorld(t *testing.T, permission string) *inputWorld {
 		return node, true, nil
 	})
 	w.inputs = &screenInputs{logf: t.Logf, signed: func(string) bool { return w.signed.Load() }}
+	// Unconditional parser so status/permission tests stay focused under a tag-cut build with no registered port.
+	swap(t, &inputWrapFor, func(moduleswitch.Set) screenport.InputWrap {
+		return func(c net.Conn, _ screenport.InputSink) net.Conn { return c }
+	})
 	return w
 }
 
@@ -160,8 +169,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// helloNow is hello with its work done before it returns: hello runs start on a goroutine of its own, so a test
-// checking that nothing happened runs start itself instead of waiting a fixed time for it.
+// helloNow runs hello's start synchronously: hello starts on a goroutine, so a no-start check calls start itself.
 func helloNow(s *inputSession) {
 	s.mu.Lock()
 	if s.started || s.closed {
@@ -173,8 +181,7 @@ func helloNow(s *inputSession) {
 	s.start()
 }
 
-// With the permission, hello starts the helper once; the stream's records reach it as they came, in order; the
-// stream's end ends it and frees its place.
+// With permission, hello starts the helper once; records reach it in order and stream end frees its place.
 func TestHelloStartsPersonaInputAndRecordsReachIt(t *testing.T) {
 	w := newInputWorld(t, "granted")
 	s := &inputSession{inputs: w.inputs, pair: "K"}
@@ -193,9 +200,8 @@ func TestHelloStartsPersonaInputAndRecordsReachIt(t *testing.T) {
 	helper := w.helpers[0]
 	w.mu.Unlock()
 	got := make([]byte, 2*testInputRecordSize)
-	if _, err := io.ReadFull(helper, got); err != nil {
-		t.Fatal(err)
-	}
+	_, err := io.ReadFull(helper, got)
+	mustErr(t, err)
 	if string(got) != string(first)+string(second) {
 		t.Fatalf("the helper got %x", got)
 	}
@@ -217,8 +223,7 @@ func TestHelloStartsPersonaInputAndRecordsReachIt(t *testing.T) {
 	}
 }
 
-// Without the permission, hello asks macOS once for this helper version (the window shows on the Mac; only the user
-// answers it), records fall back to notches, and the statuses say it was asked. A new helper version asks once more.
+// Without permission hello asks macOS once per helper version, records fall back to notches, and a new version asks again.
 func TestWithoutThePermissionHelloAsksOncePerVersion(t *testing.T) {
 	w := newInputWorld(t, "missing")
 	ctx := context.Background()
@@ -252,8 +257,7 @@ func TestWithoutThePermissionHelloAsksOncePerVersion(t *testing.T) {
 	eventually(t, "the new version asked once more", func() bool { return len(w.asks()) == 2 })
 }
 
-// Nothing before the stream signed in to Screen Sharing; a helper that says it may not post is let go, and the next
-// status asks it again; never more than inputHelpersMost helpers at once.
+// Unsigned streams start nothing; a helper that may not post is released and re-asked; at most inputHelpersMost run.
 func TestPersonaInputOnlyForASignedInStreamAndWithinItsCount(t *testing.T) {
 	w := newInputWorld(t, "granted")
 	w.signed.Store(false)
@@ -318,8 +322,28 @@ func TestParseInputPreflight(t *testing.T) {
 	}
 }
 
-// With this Mac's node signing setting the node runs its own signed copy, made again when Persona Link installs
-// another helper, never signing the installed one in place.
+// TestScreenInputStatusFollowsTheInputWrapSwitch pins P2 #1: the InputWrap port gates screen_input; off set or nil lookup hides it.
+func TestScreenInputStatusFollowsTheInputWrapSwitch(t *testing.T) {
+	newInputWorld(t, "granted")
+	ctx := context.Background()
+	t.Cleanup(func() { hubModules.Store(nil) })
+	swap(t, &inputWrapFor, testScreenShareWrap)
+	hubModules.Store(nil)
+	if screenInputStatus(ctx) == nil {
+		t.Fatal("default on hid screen_input")
+	}
+	off := moduleswitch.Off("screen-share")
+	hubModules.Store(&off)
+	if screenInputStatus(ctx) != nil {
+		t.Fatal("runtime off still advertised screen_input")
+	}
+	swap(t, &inputWrapFor, func(moduleswitch.Set) screenport.InputWrap { return nil }) // tag-cut build
+	if screenInputStatus(ctx) != nil {
+		t.Fatal("tag-cut build still advertised screen_input")
+	}
+}
+
+// With node signing on, the node runs its own signed copy, remade when Persona Link updates the helper, never signing in place.
 func TestTheSignedInputCopy(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("copies with ditto and reads the bundle id with plutil, both macOS")
@@ -341,16 +365,12 @@ func TestTheSignedInputCopy(t *testing.T) {
 	if got, _ := (&inputResolver{}).current(ctx, logf); got != want || signer.signs.Load() != 1 {
 		t.Fatalf("after a restart: %q, signed %d times", got, signer.signs.Load())
 	}
-	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v2"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v2"), 0o755))
 	if got, _ := r.current(ctx, logf); got != want || signer.signs.Load() != 2 {
 		t.Fatalf("after an update: %q, signed %d times", got, signer.signs.Load())
 	}
 	signer.fail = errors.New("errSecInternalComponent")
-	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v3"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v3"), 0o755))
 	if got, _ := r.current(ctx, logf); got != app {
 		t.Fatalf("signing failed: %q, want the installed helper", got)
 	}
@@ -378,10 +398,8 @@ func TestOfficialSignedInputHelperSkipsCopy(t *testing.T) {
 	}
 }
 
-// wrap reads only paired streams and routes the connection through the screen-share module's InputWrap port, handing
-// the module an *inputSession as the strongly-typed InputSink. Without a wrapper (module cut or switched off) the
-// connection passes through untouched, so plain RFB relay survives. The record parser's own byte-level behavior is
-// tested in internal/modules/screen-share/nodescreen; here we pin the core wiring.
+// wrap routes only paired streams through the InputWrap port with *inputSession as InputSink; without a wrapper it passes
+// through untouched. Byte-level parsing lives in nodescreen; here we pin core wiring.
 func TestScreenInputsWrapRoutesThroughTheInputWrapPort(t *testing.T) {
 	w := newInputWorld(t, "granted")
 	plain, _ := net.Pipe()

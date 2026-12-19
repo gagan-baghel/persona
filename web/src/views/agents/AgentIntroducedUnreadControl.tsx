@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { saveAgentsDisplay, useAgentsDisplay, useAgentIntroducedUnreadSupported, useAgentsDisplayEditable, useHideAgentIntroducedUnread } from "../../lib/agents-display";
+import { hasSelectiveUnreadRules, saveAgentsDisplay, useAgentsDisplay, useAgentIntroducedUnreadSupported, useAgentsDisplayEditable, useHideAgentIntroducedUnread } from "../../lib/agents-display";
 import { removeStoredValue, storedValue, storeValue } from "../../lib/compatibility";
 import { Icon } from "../../ui/icons";
 
@@ -15,7 +15,7 @@ export const resetAgentIntroducedUnreadHintDismissed = (): void => { fallback = 
 
 export function AgentIntroducedUnreadControl({ count, showing, onToggleShowing }: { count: number; showing: boolean; onToggleShowing: () => void }) {
   const enabled = useHideAgentIntroducedUnread(), supported = useAgentIntroducedUnreadSupported(), editable = useAgentsDisplayEditable();
-  const selective = useAgentsDisplay().value?.hide_background_unread;
+  const selective = hasSelectiveUnreadRules(useAgentsDisplay().value);
   const dismissed = useSyncExternalStore(sub, read, read);
   if (count <= 0) return null;
   if (enabled) {

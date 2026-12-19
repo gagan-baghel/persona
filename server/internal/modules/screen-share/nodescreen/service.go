@@ -80,6 +80,18 @@ func (s *Service) Observe(pair string, c net.Conn) net.Conn {
 // SignedIn reports the pair's signed-in state for the core's Persona Input session gate.
 func (s *Service) SignedIn(pair string) bool { return s.screens.signedIn(pair) }
 
+// EndAll withdraws every in-flight screen job when the hub switches screen-share off at run time: all live video
+// streams and the Phone Screen session. The gated Dial/Phone ports are nil afterwards, so the node reaches this
+// directly on the service it built once. Safe with no sessions and repeated.
+func (s *Service) EndAll() {
+	if s.screens != nil {
+		s.screens.endAll()
+	}
+	if s.phones != nil {
+		s.phones.endAll()
+	}
+}
+
 // VideoStatus is the machine-wide screen_video status behind screenport.Status.
 func (s *Service) VideoStatus(ctx context.Context) *proto.ScreenVideo { return screenVideoStatus(ctx) }
 

@@ -115,6 +115,23 @@ func (s *screenLogins) leave() {
 	s.mu.Unlock()
 }
 
+// endAll closes every video stream bound to any pair and forgets the pairs (module switch-off). Closing each stream
+// runs its release callback, so the busy counter is released by the same path as an RFB disconnect. A start still
+// racing attach finds the registry cleared, its attach fails and it closes itself. Safe to call with no sessions.
+func (s *screenLogins) endAll() {
+	s.mu.Lock()
+	var videos []io.Closer
+	for _, st := range s.byID {
+		st.open = false
+		videos = append(videos, st.video...)
+	}
+	s.byID = map[string]*screenPair{}
+	s.mu.Unlock()
+	for _, v := range videos {
+		_ = v.Close()
+	}
+}
+
 // rfbTeeConn tees a relayed 5900 connection's two directions into the login observer without disturbing the relay:
 // Read (Screen Sharing → phone) feeds the observer's server input, Write (phone → Screen Sharing) its client input.
 type rfbTeeConn struct {

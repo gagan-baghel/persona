@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -214,16 +215,10 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 	if err := taskapp.ValidateFollowUpArgs(a.Verdict, a.DeferredScope, a.FollowUpTodoID, a.FollowUpMode, a.Note, a.Reason); err != nil {
 		return taskReviewCall{}, err
 	}
-	if coverEnabled && a.CoveredByTodoID != "" && a.Verdict != reviewAccepted && a.Verdict != reviewParked {
-		return taskReviewCall{}, fmt.Errorf("covered_by_todo_id applies to accepted or parked only")
-	}
-	switch a.Outcome = strings.TrimSpace(a.Outcome); a.Outcome {
-	case "", outcomeDone, outcomeCannot:
-	default:
-		return taskReviewCall{}, fmt.Errorf("outcome must be done or cannot")
-	}
-	if a.Verdict == reviewRework && a.Note == "" && !slices.ContainsFunc(a.Checks, func(c ReviewCheck) bool { return !c.Met }) {
-		return taskReviewCall{}, fmt.Errorf("rework: say what is missing (a check that is not met, or note)")
+	a.Outcome = strings.TrimSpace(a.Outcome)
+	reworkHasUnmet := slices.ContainsFunc(a.Checks, func(c ReviewCheck) bool { return !c.Met })
+	if err := supervisepure.ValidateReviewPreDecision(a.Verdict, a.Outcome, a.CoveredByTodoID, coverEnabled, a.Note != "", reworkHasUnmet); err != nil {
+		return taskReviewCall{}, err
 	}
 	// A needs_user is a decision the owner can answer, or it is refused (#3804). A rework past its rounds becomes one
 	// too, so it may carry the decision; whether it has to is known once the task is read (below).
@@ -255,11 +250,9 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 		decision, decided = d, true
 	}
 	recommendedHasFollowUp := decided && len(decision.OptionFollowUps) > 0 && decision.OptionFollowUps[0] != nil
-	if a.VisualEvidence != nil && !decided {
-		return taskReviewCall{}, fmt.Errorf("visual_evidence applies to needs_user only")
-	}
-	if a.CanWait && !decided {
-		return taskReviewCall{}, fmt.Errorf("can_wait applies to needs_user only")
+	hasParkFields := strings.TrimSpace(a.Until) != "" || strings.TrimSpace(a.WaitingOn) != "" || a.Evidence != nil
+	if err := supervisepure.ValidateReviewPostDecision(a.Verdict, decided, a.VisualEvidence != nil, a.CanWait, a.RecheckURL != nil, hasParkFields); err != nil {
+		return taskReviewCall{}, err
 	}
 	// A parked task says what it waits for, on what kind of thing, and until when, or it is refused (parked.go).
 	// A covered_by park (#31238) waits on another task's terminal state instead of a clock/external object, so it takes
@@ -282,24 +275,10 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 			}
 			park = p
 		}
-	} else if a.RecheckURL != nil {
-		return taskReviewCall{}, errors.New("recheck_url_if_approval_required applies to parked only")
-	} else if strings.TrimSpace(a.Until) != "" || strings.TrimSpace(a.WaitingOn) != "" || a.Evidence != nil {
-		return taskReviewCall{}, fmt.Errorf("until, waiting_on and evidence apply to parked only")
 	}
 	deadline, err := askround.ParseDeadline(a.Deadline, now)
-	switch {
-	case err != nil:
+	if err := supervisepure.ValidateReviewDeadline(deadline, err, decided, a.Reversible, neverDefault(decision.WhyOwner), recommendedHasFollowUp, decision.WhyOwner); err != nil {
 		return taskReviewCall{}, err
-	case deadline.IsZero():
-	case !decided:
-		return taskReviewCall{}, fmt.Errorf("deadline applies to needs_user only")
-	case a.Reversible == nil:
-		return taskReviewCall{}, fmt.Errorf("deadline: say whether the recommendation can be undone (reversible); deleting, sending to other people, spending money and production changes cannot")
-	case *a.Reversible && neverDefault(decision.WhyOwner):
-		return taskReviewCall{}, fmt.Errorf("deadline: a decision whose why_owner is %s is never taken by default: reversible must be false (the user is only reminded at the deadline)", decision.WhyOwner)
-	case *a.Reversible && recommendedHasFollowUp:
-		return taskReviewCall{}, fmt.Errorf("deadline: a decision option with follow_up_message is never taken by default: reversible must be false")
 	}
 	return taskReviewCall{args: a, decision: decision, decided: decided, withdraw: withdraw, park: park, deadline: deadline,
 		recommendedHasFollowUp: recommendedHasFollowUp}, nil
@@ -1261,6 +1240,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		backlogHint := s.supervisorBacklogHint(ctx, self, t.ID)
 		if verdict == reviewCancelled {
 			s.revokeCompositeOneShotsForTodo(t.ID)
+			settleCancelledTask(ctx, s, t, self, note)
 			return fmt.Sprintf("Task %s is cancelled and closed; its Agent conversations stay usable. They will be stopped and "+
 				"archived only when idle and the user has been inactive for 10 minutes (their terminals stay). "+
 				"Tell the user only if they need to know.", t.ID) + backlogHint, nil
@@ -1281,32 +1261,18 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			against += " You accepted it with criteria of its brief not shown met: if one no longer applies, say so with task_scope before accepting next time."
 		}
 		against += backlogHint
+		verifiedBySup := false
 		if withdraw {
 			s.todoPushOver(t.ID) // the next push about the to-do may ring again; nothing new goes out now
-			return fmt.Sprintf("Task %s: you withdrew its needs_user and accepted it yourself; it is closed. Its decision card "+
-				"is closed as superseded (not recorded as the user's choice), it left Needs you, and no conclusion card or "+
-				"push went out. Don't tell the user unless they asked about it.", t.ID) + against, nil
-		}
-		if ledger && verdict == reviewAccepted {
+		} else if ledger && verdict == reviewAccepted {
 			// Checked by the supervisor: its "Please verify" is passed, not left for the owner to press (#3240).
 			if ok, err := s.verifyBySupervisor(ctx, t.ID); err != nil {
 				s.logf("task %s: supervisor verify: %v", t.ID, err)
-			} else if ok && ownerDelivery == nil {
-				return fmt.Sprintf("Task %s is accepted and closed, and marked verified by you: its \"Please verify\" card now says so and the "+
-					"user is not asked to pass it. Tell the user the result in a line only if "+
-					"they are waiting for it, and hand out or schedule anything that follows (TestFlight, closing an issue).", t.ID) + against, nil
+			} else {
+				verifiedBySup = ok && ownerDelivery == nil
 			}
 		}
-		if acceptedHere && ownerDelivery != nil {
-			return fmt.Sprintf("Task %s is accepted and closed. Its result is in the originating conversation.", t.ID) + against, nil
-		}
-		if carded {
-			return fmt.Sprintf("Task %s is accepted and closed. Its conclusion card (the verdict, "+
-				"why in a sentence, the link) went to the user in Lark, marked checked by you (nothing waits for them): don't push the result again. Hand out or schedule anything that "+
-				"follows (deploy, TestFlight, closing an issue).", t.ID) + against, nil
-		}
-		return fmt.Sprintf("Task %s is accepted and closed. Tell the user the result in a line or two "+
-			"if they are waiting for it, and hand out or schedule anything that follows (deploy, TestFlight, closing an issue).", t.ID) + against, nil
+		return supervisepure.AcceptedReviewReply(t.ID, against, withdraw, verifiedBySup, acceptedHere && ownerDelivery != nil, carded), nil
 	case reviewNeedsUser:
 		if priorReply != nil {
 			choice, err := s.keepPriorDecisionReply(ctx, t, decision, priorReply, reviewedAt)
@@ -1367,92 +1333,23 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		// A recommendation is also pushed to their phone, whose OK takes it (todo_ask.go), with the bot on or off. The hub
 		// taking the push does not say a device got it, nor that the app shows its OK: without a card the supervisor still
 		// asks, and is told OK may come first.
-		pushed := ""
-		switch {
-		case deadline.IsZero():
-			pushed = " It is never taken by default (" + decision.WhyOwner + "): the hub raises it to the user again once a day, and hands it " +
-				"back to you after a day to confirm its facts still hold."
-		case reversible:
-			pushed = fmt.Sprintf(" If the user has not answered by %s, the hub takes the recommendation by default (it goes to the agent and is "+
-				"recorded on the to-do as taken at the deadline). Their answer on the card, the push or the to-do ends that; if they answer you "+
-				"anywhere else (in this chat), review the task with their decision (task_review) before then, or the recommendation is still taken.",
-				deadline.In(s.location(ctx)).Format(toolTimeLayout))
-		default:
-			pushed = fmt.Sprintf(" It cannot be undone: at the deadline (%s) the user is only reminded again, nothing is taken.",
-				deadline.In(s.location(ctx)).Format(toolTimeLayout))
-		}
-		overLabel := func() string {
-			n := cmp.Or(overCount, reworkCap)
-			if overSafetyCap {
-				return fmt.Sprintf(" was sent back %d times already (overall rework safety cap %d): it now", n, maxTotalReworkRounds)
-			}
-			return fmt.Sprintf(" was sent back %d times already: it now", n)
+		deadlineStr := ""
+		if !deadline.IsZero() {
+			deadlineStr = deadline.In(s.location(ctx)).Format(toolTimeLayout)
 		}
 		waitBacklogHint := ""
 		if !background {
 			waitBacklogHint = s.supervisorBacklogHintOnWait(ctx, self, t.ID, reviewNeedsUser)
 		}
-		heldMainNote := ""
-		if heldMainTold {
-			heldMainNote = " This was the direction's only active work, so the main conversation was told (no push)."
-		}
+		briefingOn, phone := false, false
 		if held {
-			was := ""
-			if over {
-				was = overLabel()
-			}
-			where := "the next daily briefing lists it with your recommendation, where they answer it; if no briefing reaches them " +
-				"with it within 24 hours, or by 11 hours before its deadline, the hub pushes it after all"
-			if s.briefingDue(ctx, time.Now()).IsZero() { // no briefing on: Needs you only (decision_wait.go)
-				where = "no daily briefing is on, so it is never pushed: they answer it there when they look, and a reversible default " +
-					"is taken at its deadline"
-			}
-			return fmt.Sprintf("Task %s%s waits for the user (needs_user), and its decision can wait (can_wait): no push and no card went out. "+
-				"It is in their Needs you now, and %s. Don't ask them or push it yourself; review it once the agent stops.%s%s",
-				t.ID, was, where, pushed, heldMainNote) + waitBacklogHint + visualNotice, nil
+			briefingOn = !s.briefingDue(ctx, time.Now()).IsZero()
+		} else {
+			phone = s.pushDecision(ctx, t.ID)
 		}
-		if notHeld != "" {
-			pushed += " can_wait was ignored (" + notHeld + "): it is pushed as usual."
-		}
-		phone := s.pushDecision(ctx, t.ID)
-		if phone {
-			pushed += " A push with your recommendation also went to their phone; its \"OK\" takes the recommendation and sends it " +
-				"to the task's agent, which ends the decision too (drop a question of yours about it then)."
-		}
-		if carded {
-			said := "a card with what they are to decide went to them in Lark, and their answer goes to the task's agent"
-			if conclusion.Recommend != "" {
-				said = "a card with what they are to decide and your recommendation went to them in Lark; \"OK\" takes the " +
-					"recommendation, and their answer goes to the task's agent"
-			}
-			if over {
-				return fmt.Sprintf("Task %s%s waits for the user (needs_user): %s. Don't ask them "+
-					"again; review it once the agent stops.%s", t.ID, overLabel(), said, pushed) + waitBacklogHint + visualNotice, nil
-			}
-			return fmt.Sprintf("Task %s waits for the user: %s. Don't ask them again; review it once the agent stops.%s", t.ID, said, pushed) + waitBacklogHint + visualNotice, nil
-		}
-		if background {
-			// No card went out, and the main conversation was told (escalateToMain above). A round lists no ask_user
-			// (supervise_round.go roundToolNames), and the owner does not read the background supervisor's folded
-			// turns: what is to decide reaches them by the hub's push, or by its notify_user when there was none.
-			was := ""
-			if over {
-				was = overLabel()
-			}
-			tell := "Push what is to decide, with your recommendation, to the user with notify_user (they do not read this conversation)"
-			if phone {
-				tell = "Don't push it again"
-			}
-			return fmt.Sprintf("Task %s%s waits for the user (needs_user), and the main conversation was told. %s; review it again once "+
-				"they decide (that also ends the decision the briefing lists for it).%s", t.ID, was, tell, pushed) + visualNotice, nil
-		}
-		if over {
-			return fmt.Sprintf("Task %s%s waits for the user (needs_user). Tell the user what is "+
-				"still missing and ask how to go on (ask_user or in your answer); review it again once they decide (that also ends the decision "+
-				"the briefing lists for it).%s", t.ID, overLabel(), pushed) + waitBacklogHint + visualNotice, nil
-		}
-		return fmt.Sprintf("Task %s waits for the user. Ask them (ask_user, or in your answer, pushed with notify_user if they are away); "+
-			"review it again once they decide (that also ends the decision the briefing lists for it).%s", t.ID, pushed) + waitBacklogHint + visualNotice, nil
+		return supervisepure.NeedsUserReviewReply(t.ID, deadlineStr, decision.WhyOwner, notHeld, waitBacklogHint, visualNotice,
+			reversible, over, overSafetyCap, held, briefingOn, heldMainTold, phone, carded, conclusion.Recommend != "", background,
+			overCount, reworkCap, maxTotalReworkRounds), nil
 	case reviewParked:
 		if !ledgerChanged {
 			return "", errors.New("task changed before parking was recorded; review it again")
@@ -2074,6 +1971,75 @@ func restated(t Todo, verdict string, d reviewDecision) error {
 	}
 	return taskapp.RestatedDecisionError(verdict, prev.Verdict, prev.OwnerResponse, prev.WhyOwner,
 		prevHead, prev.Reason, d.Headline, d.Reason, decisionElse, neverDefault(prev.WhyOwner), len(d.Options))
+}
+
+// settleCancelledTask settles pending supervision cards scoped to a cancelled task and best-effort
+// soft-interrupts exclusive still-active workers while preserving Agent conversations (#6819, #35312).
+func settleCancelledTask(ctx context.Context, s *Service, t Todo, self, note string) {
+	if cur, ok := s.todoNow(t.ID); ok {
+		t = cur
+	}
+	active := activeTodoAgents(t)
+	candidates := make([][2]string, 0, len(active))
+	for _, a := range active {
+		if a.MachineID != "" && a.SessionID != "" {
+			candidates = append(candidates, [2]string{s.canonical(a.MachineID), a.SessionID})
+		}
+	}
+	cfg := s.settings(ctx)
+	protected := map[string]bool{self: true, t.Origin: true, cfg.Main: true, cfg.BackgroundSupervisor: true}
+	if t.Supervision != nil {
+		protected[t.Supervision.Supervisor] = true
+	}
+	for _, f := range cfg.Former {
+		protected[f.SessionID] = true
+	}
+	for _, c := range candidates {
+		if s.supervisorConversation(ctx, c[1]) {
+			protected[c[1]] = true
+		}
+	}
+	shared := map[[2]string]bool{}
+	s.todos.mu.RLock()
+	for _, other := range s.todos.todos {
+		if other == nil || other.ID == t.ID || other.DoneAt != nil || other.Cancelled() {
+			continue
+		}
+		for _, a := range other.Agents {
+			if a.ReleasedAt == nil && a.DismissedAt == nil && a.MachineID != "" && a.SessionID != "" {
+				shared[[2]string{s.canonical(a.MachineID), a.SessionID}] = true
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
+	var pending []supervisepure.PendingCardView
+	s.fleet.mu.Lock()
+	for id, p := range s.fleet.interactions {
+		if p == nil {
+			continue
+		}
+		rt, rw := "", ""
+		if p.route != nil {
+			rt, rw = p.route.todo, p.route.work
+		}
+		pending = append(pending, supervisepure.NewPendingCardView(id, s.canonical(p.ix.MachineID), p.ix.SessionID, p.ix.Kind, rt, rw, p.claimed, p.ix.Private, p.route != nil, p.told))
+	}
+	s.fleet.mu.Unlock()
+	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	supervisepure.SettleCancelledTask(ictx, t.ID, note, candidates, protected, shared, pending,
+		func(id string, res proto.Resolution) bool {
+			err := s.resolveRemembered(id, res, false)
+			var answered *answeredJustNow
+			if err != nil && !errors.Is(err, errNotPending) && !errors.As(err, &answered) {
+				s.logf("task %s: settle pending card %s on cancel: %v", t.ID, id, err)
+			}
+			return err == nil
+		},
+		s.sessions,
+		func(c context.Context, m, sid string) error {
+			return s.call(c, m, "session.interrupt", map[string]any{"session_id": sid}, nil)
+		}, s.logf)
 }
 
 // pushOwnerAccepted tells the owner on their phone that work they asked for themselves is accepted and closed (the

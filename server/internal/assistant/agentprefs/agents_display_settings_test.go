@@ -145,7 +145,8 @@ func raw(st interface{ Raw(string) ([]byte, bool) }, key string) string {
 
 func TestDisplaySettingsRoutesAreServed(t *testing.T) {
 	_, h := newPrefs(t, &platformtest.MemStore{})
-	if got, want := h.Patterns(), []string{"GET " + displayPath, "PUT " + displayPath}; !reflect.DeepEqual(got, want) {
+	want := []string{"POST /api/v1/sessions/{mid}/{sid}/unread-promote", "GET " + displayPath, "PUT " + displayPath}
+	if got := h.Patterns(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("patterns %v, want %v", got, want)
 	}
 }
@@ -181,7 +182,8 @@ func TestAgentsDisplayRouteContract(t *testing.T) {
 	}
 	want := map[string]any{"show_botmux": true, "configured": false, "use_herdr_tab_name": false,
 		"sort_by_activity": false, "show_filter": false, "keep_seen_unread": false, "botmux_owner_union_id": "",
-		"grouping": "", "sort": "", "row_style": "", "hide_agent_introduced_unread": false, "hide_background_unread": false}
+		"grouping": "", "sort": "", "row_style": "", "hide_agent_introduced_unread": false, "hide_background_unread": false,
+		"hide_routine_task_unread": false, "unread_quiet_origins": []any{}, "unread_quiet_prefixes": []any{}, "unread_settle_hours": float64(0)}
 	if !reflect.DeepEqual(out, want) {
 		t.Fatalf("unset = %v, want %v", out, want)
 	}
@@ -211,7 +213,7 @@ func TestDisplaySettingsRefusals(t *testing.T) {
 		}
 	}
 	const one = "send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, keep_seen_unread, " +
-		"hide_agent_introduced_unread, hide_background_unread, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed " +
+		"hide_agent_introduced_unread, hide_background_unread, hide_routine_task_unread, unread_quiet_origins, unread_quiet_prefixes, unread_settle_hours, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed " +
 		"for show_botmux"
 	for _, body := range []string{`{}`, `{"show_botmux":null}`, `{"show_botmux":true,"show_filter":true}`,
 		`{"grouping":"repo","sort":"updated"}`, `{"keep_seen_unread":true,"only_if_unset":true}`,
@@ -268,8 +270,9 @@ func TestDisplaySettingsAreSavedUnderTheirKeys(t *testing.T) {
 	}
 	code, got, body := call(t, h, "GET", "", "answer")
 	want := assistantwire.AgentsDisplay{ShowBotmux: false, Configured: true, UseHerdrTabName: true, ShowFilter: true,
-		KeepSeenUnread: true, Grouping: "space", Sort: "priority", RowStyle: "cards"}
-	if code != 200 || got != want {
+		KeepSeenUnread: true, Grouping: "space", Sort: "priority", RowStyle: "cards",
+		UnreadQuietOrigins: []string{}, UnreadQuietPrefixes: []string{}}
+	if code != 200 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("read back: %d %+v (%s), want %+v", code, got, body, want)
 	}
 	if h.livesTold() != 0 {
@@ -318,8 +321,9 @@ func TestDisplaySettingsFollowManagerJSONUntilSaved(t *testing.T) {
 	c, h := newPrefs(t, st)
 	h.SetHello(assistantwire.Hello{Agents: assistantwire.AgentsConfig{SortByActivity: &on, ShowFilter: &on}})
 	got, err := c.ReadDisplay(context.Background())
-	want := assistantwire.AgentsDisplay{ShowBotmux: true, SortByActivity: true, ShowFilter: true, Sort: "updated"}
-	if err != nil || got != want {
+	want := assistantwire.AgentsDisplay{ShowBotmux: true, SortByActivity: true, ShowFilter: true, Sort: "updated",
+		UnreadQuietOrigins: []string{}, UnreadQuietPrefixes: []string{}}
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("configured: %+v %v, want %+v", got, err, want)
 	}
 	if code, got, _ := call(t, h, "PUT", `{"sort_by_activity":false}`, "full"); code != 200 || got.SortByActivity ||
@@ -337,8 +341,9 @@ func TestDisplaySettingsReadUnknownWordsAsUnset(t *testing.T) {
 	st.SetRaw(agentsRowStyleKey, []byte(`"mosaic"`))
 	st.SetRaw(agentsSortByActivityKey, []byte(`true`))
 	got, err := c.ReadDisplay(context.Background())
-	want := assistantwire.AgentsDisplay{ShowBotmux: true, SortByActivity: true, Sort: "updated"}
-	if err != nil || got != want {
+	want := assistantwire.AgentsDisplay{ShowBotmux: true, SortByActivity: true, Sort: "updated",
+		UnreadQuietOrigins: []string{}, UnreadQuietPrefixes: []string{}}
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("unknown words: %+v %v, want %+v", got, err, want)
 	}
 	st.SetRaw(agentsSortKey, []byte(`"structural"`))
@@ -362,13 +367,13 @@ func TestDisplaySettingsReadWhatEarlierVersionsSaved(t *testing.T) {
 	got, err := c.ReadDisplay(context.Background())
 	want := assistantwire.AgentsDisplay{ShowBotmux: false, Configured: true, UseHerdrTabName: true, SortByActivity: true,
 		ShowFilter: true, KeepSeenUnread: true, HideAgentIntroducedUnread: true, Grouping: "space", Sort: "updated",
-		RowStyle: "cards"}
-	if err != nil || got != want {
+		RowStyle: "cards", UnreadQuietOrigins: []string{}, UnreadQuietPrefixes: []string{}}
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("saved choices: %+v %v, want %+v", got, err, want)
 	}
 	st.SetRaw("agents.sort", []byte(`"structural"`))
 	want.Sort, want.SortByActivity = "structural", false
-	if got, err := c.ReadDisplay(context.Background()); err != nil || got != want {
+	if got, err := c.ReadDisplay(context.Background()); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("saved sort: %+v %v, want %+v", got, err, want)
 	}
 }
@@ -659,5 +664,154 @@ func TestSharedQuietSurvivesLocalDisplayRead(t *testing.T) {
 		if raw(st, agentsHideAgentIntroducedUnreadKey) != local || raw(st, agentsHideBackgroundUnreadKey) != "" {
 			t.Fatal("shared settings leaked into the local store")
 		}
+	}
+}
+
+func TestConfigurableUnreadQuietRulesValidationPersistenceAndSharing(t *testing.T) {
+	ctx := context.Background()
+	st := &platformtest.MemStore{}
+	c, h := newPrefs(t, st)
+
+	// Invalid writes return 400 without writing to the store.
+	for _, bad := range []string{
+		`{"hide_routine_task_unread":null}`,
+		`{"unread_quiet_origins":null}`,
+		`{"unread_quiet_origins":["task"]}`,
+		`{"unread_quiet_prefixes":null}`,
+		`{"unread_quiet_prefixes":[""]}`,
+		`{"unread_quiet_prefixes":["bad\nline"]}`,
+		`{"unread_settle_hours":null}`,
+		`{"unread_settle_hours":-1}`,
+		`{"unread_settle_hours":721}`,
+		`{"hide_routine_task_unread":true,"unread_settle_hours":24}`,
+	} {
+		if code, _, body := call(t, h, "PUT", bad, "full"); code != http.StatusBadRequest {
+			t.Fatalf("bad %s = %d %s, want 400", bad, code, body)
+		}
+	}
+	if code, _, _ := call(t, h, "PUT", `{"hide_routine_task_unread":true}`, "answer"); code != http.StatusForbidden {
+		t.Fatalf("answer role = %d, want 403", code)
+	}
+
+	// Valid single-field updates persist, normalize, refresh lists, and leave broad flag untouched.
+	for _, body := range []string{
+		`{"hide_routine_task_unread":true}`,
+		`{"unread_quiet_origins":["lark_agent","extension","lark_agent"]}`,
+		`{"unread_quiet_prefixes":[" /cmd · ","@bot ·"]}`,
+		`{"unread_settle_hours":72}`,
+	} {
+		if code, _, resp := call(t, h, "PUT", body, "full"); code != http.StatusOK {
+			t.Fatalf("put %s = %d %s", body, code, resp)
+		}
+	}
+	if h.refreshes != 4 || h.livesTold() != 0 {
+		t.Fatalf("refreshes=%d lives=%d, want 4, 0", h.refreshes, h.livesTold())
+	}
+	pol := c.UnreadQuietPolicy()
+	if !pol.HideRoutineTaskUnread || !reflect.DeepEqual(pol.QuietOrigins, []string{"lark_agent", "extension"}) ||
+		!reflect.DeepEqual(pol.QuietPrefixes, []string{"/cmd ·", "@bot ·"}) || pol.SettleHours != 72 {
+		t.Fatalf("policy = %+v", pol)
+	}
+
+	// Reload on a fresh Component warms all fields.
+	c2, _ := newPrefs(t, st)
+	c2.LoadBackgroundUnread(ctx)
+	if !c2.UnreadQuietPolicy().Equal(pol) {
+		t.Fatalf("reloaded policy = %+v, want %+v", c2.UnreadQuietPolicy(), pol)
+	}
+
+	// Secondary manager receives all quiet fields via shared AgentsDisplayGet without writing to its local store.
+	stSec := &platformtest.MemStore{}
+	sec, hSec := newPrefs(t, stSec)
+	hSec.fleet = true
+	hSec.HandleAppCalls(func(_ context.Context, app, method string, _ any) (any, error) {
+		if app != assistantwire.AppSettings || method != assistantwire.AgentsDisplayGet {
+			t.Fatalf("unexpected call %s %s", app, method)
+		}
+		return map[string]any{
+			"hide_agent_introduced_unread": true,
+			"hide_background_unread":       true,
+			"hide_routine_task_unread":     true,
+			"unread_quiet_origins":         []string{"lark_agent"},
+			"unread_quiet_prefixes":        []string{"/cmd ·"},
+			"unread_settle_hours":          48,
+		}, nil
+	})
+	if !sec.HideAgentIntroducedUnread(ctx) {
+		t.Fatal("expected shared hide_agent_introduced_unread=true")
+	}
+	gotSec := sec.UnreadQuietPolicy()
+	if !gotSec.HideBackgroundUnread || !gotSec.HideRoutineTaskUnread ||
+		!reflect.DeepEqual(gotSec.QuietOrigins, []string{"lark_agent"}) ||
+		!reflect.DeepEqual(gotSec.QuietPrefixes, []string{"/cmd ·"}) ||
+		gotSec.SettleHours != 48 || hSec.refreshes != 1 {
+		t.Fatalf("secondary policy = %+v (refreshes=%d)", gotSec, hSec.refreshes)
+	}
+	if raw(stSec, agentsHideRoutineTaskUnreadKey) != "" || raw(stSec, agentsUnreadQuietOriginsKey) != "" {
+		t.Fatal("shared policy leaked to secondary local store")
+	}
+
+	// Cold saveQuietSetting (before LoadBackgroundUnread) must hydrate sibling quiet settings from store
+	// and still fire UnreadChanged(true) even when writing the same value already in the store.
+	cold, coldHost := newPrefs(t, st)
+	if code, _, body := call(t, coldHost, "PUT", `{"unread_settle_hours":72}`, "full"); code != http.StatusOK {
+		t.Fatalf("cold PUT settle_hours = %d %s", code, body)
+	}
+	if coldHost.refreshes != 1 {
+		t.Fatalf("cold PUT with unchanged value did not trigger UnreadChanged: refreshes=%d, want 1", coldHost.refreshes)
+	}
+	if got := cold.UnreadQuietPolicy(); !got.HideRoutineTaskUnread || len(got.QuietOrigins) != 2 || len(got.QuietPrefixes) != 2 || got.SettleHours != 72 {
+		t.Fatalf("cold saveQuietSetting wiped sibling policy fields: %+v", got)
+	}
+	// Cold saveQuietSetting must fail cleanly without installing partial live policy when hydration fails.
+	failSt := &toggleErrStore{MemStore: st, readErr: errors.New("read failed")}
+	coldFail, coldFailHost := newPrefsWithStore(t, failSt)
+	if code, _, _ := call(t, coldFailHost, "PUT", `{"unread_settle_hours":24}`, "full"); code != http.StatusServiceUnavailable {
+		t.Fatalf("cold PUT with failed hydration = %d, want 503", code)
+	}
+	if coldFail.localPolicy.Load() != nil {
+		t.Fatalf("failed cold hydration mutated localPolicy: %+v", coldFail.localPolicy.Load())
+	}
+}
+
+func TestSecondarySharedRefreshDiscardsStaleGeneration(t *testing.T) {
+	ctx := context.Background()
+	st := &platformtest.MemStore{}
+	st.SetRaw(agentsKeepSeenUnreadKey, []byte("false"))
+	c, h := newPrefs(t, st)
+	h.fleet = true
+
+	gen0 := c.hideAgentIntro.Load()
+	onTrue := true
+	pol24 := c.UnreadQuietPolicy()
+	pol24.SettleHours = 24
+	if _, applied := c.applySharedSnapshot(gen0, &pol24, false, &onTrue, &onTrue, nil); !applied {
+		t.Fatal("expected initial shared snapshot to apply")
+	}
+	if !c.KeepSeenUnread() {
+		t.Fatal("expected shared keep_seen_unread=true")
+	}
+
+	// Stale snapshot captured at gen0 must be discarded once generation advanced.
+	pol72 := c.UnreadQuietPolicy()
+	pol72.SettleHours = 72
+	onFalse := false
+	if _, applied := c.applySharedSnapshot(gen0, &pol72, false, &onFalse, &onFalse, nil); applied {
+		t.Fatal("stale generation snapshot was applied over newer state")
+	}
+	if got := c.UnreadQuietPolicy().SettleHours; got != 24 {
+		t.Fatalf("stale snapshot overwrote sharedPolicy: SettleHours=%d, want 24", got)
+	}
+	if !c.HideAgentIntroducedUnread(ctx) {
+		t.Fatal("stale snapshot overwrote hideAgentIntro")
+	}
+
+	// Owner fallback (clearShared=true) must clear sharedKeepSeen and restore local keep_seen_unread=false.
+	gen1 := c.hideAgentIntro.Load()
+	if _, applied := c.applySharedSnapshot(gen1, nil, true, &onFalse, nil, &onFalse); !applied {
+		t.Fatal("owner fallback should apply on matching generation")
+	}
+	if c.KeepSeenUnread() {
+		t.Fatal("owner fallback left former secondary shared keep_seen_unread=true stuck")
 	}
 }

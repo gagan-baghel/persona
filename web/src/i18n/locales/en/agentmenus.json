@@ -1,5 +1,8 @@
 {
   "back_to_chat": "Back to chat",
+  "keep_in_unread": "Keep in Unread",
+  "kept_in_unread": "Kept in Unread",
+  "keep_in_unread_failed": "Couldn't keep in Unread: {error}",
   "mark_seen": "Mark as seen",
   "unpin": "Unpin",
   "pin": "Pin",

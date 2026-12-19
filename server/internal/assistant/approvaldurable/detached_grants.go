@@ -51,9 +51,9 @@ type DetachedGrantBook struct {
 	grants map[string]detachedGrant // authoritative interaction id -> one unused approval
 }
 
-// detachedGrantStore is the two settings reads/writes the book needs. The root's
+// settingStore is the two settings reads/writes the book needs. The root's
 // platform.Store satisfies it; it is deliberately narrower than the whole store.
-type detachedGrantStore interface {
+type settingStore interface {
 	Setting(ctx context.Context, key string, out any) (bool, error)
 	PutSetting(ctx context.Context, key string, v any) error
 }
@@ -65,7 +65,7 @@ func (b *DetachedGrantBook) Lock() { b.mu.Lock() }
 // Unlock releases the book lock.
 func (b *DetachedGrantBook) Unlock() { b.mu.Unlock() }
 
-func (b *DetachedGrantBook) loadLocked(ctx context.Context, st detachedGrantStore) error {
+func (b *DetachedGrantBook) loadLocked(ctx context.Context, st settingStore) error {
 	if b.loaded {
 		return nil
 	}
@@ -82,7 +82,7 @@ func (b *DetachedGrantBook) loadLocked(ctx context.Context, st detachedGrantStor
 	return nil
 }
 
-func (b *DetachedGrantBook) saveLocked(ctx context.Context, st detachedGrantStore, grants map[string]detachedGrant) error {
+func (b *DetachedGrantBook) saveLocked(ctx context.Context, st settingStore, grants map[string]detachedGrant) error {
 	if st != nil {
 		return st.PutSetting(ctx, DetachedGrantSetting, grants)
 	}
@@ -92,7 +92,7 @@ func (b *DetachedGrantBook) saveLocked(ctx context.Context, st detachedGrantStor
 // Put persists the grant before the approved result is journalled. A repeated
 // Apply of the same card is idempotent; a different grant under the same card
 // id is refused rather than replacing an unused owner decision.
-func (b *DetachedGrantBook) Put(ctx context.Context, st detachedGrantStore, ix proto.Interaction, r proto.Resolution) error {
+func (b *DetachedGrantBook) Put(ctx context.Context, st settingStore, ix proto.Interaction, r proto.Resolution) error {
 	fingerprint, err := commandgate.Fingerprint(ix)
 	if err != nil {
 		return err
@@ -171,7 +171,7 @@ type DetachedInlineRetire func(ctx context.Context, sessionID, id string, matchC
 // changed input or a second retry creates no Allow.
 func (b *DetachedGrantBook) Consume(
 	ctx context.Context,
-	st detachedGrantStore,
+	st settingStore,
 	ix proto.Interaction,
 	lookupJournal DetachedJournalLookup,
 	retireInline DetachedInlineRetire,
@@ -291,7 +291,7 @@ func DetachedGrantMatchesJournal(grantFingerprint string, grantCreatedAt time.Ti
 //
 // matches decides whether a candidate grant (its fingerprint and creation time)
 // is the same occurrence as the root journal entry the caller holds.
-func (b *DetachedGrantBook) Revoke(ctx context.Context, st detachedGrantStore, id string, matches func(fingerprint string, createdAt time.Time) bool) error {
+func (b *DetachedGrantBook) Revoke(ctx context.Context, st settingStore, id string, matches func(fingerprint string, createdAt time.Time) bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var grants map[string]detachedGrant
@@ -346,7 +346,7 @@ func (b *DetachedGrantBook) Revoke(ctx context.Context, st detachedGrantStore, i
 // reaches the conversation first. New relays carry the journal's canonical
 // digest; legacy relays use their result timestamp as a conservative cutoff
 // instead of accepting any grant that later reused the ID.
-func (b *DetachedGrantBook) ContinuationPendingLocked(ctx context.Context, st detachedGrantStore, id, digest string, cutoff time.Time) (bool, error) {
+func (b *DetachedGrantBook) ContinuationPendingLocked(ctx context.Context, st settingStore, id, digest string, cutoff time.Time) (bool, error) {
 	if err := b.loadLocked(ctx, st); err != nil {
 		return false, err
 	}
@@ -363,7 +363,7 @@ func (g detachedGrant) matchesContinuation(digest string, cutoff time.Time) bool
 }
 
 // Has loads the book and reports whether id has an unused grant.
-func (b *DetachedGrantBook) Has(ctx context.Context, st detachedGrantStore, id string) (bool, error) {
+func (b *DetachedGrantBook) Has(ctx context.Context, st settingStore, id string) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.loadLocked(ctx, st); err != nil {

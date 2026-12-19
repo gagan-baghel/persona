@@ -133,6 +133,21 @@ func (s *phoneSession) Close() error {
 	return nil
 }
 
+// endAll closes the live Phone Screen session on a run-time switch-off. Closing its socket makes the helper put the
+// virtual display and moved windows back; the session's Close also schedules leftover restoration. Safe with none.
+func (p *phoneScreens) endAll() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	cur := p.cur
+	p.cur = nil
+	p.mu.Unlock()
+	if cur != nil {
+		_ = cur.Close()
+	}
+}
+
 // restoreLeftovers puts back what a helper that died left (#9500): windows on a display that is gone and, for terminals
 // and editors, the text size it raised, so the user's terminal never stays big. Only while no session runs, and a
 // session starting waits for it (both hold starting): a window is never put back, and its text made smaller, twice. It

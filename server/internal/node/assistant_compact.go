@@ -53,7 +53,7 @@ func (n *Node) takeWarmOverflowHeal(id string, p *assistantProc) (taken *assista
 // running is never started only to be compacted.
 func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool, origin ...string) (compactErr error) {
 	if n.runtimeAssistant(id) {
-		return n.assistantCompactRuntime(ctx, id, onlyRunning)
+		return n.assistantCompactRuntime(ctx, id, onlyRunning, origin...)
 	}
 	if !validID(id) {
 		return errors.New("invalid session id")

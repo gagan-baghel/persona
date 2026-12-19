@@ -97,8 +97,8 @@ func TestResponsesStreamOffRejectionRetriesOnce(t *testing.T) {
 			baseURL := "https://responses-stream-off.example/v1"
 			apiKey := "fixture-key-" + tc.name
 			t.Cleanup(func() {
-				gates.Delete(gateID{httpKey: gateKeyFor("responses", baseURL, apiKey), model: "fixture-model"})
-				gates.Delete(gateID{httpKey: gateKeyFor("responses", baseURL, apiKey)})
+				gates.Delete(modelGateID("responses", baseURL, apiKey, "fixture-model"))
+				gates.Delete(credentialGateID("responses", baseURL, apiKey))
 			})
 			client := NewWith(Config{API: "responses", BaseURL: baseURL, APIKey: apiKey, Model: "fixture-model", ReasoningEffort: "medium"}, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				defer req.Body.Close()

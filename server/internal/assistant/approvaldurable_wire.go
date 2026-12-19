@@ -65,16 +65,16 @@ func (s *Service) updatePreparedApprovalExpiry(ctx context.Context, p *pending, 
 	return nil
 }
 
-func (s *Service) ownsDurableWaiting(entry approvalJournalEntry) bool {
+func (s *Service) ownsDurableWaiting(entry approvaldurable.JournalEntry) bool {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[entry.ID]
-	return p != nil && p.prepared != nil && p.prepared.durable != nil && p.prepared.waiting && entry.matchesStored(p.ix)
+	return p != nil && p.prepared != nil && p.prepared.durable != nil && p.prepared.waiting && entry.MatchesStored(p.ix)
 }
 
 // retainDurableWaiting says whether the journal's waiting durable card entry is still to be kept after a restart
 // (the component's RetainWaiting).
-func (s *Service) retainDurableWaiting(ctx context.Context, entry approvalJournalEntry) (bool, error) {
+func (s *Service) retainDurableWaiting(ctx context.Context, entry approvaldurable.JournalEntry) (bool, error) {
 	return s.approvalDurable().RetainWaiting(ctx, entry.ID, entry.CreatedAt, func() bool { return s.ownsDurableWaiting(entry) })
 }
 

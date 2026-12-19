@@ -72,8 +72,9 @@ func IndexedRow(mid, id string, row *proto.Session, stamp bool, manager, root, r
 		PaneSource string `json:"pane_source"`
 	}{pane}
 	item.Full = ListFields(raw, extra)
-	// Only the list display copy gets the legacy group bit. A child's native
-	// is_subagent is part of its hierarchy and must never be repurposed.
+	// Only non-assistant list display copies receive the legacy agent_introduced
+	// override so Assistant conversation views never see synthetic agent_introduced=true.
+	// Paged filtering and counts still fold projected Assistant rows via Fold.BackgroundUnreadSet.
 	if row.State == proto.StateUnread && !row.Assistant && !row.IsSubagent && row.Hierarchy != nil &&
 		row.Hierarchy.BackgroundUnread != proto.BoolUnset && row.BackgroundUnread() != item.AgentIntroduced {
 		cp := *row
@@ -129,7 +130,12 @@ func IndexedFold(mid string, row *proto.Session, root, rootMachine, todo string,
 		rootMachine = ""
 	}
 	kids := row.Children()
-	fold := Fold{Root: root, RootMachine: rootMachine, State: row.FoldedState(), Todo: todo, BackgroundUnread: row.BackgroundUnread(), BackgroundWaiting: row.BackgroundWaiting && kids.Working == 0 && kids.NeedsYou == 0}
+	fold := Fold{
+		Root: root, RootMachine: rootMachine, State: row.FoldedState(), Todo: todo,
+		BackgroundUnread:    row.BackgroundUnread(),
+		BackgroundUnreadSet: row.State == proto.StateUnread && row.Hierarchy != nil && row.Hierarchy.BackgroundUnread != proto.BoolUnset,
+		BackgroundWaiting:   row.BackgroundWaiting && kids.Working == 0 && kids.NeedsYou == 0,
+	}
 	if kids.Total > 0 && localKids.Total < kids.Total {
 		// Parent rolls up at least one cross-machine child. Legacy roots=1 clients (without
 		// cross_machine_hierarchy=1) keep cross-machine children listed separately, so compute

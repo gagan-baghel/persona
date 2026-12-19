@@ -456,7 +456,7 @@ func TestSilentRuntimeCompactionSettledByEventDespiteUnknownStatus(t *testing.T)
 	case <-time.After(5 * time.Second):
 		t.Fatal("silent compaction did not unblock on session.compaction.settled")
 	}
-	if failure := compaction.failureMessage(); failure != "" {
+	if failure := compaction.result(); failure != nil {
 		t.Fatalf("unexpected failure message: %q", failure)
 	}
 	if n.runtimes.compacting(id) {

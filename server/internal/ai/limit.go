@@ -128,16 +128,24 @@ func IsPaused(err error) bool {
 	return errors.As(err, &p)
 }
 
+// gateRefs are the holds an HTTP request is subject to: its own normalized
+// (api, baseURL, key, model) gate and the credential-wide gate for limits that
+// cover the whole key/account. CLI launchers have only the first.
+type gateRefs struct {
+	model  gateID
+	shared gateID
+}
+
 // Held is the pause on cfg's connection or CLI launcher gate, nil when requests go out.
-// For HTTP connections with a model, both the per-model gate and any credential-wide gate are checked.
+// For HTTP connections both the model gate and any credential-wide gate are checked.
 func Held(cfg Config) *Pause {
-	key, ok := gateIDOf(cfg)
+	refs, ok := gateRefsOf(cfg)
 	if !ok {
 		return nil
 	}
-	p := held(key, false)
-	if key.httpKey != "" && key.model != "" {
-		if shared := held(gateID{httpKey: key.httpKey}, false); shared != nil && (p == nil || shared.Until.After(p.Until)) {
+	p := held(refs.model, false)
+	if refs.shared.httpKey != "" {
+		if shared := held(refs.shared, false); shared != nil && (p == nil || shared.Until.After(p.Until)) {
 			p = shared
 		}
 	}
@@ -147,32 +155,41 @@ func Held(cfg Config) *Pause {
 // HeldActive reports an unexpired pause on cfg's gate using ai's clock, nil once the pause window has elapsed so
 // callers can distinguish an active hold from an expired hold awaiting its recovery probe.
 func HeldActive(cfg Config) *Pause {
-	key, ok := gateIDOf(cfg)
+	refs, ok := gateRefsOf(cfg)
 	if !ok {
 		return nil
 	}
-	p := held(key, true)
-	if key.httpKey != "" && key.model != "" {
-		if shared := held(gateID{httpKey: key.httpKey}, true); shared != nil && (p == nil || shared.Until.After(p.Until)) {
+	p := held(refs.model, true)
+	if refs.shared.httpKey != "" {
+		if shared := held(refs.shared, true); shared != nil && (p == nil || shared.Until.After(p.Until)) {
 			p = shared
 		}
 	}
 	return p
 }
 
-// gateIDOf is the gate cfg's requests go through; false when cfg names no connection.
+// gateIDOf is the model gate cfg's requests go through; false when cfg names no connection.
 func gateIDOf(cfg Config) (gateID, bool) {
+	refs, ok := gateRefsOf(cfg)
+	return refs.model, ok
+}
+
+// gateRefsOf resolves both the model-scoped and credential-wide HTTP gate identities.
+func gateRefsOf(cfg Config) (gateRefs, bool) {
 	if cfg.RunLauncher != "" {
-		return runKey(cfg), true
+		return gateRefs{model: runKey(cfg)}, true
 	}
 	if !cfg.Configured() {
-		return gateID{}, false
+		return gateRefs{}, false
 	}
 	key, err := New(cfg).key()
 	if err != nil {
-		return gateID{}, false
+		return gateRefs{}, false
 	}
-	return gateID{httpKey: gateKeyFor(cfg.API, cfg.BaseURL, key), model: strings.TrimSpace(cfg.Model)}, true
+	return gateRefs{
+		model:  modelGateID(cfg.API, cfg.BaseURL, key, cfg.Model),
+		shared: credentialGateID(cfg.API, cfg.BaseURL, key),
+	}, true
 }
 
 // EndQuotaPauseForTest runs a quota pause on cfg's connection out now, as if its time were over, for another package's
@@ -183,7 +200,7 @@ func EndQuotaPauseForTest(t interface {
 	Fatalf(string, ...any)
 }, cfg Config, most time.Duration) {
 	t.Helper()
-	key, ok := gateIDOf(cfg)
+	refs, ok := gateRefsOf(cfg)
 	if !ok {
 		return
 	}
@@ -204,9 +221,9 @@ func EndQuotaPauseForTest(t interface {
 		}
 		g.pause.Until = now()
 	}
-	end(key)
-	if key.httpKey != "" && key.model != "" {
-		end(gateID{httpKey: key.httpKey})
+	end(refs.model)
+	if refs.shared.httpKey != "" {
+		end(refs.shared)
 	}
 }
 
@@ -349,7 +366,7 @@ type turn struct {
 type gateID struct{ httpKey, machine, launcher, model string }
 
 func runKey(cfg Config) gateID {
-	return gateID{machine: cfg.ViaMachine, launcher: cfg.RunLauncher, model: cfg.Model}
+	return gateID{machine: cfg.ViaMachine, launcher: cfg.RunLauncher, model: normalizeGateModel(cfg.Model)}
 }
 
 var gates sync.Map // gateID → *gate
@@ -370,9 +387,34 @@ func normalizeGateBase(api, baseURL string) string {
 	return strings.TrimRight(strings.TrimSpace(baseURL), "/")
 }
 
-func gateKeyFor(api, baseURL, key string) string {
+// normalizeGateModel canonicalizes a model name for gate identity only; the request still sends the configured
+// spelling. Case and surrounding whitespace variants name the same model for rate-limit isolation.
+func normalizeGateModel(model string) string {
+	return strings.ToLower(strings.TrimSpace(model))
+}
+
+// gateKeyFor returns the credential-wide key for (api, baseURL, key). When model is supplied, including an empty
+// one, the key is additionally scoped to that normalized model. Omitting it names the credential-wide bucket
+// reserved for limits that genuinely cover the whole key/account, so a blank model cannot collapse into it.
+func gateKeyFor(api, baseURL, key string, model ...string) string {
 	sum := sha256.Sum256([]byte(key))
-	return normalizeGateBase(api, baseURL) + "#" + hex.EncodeToString(sum[:8])
+	k := normalizeGateBase(api, baseURL) + "#" + hex.EncodeToString(sum[:8])
+	if len(model) == 0 {
+		return k
+	}
+	modelSum := sha256.Sum256([]byte(normalizeGateModel(model[0])))
+	return k + "#m" + hex.EncodeToString(modelSum[:8])
+}
+
+// credentialGateID is the shared gate for account/key-wide holds on this connection.
+func credentialGateID(api, baseURL, key string) gateID {
+	return gateID{httpKey: gateKeyFor(api, baseURL, key)}
+}
+
+// modelGateID is one model's own gate on this connection.
+func modelGateID(api, baseURL, key, model string) gateID {
+	model = normalizeGateModel(model)
+	return gateID{httpKey: gateKeyFor(api, baseURL, key, model), model: model}
 }
 
 func gateKey(baseURL, key string) string {
@@ -380,11 +422,11 @@ func gateKey(baseURL, key string) string {
 }
 
 func gateForAPI(api, baseURL, key string) *gate {
-	return gateForAPIModel(api, baseURL, key, "")
+	return sharedGate(credentialGateID(api, baseURL, key), baseURL)
 }
 
 func gateForAPIModel(api, baseURL, key, model string) *gate {
-	return sharedGate(gateID{httpKey: gateKeyFor(api, baseURL, key), model: strings.TrimSpace(model)}, baseURL)
+	return sharedGate(modelGateID(api, baseURL, key, model), baseURL)
 }
 
 func sharedGate(k gateID, host string) *gate {

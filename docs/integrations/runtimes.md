@@ -1328,7 +1328,7 @@ is what the node's drain counts above, found in every session an `agy acp` proce
 command matched to its call, a workflow, a subagent, never a `schedule`, and only tasks started after that process did
 (#17138), since stopping the process stops them all; an unreadable summary database counts as work, as in the
 stalled-prompt recovery. `updateDrainMaxMs` (10 minutes by default) still bounds that wait. The same work keeps the
-process when it would be replaced for being stale (such as after agy reported a quota or sign-in error; a new sign-in still
+process when it would be replaced for being stale (such as after agy reported a sign-in error; a new sign-in still
 replaces it once `signInGraceMs` ends — 10 minutes by default, configurable via `PERSONA_AGY_SIGNIN_GRACE_MS` — so healthy
 running turns finish cleanly while idle old-account workers recycle immediately) or when an Assistant switches
 channel, and the next turn runs on the old process until the work ends (#17200). The companion connects to the node's runtime
@@ -1425,9 +1425,10 @@ only the hash. A secret that cannot be read falls back to `cdat` initially and r
 is unchanged, transient `-w` read failures preserve an already-resolved identity without advancing the cached dates and retry `-w` after a bounded cooldown (60 seconds). The warm model.run worker's key uses the same
 identity (`server/internal/agentexec/agy/account.go`; the node-only GOOS/keychain composition `agyEffectiveSignInStamp` lives in `server/internal/node/launchercheck.go`). The
 companion compares the stamp every 15 seconds while a process runs and before each call; a change makes the processes
-that started under the old stamp stale. A turn that fails with a quota or sign-in error (`RESOURCE_EXHAUSTED`,
-`usage_limit`, "please sign in") makes every running process stale too, at most once every five minutes, so a fresh
-process on an account that really is out of quota is not replaced again and again. A stale process is replaced by the
+that started under the old stamp stale. A sign-in error such as "please sign in" marks the affected channel's
+processes stale at most once every five minutes. "Verification Required" only marks the reporting process.
+Quota exhaustion (`RESOURCE_EXHAUSTED` or `usage_limit`) alone keeps the workers and their loaded sessions
+intact, even if the credential stamp is unavailable (#19409). A stale process is replaced by the
 reaper as soon as it is idle (no lease, request, permission card, running turn or background task), or before the
 next call that finds it idle; it is never replaced under a running turn. Interactive `agy` sessions in a terminal that
 are still on the old account keep writing it back; that is the CLI's behavior, and Persona follows whatever the CLI is

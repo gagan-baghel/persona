@@ -18,24 +18,19 @@ import (
 	"github.com/nwverse/persona/server/internal/streams"
 )
 
-// fakeLinkMedia is the root-side stand-in for the screen-share module's Media seam. The module's own RFB observer and
-// screen.dial behavior are tested in internal/modules/screen-share/nodescreen; here it pins the core wiring:
-// portDial hands the paired 5900 connection to the seam and asks the permission gate, and a switched-off or absent
-// seam leaves the plain relay.
+// fakeLinkMedia is the root-side Media seam stand-in; module RFB/dial behavior is tested in nodescreen. Here it pins
+// core wiring: portDial hands the paired 5900 conn to the seam and asks permission; off/absent seam leaves raw relay.
 type fakeLinkMedia struct {
 	mu       sync.Mutex
 	observed []string
 	asked    []string
+	ended    int
 }
 
 var _ screenport.Media = (*fakeLinkMedia)(nil)
 
-func (m *fakeLinkMedia) Dial(_ context.Context, _ json.RawMessage) (any, error) {
-	return map[string]any{}, nil
-}
-func (m *fakeLinkMedia) Phone(_ context.Context, _ json.RawMessage) (any, error) {
-	return map[string]any{}, nil
-}
+func (m *fakeLinkMedia) Dial(context.Context, json.RawMessage) (any, error)  { return nil, nil }
+func (m *fakeLinkMedia) Phone(context.Context, json.RawMessage) (any, error) { return nil, nil }
 func (m *fakeLinkMedia) Observe(pair string, c net.Conn) net.Conn {
 	m.mu.Lock()
 	m.observed = append(m.observed, pair)
@@ -48,6 +43,7 @@ func (m *fakeLinkMedia) AskPermission(pair string, _ func()) {
 	m.asked = append(m.asked, pair)
 	m.mu.Unlock()
 }
+func (m *fakeLinkMedia) EndAll() { m.mu.Lock(); m.ended++; m.mu.Unlock() }
 func (m *fakeLinkMedia) sawObserve(pair string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -59,8 +55,7 @@ func (m *fakeLinkMedia) sawObserve(pair string) bool {
 	return false
 }
 
-// linkRig is a node with a stand-in for Screen Sharing and a hub-side stream Mux wired to its own, so a test holds
-// the phone's end of each stream as the hub relays it.
+// linkRig is a node with a Media stand-in and a hub Mux wired to its own, holding the phone's stream end per relay.
 type linkRig struct {
 	t      *testing.T
 	n      *Node
@@ -70,8 +65,7 @@ type linkRig struct {
 	served chan net.Conn // Screen Sharing's end of each connection the node dialed
 }
 
-// The screen session's wire as the phone speaks it (spec/fixtures/screen-link, the module's screenlink/wire.go): the
-// message types and the RFB channel this test reads and writes.
+// The screen wire as the phone speaks it (spec/fixtures/screen-link, module screenlink/wire.go): message types and RFB channel.
 const (
 	linkTypeData     byte = 1
 	linkTypePaths    byte = 3
@@ -87,9 +81,7 @@ func newLinkRig(t *testing.T) *linkRig {
 		links = factory(t.Logf)
 	}
 	vnc, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	t.Cleanup(func() { vnc.Close() })
 	r := &linkRig{t: t, vnc: vnc, served: make(chan net.Conn, 8), media: &fakeLinkMedia{}}
 	go func() {
@@ -132,9 +124,7 @@ func needsScreenLinkModule(t *testing.T) {
 func (r *linkRig) dial(id string, params map[string]any) (net.Conn, map[string]any, error) {
 	r.t.Helper()
 	params["id"] = id
-	if err := r.hub.Open(id); err != nil {
-		r.t.Fatal(err)
-	}
+	mustErr(r.t, r.hub.Open(id))
 	body, _ := json.Marshal(params)
 	res, err := r.n.portDial(context.Background(), body)
 	if err != nil {
@@ -185,9 +175,8 @@ func linkFrame(typ byte, body []byte) []byte {
 	return append(b, body...)
 }
 
-// What every client without a screen session gets (the web's noVNC, today's apps, a hub that never asks): Screen
-// Sharing's bytes on the stream exactly as they come, both ways, and an answer without link. The same for a link
-// asked for on another port or without a pair.
+// Clients without a screen session (noVNC, old apps/hub): Screen Sharing bytes relay both ways and the answer has no link.
+// A link asked on another port or without a pair behaves the same.
 func TestPortDialWithoutASessionIsTheRawStream(t *testing.T) {
 	t.Cleanup(func() { hubModules.Store(nil) })
 	for _, tc := range []struct {
@@ -210,9 +199,7 @@ func TestPortDialWithoutASessionIsTheRawStream(t *testing.T) {
 			}
 			r := newLinkRig(t)
 			phone, res, err := r.dial("p1", tc.params)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, err)
 			links := r.n.screenLinks()
 			if _, ok := res["link"]; ok || links != nil && links.Len() != 0 {
 				t.Fatalf("answer %v: no session for this stream", res)
@@ -232,17 +219,14 @@ func TestPortDialWithoutASessionIsTheRawStream(t *testing.T) {
 	}
 }
 
-// A phone that asked for a session: the answer says link, the stream starts with the session's paths, and Screen
-// Sharing's bytes come as the RFB channel's data. A relay rejoining needs the live session and its token.
+// A phone asking for a session gets link, then paths, then RFB data; a relay rejoin needs the live session and token.
 func TestPortDialWithLinkCarriesTheSession(t *testing.T) {
 	needsScreenLinkModule(t)
 	hubModules.Store(nil)
 	t.Cleanup(func() { hubModules.Store(nil) })
 	r := newLinkRig(t)
 	phone, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if res["link"] != 1 {
 		t.Fatalf("answer %v", res)
 	}
@@ -259,8 +243,7 @@ func TestPortDialWithLinkCarriesTheSession(t *testing.T) {
 	if typ != linkTypeData || body[0] != linkRFB || binary.BigEndian.Uint64(body[1:9]) != 0 || string(body[9:]) != "RFB 003.889\n" {
 		t.Fatalf("data %d %q", typ, body)
 	}
-	// The media seam still observes the pair's RFB connection: video binds to the pair as before. The observer's own
-	// handshake following is covered in the nodescreen package.
+	// The media seam observes the pair's RFB connection so video binds to the pair; its handshake is covered in nodescreen.
 	if !r.media.sawObserve("K") {
 		t.Fatal("the pair's RFB connection was not handed to the media observer")
 	}
@@ -288,10 +271,8 @@ func TestPortDialWithLinkCarriesTheSession(t *testing.T) {
 	}
 }
 
-// With the screen-share module switched off at run time, a live session the module opened is ended, its relay
-// channels close, and neither an RFB nor a video rejoin survives. The screen.dial dispatch then answers the core
-// video_unavailable code rather than reaching the module. The module's own link-join/raw-start branching is tested
-// in internal/modules/screen-share/nodescreen.
+// Switching screen-share off ends the live session, closes relay channels, and rejects RFB/video rejoins; screen.dial
+// then answers video_unavailable instead of reaching the module. Module branch coverage lives in nodescreen.
 func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 	if screenport.New() == nil {
 		t.Skip("the run-time switch case needs the screen-share module in this build")
@@ -299,8 +280,7 @@ func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 	t.Cleanup(func() { hubModules.Store(nil) })
 	hubModules.Store(nil)
 	r := newLinkRig(t)
-	// Start a real live session while the module is on, then switch it off: the fallback cannot pass merely because
-	// the registry was empty.
+	// Start a real session while on, then switch off: proves teardown on a live registry, not an empty one.
 	if _, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true}); err != nil || res["link"] != 1 {
 		t.Fatalf("setup screen session: %v %v", res, err)
 	}
@@ -315,6 +295,9 @@ func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 	r.n.applyHubModules([]string{moduleswitch.Marker})
 	if r.n.links.Len() != 0 {
 		t.Fatal("disabled module kept a live session")
+	}
+	if got := r.media.ended; got != 1 {
+		t.Fatalf("switch-off did not EndAll the media service: %d calls, want 1", got)
 	}
 	for _, c := range []net.Conn{ss, helper} {
 		_ = c.SetReadDeadline(time.Now().Add(time.Second))
@@ -331,9 +314,8 @@ func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 	}
 }
 
-// A build cut without the screen-share module (or a Node that never got a media service) keeps the core dispatch
-// route: screen.dial and screen.phone answer the same unavailable codes and messages the node returned before the
-// move. The RFB 5900 relay and screenprobe are unaffected and covered elsewhere.
+// A cut build (or a Node with no media service) keeps the core route: screen.dial/phone answer the same unavailable
+// codes as before the move; the RFB 5900 relay and screenprobe are covered elsewhere.
 func TestScreenDispatchWithoutMediaPort(t *testing.T) {
 	n := &Node{}
 	body := []byte(`{"id":"v","pair":"K"}`)
@@ -359,9 +341,7 @@ func TestPortDialSwitchOffDuringConnect(t *testing.T) {
 		return c, err
 	})
 	phone, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer phone.Close()
 	if res["link"] != nil || r.n.links.Len() != 0 {
 		t.Fatal("dial opened a disabled session")

@@ -120,11 +120,11 @@ export interface PagedGrouping<T> {
 /** The complete list's quick filters on the paged list (`sessions_quick_filters`, #6662), in place of its state chips:
  *  what the chosen chip selects, what every read leaves out (hidden botmux), and the chips, drawn from the counts of
  *  the list without the chip (one read for every chip's number). The caller keeps the choice, the complete list's. */
-export interface PagedQuickFilters { select: ListFilters; exclude: ListFilters; bar: (counts: FilterCounts | undefined) => ReactNode; onCounts?: (counts: FilterCounts | undefined) => void; hideAgentIntroducedUnread?: boolean; onAgentIntroducedUnread?: (count: number | undefined) => void }
+export interface PagedQuickFilters { select: ListFilters; exclude: ListFilters; bar: (counts: FilterCounts | undefined) => ReactNode; onCounts?: (counts: FilterCounts | undefined) => void; hideAgentIntroducedUnread?: boolean; selectiveOnly?: boolean; onAgentIntroducedUnread?: (count: number | undefined) => void }
 
 const NONE: ListFilters = {};
 /** The keys a chip selects by: the scope its numbers are counted in leaves them out. */
-const CHIP_KEYS = ["state", "waiting", "pane_source", "agent_introduced"] as const;
+const CHIP_KEYS = ["state", "waiting", "pane_source", "agent_introduced", "background_unread"] as const;
 
 // The chosen "Active within" window, kept per list on this browser.
 const windowKey = (personal: boolean) => personal ? "persona.personalActiveWindow" : "persona.agentActiveWindow";
@@ -540,18 +540,20 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   }, [list, getScrollElement, sections, hasMore, page.loadingMore, page.error, margin, totalSize]);
 
   const hideAgentIntroducedUnread = Boolean(quick?.hideAgentIntroducedUnread);
-  const adjusted = useMemo(() => (shownCounts ? boundedCounts(shownCounts, false, hideAgentIntroducedUnread) : undefined), [shownCounts, hideAgentIntroducedUnread]);
+  const selectiveOnly = Boolean(quick?.selectiveOnly);
+  const adjusted = useMemo(() => (shownCounts ? boundedCounts(shownCounts, false, hideAgentIntroducedUnread, selectiveOnly) : undefined), [shownCounts, hideAgentIntroducedUnread, selectiveOnly]);
+  const agentIntroducedUnread = shownCounts ? (selectiveOnly ? (shownCounts.background_unread ?? 0) : (shownCounts.agent_introduced_unread ?? 0)) : undefined;
   const stateTotals: Record<string, number> = adjusted ? { ...shownCounts!.state, needs_you: adjusted.needs, working: adjusted.working + adjusted.waiting, unread: adjusted.unread } : shownCounts?.state ?? {};
   // the quick filters' numbers, as the complete list counts them: Working without the ones waiting in the background,
   // and agents waiting only on supervisor-held cards counted Working instead of Needs you (lib/sessions.ts boundedCounts)
   const quickCounts = useMemo((): FilterCounts | undefined => adjusted ? {
     needs: adjusted.needs, unread: adjusted.unread, working: adjusted.working, bg_waiting: adjusted.waiting,
     feishu: shownCounts!.pane_source?.feishu ?? 0, terminal: shownCounts!.pane_source?.terminal ?? 0,
-  } : undefined, [shownCounts, adjusted]);
+    agent_introduced_unread: agentIntroducedUnread,
+  } : undefined, [shownCounts, adjusted, agentIntroducedUnread]);
   const onQuickCounts = quick?.onCounts;
   useEffect(() => { onQuickCounts?.(quickCounts); }, [onQuickCounts, quickCounts]);
   const onAgentIntroducedUnread = quick?.onAgentIntroducedUnread;
-  const agentIntroducedUnread = shownCounts ? (shownCounts.agent_introduced_unread ?? 0) : undefined;
   useEffect(() => { onAgentIntroducedUnread?.(agentIntroducedUnread); }, [onAgentIntroducedUnread, agentIntroducedUnread]);
   // the fixed group order: the menu lists a bounded number of them, and the picked one whatever its place
   const groups = useMemo(() => {

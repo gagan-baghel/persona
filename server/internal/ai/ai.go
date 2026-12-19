@@ -467,13 +467,13 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 		sharedGateConn *gate
 		sharedProbe    bool
 	)
-	if strings.TrimSpace(c.cfg.Model) != "" {
-		sharedGateConn = gateForAPI(c.cfg.API, c.cfg.BaseURL, key)
-		sharedProbe, err = sharedGateConn.admitShared(ctx)
-		if err != nil {
-			_ = g.done(t, t.probe, false, context.Canceled)
-			return Reply{}, err
-		}
+	// Every configured HTTP request enforces credential-wide holds, including one with a blank model; its own
+	// model gate is separate, so an ordinary 429 cannot be mistaken for an account-wide limit.
+	sharedGateConn = gateForAPI(c.cfg.API, c.cfg.BaseURL, key)
+	sharedProbe, err = sharedGateConn.admitShared(ctx)
+	if err != nil {
+		_ = g.done(t, t.probe, false, context.Canceled)
+		return Reply{}, err
 	}
 	hc := c.http
 	if _, ok := ctx.Deadline(); ok && hc != nil && hc.Timeout != 0 {

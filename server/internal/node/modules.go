@@ -49,6 +49,7 @@ func (n *Node) applyHubModules(features []string) {
 
 	if !screenport.On(nodeModules()) {
 		n.endScreenLinks()
+		screenport.EndAll(n.media)
 	}
 	if wasOn != on {
 		select {

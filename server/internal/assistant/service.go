@@ -1562,12 +1562,15 @@ func (s *Service) seedBookSessionViews(ctx context.Context, cfg Settings) (map[s
 	origins, ok := s.conversationOrigins()
 	partial = partial || !ok
 	for id, o := range origins {
+		if cur := views[id]; cur != nil && cur.MachineID != "" && o.machine != "" && !s.sameMachine(cur.MachineID, o.machine) {
+			continue
+		}
 		v := view(id, o.machine)
 		v.Origin, v.OriginRef, v.OpenedBy = o.origin, o.ref, o.ext
-		// Inbox processing belongs to its item, not Recent. Keep the transcript reachable through the item and
-		// archived history, including after an instruction or a restart, without changing its saved origin.
+		// Inbox processing belongs to its item, not Recent; keep it archived without changing saved origin.
 		v.Archived = o.origin == OriginInbox && id != cfg.Main
 	}
+	partial = !s.origins.extAgents.OverlaySessionViews(ctx, s.store(), s.logf, views, s.sameMachine) || partial
 	for id, machine := range archived {
 		view(id, machine).Archived = true
 	}
@@ -1675,6 +1678,7 @@ func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clie
 	s.noteOrdinaryTurnStarted(ctx, r.SessionID)
 	s.rememberTaskCloseExcerpt(r, text)
 	s.rememberSessionActivity(ctx, r.MachineID, r.SessionID)
+	wasFolded := countEngagement && s.agentPrefs().IsFolded(r.MachineID, r.SessionID)
 	if countEngagement {
 		s.recordSessionUserMessage(ctx, r.MachineID, r.SessionID)
 	}
@@ -1704,7 +1708,8 @@ func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clie
 	s.withdrawWaitingCards(r.SessionID)
 	s.askLaterSpoke(ctx, r.SessionID) // one asked without waiting stays up; that they wrote is kept (ask_later.go)
 	s.unarchiveOnSend(r.MachineID, r.SessionID)
-	if s.suggestDrop(r.MachineID, r.SessionID) || s.supervisedQuietUnreadEnabled() || s.agentPrefs().HideBackgroundUnread() { // a message went in: its suggestion is spent (suggest_next.go) and supervised quiet-unread surfaces
+	dropped, promoted := s.suggestDrop(r.MachineID, r.SessionID), s.agentPrefs().PromoteCaptured(ctx, r.MachineID, r.SessionID, wasFolded)
+	if dropped || promoted || s.supervisedQuietUnreadEnabled() || s.agentPrefs().UnreadQuietPolicy().Any() { // a message went in: its suggestion is spent (suggest_next.go) and quiet-unread surfaces
 		s.publishSessions(r.MachineID)
 	}
 	s.userSpoke(r.SessionID, clientMsgID)

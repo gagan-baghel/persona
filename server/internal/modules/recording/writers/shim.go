@@ -253,6 +253,12 @@ const (
 	speakerTurnsFile = string(recordingwire.FileSpeakerTurns)
 	meetingFile      = string(recordingwire.FileMeeting)
 	liveFile         = string(recordingwire.FileLive)
+	// The two books the Core's PutPhotoBook/PutArtifactBook write. A read that
+	// must sit inside the files write lock reads them directly (the port's
+	// ReadBook takes the same RWMutex's read side and cannot be nested), the
+	// same way readMeeting reads meeting.json under its lock.
+	photosBookName    = "photos.json"
+	artifactsBookName = "artifacts.json"
 
 	MaxPhotos             = recordingwire.MaxPhotos
 	MaxPhotoText          = recordingwire.MaxPhotoText
@@ -550,6 +556,52 @@ func normalizeReadPhotoBook(b *photoBook) {
 	for _, d := range b.Deleted {
 		b.Next = max(b.Next, d.N+1)
 	}
+}
+
+// readPhotosBookLocked reads photos.json without taking the files lock. The caller
+// holds recFilesMu (write), so this is the read half of an atomic
+// read-modify-write and shares the serialization boundary the Core's
+// KBDoc.UpdateBook CAS apply uses (it takes the same lock and reads under it):
+// a concurrent book commit can no longer land between the read and the write. It
+// mirrors the Core's readPhotosLocked: a missing book is an empty Next=1 book,
+// while a corrupt or unreadable book fails closed instead of being overwritten.
+// Callers that do not hold the files lock use readPhotos (the KBDoc port).
+func (s *store) readPhotosBookLocked(id string) (photoBook, error) {
+	raw, err := os.ReadFile(filepath.Join(s.path(KindRecording, id), photosBookName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return photoBook{Next: 1}, nil
+	}
+	if err != nil {
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	b := photoBook{Next: 1}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	normalizeReadPhotoBook(&b)
+	return b, nil
+}
+
+// readArtifactsBookLocked is the artifacts-book counterpart of
+// readPhotosBookLocked: lock-held, missing is an empty Next=1 book, corrupt or
+// unreadable fails closed.
+func (s *store) readArtifactsBookLocked(id string) (artifactBook, error) {
+	raw, err := os.ReadFile(filepath.Join(s.path(KindRecording, id), artifactsBookName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return artifactBook{Next: 1}, nil
+	}
+	if err != nil {
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b := artifactBook{Next: 1}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b.Next = max(b.Next, 1)
+	for _, a := range b.Artifacts {
+		b.Next = max(b.Next, a.N+1)
+	}
+	return b, nil
 }
 
 // citedPhotos are the photos recording id's current minutes cite; hasMinutes: it has minutes that can be read.

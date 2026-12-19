@@ -2198,23 +2198,26 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       webEntry("core/agents.directory-group-actions", "more"),
     ];
     const agentsRowEntries = [
-      "core/agents.row-seen",
-      "core/agents.row-attach",
-      "core/agents.row-open-spatial",
-      "core/agents.row-open-split",
-      "core/agents.row-pin",
-      "core/agents.row-rename",
-      "core/agents.row-mute",
-      "core/agents.row-hand-off",
-      "core/agents.row-link-todo",
-      "core/agents.row-unlink-todo",
-      "core/agents.row-move-direction",
-      "core/agents.row-copy-folder",
-      "core/agents.row-copy-resume",
-      "core/agents.row-archive",
-      "core/agents.row-close",
-      "core/agents.row-delete",
-    ].map((id) => webEntry(id, "more"));
+      webEntry("core/agents.row-seen", "more"),
+      webEntry("core/agents.row-promote-unread", "hidden"),
+      ...[
+        "core/agents.row-attach",
+        "core/agents.row-open-spatial",
+        "core/agents.row-open-split",
+        "core/agents.row-pin",
+        "core/agents.row-rename",
+        "core/agents.row-mute",
+        "core/agents.row-hand-off",
+        "core/agents.row-link-todo",
+        "core/agents.row-unlink-todo",
+        "core/agents.row-move-direction",
+        "core/agents.row-copy-folder",
+        "core/agents.row-copy-resume",
+        "core/agents.row-archive",
+        "core/agents.row-close",
+        "core/agents.row-delete",
+      ].map((id) => webEntry(id, "more")),
+    ];
     const agentsWorktreeEntries = [
       "core/agents.worktree-open",
       "core/agents.worktree-new-agent",
@@ -2328,9 +2331,10 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    expect(hiddenToggle.textContent).toContain("(13)");
+    expect(hiddenToggle.textContent).toContain("(14)");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
-    // Auto Rename, the row direction badge, the direction view switcher and inbox hand-off images are all opt-in.
+    // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
+    expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/inbox.handoff-images:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.auto-rename:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-direction-badge:hidden"]')?.getAttribute("aria-pressed")).toBe("true");

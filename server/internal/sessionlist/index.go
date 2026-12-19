@@ -85,6 +85,7 @@ type Fold struct {
 	HasLegacyFold                     bool
 	LegacyBackgroundWaiting           bool
 	BackgroundUnread                  bool
+	BackgroundUnreadSet               bool
 	// UnreadDisplay contains the list-only representations for older clients
 	// when the selected Unread group differs from actual origin.
 	UnreadDisplay *UnreadDisplay

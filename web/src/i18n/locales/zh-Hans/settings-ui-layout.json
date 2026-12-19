@@ -218,6 +218,8 @@
   "item_agents_row_open_split_desc": "在分屏总览中与其他会话并排查看。",
   "item_agents_row_pin": "置顶",
   "item_agents_row_pin_desc": "将该 Agent 置顶或取消置顶。",
+  "item_agents_row_promote_unread": "拉回未看跟进",
+  "item_agents_row_promote_unread_desc": "将被折叠或沉降的未看 Agent 拉回主未看列表，直到标为已看。",
   "item_agents_row_rename": "重命名",
   "item_agents_row_rename_desc": "修改该 Agent 会话的显示名称。",
   "item_agents_row_seen": "标为已看",

@@ -296,13 +296,15 @@ func TestGeneratedCDChainIsolation(t *testing.T) {
 
 	// Protected path escapes through ordinary read commands are denied even
 	// without cd (strict card containment and dispatch protected paths).
+	// Compute enough parent hops to reach filesystem root regardless of TMPDIR depth.
+	upToRoot := strings.Repeat("../", max(4, strings.Count(filepath.Clean(f.root), string(filepath.Separator))))
 	escapeCmds := []string{
 		"cat /etc/passwd",
-		"cat ../../../../etc/passwd",
+		"cat " + upToRoot + "etc/passwd",
 		"cat ./.ssh/id_rsa",
 		"cat /home/user/.ssh/id_rsa",
 		"git -C /etc status",
-		"git -C ../../../../etc status",
+		"git -C " + upToRoot + "etc status",
 		"rg token /etc",
 		"ls -la /etc",
 		"find /etc -name passwd",

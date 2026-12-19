@@ -489,22 +489,12 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 			reviewWorktrees[e.Worktree] = true
 		}
 	}
-	if len(hide) > 0 || len(reviewWorktrees) > 0 {
-		kept := make([]proto.Session, 0, len(list))
-		for _, sess := range list {
-			if !hide[[2]string{machine, sess.SessionID}] && !reviewWorktrees[cmp.Or(sess.WorkspaceCwd, sess.Cwd)] {
-				kept = append(kept, sess)
-			}
-		}
-		list = kept
-	}
+	list = fleetinventory.FilterVisibleSessions(machine, list, hide, reviewWorktrees)
 	if apart {
-		// Before the list: a session just archived is never in neither of them on the hub.
 		s.tellArchived(machine, archived, hide)
 	}
-	// Whether told now or the same as told last: when its first Just finished row runs out (republishFinished), and the filtered awaiting-reply cache (shownList) in case hub deletion visibility changed while the wire payload did not.
-	s.noteFinishedDue(machine, fleetstate.FinishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
-	s.attachViews(machine, list) // Session.view (fleet_views.go)
+	settleDue := s.attachViews(machine, list) // Session.view (fleet_views.go)
+	s.noteFinishedDue(machine, fleetinventory.EarliestDue(fleetstate.FinishedDue(list, justFinishedFor(s.triageCfg(context.Background()))), settleDue))
 	f.shownMu.Lock()
 	if f.shown == nil {
 		f.shown = map[string][]proto.Session{}

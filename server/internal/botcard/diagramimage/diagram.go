@@ -23,11 +23,11 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/srwiley/oksvg"
 	"github.com/srwiley/rasterx"
 	"golang.org/x/image/font"
@@ -80,10 +80,10 @@ const (
 // safePathRE mirrors the web client's SAFE_SVG_PATH_RE: only path command
 // letters and numeric/punctuation tokens. Anything else (e.g. url(...) or a
 // stray letter) causes the path to be dropped.
-var safePathRE = regexp.MustCompile(`^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]+$`)
+var safePathRE = lazyre.New(`^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]+$`)
 
 // hexColorRE accepts #rgb, #rrggbb and #rrggbbaa only.
-var hexColorRE = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+var hexColorRE = lazyre.New(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 
 // Options controls one render. Zero values get documented defaults.
 //

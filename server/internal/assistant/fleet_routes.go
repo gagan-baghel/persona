@@ -187,8 +187,8 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 			apierr.Write(w, http.StatusNotFound, errors.New("unknown machine"))
 			return
 		}
-		s.markSeen(r.Context(), m.ID, r.PathValue("sid"))
-		apierr.WriteJSON(w, map[string]any{"ok": true, "recorded": true})
+		recorded := s.markSeen(r.Context(), m.ID, r.PathValue("sid"), s.agentPrefs().ParseSeenObservedAt(r.Body))
+		apierr.WriteJSON(w, map[string]any{"ok": true, "recorded": recorded})
 	})
 	mux.Handle("/", next)
 	return mux

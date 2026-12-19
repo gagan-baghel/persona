@@ -1,4 +1,4 @@
-import { refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
+import { onQuietSettingsSaved, refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
 import { setPublishedImageLimits } from "./image-limits";
 import { forgetSentHistory } from "./send-history";
 import { availableConversation, clearConversationDeletions, conversationDeleted, conversationKeyDeleted, deletedConversation, hasDeletedConversations, rememberConversationDeleted } from "./conversation-deleted";
@@ -2911,7 +2911,9 @@ export function markSeenLocally(mid: string, sid: string, manual = false) {
   // Manual mark as read (#7356): looking is not reading, only markRead is
   if (!manual && manualRead()) return;
   const s = getSession(mid, sid);
-  if (!s || !markSingleSeen(s, undefined, manual)) send({ type: "seen", machine_id: mid, session_id: sid, ...(manual ? { manual: true } : {}) });
+  if (s && markSingleSeen(s, undefined, manual)) return;
+  if (!s && !manual) return;
+  send({ type: "seen", machine_id: mid, session_id: sid, ...(manual ? { manual: true } : {}), ...(s?.updated_at ? { observed_at: s.updated_at } : {}) });
 }
 
 /** `manual`: the user's own Mark as read, which counts while Manual mark as read is on (#7356). */
@@ -2936,6 +2938,8 @@ function markSingleSeen(s: Session, updatedDetail?: Session, manual = false): bo
 export function markRead(mid: string, sid: string) {
   markSeenLocally(mid, sid, true);
 }
+
+onQuietSettingsSaved(() => { void refresh(); if (supportsPagedAgents(state.features)) runtimeAgents.invalidate(); });
 
 // The switch turned on: what this page marked by looking, and the hub may not have recorded yet, no longer holds its
 // rows seen (the hub ignores such a mark now). Turned off: the chats on screen are seen, as opening them would.
@@ -3015,15 +3019,24 @@ if (typeof document !== "undefined") {
 /** Over the socket while it is open, else over HTTP, which answers. Returns the mark as it was sent. */
 function deliverSeen(mid: string, sid: string, mark: SeenMark, overHTTP = false): SeenMark {
   const at = Date.now();
+  const payload = { ...(mark.manual ? { manual: true } : {}), ...(mark.observedAt ? { observed_at: mark.observedAt } : {}) };
   if (!overHTTP && isOpen()) {
-    send({ type: "seen", machine_id: mid, session_id: sid, ...(mark.manual ? { manual: true } : {}) });
+    send({ type: "seen", machine_id: mid, session_id: sid, ...payload });
     return { ...mark, sentAt: at, route: "socket", answered: false };
   }
   const id = runtimeIdentity({ machine_id: mid, session_id: sid } as Session);
-  void api(`${sessionPath(mid, sid)}/seen`, { method: "POST", ...(mark.manual ? { json: { manual: true } } : {}) }).then(
-    () => {
+  void api<{ ok?: boolean; recorded?: boolean }>(`${sessionPath(mid, sid)}/seen`, { method: "POST", ...(Object.keys(payload).length ? { json: payload } : {}) }).then(
+    (res) => {
       const m = state.seen[id];
-      if (m && m.sentAt === at) set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
+      if (!m || m.sentAt !== at) return;
+      if (res?.recorded === false) {
+        const seen = { ...state.seen };
+        delete seen[id];
+        set({ seen });
+        void refresh();
+        return;
+      }
+      set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
     },
     () => {}, // waits for the socket to come back (hello)
   );

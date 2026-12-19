@@ -152,7 +152,7 @@ type chatEffortCache struct {
 var processChatEffortCache chatEffortCache
 
 func chatEffortCacheKey(baseURL, key, model, viaMachine string) string {
-	return gateKeyFor("chat", baseURL, key) + "\x00" + viaMachine + "\x00" + model
+	return gateKeyFor("chat", baseURL, key) + "\x00" + viaMachine + "\x00" + normalizeGateModel(model)
 }
 
 // omitChatEffort says whether this connection/model already rejected the requested form of effort recently.

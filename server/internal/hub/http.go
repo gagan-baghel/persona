@@ -1156,18 +1156,8 @@ type sessionStartRequest struct {
 	ParentSessionID string                  `json:"parent_session_id,omitempty"`
 	ParentMachineID string                  `json:"parent_machine_id,omitempty"`
 	SubagentOrigin  string                  `json:"subagent_origin,omitempty"`
-}
-
-func validateSubagentStartField(v string, maxLen int, name string) error {
-	if len(v) > maxLen {
-		return fmt.Errorf("%s is too long", name)
-	}
-	for _, r := range v {
-		if r <= 0x20 || r == 0x7f {
-			return fmt.Errorf("invalid %s", name)
-		}
-	}
-	return nil
+	Origin          string                  `json:"origin,omitempty"`
+	Purpose         string                  `json:"purpose,omitempty"`
 }
 
 func (h *Hub) startSession(w http.ResponseWriter, r *http.Request) {
@@ -1216,43 +1206,18 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		writeErrCode(w, http.StatusBadRequest, "work_target_required", errors.New("Choose a computer, project folder, harness and launcher for the new session."))
 		return
 	}
-	p.ParentSessionID = strings.TrimSpace(p.ParentSessionID)
-	p.ParentMachineID = strings.TrimSpace(p.ParentMachineID)
-	p.SubagentOrigin = strings.TrimSpace(p.SubagentOrigin)
-	hasSubagent := p.IsSubagent || p.ParentSessionID != "" || p.ParentMachineID != "" || p.SubagentOrigin != ""
+	pr := principalOf(r.Context())
+	startOrigin, startOriginRef, originStatus, err := assistantwire.ValidateSessionStartOrigin(pr.Role == roleExtension, pr.Extension, p.Origin, p.Purpose, p.ResumeSessionID != "")
+	if err != nil {
+		writeErr(w, originStatus, err)
+		return
+	}
+	hasSubagent, subStatus, err := assistantwire.NormalizeSubagentStart(pr.Role == roleFull || pr.Role == roleExtension, p.ResumeSessionID != "", &p.IsSubagent, &p.ParentSessionID, &p.ParentMachineID, &p.SubagentOrigin, string(p.Parent))
+	if err != nil {
+		writeErr(w, subStatus, err)
+		return
+	}
 	if hasSubagent {
-		if p.ResumeSessionID != "" {
-			writeErr(w, http.StatusBadRequest, errors.New("subagent provenance requires a new session"))
-			return
-		}
-		if role := principalOf(r.Context()).Role; role != roleFull && role != roleExtension {
-			writeErr(w, http.StatusForbidden, errors.New("this role cannot set subagent provenance"))
-			return
-		}
-		if err := validateSubagentStartField(p.ParentSessionID, 256, "parent_session_id"); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if err := validateSubagentStartField(p.ParentMachineID, 128, "parent_machine_id"); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		p.SubagentOrigin = cmp.Or(p.SubagentOrigin, proto.SubagentOriginDispatch)
-		switch p.SubagentOrigin {
-		case proto.SubagentOriginDispatch, proto.SubagentOriginSpawned, proto.SubagentOriginA2A, proto.SubagentOriginRuntime, proto.SubagentOriginNative:
-		default:
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported subagent_origin %q", p.SubagentOrigin))
-			return
-		}
-		if p.ParentSessionID == "" && p.Parent != "" {
-			if rest, ok := strings.CutPrefix(string(p.Parent), "session:"); ok {
-				if pm, ps, ok := strings.Cut(rest, "/"); ok && pm != "" && ps != "" {
-					p.ParentSessionID = ps
-					p.ParentMachineID = cmp.Or(p.ParentMachineID, pm)
-				}
-			}
-		}
-		p.IsSubagent = true
 		indirect = true
 	}
 	if apierr.ImagesOverLimit(w, proto.HubImageLimits.For(p.AgentType), len(p.Images)) {
@@ -1372,7 +1337,6 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	// Resuming with a permission mode changes that session's mode: an extension's token, only of a conversation its
 	// extension opened (extension_modes.go).
-	pr := principalOf(r.Context())
 	modeRestricted := pr.Role == roleScoped && !slices.Contains(pr.Scopes, extwire.ScopeAgentsPermissionMode)
 	if modeRestricted && (p.PermissionMode != "" || p.ResumeSessionID != "") {
 		scopedPermissionDenied(w, extwire.ScopeAgentsPermissionMode)
@@ -1469,8 +1433,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	raw, _ := json.Marshal(p)
 	params := map[string]any{}
 	_ = json.Unmarshal(raw, &params)
-	// Strip Hub/Manager-only pool & link routing fields before forwarding session.start to the node.
-	for _, key := range [...]string{"pool", "allowed_machines", "machine_dirs", "sticky_machine", "parent", "links"} {
+	// Strip Hub/Manager-only pool, link, and origin fields before forwarding session.start to the node.
+	for _, key := range [...]string{"pool", "allowed_machines", "machine_dirs", "sticky_machine", "parent", "links", "origin", "purpose"} {
 		delete(params, key)
 	}
 	name := "" // a local placeholder now; the manager names the returned session in the background
@@ -1634,21 +1598,23 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 	}
 	res.Session.MachineID = m.cfg.ID
+	res.Session.Origin, res.Session.OriginRef, res.Session.OpenedBy = "", "", ""
 	if res.Session.SessionID != "" && (pr.Role == roleExtension || pr.Role == roleScoped) {
 		extRole := assistantwire.AgentExternalRoleExtension
 		if pr.Role == roleScoped {
 			extRole = assistantwire.AgentExternalRoleScoped
 		}
 		recCtx, recCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_, recErr := callAssistant(recCtx, h.asstOf(owner), assistantwire.AgentExternalOriginMethod, assistantwire.AgentExternalOriginParams{
-			MachineID: wireids.MachineID(m.cfg.ID),
-			SessionID: wireids.SessionID(res.Session.SessionID),
-			Role:      extRole,
-			Extension: wireids.ExtensionID(pr.Extension),
+		recRes, recErr := callAssistant(recCtx, h.asstOf(owner), assistantwire.AgentExternalOriginMethod, assistantwire.AgentExternalOriginParams{
+			MachineID: wireids.MachineID(m.cfg.ID), SessionID: wireids.SessionID(res.Session.SessionID),
+			Role: extRole, Extension: wireids.ExtensionID(pr.Extension), Origin: startOrigin, OriginRef: startOriginRef,
+			Create: p.ResumeSessionID == "", Resume: p.ResumeSessionID != "",
 		})
 		recCancel()
 		if recErr != nil {
 			h.logf("startSession: record external agent origin (%s/%s) for %s/%s: %v", pr.Role, pr.Extension, m.cfg.ID, res.Session.SessionID, recErr)
+		} else {
+			res.Session.Origin, res.Session.OriginRef, res.Session.OpenedBy = recRes.Origin, recRes.OriginRef, recRes.OpenedBy
 		}
 	}
 	if hasSubagent && res.Session.SessionID != "" && res.Session.Status != proto.StatusBlocked {
@@ -2604,6 +2570,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		Epoch         string          `json:"epoch"`
 		AfterSeq      int             `json:"after_seq"`
 		Manual        bool            `json:"manual"` // seen: the user pressed Mark as read (#7356)
+		ObservedAt    time.Time       `json:"observed_at,omitzero"`
 
 		RequestID      string `json:"request_id"`
 		LocalMachineID string `json:"local_machine_id"`
@@ -2794,7 +2761,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		h.unregisterDesktop(c)
 	case "seen":
 		if m := h.localMachine(msg.MachineID); m != nil && msg.SessionID != "" && h.allowSeen(ctx, msg.Manual) {
-			h.markSeen(m.cfg.ID, msg.SessionID, msg.Manual)
+			h.markSeen(m.cfg.ID, msg.SessionID, msg.Manual, msg.ObservedAt)
 		}
 	case "interaction_seen":
 		if c.role == roleFull && !c.runtimeCLI && msg.InteractionID != "" {

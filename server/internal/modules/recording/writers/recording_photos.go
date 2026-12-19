@@ -148,19 +148,20 @@ func (s *store) putPhotoLocked(id string, p storedPhoto, data []byte, b *photoBo
 }
 
 // bumpPhotosRev moves recording id's PartPhotos revision (its minutes changed which photos they cite). The caller holds
-// recMu; the files lock below is the store's, so a trim, delete or recovery cannot interleave the read-modify-write.
-// A recording that is gone (tombstoned or its meta.json removed) is left untouched: an empty book read for a missing
-// domain must never revive a deleted directory. A corrupt or unreadable book fails closed instead of being overwritten.
+// recMu. The files write lock is held across the read-modify-write, exactly as the Core's old helper did and as
+// KBDoc.UpdateBook's CAS apply does, so a concurrent book commit cannot be overwritten by a stale read. A recording
+// that is gone (tombstoned or its meta.json removed) is left untouched: an empty book read for a missing domain must
+// never revive a deleted directory. A corrupt or unreadable book fails closed instead of being overwritten.
 func (s *store) bumpPhotosRev(id string, start time.Time) error {
 	zone := s.Zone()
-	b, err := s.readPhotos(id)
-	if err != nil {
-		return err
-	}
 	s.recFilesMu.Lock()
 	defer s.recFilesMu.Unlock()
 	if !s.photosHereLocked(id) {
 		return nil
+	}
+	b, err := s.readPhotosBookLocked(id)
+	if err != nil {
+		return err
 	}
 	b.Rev++
 	return s.putPhotosLocked(id, &b, start, zone)
@@ -271,25 +272,34 @@ func (e *engine) photoDelete(id string, n int) (bool, error) {
 	if err := e.photoUncite(r, n, i >= 0); err != nil {
 		return false, err
 	}
-	if i >= 0 {
-		p := b.Photos[i]
-		b.Photos = slices.Delete(b.Photos, i, i+1)
-		b.Deleted = append(b.Deleted, PhotoRef{N: p.N, ID: p.ID})
-		if p.Forwarded && !r.Trimmed() { // a trimmed recording's room is deleted with its copy
-			b.Withdraw = append(b.Withdraw, PhotoRef{N: p.N, ID: p.ID})
-		}
-		b.Rev++
-	}
 	zone := st.Zone()
+	var deleted bool
 	st.recFilesMu.Lock()
 	err = func() error {
 		if !st.photosHereLocked(id) {
 			return ErrNotFound
 		}
+		// Apply the delete to a book read under the write lock, not the pre-lock
+		// snapshot above: a concurrent CAS UpdateBook must not be overwritten with
+		// a stale whole book. In the serial case this is the same book the checks used.
+		cur, err := st.readPhotosBookLocked(id)
+		if err != nil {
+			return err
+		}
+		if j := cur.Index(n); j >= 0 {
+			deleted = true
+			p := cur.Photos[j]
+			cur.Photos = slices.Delete(cur.Photos, j, j+1)
+			cur.Deleted = append(cur.Deleted, PhotoRef{N: p.N, ID: p.ID})
+			if p.Forwarded && !r.Trimmed() { // a trimmed recording's room is deleted with its copy
+				cur.Withdraw = append(cur.Withdraw, PhotoRef{N: p.N, ID: p.ID})
+			}
+			cur.Rev++
+		}
 		// The entry before the file: a listed photo always has its file. A repeat writes the unchanged book back
 		// idempotently, so photos.json and photos.md are both finished from it: the delete it repeats may have stopped
 		// between writing the entry and the markdown.
-		if err := st.putPhotosLocked(id, &b, r.StartedAt, zone); err != nil {
+		if err := st.putPhotosLocked(id, &cur, r.StartedAt, zone); err != nil {
 			return err
 		}
 		return st.removePhotoFileLocked(id, n)
@@ -298,7 +308,10 @@ func (e *engine) photoDelete(id string, n int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return i >= 0, nil
+	// The answer follows the locked read: if a concurrent delete already removed
+	// the photo between the pre-lock read and this lock, this call is a repeat and
+	// reports false even though the earlier snapshot had it listed.
+	return deleted, nil
 }
 
 // removePhotoFileLocked removes photo n's image from recording id's attachments/, of either type (a repeat of its

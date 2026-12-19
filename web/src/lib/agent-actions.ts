@@ -3,16 +3,42 @@
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { agentHandoffText } from "./agent-handoff";
-import { errorText } from "./api";
+import { isAgentOrigin } from "./agent-filter";
+import { isBroadHideAgentIntroducedUnread, isHideAgentIntroducedUnread } from "./agents-display";
+import { api, errorText } from "./api";
+import { activityOf } from "./format";
 import { interruptAgent, type InterruptAck } from "./interrupt-agent";
 import { canMarkAgentSeen } from "./seen-outbox";
 import { askPersona } from "./outbox";
 import { isPinned, isSpacePinned, movedPin, spaceKey, togglePin, toggleSpacePin, toggled, type AgentPins } from "./pins";
 import { isMuted, toggleMute } from "./session-actions";
-import { getState, saveMutes, savePins } from "./store";
+import { getState, refresh, saveMutes, savePins } from "./store";
 import type { Session } from "./types";
 
 export { canMarkAgentSeen, interruptAgent, type InterruptAck };
+
+export function canPromoteUnread(s: Session, muted = false): boolean {
+  if (muted || activityOf(s) !== "unread" || !isHideAgentIntroducedUnread()) return false;
+  if (s.background_unread !== undefined) return s.background_unread === true;
+  return isAgentOrigin(s) && isBroadHideAgentIntroducedUnread();
+}
+
+export async function promoteUnreadSession(machineId: string, sessionId: string, promoted = true): Promise<void> {
+  await api(`/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/unread-promote`, {
+    method: "POST",
+    json: { promoted },
+  });
+}
+
+export async function keepInUnread(s: Session, notify: (message: string, tone: "ok" | "error") => void = toast): Promise<void> {
+  try {
+    await promoteUnreadSession(s.machine_id, s.session_id, true);
+    await refresh();
+    notify(t("agentmenus.kept_in_unread"), "ok");
+  } catch (e) {
+    notify(t("agentmenus.keep_in_unread_failed", { error: errorText(e) }), "error");
+  }
+}
 
 async function putPins(next: AgentPins, done: string) {
   try {

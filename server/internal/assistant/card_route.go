@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/custody/custodyadapt"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
@@ -318,7 +319,7 @@ func (s *Service) routeDispatchedCard(ix proto.Interaction) bool {
 		return true
 	}
 	if dispatch == "" {
-		return false
+		return !s.agentCardsToOwner(ctx) && !s.ownersOwnCard(ctx, ix) && suppressCancelledTaskCard(ctx, s, ix, ix.SessionID)
 	}
 	if dispatch != ix.SessionID && s.ownersOwnCard(ctx, ix) {
 		s.tell(ix)
@@ -338,7 +339,54 @@ func (s *Service) routeDispatchedCard(ix proto.Interaction) bool {
 		s.tell(ix) // step 2: only the owner answers it, and no level of the chain may answer it for them
 		return true
 	}
+	if suppressCancelledTaskCard(ctx, s, ix, dispatch) {
+		return true
+	}
 	return s.routeOnChain(ix)
+}
+
+func suppressCancelledTaskCard(ctx context.Context, s *Service, ix proto.Interaction, dispatch string) bool {
+	if s.ensureTodosLoaded(ctx) != nil {
+		return false
+	}
+	machine := s.canonical(ix.MachineID)
+	hasOpen, cancelledID, cancelledAt, latestClosed := false, "", time.Time{}, time.Time{}
+	s.todos.mu.RLock()
+	for _, td := range s.todos.todos {
+		if td == nil || !slices.ContainsFunc(td.Agents, func(a TodoAgent) bool {
+			return a.ReleasedAt == nil && a.DismissedAt == nil && s.canonical(a.MachineID) == machine && (a.SessionID == dispatch || a.SessionID == ix.SessionID)
+		}) {
+			continue
+		}
+		if td.DoneAt == nil && !td.Cancelled() {
+			hasOpen = true
+			break
+		}
+		if td.DoneAt != nil && td.DoneAt.After(latestClosed) {
+			latestClosed, cancelledID, cancelledAt = *td.DoneAt, "", time.Time{}
+			if td.Cancelled() {
+				cancelledID, cancelledAt = td.ID, *td.DoneAt
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
+	var lastMsg time.Time
+	s.fleet.mu.Lock()
+	for _, k := range [][2]string{{machine, ix.SessionID}, {ix.MachineID, ix.SessionID}, {machine, dispatch}, {ix.MachineID, dispatch}} {
+		if t := s.fleet.engagement[k].LastUserMsgAt; t.After(lastMsg) {
+			lastMsg = t
+		}
+	}
+	s.fleet.mu.Unlock()
+	protected := s.isMain(ctx, ix.SessionID) || s.supervisorConversation(ctx, ix.SessionID) || s.supervisorConversation(ctx, dispatch)
+	if !supervisepure.RecentCancelledTaskCardEligible(cancelledID, cancelledAt, lastMsg, time.Now().UTC(), hasOpen, protected, ix.Kind, ix.Private) {
+		return false
+	}
+	if res, ok := supervisepure.CancelledTaskCardResolution(ix.Kind, supervisepure.CancelledTaskReason(cancelledID, "")); ok {
+		_ = s.resolveRemembered(ix.ID, res, false)
+		return true
+	}
+	return false
 }
 
 func (s *Service) showPrivateCard(ix proto.Interaction) bool {

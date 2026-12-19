@@ -195,7 +195,7 @@ func (o Options) MatchesExact(item Item, owner string) bool {
 }
 
 func (f filters) introduced(v *Item) bool {
-	if f.ProjectUnread && v.Fold != nil && v.Fold.UnreadDisplay != nil {
+	if f.ProjectUnread && v.Fold != nil && (v.Fold.UnreadDisplay != nil || v.Fold.BackgroundUnreadSet) {
 		return v.Fold.BackgroundUnread
 	}
 	return v.AgentIntroduced

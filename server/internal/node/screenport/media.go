@@ -72,6 +72,10 @@ type Media interface {
 	SignedIn(pair string) bool
 	// AskPermission asks macOS for the helper's Screen Recording grant once the pair signs in.
 	AskPermission(pair string, done func())
+	// EndAll stops every active video stream and Phone Screen session and releases their helpers, virtual displays and
+	// moved windows. The node calls it on a run-time switch-off, after which the gated Dial/Phone ports are unreachable,
+	// so in-flight work must be withdrawn directly rather than through a stop RPC. Safe with no sessions and repeated.
+	EndAll()
 }
 
 // Status is the machine-wide screen status the computer/browser statuses read, without a Node receiver.
@@ -122,6 +126,13 @@ func ProvideInputWrap(module string, w InputWrap) { inputWrapPort.Provide(module
 func InputWrapFor(s moduleswitch.Set) InputWrap {
 	w, _ := inputWrapPort.Get(s)
 	return w
+}
+
+// EndAll stops every Media session; a nil service (a tag-cut build) is a no-op.
+func EndAll(m Media) {
+	if m != nil {
+		m.EndAll()
+	}
 }
 
 // SetInputHost injects the node core's Persona Input helper surface used by the module's Phone Screen. Called once by

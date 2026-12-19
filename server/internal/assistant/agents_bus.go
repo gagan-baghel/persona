@@ -5,7 +5,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/buswire"
 )
 
 // agentRequest answers the hub's calls of the Agents business (assistantwire/agents.go) with s.
@@ -44,9 +43,7 @@ func (b *BusHub) agentRequest(ctx context.Context, s *Service, method string, de
 			return assistantwire.AgentManualTitleResult{Title: s.agentNaming().ManualTitle(ctx, p)}, nil
 		})
 	case assistantwire.MethodAgentExternalOrigin:
-		return handleBusRequest(ctx, assistantwire.AgentExternalOriginMethod, decode, func(ctx context.Context, p assistantwire.AgentExternalOriginParams) (buswire.None, error) {
-			return buswire.None{}, s.recordExternalAgentOrigin(ctx, p)
-		})
+		return handleBusRequest(ctx, assistantwire.AgentExternalOriginMethod, decode, s.recordExternalAgentOrigin)
 	default: // MethodAgentTabName
 		return handleBusRequest(ctx, assistantwire.AgentTabNameMethod, decode, func(ctx context.Context, p assistantwire.AgentTabNameParams) (assistantwire.AgentTabNameResult, error) {
 			return assistantwire.AgentTabNameResult{Name: s.tabName(ctx, p.Prompt)}, nil

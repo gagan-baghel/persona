@@ -22,6 +22,8 @@ export interface MenuRename {
 
 export interface MenuItem {
   key: string;
+  /** Optional registered UI placement wire ID bound to this menu entry. */
+  placementId?: string;
   label: string;
   /** A short note at the row's end that never wraps (a count, a unit, a shortcut). A sentence goes in `detail`. */
   hint?: string;

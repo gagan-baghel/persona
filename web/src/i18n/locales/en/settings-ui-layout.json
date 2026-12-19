@@ -221,6 +221,8 @@
   "item_agents_row_open_split_desc": "Open this agent alongside other sessions in Split Overview.",
   "item_agents_row_pin": "Pin",
   "item_agents_row_pin_desc": "Pin or unpin this agent near the top of the list.",
+  "item_agents_row_promote_unread": "Keep in Unread",
+  "item_agents_row_promote_unread_desc": "Pull a folded or settled unread agent back into active Unread until seen.",
   "item_agents_row_rename": "Rename",
   "item_agents_row_rename_desc": "Edit the display title of this agent session.",
   "item_agents_row_seen": "Mark as Seen",

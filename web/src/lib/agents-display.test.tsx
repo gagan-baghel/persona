@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
-import { refreshAgentsDisplay, resetAgentsDisplay, retryAgentsDisplay, saveAgentsDisplay, useAgentsDisplay, useBotmuxHidden, useHerdrTabName, useKeepSeenUnread, useHideAgentIntroducedUnread, useSortByActivity } from "./agents-display";
+import { onQuietSettingsSaved, refreshAgentsDisplay, resetAgentsDisplay, retryAgentsDisplay, saveAgentsDisplay, useAgentsDisplay, useBotmuxHidden, useHerdrTabName, useKeepSeenUnread, useHideAgentIntroducedUnread, useSortByActivity } from "./agents-display";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { setToken } from "./api";
@@ -293,4 +293,125 @@ it("offers selective Unread only on supporting hubs and restores the saved broad
     expect(host.querySelector("output")?.textContent).toBe(String(broad));
   }
   await act(async () => { root.unmount(); });
+});
+
+it("saves configurable routine-task, origin, prefix, and settle-hours quiet rules", async () => {
+  let routine = false;
+  let origins: string[] = [];
+  let prefixes: string[] = [];
+  let settle = 0;
+  let failNextPut = false;
+  const puts: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+    if (init?.method === "PUT") {
+      if (failNextPut) {
+        failNextPut = false;
+        return new Response(JSON.stringify({ error: "save failed" }), { status: 503, headers: { "Content-Type": "application/json" } });
+      }
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      expect(Object.keys(body)).toHaveLength(1);
+      puts.push(body);
+      if (typeof body.hide_routine_task_unread === "boolean") routine = body.hide_routine_task_unread;
+      if (Array.isArray(body.unread_quiet_origins)) origins = body.unread_quiet_origins as string[];
+      if (Array.isArray(body.unread_quiet_prefixes)) prefixes = body.unread_quiet_prefixes as string[];
+      if (typeof body.unread_settle_hours === "number") settle = body.unread_settle_hours;
+    }
+    return json({
+      show_botmux: false,
+      configured: true,
+      hide_agent_introduced_unread: false,
+      hide_background_unread: false,
+      hide_routine_task_unread: routine,
+      unread_quiet_origins: origins,
+      unread_quiet_prefixes: prefixes,
+      unread_settle_hours: settle,
+    });
+  }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  function Probe() { return <output>{String(useHideAgentIntroducedUnread())}</output>; }
+  await act(async () => { root.render(<><AgentsDisplayRow /><Probe /></>); });
+  // Wait for lazy UnreadQuietSettings chunk resolution.
+  const routineSw = await vi.waitFor(() => {
+    const el = host.querySelector<HTMLButtonElement>('[data-settings-row="quiet-routine-task-unread"] [role="switch"]');
+    if (!el) throw new Error("UnreadQuietSettings not loaded yet");
+    return el;
+  });
+  expect(host.querySelector("output")?.textContent).toBe("false");
+
+  // Toggle routine tasks on -> activates selective Unread filtering.
+  await act(async () => { routineSw.click(); });
+  expect(puts.at(-1)).toEqual({ hide_routine_task_unread: true });
+  expect(host.querySelector("output")?.textContent).toBe("true");
+
+  // Toggle chat-triggered origin checkbox.
+  const originBox = host.querySelectorAll<HTMLInputElement>('[data-settings-row="quiet-unread-origins"] input[type="checkbox"]')[0]!;
+  await act(async () => { originBox.click(); });
+  expect(puts.at(-1)).toEqual({ unread_quiet_origins: ["lark_agent"] });
+
+  // Control characters are rejected before submitting.
+  const input = host.querySelector<HTMLInputElement>('[data-settings-row="quiet-unread-prefixes"] input[type="text"]')!;
+  const addBtn = host.querySelector<HTMLButtonElement>('[data-settings-row="quiet-unread-prefixes"] button[type="submit"]')!;
+  const setInput = (val: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setter.call(input, val);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => { setInput("bad\u0007prefix"); });
+  expect(addBtn.disabled).toBe(true);
+
+  // Failed save keeps draftPrefix intact; subsequent successful save clears it.
+  failNextPut = true;
+  await act(async () => { setInput("  /cmd ·  "); });
+  expect(addBtn.disabled).toBe(false);
+  await act(async () => { addBtn.click(); });
+  expect(input.value).toBe("  /cmd ·  ");
+  await act(async () => { addBtn.click(); });
+  expect(puts.at(-1)).toEqual({ unread_quiet_prefixes: ["/cmd ·"] });
+  expect(input.value).toBe("");
+
+  const removeBtn = host.querySelector<HTMLButtonElement>('[data-settings-row="quiet-unread-prefixes"] [role="listitem"] button')!;
+  await act(async () => { removeBtn.click(); });
+  expect(puts.at(-1)).toEqual({ unread_quiet_prefixes: [] });
+
+  // Change settle window to 72 hours.
+  const select = host.querySelector<HTMLSelectElement>('[data-settings-row="quiet-unread-settle-hours"] select')!;
+  await act(async () => {
+    select.value = "72";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(puts.at(-1)).toEqual({ unread_settle_hours: 72 });
+  await act(async () => { root.unmount(); });
+  host.remove();
+});
+
+it("resolves queued saveAgentsDisplay promises only after persistence and invokes quiet refresh hook", async () => {
+  let quietSavedCalls = 0;
+  onQuietSettingsSaved(() => { quietSavedCalls++; });
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+  let callNum = 0;
+  vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+    callNum++;
+    const body = init?.body ? JSON.parse(init.body as string) as Record<string, unknown> : {};
+    if (callNum === 1) {
+      await firstGate;
+      return json({ show_botmux: false, configured: true, hide_routine_task_unread: Boolean(body.hide_routine_task_unread) });
+    }
+    return new Response(JSON.stringify({ error: "queued save failed" }), { status: 503, headers: { "Content-Type": "application/json" } });
+  }));
+
+  const p1 = saveAgentsDisplay({ hide_routine_task_unread: true });
+  const p2 = saveAgentsDisplay({ unread_quiet_prefixes: ["/first"] });
+  // Coalescing a newer value on the same key resolves the superseded waiter as false before releaseFirst().
+  let p3Settled = false;
+  const p3 = saveAgentsDisplay({ unread_quiet_prefixes: ["/second"] }).then((ok) => { p3Settled = true; return ok; });
+  expect(await p2).toBe(false);
+  expect(p3Settled).toBe(false);
+
+  releaseFirst();
+  expect(await p1).toBe(true);
+  expect(await p3).toBe(false);
+  expect(quietSavedCalls).toBe(1);
 });

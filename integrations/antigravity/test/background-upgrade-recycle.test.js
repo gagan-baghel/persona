@@ -177,6 +177,20 @@ test('an unreadable summary database counts as background work, as in the stalle
   assert.equal(f.exits[0], v2.hash)
 })
 
+test('a quota refusal keeps the worker and its other loaded sessions', async (t) => {
+  const f = await fixture(t)
+  const first = await f.start()
+  const other = await f.start()
+  await f.send(first, 'hi')
+  const { worker } = await f.prompted(first, 1)
+  await f.settled()
+  await f.send(other, 'quota')
+  await until('quota refusal', () => /quota/i.test(f.rowOf(other)?.turn_error || '') && f.rowOf(other).status !== 'working', SLOW)
+  await f.send(other, 'again')
+  assert.equal((await f.prompted(other, 2)).worker, worker)
+  assert.equal(isAlive(worker), true)
+})
+
 for (const [tool, kept] of [['run_command', true], ['schedule', false]]) {
   test(`a stale Agents worker is ${kept ? 'kept while another loaded session runs a command' : 'replaced when only a schedule runs'} (#17200)`, { timeout: 30_000 }, async (t) => {
     const f = await fixture(t)
@@ -187,10 +201,10 @@ for (const [tool, kept] of [['run_command', true], ['schedule', false]]) {
     await f.settled()
     f.task(busy, tool)
 
-    // agy reports a quota error on the other session: every worker is replaced once idle to read the current sign-in.
-    await f.send(other, 'quota')
+    // A sign-in error still retires the worker once its finite background work ends.
+    await f.send(other, 'signed-out')
     await f.prompted(other, 1)
-    await until('the quota error settles', () => /quota/i.test(f.rowOf(other)?.turn_error || '') && f.rowOf(other).status !== 'working', SLOW)
+    await until('the sign-in error settles', () => /sign in/i.test(f.rowOf(other)?.turn_error || '') && f.rowOf(other).status !== 'working', SLOW)
     await f.send(other, 'again')
     const next = await f.prompted(other, 2)
     if (kept) {

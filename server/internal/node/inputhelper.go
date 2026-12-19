@@ -282,10 +282,10 @@ var inputAsks = screenport.NewAskRecord(func() string {
 	return filepath.Join(screenport.HelperCopyDir(), "Persona Input.asked")
 })
 
-// screenInputStatus is screen_input for the computer and browser statuses: nil while advertiseScreenInput is off, on a
-// computer that isn't a Mac, or without the helper.
+// screenInputStatus is screen_input for the computer and browser statuses: nil while advertiseScreenInput is off, the
+// InputWrap parser port is absent (tag-cut build or run-time switch-off), on a non-Mac, or without the helper.
 func screenInputStatus(ctx context.Context) *proto.ScreenInput {
-	if !advertiseScreenInput {
+	if !advertiseScreenInput || inputWrapFor(nodeModules()) == nil {
 		return nil
 	}
 	helper, stamp := inputHelpers.current(ctx, func(string, ...any) {})
@@ -307,8 +307,7 @@ type screenInputs struct {
 	running int
 }
 
-// inputWrapFor resolves the screen-share module's RFB record wrapper for a switch set. It is a variable so the root
-// wiring test can inject a fake without linking the module's concrete parser; production is the port lookup.
+// inputWrapFor resolves the module's RFB record wrapper for a switch set; a var so root tests inject a fake.
 var inputWrapFor = screenport.InputWrapFor
 
 // wrap reads a paired 5900 connection for scroll records through the screen-share module's RFB parser (the

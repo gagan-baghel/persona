@@ -14,6 +14,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
@@ -645,7 +646,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			ix.MirrorMain = true
 		}
 	}
-	var recovered *approvalJournalEntry
+	var recovered *approvaldurable.JournalEntry
 	if ix.Resumable && ix.Detachable {
 		entry, found, err := s.approvalJournalRecord(ctx, ix)
 		if err != nil {
@@ -2709,7 +2710,7 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 	handed := map[string]bool{}
 	for _, ix := range snapshot {
 		s.restoreInteractionPolicy(ctx, &ix)
-		var entry approvalJournalEntry
+		var entry approvaldurable.JournalEntry
 		if ix.Detachable {
 			readCtx, cancel := context.WithTimeout(ctx, historyTimeout)
 			var err error

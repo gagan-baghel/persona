@@ -480,6 +480,161 @@ func TestTheGateIsolatesModelsOnSharedGateway(t *testing.T) {
 	}
 }
 
+func TestHTTPGateModelKeyNormalization(t *testing.T) {
+	const base = "https://gateway.example.com/v1"
+	if gateKeyFor("chat", base, "k", " Model-A ") != gateKeyFor("chat", base, "k", "model-a") {
+		t.Fatal("case/whitespace variants of a model must share one gate key")
+	}
+	if gateKeyFor("chat", base, "k", "model-a") == gateKeyFor("chat", base, "k", "model-b") {
+		t.Fatal("different models must have different gate keys")
+	}
+	if gateKeyFor("chat", base, "k", "") == gateKeyFor("chat", base, "k") {
+		t.Fatal("an explicitly blank model must not collapse into the credential-wide key")
+	}
+}
+
+func TestHTTPGateModelIsolationKeepsCooldown(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		headers    []string
+		wantReason string
+		wantPause  time.Duration
+	}{
+		{
+			name:       "quota with retry-after",
+			status:     http.StatusTooManyRequests,
+			body:       quotaBody,
+			headers:    []string{"Retry-After", "120"},
+			wantReason: ReasonQuota,
+			wantPause:  120 * time.Second,
+		},
+		{
+			name:       "ordinary 429",
+			status:     http.StatusTooManyRequests,
+			body:       `{"error":{"message":"too many requests"}}`,
+			wantReason: ReasonBusy,
+			wantPause:  busyFirst,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := fakeClock(t)
+			u := newUpstream(t, answer(tc.status, tc.body, tc.headers...))
+			a := New(Config{BaseURL: u.srv.URL, APIKey: "k-iso", Model: "  Model-A  "})
+			b := New(Config{BaseURL: u.srv.URL, APIKey: "k-iso", Model: "model-b"})
+			if err := call(a); !IsPaused(err) {
+				t.Fatalf("model-a first call = %v, want paused", err)
+			}
+			pause := Held(a.Config())
+			if pause == nil {
+				t.Fatal("model-a should be held")
+			}
+			if pause.Reason != tc.wantReason {
+				t.Fatalf("model-a pause reason = %q, want %q", pause.Reason, tc.wantReason)
+			}
+			clk.mu.Lock()
+			wantUntil := clk.t.Add(tc.wantPause)
+			clk.mu.Unlock()
+			if !pause.Until.Equal(wantUntil) {
+				t.Fatalf("model-a pause until = %s, want %s", pause.Until, wantUntil)
+			}
+			if Held(New(Config{BaseURL: u.srv.URL, APIKey: "k-iso", Model: "MODEL-A"}).Config()) == nil {
+				t.Fatal("case variant of model-a must see the same cooldown")
+			}
+			if Held(b.Config()) != nil {
+				t.Fatal("model-b on the same gateway must not inherit model-a's pause")
+			}
+			u.set(ok)
+			if err := call(b); err != nil {
+				t.Fatalf("model-b while model-a is held = %v, want nil", err)
+			}
+			if err := call(a); !IsPaused(err) {
+				t.Fatalf("model-a second call = %v, want its existing cooldown", err)
+			}
+			if got := u.sent.Load(); got != 2 {
+				t.Fatalf("sent %d requests, want 2 (model-a once, model-b once)", got)
+			}
+		})
+	}
+}
+
+func TestHTTPGateBlankModelIsNotCredentialWide(t *testing.T) {
+	fakeClock(t)
+	u := newUpstream(t, answer(429, quotaBody))
+	blank := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank", Model: "   "})
+	b := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank", Model: "model-b"})
+	if err := call(blank); !IsPaused(err) {
+		t.Fatalf("blank-model call = %v, want paused", err)
+	}
+	if Held(blank.Config()) == nil {
+		t.Fatal("blank model should have its own hold")
+	}
+	if Held(b.Config()) != nil {
+		t.Fatal("an ordinary model-scoped 429 from a blank model must not hold model-b")
+	}
+	u.set(ok)
+	if err := call(b); err != nil {
+		t.Fatalf("model-b after blank-model 429 = %v, want nil", err)
+	}
+
+	// A genuinely credential-wide answer from a blank model still holds every sibling.
+	u.set(answer(429, `{"error":{"code":"organization_spend_limit_exceeded","message":"org spend limit reached"}}`))
+	blankOrg := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank-org", Model: "   "})
+	bOrg := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank-org", Model: "model-b"})
+	if err := call(blankOrg); !IsPaused(err) {
+		t.Fatalf("blank-model org-limit call = %v, want paused", err)
+	}
+	if Held(bOrg.Config()) == nil {
+		t.Fatal("credential-wide limit reported by a blank model must still hold model-b")
+	}
+}
+
+func TestHTTPGateEmptyModelHasNoGate(t *testing.T) {
+	cfg := Config{BaseURL: "https://gateway.example.com/v1", APIKey: "k-empty"}
+	if _, ok := gateRefsOf(cfg); ok {
+		t.Fatal("a config without a model is not a configured HTTP connection and must not create a gate")
+	}
+	if Held(cfg) != nil || HeldActive(cfg) != nil {
+		t.Fatal("empty-model config must be unpaused rather than falling into a credential-wide gate")
+	}
+}
+
+func TestGateForAPIModelConcurrentNormalization(t *testing.T) {
+	const (
+		base = "https://gateway.example.com/v1"
+		key  = "k-concurrent-model"
+	)
+	t.Cleanup(func() {
+		gates.Delete(modelGateID("chat", base, key, "model-a"))
+		gates.Delete(modelGateID("chat", base, key, "model-b"))
+		gates.Delete(credentialGateID("chat", base, key))
+	})
+	first := gateForAPIModel("chat", base, key, "model-a")
+	variants := []string{"model-a", " MODEL-A ", "Model-A\t"}
+	var mismatch atomic.Bool
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			model := variants[i%len(variants)]
+			if gateForAPIModel("chat", base, key, model) != first {
+				mismatch.Store(true)
+			}
+			_ = Held(Config{API: "chat", BaseURL: base, APIKey: key, Model: model})
+		}(i)
+	}
+	wg.Wait()
+	if mismatch.Load() {
+		t.Fatal("concurrent case/whitespace variants did not resolve to one gate")
+	}
+	if other := gateForAPIModel("chat", base, key, "model-b"); other == first {
+		t.Fatal("model-b shared model-a's gate")
+	}
+}
+
 func TestCredentialWideLimitHoldsAllModelsOnSameKey(t *testing.T) {
 	clk := fakeClock(t)
 	orgBody := `{"error":{"code":"organization_spend_limit_exceeded","message":"org spend limit reached"}}`
@@ -621,7 +776,7 @@ func TestProbeAnswerIsSingleUseAcrossSSERetry(t *testing.T) {
 		t.Fatalf("second HTTP 200 on retry prematurely released newer probe: held=%v probing=%v", stillHeld, stillProbing)
 	}
 	// Clean up synthetic gate.
-	gates.Delete(gateID{httpKey: gateKeyFor("responses", "https://probe-single-use.example/v1", "k-probe"), model: "m-probe"})
+	gates.Delete(modelGateID("responses", "https://probe-single-use.example/v1", "k-probe", "m-probe"))
 }
 
 func TestResponsesAPIIsGatedToo(t *testing.T) {

@@ -1470,9 +1470,25 @@ applies to both groups. `idle_minutes` and `context_tokens` carry the task agent
 the receiving node. An older manager's policy without these two fields uses the regular idle thresholds. An older
 node reads the policy fields it supports.
 
-After a failed attempt the node waits 5 minutes before retrying. The delay doubles after each consecutive failure,
+After an ordinary transient failure the node waits 5 minutes before retrying. The delay doubles after each consecutive failure,
 up to 4 hours. Sessions the runtime reports as permanently unreadable wait for new activity or for context to fall
 below the threshold. Those events also clear the failure count and cooldown.
+
+When Antigravity refuses an automatic compact for lack of quota, the node pauses automatic compaction for that
+launcher or profile across conversations (#19409). The same limit covers idle sweeps, pre-input compaction and
+the manager's post-turn requests for the main conversation and direction leads. A deferred post-turn request
+returns `busy` so queued messages can go through. Explicit commands keep their normal behavior.
+
+The first pause lasts 15 minutes. A single eligible conversation then probes for recovery, even
+if Antigravity estimated a much later reset. The user may already have replenished the account. Each unsuccessful
+probe doubles the pause up to two hours. A checkpoint lets input through, but only a successful final result
+reopens automatic compaction.
+
+The successful probe counts toward two starts per rolling hour, at least ten minutes apart. After an hour without a
+start, normal scheduling resumes. These limits apply alongside the idle-age and concurrency checks above. The
+manager saves cooldowns, probe leases and recent starts in Postgres independently of session updates. With a
+participating manager, the node waits for confirmation of the reservation before sending a probe. If the node
+crashes, another node can retry that account after the 15-minute lease expires.
 
 ### Post-turn idle automatic compaction for the main conversation and direction leads (#14686, leader coverage)
 
@@ -1519,9 +1535,10 @@ transcript/usage updates arrive shortly after turn end while the conversation st
   queue without recording failure or backoff, and drain as soon as `SessionsChanged` reports compaction completion;
   compaction errors fail open so supervision delivery is never blocked.
 - **Antigravity runtime path**: `node/assistant_runtime_compact.go` sends bare `/compact` with the runtime's dedicated
-  assistant environment (`caps.assistant_environment`). The manager's trigger is an ordinary `assistant.compact`, so the
-  node publishes the runtime's own status while it runs: only node-initiated silent compactions (the Antigravity idle
-  sweep below) keep the pre-compaction `idle`/`done` status while `compaction.state == "running"` (#16628). For
+  assistant environment (`caps.assistant_environment`). Ordinary manager requests publish the runtime's own status.
+  A quota recovery probe uses the same silent protocol as the node's idle sweep. It keeps the pre-compaction
+  `idle`/`done` status while `compaction.state == "running"` (#16628). A checkpoint lets owner input through, but only
+  the final result can close or extend the account cooldown. For
   Antigravity sessions the node's idle sweep and early `main_compact_window` trigger usually act first; the manager's
   check covers runtimes without one and fallbacks when `context_tokens` is unreported. Both paths share the node's
   `compacting` refusal, so they never run at once. `integrations/antigravity/lib/runtime.js` treats `CHECKPOINT` as

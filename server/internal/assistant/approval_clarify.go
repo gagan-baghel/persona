@@ -1079,13 +1079,14 @@ func (s *Service) approvalAnswerTurnEnded(r SessionRef) {
 	s.clarificationTurnEnded(r.MachineID, r.SessionID)
 }
 
-// approvalBook holds approval delivery and one-time continuation grants.
+// approvalBook holds approval delivery and one-time continuation grants. The
+// durable journal's entries, handled set and state rules live in
+// approvaldurable.JournalBook (Lane A3, #34788); this lock still serializes the
+// journal together with the delivery/recovery orchestration flags below.
 type approvalBook struct {
 	detached      approvaldurable.DetachedGrantBook // approval_detached.go adapts the grant lifecycle.
+	journal       approvaldurable.JournalBook       // approvaldurable/journal.go owns the journal core.
 	mu            sync.Mutex
-	loaded        bool
-	list          []approvalJournalEntry
-	handled       map[string]bool
 	delivering    bool
 	again         bool
 	retry         bool

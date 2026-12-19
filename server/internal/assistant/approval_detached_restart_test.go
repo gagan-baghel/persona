@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -56,19 +57,19 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 					// The persisted waiting window ended while the manager was down.
 					expired := time.Now().Add(-time.Second).UTC()
 					var journal []map[string]any
-					if _, err := database.Setting(ctx, approvalJournalKey, &journal); err != nil || len(journal) != 1 {
+					if _, err := database.Setting(ctx, approvaldurable.JournalSetting, &journal); err != nil || len(journal) != 1 {
 						t.Fatalf("read waiting journal: %v, entries=%d", err, len(journal))
 					}
 					journal[0]["waiting_until"] = expired
-					if err := database.PutSetting(ctx, approvalJournalKey, journal); err != nil {
+					if err := database.PutSetting(ctx, approvaldurable.JournalSetting, journal); err != nil {
 						t.Fatal(err)
 					}
 					if err := database.UpdateInteractionDeadline(ctx, ix.ID, ix.CreatedAt, expired); err != nil {
 						t.Fatal(err)
 					}
 				case "legacy":
-					entry := approvalJournalEntry{ID: ix.ID, SessionID: ix.SessionID, MachineID: ix.MachineID, UpdatedAt: deadline}
-					if err := database.PutSetting(ctx, approvalJournalKey, []approvalJournalEntry{entry}); err != nil {
+					entry := approvaldurable.JournalEntry{ID: ix.ID, SessionID: ix.SessionID, MachineID: ix.MachineID, UpdatedAt: deadline}
+					if err := database.PutSetting(ctx, approvaldurable.JournalSetting, []approvaldurable.JournalEntry{entry}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -87,18 +88,18 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 					if err := ft.s.putDetachedGrant(ctx, sibling, proto.Resolution{}); err != nil {
 						t.Fatal(err)
 					}
-					var entries []approvalJournalEntry
-					if _, err := database.Setting(ctx, approvalJournalKey, &entries); err != nil {
+					var entries []approvaldurable.JournalEntry
+					if _, err := database.Setting(ctx, approvaldurable.JournalSetting, &entries); err != nil {
 						t.Fatal(err)
 					}
 					digest, err := commandgate.FingerprintDigest(sibling)
 					if err != nil {
 						t.Fatal(err)
 					}
-					entries = append(entries, approvalJournalEntry{ID: sibling.ID, MachineID: sibling.MachineID,
+					entries = append(entries, approvaldurable.JournalEntry{ID: sibling.ID, MachineID: sibling.MachineID,
 						SessionID: sibling.SessionID, CreatedAt: sibling.CreatedAt, Fingerprint: digest, Status: "approved",
 						Result: approvalResultText(sibling.ID, "approved", "Retry the exact call."), Continuation: true})
-					if err := database.PutSetting(ctx, approvalJournalKey, entries); err != nil {
+					if err := database.PutSetting(ctx, approvaldurable.JournalSetting, entries); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -250,7 +251,7 @@ func TestDetachedLegacyReplayUsesStoredOccurrence(t *testing.T) {
 	ix := detachedTestCard("ix_legacy_original")
 	ft.s.record(ix)
 	cutoff := ix.CreatedAt.Add(time.Second)
-	putApprovalJournal(t, ft, approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, UpdatedAt: cutoff})
+	putApprovalJournal(t, ft, approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, UpdatedAt: cutoff})
 	st := &restoreMem{fleetMem: ft.st}
 	s := newRestartedService(t, Options{Hub: ft.f, Devices: ft.d, Store: func() Store { return st }, Logf: testLogf(t)})
 	replay := ix
@@ -340,7 +341,7 @@ func TestLegacyDismissBeforeApprovalRecoveryPostgres(t *testing.T) {
 			if err := database.InsertInteraction(ctx, ix); err != nil {
 				t.Fatal(err)
 			}
-			entry := approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
+			entry := approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
 				Status: status, UpdatedAt: time.Now().UTC()}
 			if err := ft.s.putDetachedGrant(ctx, ix, proto.Resolution{}); err != nil {
 				t.Fatal(err)
@@ -350,7 +351,7 @@ func TestLegacyDismissBeforeApprovalRecoveryPostgres(t *testing.T) {
 				entry.Result = approvalResultText(ix.ID, status, "Retry the exact call.")
 				entry.Continuation = true
 			}
-			if err := database.PutSetting(ctx, approvalJournalKey, []approvalJournalEntry{entry}); err != nil {
+			if err := database.PutSetting(ctx, approvaldurable.JournalSetting, []approvaldurable.JournalEntry{entry}); err != nil {
 				t.Fatal(err)
 			}
 			s := newRestartedService(t, Options{Hub: ft.f, Devices: ft.d, Store: func() Store { return database }, Logf: testLogf(t)})
@@ -395,17 +396,17 @@ func newWaitingRecoveryTest(t *testing.T, cards ...proto.Interaction) (*Service,
 	t.Helper()
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
-	var entries []approvalJournalEntry
+	var entries []approvaldurable.JournalEntry
 	for _, ix := range cards {
 		ft.s.record(ix)
 		digest, err := commandgate.FingerprintDigest(ix)
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries = append(entries, approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
+		entries = append(entries, approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
 			CreatedAt: ix.CreatedAt, Fingerprint: digest, WaitingUntil: ix.ExpiresAt, Summary: ix.ToolName})
 	}
-	if err := ft.st.PutSetting(t.Context(), approvalJournalKey, entries); err != nil {
+	if err := ft.st.PutSetting(t.Context(), approvaldurable.JournalSetting, entries); err != nil {
 		t.Fatal(err)
 	}
 	st := &waitingRecovery{}
@@ -473,11 +474,11 @@ func TestSupersededDetachedRecoveryDiscardsHistoryReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRecoveryDeliveryOpen(t, s)
-			var journal []approvalJournalEntry
-			if _, err := st.store.Setting(ctx, approvalJournalKey, &journal); err != nil {
+			var journal []approvaldurable.JournalEntry
+			if _, err := st.store.Setting(ctx, approvaldurable.JournalSetting, &journal); err != nil {
 				t.Fatal(err)
 			}
-			if len(journal) != 2 || !journal[0].unansweredDetached() || !journal[1].unansweredDetached() {
+			if len(journal) != 2 || !journal[0].UnansweredDetached() || !journal[1].UnansweredDetached() {
 				t.Fatalf("older pass rewrote the newer waiting journal: %+v", journal)
 			}
 		})
@@ -571,7 +572,7 @@ func TestOrdinaryJournalDoesNotBlockIDOnlyDismissal(t *testing.T) {
 			ft := newFleetTest(t)
 			ix := permission("ix_reused_ordinary")
 			ft.s.record(ix)
-			old := approvalJournalEntry{ID: ix.ID, Kind: proto.IxPermission, Status: "denied", Result: "Denied.",
+			old := approvaldurable.JournalEntry{ID: ix.ID, Kind: proto.IxPermission, Status: "denied", Result: "Denied.",
 				CreatedAt: ix.CreatedAt.Add(-time.Hour), UpdatedAt: ix.CreatedAt.Add(-time.Minute)}
 			if format == "undated_question" {
 				old.Kind, old.CreatedAt = proto.IxQuestion, time.Time{}

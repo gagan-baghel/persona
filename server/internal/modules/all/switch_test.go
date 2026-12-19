@@ -16,6 +16,10 @@ func TestEverySeamFollowsTheSwitch(t *testing.T) {
 	// kernel.Provide hands the kernel the built module list; collabport.Provide
 	// registers the always-compiled first-party collab engine behind its neutral
 	// port (its behaviour is gated by collab.enabled, not a module switch).
+	// builtinext.RegisterBuiltinProgramModule records which module owns a built-in
+	// node program (builtin_program_modules.go). Ownership is a fact, not a seam:
+	// it must be registered in every build, trimmed ones included, so extmgr finds
+	// the owner and gates the program on its presence and switch (#35274).
 	switchtest.Check(t, ".", slices.Concat(wantModules, wantStandards),
-		[]string{"kernel.Provide", "collabport.Provide"}, nil)
+		[]string{"kernel.Provide", "collabport.Provide", "builtinext.RegisterBuiltinProgramModule"}, nil)
 }

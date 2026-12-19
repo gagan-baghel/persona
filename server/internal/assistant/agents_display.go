@@ -17,7 +17,7 @@ func (s *Service) agentPrefs() *agentprefs.Component {
 	if c := s.fleet.prefs.Load(); c != nil {
 		return c
 	}
-	s.fleet.prefs.CompareAndSwap(nil, agentprefs.New(agentPrefsHost{s, s, s}))
+	s.fleet.prefs.CompareAndSwap(nil, agentprefs.New(agentPrefsHost{s, s, s}, agentprefs.WithCanonicalMachine(s.canonical), agentprefs.WithLiveSession(s.decoratedSession)))
 	return s.fleet.prefs.Load()
 }
 
@@ -42,7 +42,7 @@ func (h agentPrefsHost) UnreadChanged(list bool) {
 	}
 }
 
-// The component's names under the root's, for the root files that still call them.
+// Forwarding wrappers for root files calling agentprefs.
 func (s *Service) useHerdrTabName(ctx context.Context) bool {
 	return s.agentPrefs().UseHerdrTabName(ctx)
 }

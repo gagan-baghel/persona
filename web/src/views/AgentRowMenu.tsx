@@ -2,7 +2,7 @@
 import { useEffect, useMemo } from "react";
 import { t } from "../i18n";
 import { offerSessionDelete } from "../lib/agent-archives";
-import { canMarkAgentSeen, flipMute, flipPin, handToPersona, interruptAgent } from "../lib/agent-actions";
+import { canMarkAgentSeen, canPromoteUnread, flipMute, flipPin, handToPersona, interruptAgent, keepInUnread } from "../lib/agent-actions";
 import { errorText } from "../lib/api";
 import { canFileSessionToDirection } from "../lib/direction-sessions-gate";
 import { ownRow } from "../lib/folded-rows";
@@ -23,7 +23,7 @@ import { PHONE, useMedia } from "../lib/viewport";
 import { copyText, toast, type MenuItem } from "../ui/atoms";
 import { archiveCloseItems, runControlled } from "./agent-menu-layout";
 import { isSpatialUi, openAgentSpatial, type AgentRowMenuItemsOptions, type AgentRowMenuProps, type NoticeTone } from "./AgentMenus";
-import { applyAgentRowMenuPlacements, projectAgentRowMenu } from "./agents/agent-row-menu-placements";
+import { AGENT_ROW_PROMOTE_UNREAD, applyAgentRowMenuPlacements, projectAgentRowMenu } from "./agents/agent-row-menu-placements";
 import { preloadSessionDialogs } from "./chat/SessionDialogs";
 import { NodeMenu } from "./NodeMenu";
 
@@ -42,6 +42,7 @@ export function agentRowMenuItems(
   const features = o.features ?? getState().features;
   const copy = (text: string) => (o.onCopy ? runControlled(() => o.onCopy!(text), o.onNotice) : void copyText(text));
   const showMoveToDirection = Boolean(onMoveToDirection && (o.canMoveToDirection ?? canFileSessionToDirection(s, { features })));
+  const projected = projectAgentRowMenu(o.placements, o.formFactor ?? "regular");
   const items: MenuItem[] = [
     // in a browser, the row's page in a tab of its own (the user, 2026-12-11): host-owned navigation, as the row's own
     // link (⌘-click, a middle click) is, so not a placement entry; lib/open-in-tab.ts, none in the desktop app
@@ -139,7 +140,22 @@ export function agentRowMenuItems(
       { key: "delete", label: t("agentmenus.delete_chat"), icon: "trash" as const, danger: true, onSelect: () => onDelete(s) },
     ] : []),
   ];
-  const projected = projectAgentRowMenu(o.placements, o.formFactor ?? "regular");
+  if (projected.showPromoteUnread && canPromoteUnread(own, o.muted)) {
+    // projected core/agents.row-promote-unread menu row
+    items.push({
+      key: "promote-unread",
+      placementId: AGENT_ROW_PROMOTE_UNREAD,
+      label: t("agentmenus.keep_in_unread"),
+      icon: "flag",
+      onSelect: () => {
+        const raw = o.readSource ? o.readSource() : s;
+        const target = raw ? ownRow(raw) : undefined;
+        if (!target || !canPromoteUnread(target, o.muted)) return;
+        if (o.onPromoteUnread) return runControlled(() => o.onPromoteUnread!(target), o.onNotice);
+        return keepInUnread(target, o.onNotice);
+      },
+    });
+  }
   return applyAgentRowMenuPlacements(items, projected);
 }
 

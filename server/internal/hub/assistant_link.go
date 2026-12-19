@@ -178,6 +178,20 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 		if todoReceipt { // relayed as a send: one cut off on the way may have been taken (todo_receipts.go)
 			relay = h.todoRelay(todoKind, by)
 		}
+		if pattern == "POST /api/v1/sessions/{mid}/{sid}/unread-promote" {
+			next := relay
+			relay = h.extensionControllable(func(w http.ResponseWriter, r *http.Request) {
+				if restrictedAgentData(r) {
+					if m := h.localMachine(r.PathValue("mid")); m != nil {
+						if s, ok := m.session(r.PathValue("sid")); !ok || s.Archived {
+							writeErr(w, http.StatusNotFound, errDeleteUnknown)
+							return
+						}
+					}
+				}
+				next(w, r)
+			})
+		}
 		if pattern == "GET /api/v1/machines/{mid}/launchers/{name}/start-options" {
 			next := relay
 			relay = h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
