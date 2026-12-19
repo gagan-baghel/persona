@@ -75,14 +75,21 @@ func (b *ProfileCache[P]) PrepareBatchProfile(ctx context.Context, req BatchRequ
 
 // BatchCardEntry describes one effective change rendered onto a batch approval card.
 type BatchCardEntry struct {
-	title     string
-	key       string
-	action    string
-	summary   string
-	value     json.RawMessage
-	preview   *Preview
-	sensitive bool
-	digest    string
+	title      string
+	key        string
+	action     string
+	summary    string
+	value      json.RawMessage
+	preview    *Preview
+	sensitive  bool
+	digest     string
+	changeID   string
+	scope      string
+	before     json.RawMessage
+	after      json.RawMessage
+	restore    json.RawMessage
+	revision   *int64
+	revertible bool
 }
 
 // NewBatchCardEntry creates one entry for batch card rendering and digest calculation.
@@ -96,16 +103,67 @@ func NewBatchCardEntry(title, key, action, summary string, value json.RawMessage
 		preview:   preview,
 		sensitive: sensitive,
 		digest:    digest,
+		changeID:  BatchChangeID(key, action, digest),
+		scope:     "manager",
 	}
 }
 
-func (e BatchCardEntry) Title() string     { return e.title }
-func (e BatchCardEntry) Key() string       { return e.key }
-func (e BatchCardEntry) Action() string    { return e.action }
-func (e BatchCardEntry) Summary() string   { return e.summary }
-func (e BatchCardEntry) Sensitive() bool   { return e.sensitive }
-func (e BatchCardEntry) Digest() string    { return e.digest }
-func (e BatchCardEntry) Preview() *Preview { return e.preview }
+// BatchChangeID derives the stable per-entry ID shown on the approval card. It
+// survives durable restart and revalidation, but is only accepted with the
+// matching card digest, so it cannot authorize another card's entry.
+func BatchChangeID(key, action, digest string) string {
+	sum := sha256.Sum256([]byte(key + "\x00" + action + "\x00" + digest))
+	return "chg_" + hex.EncodeToString(sum[:12])
+}
+
+// WithChangeDetail attaches the structured ledger image and optional restore
+// descriptor. Sensitive entries are always reduced to the redacted sentinel
+// and never keep a restore descriptor.
+func (e BatchCardEntry) WithChangeDetail(scope string, before, after, restore json.RawMessage, revision *int64) BatchCardEntry {
+	e.scope = scope
+	if e.scope == "" {
+		e.scope = "manager"
+	}
+	if e.sensitive {
+		redacted, _ := json.Marshal(proto.Redacted)
+		e.before = redacted
+		e.after = redacted
+		e.restore = nil
+		e.revertible = false
+		return e
+	}
+	e.before = normalizeChangeJSON(before)
+	e.after = normalizeChangeJSON(after)
+	e.restore = nil
+	e.revision = revision
+	if len(restore) > 0 && json.Valid(restore) && len(e.after) > 0 {
+		e.restore = append(json.RawMessage(nil), restore...)
+		e.revertible = true
+	}
+	return e
+}
+
+func normalizeChangeJSON(raw json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return json.RawMessage("null")
+	}
+	return append(json.RawMessage(nil), raw...)
+}
+
+func (e BatchCardEntry) Title() string            { return e.title }
+func (e BatchCardEntry) Key() string              { return e.key }
+func (e BatchCardEntry) Action() string           { return e.action }
+func (e BatchCardEntry) Summary() string          { return e.summary }
+func (e BatchCardEntry) Sensitive() bool          { return e.sensitive }
+func (e BatchCardEntry) Digest() string           { return e.digest }
+func (e BatchCardEntry) Preview() *Preview        { return e.preview }
+func (e BatchCardEntry) ChangeID() string         { return e.changeID }
+func (e BatchCardEntry) Scope() string            { return e.scope }
+func (e BatchCardEntry) Before() json.RawMessage  { return e.before }
+func (e BatchCardEntry) After() json.RawMessage   { return e.after }
+func (e BatchCardEntry) Restore() json.RawMessage { return e.restore }
+func (e BatchCardEntry) Revision() *int64         { return e.revision }
+func (e BatchCardEntry) Revertible() bool         { return e.revertible }
 
 // PreparedSetting is the opaque dry-run result of preparing one non-tasks.trust managed setting.
 type PreparedSetting struct {
@@ -144,6 +202,32 @@ func (p PreparedSetting) WithLayoutRestore(restore json.RawMessage) PreparedSett
 }
 
 // BatchHooks bridges pure batch orchestration to the assistant service without widening Host.
+// ChangeRecord is the outcome of one selected card entry. The assistant wire
+// layer persists it; the settings package itself stays database-free.
+type ChangeRecord struct {
+	ChangeID         string
+	InteractionID    string
+	AnsweredBy       string
+	Key              string
+	Title            string
+	Scope            string
+	Action           string
+	Before           json.RawMessage
+	After            json.RawMessage
+	Restore          json.RawMessage
+	ExpectedRevision *int64
+	Sensitive        bool
+	Status           string
+	Error            string
+}
+
+// BatchApplyMeta carries the card occurrence and resolution into durable and
+// non-durable execution.
+type BatchApplyMeta struct {
+	InteractionID string
+	Resolution    proto.Resolution
+}
+
 type BatchHooks struct {
 	withPlanCtx       func(context.Context, BatchRequest) (context.Context, error)
 	checkLocation     func(context.Context, string, string, json.RawMessage) error
@@ -152,6 +236,14 @@ type BatchHooks struct {
 	knownMachines     func(context.Context) string
 	applyTrust        func(context.Context, map[string]bool, map[string]bool) error
 	prepareSetting    func(context.Context, string, string, json.RawMessage, i18n.Lang) (PreparedSetting, error)
+	recordChange      func(context.Context, ChangeRecord)
+}
+
+// WithChangeRecorder installs the per-item outcome sink. It is optional so
+// existing hosts and unit tests keep their previous behavior.
+func (h BatchHooks) WithChangeRecorder(record func(context.Context, ChangeRecord)) BatchHooks {
+	h.recordChange = record
+	return h
 }
 
 // NewBatchHooks constructs a BatchHooks value.
@@ -417,9 +509,51 @@ func PrepareBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks Batc
 	}, nil
 }
 
+var ErrInvalidChangeSelection = errors.New("invalid selected_change_ids")
+
+// SelectedBatchIndexes validates owner selection against exactly this card's
+// entries. nil means an old client's whole-batch approval; a non-nil pointer is
+// authoritative, including an explicitly empty selection.
+func SelectedBatchIndexes(entries []BatchCardEntry, selected *[]string) (map[int]bool, error) {
+	all := make(map[int]bool, len(entries))
+	known := make(map[string]int, len(entries))
+	for i, entry := range entries {
+		all[i] = true
+		if entry.changeID == "" {
+			return nil, fmt.Errorf("%w: entry %d has no change_id", ErrInvalidChangeSelection, i+1)
+		}
+		if _, exists := known[entry.changeID]; exists {
+			return nil, fmt.Errorf("%w: duplicate change_id %s on this card", ErrInvalidChangeSelection, entry.changeID)
+		}
+		known[entry.changeID] = i
+	}
+	if selected == nil {
+		return all, nil
+	}
+	chosen := make(map[int]bool, len(*selected))
+	seen := make(map[string]bool, len(*selected))
+	for _, rawID := range *selected {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			return nil, fmt.Errorf("%w: empty change_id", ErrInvalidChangeSelection)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("%w: duplicate change_id %s", ErrInvalidChangeSelection, id)
+		}
+		seen[id] = true
+		i, ok := known[id]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s is not an entry of this card", ErrInvalidChangeSelection, id)
+		}
+		chosen[i] = true
+	}
+	return chosen, nil
+}
+
 // ApplyBatch re-validates every item against current state before any write, then commits
-// tasks.trust atomically (if changed) and applies every remaining item in request order.
-func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchHooks, prepared *BatchPlan, wantSummary, wantDigest string) (string, error) {
+// the selected tasks.trust steps atomically (if changed) and applies the remaining selected
+// items in request order. Existing callers omit meta and retain whole-batch behavior.
+func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchHooks, prepared *BatchPlan, wantSummary, wantDigest string, meta ...BatchApplyMeta) (string, error) {
 	fresh, err := PrepareBatch(ctx, req, l, hooks)
 	if err != nil {
 		return "", fmt.Errorf("%w: validate the approved batch against current state: %v", approval.ErrNotApplied, err)
@@ -427,20 +561,72 @@ func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchH
 	if len(fresh.entries) == 0 || fresh.summary != wantSummary || fresh.digest != wantDigest || (prepared != nil && len(fresh.items) != len(prepared.items)) {
 		return "", approval.ErrStale
 	}
-	appliedCount := 0
-	if fresh.trustChanged {
-		if err := hooks.applyTrust(ctx, fresh.initialTrust, fresh.workingTrust); err != nil {
-			return "", err
+	var applyMeta BatchApplyMeta
+	if len(meta) > 0 {
+		applyMeta = meta[0]
+	}
+	selected, err := SelectedBatchIndexes(fresh.entries, applyMeta.Resolution.SelectedChangeIDs)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+	}
+	selectedTotal := 0
+	for i := range fresh.items {
+		if selected[i] {
+			selectedTotal++
 		}
-		for _, it := range fresh.items {
-			if it.trustStep != nil {
-				appliedCount++
+	}
+	if selectedTotal == 0 {
+		return "No setting changes selected; nothing was applied.", nil
+	}
+	record := func(it batchPlanItem, status, errText string) {
+		if hooks.recordChange == nil {
+			return
+		}
+		hooks.recordChange(ctx, ChangeRecord{
+			ChangeID: it.entry.changeID, InteractionID: applyMeta.InteractionID,
+			AnsweredBy: applyMeta.Resolution.AnsweredBy, Key: it.entry.key, Title: it.entry.title,
+			Scope: it.entry.scope, Action: it.entry.action, Before: it.entry.before,
+			After: it.entry.after, Restore: it.entry.restore, ExpectedRevision: it.entry.revision,
+			Sensitive: it.entry.sensitive, Status: status, Error: errText,
+		})
+	}
+	appliedCount := 0
+	trustWant := maps.Clone(fresh.initialTrust)
+	selectedTrust := 0
+	for i, it := range fresh.items {
+		if !selected[i] || it.trustStep == nil {
+			continue
+		}
+		selectedTrust++
+		step := it.trustStep
+		if step.Action() == "add" {
+			trustWant[step.AddedKey()] = true
+		} else {
+			for _, key := range step.RemovedKeys() {
+				delete(trustWant, key)
 			}
 		}
 	}
-	results := make([]string, 0, len(fresh.items))
+	if selectedTrust > 0 {
+		if !maps.Equal(fresh.initialTrust, trustWant) {
+			if err := hooks.applyTrust(ctx, fresh.initialTrust, trustWant); err != nil {
+				for i, it := range fresh.items {
+					if selected[i] && it.trustStep != nil {
+						record(it, "failed", err.Error())
+					}
+				}
+				return "", err
+			}
+		}
+		appliedCount += selectedTrust
+	}
+	results := make([]string, 0, selectedTotal)
 	for i, it := range fresh.items {
+		if !selected[i] {
+			continue
+		}
 		if it.trustStep != nil {
+			record(it, "applied", "")
 			results = append(results, it.trustStep.AppliedText())
 			continue
 		}
@@ -450,6 +636,7 @@ func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchH
 		}
 		text, runErr := exec(ctx)
 		if runErr != nil {
+			record(it, "failed", runErr.Error())
 			if appliedCount == 0 {
 				return "", runErr
 			}
@@ -458,9 +645,10 @@ func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchH
 			if errors.Is(runErr, approval.ErrStale) || errors.Is(runErr, approval.ErrNotApplied) {
 				runErr = errors.New(runErr.Error())
 			}
-			return "", fmt.Errorf("applied %d of %d changes before %s failed: %w", appliedCount, len(fresh.items), it.entry.key, runErr)
+			return "", fmt.Errorf("applied %d of %d changes before %s failed: %w", appliedCount, selectedTotal, it.entry.key, runErr)
 		}
 		appliedCount++
+		record(it, "applied", "")
 		results = append(results, text)
 	}
 	return FormatBatchAppliedResult(results, fresh.skipped), nil
@@ -515,8 +703,11 @@ func RunBatch(
 		Denied:        deniedText,
 		Unanswered:    unansweredText,
 		Durable:       durable,
-		Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
-			return ApplyBatch(ctx, req, l, hooks, plan, plan.Summary(), plan.Digest())
+		Apply: func(ctx context.Context, resolution proto.Resolution) (string, error) {
+			return ApplyBatch(ctx, req, l, hooks, plan, plan.Summary(), plan.Digest(), BatchApplyMeta{
+				InteractionID: card.ID,
+				Resolution:    resolution,
+			})
 		},
 	}
 	text, err := Confirm(ctx, h, card, op)
@@ -805,7 +996,13 @@ func batchCardToolInput(entries []BatchCardEntry, footer string) json.RawMessage
 		if p != nil && p.diff != nil && !e.sensitive {
 			p = WithCardDiff(p, p.diff, footer)
 		}
-		return CardToolInput(ToolName, e.key, e.title, e.action, e.value, p, e.sensitive)
+		shown := CardToolInput(ToolName, e.key, e.title, e.action, e.value, p, e.sensitive)
+		var payload map[string]any
+		if json.Unmarshal(shown, &payload) == nil {
+			addBatchCardEntryFields(payload, e)
+			shown, _ = json.Marshal(payload)
+		}
+		return shown
 	}
 	var diff CardDiff
 	var sensitive bool
@@ -814,6 +1011,7 @@ func batchCardToolInput(entries []BatchCardEntry, footer string) json.RawMessage
 		sensitive = sensitive || e.sensitive
 		item := cardToolInputPayload(e.key, e.title, e.action, e.value, e.preview, e.sensitive)
 		delete(item, "settings_diff") // The preview covers the complete batch at the top level.
+		addBatchCardEntryFields(item, e)
 		items = append(items, item)
 		if e.preview != nil && e.preview.diff != nil && !e.sensitive {
 			diff.Version, diff.Labels = e.preview.diff.Version, e.preview.diff.Labels
@@ -835,6 +1033,29 @@ func batchCardToolInput(entries []BatchCardEntry, footer string) json.RawMessage
 	}
 	shown, _ := json.Marshal(payload)
 	return shown
+}
+
+func addBatchCardEntryFields(payload map[string]any, e BatchCardEntry) {
+	payload["change_id"] = e.changeID
+	payload["title"] = e.title
+	payload["scope"] = e.scope
+	payload["revertible"] = e.revertible
+	redacted := e.sensitive
+	if shown, ok := payload["redacted"].(bool); ok && shown {
+		redacted = true
+	}
+	if redacted {
+		delete(payload, "value")
+		delete(payload, "before")
+		delete(payload, "after")
+		return
+	}
+	if _, ok := payload["before"]; !ok && len(e.before) > 0 {
+		payload["before"] = e.before
+	}
+	if _, ok := payload["after"]; !ok && len(e.after) > 0 {
+		payload["after"] = e.after
+	}
 }
 
 // FormatBatchAppliedResult renders the post-approval tool output for an applied batch.

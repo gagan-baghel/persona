@@ -730,9 +730,12 @@ func (c *Component) executeDurableAssistantSetting(ctx context.Context, d approv
 		if l == "" {
 			l = c.host.Lang(ctx)
 		}
-		return settings.ApplyBatch(ctx, req, l, c.host.BatchSettingsHooks(call), nil, meta.Proposal, meta.ExpectedDigest)
+		return settings.ApplyBatch(ctx, req, l, c.host.BatchSettingsHooks(call), nil, meta.Proposal, meta.ExpectedDigest, settings.BatchApplyMeta{
+			InteractionID: d.InteractionID(),
+			Resolution:    r,
+		})
 	}
-	return c.host.ApplyOwnSetting(ctx, call, a.Action, a.Key, a.Value, meta.Lang, meta.Proposal, meta.ExpectedDigest)
+	return c.host.ApplyOwnSetting(ctx, call, d.InteractionID(), r, a.Action, a.Key, a.Value, meta.Lang, meta.Proposal, meta.ExpectedDigest)
 }
 
 // BuildHubSetting is the durable descriptor of a persona_settings card for a setting the hub keeps; nil when it

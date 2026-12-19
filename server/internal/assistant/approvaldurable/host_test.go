@@ -37,7 +37,7 @@ func (h *fakeHost) ApplyHubSetting(_ context.Context, interactionID string, _ pr
 	return "applied", nil
 }
 
-func (h *fakeHost) ApplyOwnSetting(_ context.Context, call assistantwire.ToolCall, action, key string, value json.RawMessage, lang, proposal, expectedDigest string) (string, error) {
+func (h *fakeHost) ApplyOwnSetting(_ context.Context, call assistantwire.ToolCall, _ string, _ proto.Resolution, action, key string, value json.RawMessage, lang, proposal, expectedDigest string) (string, error) {
 	h.asked = append(h.asked, "own "+call.MachineID+"/"+call.SessionID+" "+action+" "+key+"="+string(value)+" "+lang+" "+proposal+" "+expectedDigest)
 	return "ok", nil
 }

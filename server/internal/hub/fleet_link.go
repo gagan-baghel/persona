@@ -1164,6 +1164,13 @@ func (h *Hub) fleetRoutesRelayed(api *http.ServeMux) {
 		}
 		h.forwardOwned(w, r, h.byRequest)
 	})
+	// Assistant setting-change ledger and single-item revert stay on the manager that owns the settings.
+	api.HandleFunc("GET /api/v1/settings/changes", func(w http.ResponseWriter, r *http.Request) {
+		h.forwardOwned(w, r, h.byRequest)
+	})
+	api.HandleFunc("POST /api/v1/settings/changes/{id}/revert", func(w http.ResponseWriter, r *http.Request) {
+		h.forwardOwned(w, r, h.byRequest)
+	})
 	// Manual mark as read (#7356): the hub drops an automatic seen before it reaches the session's owner (read_settings.go)
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/seen", h.extensionControllable(h.withMachine(h.postSeen)))
 }

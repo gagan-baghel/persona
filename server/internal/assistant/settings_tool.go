@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistant/webfonts"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
@@ -902,7 +903,9 @@ func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 		s.machineIDs,
 		s.applyTrustBatch,
 		s.prepareManagedSettingForBatch,
-	)
+	).WithChangeRecorder(func(ctx context.Context, rec settings.ChangeRecord) {
+		s.persistSettingChange(ctx, call, rec)
+	})
 }
 
 func missingManagedSettingErr(key string) error {
@@ -961,12 +964,17 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 	}
 	prev := ch.approvalPreview(l, title, "", sensitive)
 	entry := settings.NewBatchCardEntry(title, o.Key, action, cardSummary, value, prev, sensitive, digest)
+	scope, before, after, restore, revision := s.settingChangeDetail(ctx, o, action, ch, sensitive)
+	entry = entry.WithChangeDetail(scope, before, after, restore, revision)
 	return settings.NewPreparedSetting(entry, ch.decisionClass, ch.applyChecksProposal, ch.apply).WithLayoutRestore(ch.layoutRestore), nil
 }
 
 func (s *Service) runBatchPersonaSettings(ctx context.Context, call ToolCall, req settings.BatchRequest) proto.ToolResult {
 	l := s.lang(ctx)
-	return settings.RunBatch(ctx, settingsHost{s, s}, call, req, l, "ix_"+randomHex(6), settingCardWait, s.batchSettingsHooks(call),
+	hooks := s.batchSettingsHooks(call).WithChangeRecorder(func(ctx context.Context, rec settings.ChangeRecord) {
+		s.persistSettingChange(ctx, call, rec)
+	})
+	return settings.RunBatch(ctx, settingsHost{s, s}, call, req, l, "ix_"+randomHex(6), settingCardWait, hooks,
 		func(card proto.Interaction, replacement, denied, unanswered string, plan *settings.BatchPlan) *approvalops.Durable {
 			rawBatch, err := settings.MarshalBatchDurable(req)
 			if err != nil {
@@ -1070,6 +1078,11 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 			return s.finishOwnerBuiltin(ctx, *execution, "", fmt.Errorf("the setting changed after the batch card was shown: %w", approvalops.ErrStale))
 		}
 		text, runErr := change.apply(ctx)
+		status := db.SettingChangeApplied
+		if runErr != nil {
+			status = db.SettingChangeFailed
+		}
+		s.recordOwnSettingChange(ctx, call, "", "", o, action, settingCardTitle(o, l), sensitive, change, status, runErr)
 		return s.finishOwnerBuiltin(ctx, *execution, text, runErr)
 	}
 	if change.apply == nil {
@@ -1083,7 +1096,13 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 	if _, ok := s.fleetStore().(resolvedInteractionInserter); ok && change.reversible != nil && tier == settings.Tier1InternalReversible &&
 		!s.autonomousOrchestration(ctx) && s.trustedInternalCaller(ctx, call.MachineID, call.SessionID) {
 		source := settings.ReversibleSource(o.Key, s.reversibleSettingsEnabled(ctx), s.hello(ctx).Assistant.InternalFleetAutonomy)
-		return s.applyAutomaticReversibleSetting(ctx, call, o.Key, action, source, class, cardSummary, change.reversible)
+		text, runErr := s.applyAutomaticReversibleSetting(ctx, call, o.Key, action, source, class, cardSummary, change.reversible)
+		status := db.SettingChangeApplied
+		if runErr != nil {
+			status = db.SettingChangeFailed
+		}
+		s.recordOwnSettingChange(ctx, call, "", proto.AnsweredByAssistant, o, action, title, sensitive, change, status, runErr)
+		return text, runErr
 	}
 	card, op := s.buildOwnSettingCardOp(ctx, call, o, action, value, change, l, proposal, expectedDigest, sensitive, cardSummary, title, class, "")
 	return settings.Confirm(ctx, settingsHost{s, s}, card, op)
@@ -1104,22 +1123,33 @@ func (s *Service) buildOwnSettingCardOp(ctx context.Context, call ToolCall, o ow
 	replacement := call.MachineID + "\x00" + call.SessionID + "\x00setting\x00" + o.Key
 	deniedText := "The user declined the change: nothing changed."
 	unansweredText := prompts.RenderSettingUnanswered()
-	op := approvalops.Operation{LayoutRestore: change.layoutRestore, Replacement: replacement, Denied: deniedText, Unanswered: unansweredText, Durable: s.buildAssistantSettingDurable(call, toolName, action, o.Key, value, l, proposal, expectedDigest, sensitive, change.applyChecksProposal, card, replacement, deniedText, unansweredText), Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
+	op := approvalops.Operation{LayoutRestore: change.layoutRestore, Replacement: replacement, Denied: deniedText, Unanswered: unansweredText, Durable: s.buildAssistantSettingDurable(call, toolName, action, o.Key, value, l, proposal, expectedDigest, sensitive, change.applyChecksProposal, card, replacement, deniedText, unansweredText), Apply: func(ctx context.Context, resolution proto.Resolution) (string, error) {
+		var text string
+		var applyErr error
 		if change.applyChecksProposal {
-			return change.apply(ctx)
+			text, applyErr = change.apply(ctx)
+		} else {
+			fresh, err := s.prepareOwnSettingAction(ctx, o, action, value)
+			switch {
+			case err != nil:
+				applyErr = fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
+			case fresh == nil || fresh.apply == nil:
+				applyErr = approvalops.ErrStale
+			default:
+				freshProposal := fresh.card(l)
+				if freshProposal != proposal || fresh.effectiveDigest(o.Key, action, freshProposal) != expectedDigest {
+					applyErr = approvalops.ErrStale
+				} else {
+					text, applyErr = fresh.apply(ctx)
+				}
+			}
 		}
-		fresh, err := s.prepareOwnSettingAction(ctx, o, action, value)
-		if err != nil {
-			return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
+		status := db.SettingChangeApplied
+		if applyErr != nil {
+			status = db.SettingChangeFailed
 		}
-		if fresh == nil || fresh.apply == nil {
-			return "", approvalops.ErrStale
-		}
-		freshProposal := fresh.card(l)
-		if freshProposal != proposal || fresh.effectiveDigest(o.Key, action, freshProposal) != expectedDigest {
-			return "", approvalops.ErrStale
-		}
-		return fresh.apply(ctx)
+		s.recordOwnSettingChange(ctx, call, cardID, resolution.AnsweredBy, o, action, title, sensitive, change, status, applyErr)
+		return text, applyErr
 	}}
 	return card, op
 }

@@ -35,6 +35,8 @@ var FleetRoutes = []string{
 	"POST /api/v1/interactions/{id}/reanswer",
 	"POST /api/v1/interactions/{id}/seen",
 	"GET /api/v1/interactions/history",
+	"GET /api/v1/settings/changes",
+	"POST /api/v1/settings/changes/{id}/revert",
 	"POST /api/v1/sessions/{mid}/{sid}/seen",
 }
 
@@ -85,7 +87,7 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 				}
 			}
 		}
-		ctx := r.Context()
+		ctx := withSettingActorDevice(r.Context(), r.Header.Get(assistantwire.DeviceIDHeader))
 		if !cardanswer.NotOwner(r.Header) {
 			ctx = actionbatchhost.FromApp(ctx)
 		}
@@ -126,7 +128,8 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 			case errors.Is(err, errNotPending):
 				s.writeEnded(r.Context(), w, id, res, err, r.Header.Get(RoleHeader) == roleExtension)
 			case errors.Is(err, errInvalidElicitation), errors.Is(err, errInvalidQuestionCancel), errors.Is(err, errInvalidEditedAnswer),
-				errors.Is(err, errInvalidSenderSelection), errors.Is(err, cardanswer.ErrMissingAllow), errors.Is(err, cardanswer.ErrMissingApprove), errors.Is(err, errMissingInteractionField):
+				errors.Is(err, errInvalidSenderSelection), errors.Is(err, errInvalidSettingChangeSelection),
+				errors.Is(err, cardanswer.ErrMissingAllow), errors.Is(err, cardanswer.ErrMissingApprove), errors.Is(err, errMissingInteractionField):
 				apierr.Write(w, http.StatusBadRequest, err)
 			default:
 				var refusal *commandInputRefusal
@@ -182,6 +185,8 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 		apierr.WriteJSON(w, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /api/v1/interactions/history", s.serveInteractionHistory) // interaction_history.go
+	mux.HandleFunc("GET /api/v1/settings/changes", s.serveListSettingChanges)
+	mux.HandleFunc("POST /api/v1/settings/changes/{id}/revert", s.serveRevertSettingChange)
 	mux.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/seen", func(w http.ResponseWriter, r *http.Request) {
 		m, ok := s.fleetMachine(r.PathValue("mid"))
 		if !ok {

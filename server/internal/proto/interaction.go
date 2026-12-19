@@ -557,6 +557,9 @@ type Resolution struct {
 	Mode     string            `json:"mode,omitempty"`
 	Feedback string            `json:"feedback,omitempty"`
 	Allow    *bool             `json:"allow,omitempty"`
+	// SelectedChangeIDs limits a settings batch approval to the card entries the owner
+	// checked. Nil preserves the legacy whole-batch answer; a non-nil empty slice selects none.
+	SelectedChangeIDs *[]string `json:"selected_change_ids,omitempty"`
 	// ReceiptMessage is the complete, localized, actor-attributed receipt for a card outcome. On a plan or
 	// permission denial the node hook feeds it to the child Agent as the tool-error text. Successful answers use the
 	// negotiated tool-result hook or a separate manager notice.

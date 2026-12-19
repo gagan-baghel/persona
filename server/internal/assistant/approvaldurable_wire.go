@@ -447,7 +447,7 @@ func (h approvaldurableHost) ApplyHubSetting(ctx context.Context, interactionID 
 	return bridge.applyPreparedHub(ctx, interactionID, r)
 }
 
-func (h approvaldurableHost) ApplyOwnSetting(ctx context.Context, call ToolCall, action, key string, value json.RawMessage, lang, proposal, expectedDigest string) (string, error) {
+func (h approvaldurableHost) ApplyOwnSetting(ctx context.Context, call ToolCall, interactionID string, resolution proto.Resolution, action, key string, value json.RawMessage, lang, proposal, expectedDigest string) (string, error) {
 	s := h.s
 	if err := s.checkPersonaSettingLocation(ctx, call, personaSettingsInput{Action: action, Key: key, Value: value}); err != nil {
 		return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, err)
@@ -474,7 +474,15 @@ func (h approvaldurableHost) ApplyOwnSetting(ctx context.Context, call ToolCall,
 	if freshProposal != proposal || fresh.effectiveDigest(o.Key, action, freshProposal) != expectedDigest {
 		return "", approvalops.ErrStale
 	}
-	return fresh.apply(ctx)
+	text, applyErr := fresh.apply(ctx)
+	status := "applied"
+	if applyErr != nil {
+		status = "failed"
+	}
+	sensitive := settings.SensitiveKey(o.Key) || fresh.preview != nil && fresh.preview.redacted
+	s.recordOwnSettingChange(ctx, call, interactionID, resolution.AnsweredBy, o, action,
+		settingCardTitle(o, l), sensitive, fresh, status, applyErr)
+	return text, applyErr
 }
 
 func (h approvaldurableHost) ApprovalWaitingWindow() time.Duration { return approvalWaitingWindow }

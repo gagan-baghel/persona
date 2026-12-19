@@ -39,7 +39,7 @@ type Host interface {
 	// ApplyOwnSetting applies a persona_settings card's change to the assistant's own setting key, asked from call,
 	// once the owner allowed it: approvalops.ErrStale when the change no longer reads as the card proposed it
 	// (proposal, in lang, else the owner's language) or no longer has its effect (expectedDigest).
-	ApplyOwnSetting(ctx context.Context, call assistantwire.ToolCall, action string, key string, value json.RawMessage, lang string, proposal string, expectedDigest string) (string, error)
+	ApplyOwnSetting(ctx context.Context, call assistantwire.ToolCall, interactionID string, resolution proto.Resolution, action string, key string, value json.RawMessage, lang string, proposal string, expectedDigest string) (string, error)
 	// ApprovalWaitingWindow is how long a prepared card waits for its answer once the call that asked stopped waiting
 	// (the root's approvalWaitingWindow, which tests shorten).
 	ApprovalWaitingWindow() time.Duration
