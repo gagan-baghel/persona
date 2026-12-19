@@ -65,10 +65,10 @@ func TestVisitorOfWalksBack(t *testing.T) {
 		return root, id == "unreadable", came
 	}
 	books := func(_ context.Context, id string) (string, error) {
-		return map[string]string{"started": "full", "kept": "full"}[id], nil
+		return map[string]string{"started": "full", "kept": "full", "made-unsure": startedFrom + "agent", "owners-unsure": startedFrom + "owners"}[id], nil
 	}
 	for session, want := range map[string]string{"agent": "full", "owners": "", "loop": "", "blind": Unsure, "by hand": "", "": "",
-		"started": "full", "kept": "full"} {
+		"started": "full", "kept": "full", "made-unsure": "full", "owners-unsure": ""} {
 		if got := VisitorOf(context.Background(), "m", session, step, books); got != want {
 			t.Errorf("VisitorOf(%q) = %q, want %q", session, got, want)
 		}

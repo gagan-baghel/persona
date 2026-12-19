@@ -961,7 +961,8 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		}
 	}
 	if p, _ := params.(map[string]any); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil { // a visitor's start: kept as theirs under the id it is given first
-		if err := larkxComponent(s).KeepStart(ctx, s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])), device, method, p, s.models().LauncherAgent); err != nil {
+		todo, _ := s.todoNow(cmp.Or(p["todo_creation_id"], p["creation_id"], ctx.Value(placementTaskKey{}), any("")).(string)) // the to-do it is for
+		if err := larkxComponent(s).KeepStart(ctx, cmp.Or(requestrole.Visitor(ctx), s.visitor(ctx, "", todo.Origin)), todo.Origin, device, method, p, s.models().LauncherAgent); err != nil {
 			return beforeNodeWrite(method, rpc.NotSent(err)) // (outward_reader.go, larkxdm/visitor_starts.go)
 		}
 	}

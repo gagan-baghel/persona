@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -77,6 +78,9 @@ func VisitorOf(ctx context.Context, machine, session string, step func(machine, 
 		seen[id] = true
 		root, unknown, from := step(m, id)
 		books, err := kept(ctx, id)
+		if came, ok := strings.CutPrefix(books, startedFrom); ok { // made while its tree could not be told: from there
+			books, from = "", append(from, [2]string{"", came})
+		}
 		if root = cmp.Or(root, books); root != "" {
 			return root
 		}

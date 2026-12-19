@@ -39,9 +39,10 @@ func TestVisitorStartsAreKept(t *testing.T) {
 			t.Errorf("VisitorKept(%s) = %q, %v; want %q", id, r, err, root)
 		}
 	}
+	from := ""
 	start := func(s *Service, root, method string, p map[string]any) error {
 		t.Helper()
-		return s.KeepStart(ctx, root, "mac", method, p, agents)
+		return s.KeepStart(ctx, root, from, "mac", method, p, agents)
 	}
 	if err := start(s, "full", "session.start", map[string]any{"launcher": "claude", "session_id": "asked"}); err != nil {
 		t.Fatal(err)
@@ -71,8 +72,20 @@ func TestVisitorStartsAreKept(t *testing.T) {
 		}
 	}
 	if err := start(s, Unsure, "session.start", map[string]any{"launcher": "claude"}); err == nil || !strings.Contains(err.Error(), "try again") {
-		t.Errorf("a start whose tree cannot be told was made: %v", err)
+		t.Errorf("a start whose tree cannot be told, for no to-do, was made: %v", err)
 	}
+	// One for a to-do while its tree cannot be told goes on as the owner's would: a Claude one kept as come from the
+	// to-do's origin, another as before.
+	from = "conv-of-the-todo"
+	unsure, codex := map[string]any{"launcher": "claude"}, map[string]any{"launcher": "codex"}
+	if err := start(s, Unsure, "session.start", unsure); err != nil || unsure["session_id"] != "given-3" {
+		t.Errorf("a to-do's Claude start while its tree cannot be told: %v %v", unsure, err)
+	}
+	if err := start(s, Unsure, "session.start", codex); err != nil || codex["session_id"] != nil {
+		t.Errorf("a to-do's Codex start while its tree cannot be told: %v %v", codex, err)
+	}
+	check(s, "given-3", startedFrom+"conv-of-the-todo")
+	from = ""
 
 	restarted := &Service{}
 	restarted.Bind(h)
