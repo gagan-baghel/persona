@@ -654,7 +654,7 @@ func (s *Service) signalAsk(todo, to string, ix proto.Interaction, step int) {
 	if !held.IsZero() {
 		ctx := context.Background()
 		text := routedCardRelay(ix, s.inputCardSource(ix, false), held, prompts.RoutedCard{Language: string(s.lang(ctx)), Supervisory: true}).Text
-		s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: held, text: text})
+		s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{Card: ix.ID, At: held, Text: text})
 		s.signalInTurn(ctx, machine, to)
 	}
 	if s.askAlreadyQueued(todo, to) {

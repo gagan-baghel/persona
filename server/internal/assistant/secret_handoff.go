@@ -179,10 +179,6 @@ func (s *Service) handoffLauncher(ctx context.Context, machine, machineName, lau
 	return kind, shown, nil
 }
 
-func handoffStarts(l i18n.Lang, h *secretHandoff) string {
-	return sharedelegation.HandoffStarts(l, h.launcherKind, h.launcherShown)
-}
-
 // handoffApprove has the hand-off approved: by Always rules that cover every variable, else on its card. approvedBy is
 // "rule" or "device:<id>"; "" when it was not approved, with the tool's answer saying why.
 func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, h *secretHandoff, agent, cwd, prompt string) (approvedBy, answer string, err error) {
@@ -211,8 +207,8 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 	// Where it runs and what it is asked, for the card itself: never in the summary, which is also the push's text.
 	input.Agent, input.MachineName, input.Cwd, input.Prompt = agent, h.machineName, cwd, clip(oneLine(prompt), 200)
 	input.Launcher, input.LauncherKind = h.launcherShown, h.launcherKind
-	summary := handoffSummary(l, len(names), agent, h.machineName)
-	if starts := handoffStarts(l, h); starts != "" {
+	summary := sharedelegation.HandoffSummary(l, len(names), agent, h.machineName)
+	if starts := sharedelegation.HandoffStarts(l, h.launcherKind, h.launcherShown); starts != "" {
 		sep := ""
 		if l == i18n.En {
 			sep = " "
@@ -249,10 +245,6 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 		}
 	}
 	return approvedBy, "", nil
-}
-
-func handoffSummary(l i18n.Lang, count int, agent, machine string) string {
-	return sharedelegation.HandoffSummary(l, count, agent, machine)
 }
 
 func (s *Service) handoffUserTurn(ctx context.Context, machine, self string) bool {
@@ -648,10 +640,6 @@ func (s *Service) takeHandoffPush(id string) (handoffPushOutcome, bool) {
 	return o, ok
 }
 
-func handoffExpiredMessage(waited time.Duration, push handoffPushOutcome, pushed bool) string {
-	return sharedelegation.HandoffExpiredMessage(waited, push.err, push.res.Held, push.res.Reason, push.res.Devices, pushed)
-}
-
 // handoffValues are a hand-off's resolved values, in memory until the start is sent: stage seals them for one start,
 // wipe zeroes them.
 type handoffValues struct {
@@ -728,9 +716,6 @@ func (h *secretHandoff) granted(approvedBy string) string {
 }
 
 func checkSecretEnvArg(args json.RawMessage) error { return sharedelegation.CheckSecretEnvArg(args) }
-func withoutSecretEnv(args json.RawMessage) json.RawMessage {
-	return sharedelegation.WithoutSecretEnv(args)
-}
 func refusedWith(err error, code string) bool {
 	var re *rpc.Error
 	return errors.As(err, &re) && re.Code == code

@@ -9,6 +9,9 @@
 # Without it, web and full hub deploys use the release build (npm run build).
 # --skip-web (or PERSONA_DEPLOY_SKIP_WEB=1) skips building and uploading the web client during a hub deploy.
 # --go-jobs N or --go-jobs=N (or PERSONA_DEPLOY_GO_JOBS) sets concurrent go build jobs (default: 5; 1 for serial).
+# --allow-client-incompat (or PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1) passes --allow-client-incompat to the Hub's
+# staged `personad upgrade check`: deploy proceeds even when registered phones/apps are older than this build. The
+# affected devices are still listed. Prefer updating those apps; use this only when you accept the old clients.
 # --platforms LIST or --platforms=LIST overrides PERSONA_DEPLOY_PLATFORMS. Use comma-separated names
 # (linux-amd64,darwin-arm64), host, or auto for reachable targets. Default: build all six platforms.
 # A filtered hub deploy keeps only the selected platforms in the local Redeploy cache.
@@ -48,6 +51,7 @@ platform_filter=${PERSONA_DEPLOY_PLATFORMS:-}
 web_script=${PERSONA_DEPLOY_WEB_SCRIPT:-build}
 skip_web=${PERSONA_DEPLOY_SKIP_WEB:-0}
 go_jobs=${PERSONA_DEPLOY_GO_JOBS:-5}
+allow_client_incompat=${PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT:-0}
 invalid_platform() {
   echo "deploy: invalid platform '$1'; allowed: ${ALL_PLATFORMS[*]} host auto" >&2
   exit 2
@@ -57,6 +61,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --fast-web) web_script=build:development ;;
     --skip-web) skip_web=1 ;;
+    --allow-client-incompat) allow_client_incompat=1 ;;
     --go-jobs)
       [ $# -ge 2 ] || { echo "--go-jobs needs a value" >&2; exit 2; }
       go_jobs=$2; shift ;;
@@ -85,6 +90,11 @@ case "$skip_web" in
   "" | 0) skip_web=0 ;;
   1) ;;
   *) echo "PERSONA_DEPLOY_SKIP_WEB must be 0 or 1" >&2; exit 2 ;;
+esac
+case "$allow_client_incompat" in
+  "" | 0) allow_client_incompat=0 ;;
+  1) ;;
+  *) echo "PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1" >&2; exit 2 ;;
 esac
 if [[ ! "$go_jobs" =~ ^[1-9][0-9]*$ ]]; then
   echo "deploy: --go-jobs must be a positive integer (got '$go_jobs')" >&2
@@ -307,7 +317,8 @@ hub_program_recovery_guard='for marker in "$PERSONA_HOME/update/pending.json" "$
 done'
 # Run the candidate on the Hub machine before the database or rollback files can change.
 check_hub_upgrade() {
-  local id=$1 bin=$2 prefix script result=0
+  local id=$1 bin=$2 prefix script result=0 check_flag="" check_output
+  [ "${allow_client_incompat:-0}" = 1 ] && check_flag="--allow-client-incompat"
   prefix=$(python3 ../scripts/persona_identity.py --service hub --prefix -) || return 1
   script="$prefix
 set -e
@@ -316,15 +327,23 @@ staging=\$(mktemp -d)
 trap 'rm -rf \"\$staging\"' EXIT
 cat > \"\$staging/personad\"
 chmod 700 \"\$staging/personad\"
-\"\$staging/personad\" upgrade check"
+\"\$staging/personad\" upgrade check $check_flag"
+  # Capture the verdict/device list on stdout for the blocked-verdict hint; stderr (recovery guards, usage errors)
+  # streams through untouched so callers and tests see it in place.
   if declare -F is_here >/dev/null 2>&1 && is_here "$id"; then
-    bash -c "$script" < "$bin" || result=$?
+    check_output=$(bash -c "$script" < "$bin") || result=$?
   else
-    ssh -o ConnectTimeout=10 "$PERSONA_HUB_SSH" "$script" < "$bin" || result=$?
+    check_output=$(ssh -o ConnectTimeout=10 "$PERSONA_HUB_SSH" "$script" < "$bin") || result=$?
   fi
+  # The verdict and device list are the operator's evidence; replay them exactly once.
+  printf '%s\n' "$check_output"
   case "$result" in
     126|127) echo "$id: the ${bin##*/personad-} build does not run there" >&2 ;;
   esac
+  if [ "$result" -ne 0 ] && printf '%s\n' "$check_output" | grep -q '^client_compat_warning'; then
+    echo "$id: the staged build refused to start because registered devices run apps too old for it (see the list above)." >&2
+    echo "$id: update the Persona apps on those devices, then deploy again; or accept the risk and rerun with --allow-client-incompat (or PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1)." >&2
+  fi
   return "$result"
 }
 if [ -L bin ]; then

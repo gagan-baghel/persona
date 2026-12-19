@@ -927,16 +927,23 @@ func (s *Service) listedSession(machine, sid string) (proto.Session, bool) {
 	if !ok {
 		return proto.Session{}, false
 	}
-	list, err := s.archivedListed(context.Background(), machine, s.decorateInventory(machine, []proto.Session{row}, false), mark)
+	row, ok, err := s.listedRowLedger(context.Background(), machine, row, mark)
 	if err != nil {
 		s.logf("load agent archives: %v", err)
 	}
+	return row, ok
+}
+
+// listedRowLedger applies the deletion and archive ledgers to one row, as listedSession shows it; err is the archive's
+// read failure, with the row as the last snapshot marks it (a caller that must not guess refuses it).
+func (s *Service) listedRowLedger(ctx context.Context, machine string, row proto.Session, mark uint64) (proto.Session, bool, error) {
+	list, err := s.archivedListed(ctx, machine, s.decorateInventory(machine, []proto.Session{row}, false), mark)
 	if len(list) == 0 {
-		return proto.Session{}, false // an unreadable deletion ledger hides assistant rows rather than exposing them
+		return proto.Session{}, false, err // an unreadable deletion ledger hides assistant rows rather than exposing them
 	}
 	row = list[0]
 	row.SetHiddenByDirectory(s.hiddenByDirectory(machine, row))
-	return row, true
+	return row, true, err
 }
 
 // listedSessions are the sessions machine's node lists, each as the apps get it (listedSession, for the whole list, folded as the last complete list was): sessions without the rows only the archive keeps, for a reader of what runs on a machine. Those rows are offline, and every record of the machine is one (they only grow). Without the fleet in this process it is sessions, archive rows and all.

@@ -15,76 +15,79 @@ import (
 // Request is the decoded payload of one node "mcp.call" RPC. All fields are unexported to stay compliant with the
 // library layer's no-exported-record ratchet.
 type Request struct {
-	name                   string
-	args                   json.RawMessage
-	sessionID              string
-	callerCwd              string
-	origin                 string
-	assistant              bool
-	guest                  bool
-	waitUpdates            bool
-	callID                 json.RawMessage
-	opID                   string
-	via                    assistantwire.MCPCallVia
-	sourcePermission       proto.SourcePermission
-	visibilitySessionID    wireids.SessionID
-	visibilityUnattributed bool
-	verifiedEventCaller    bool
-	verifiedLaneCaller     bool
-	clientSchemaHash       string
-	clientSchemaSOTA       bool
-	clientSchemaCompact    bool
-	compactScheduleOnce    bool
+	name                      string
+	args                      json.RawMessage
+	sessionID                 string
+	callerCwd                 string
+	origin                    string
+	assistant                 bool
+	guest                     bool
+	waitUpdates               bool
+	callID                    json.RawMessage
+	opID                      string
+	via                       assistantwire.MCPCallVia
+	sourcePermission          proto.SourcePermission
+	visibilitySessionID       wireids.SessionID
+	visibilityUnattributed    bool
+	verifiedEventCaller       bool
+	verifiedLaneCaller        bool
+	verifiedSecretStoreCaller bool
+	clientSchemaHash          string
+	clientSchemaSOTA          bool
+	clientSchemaCompact       bool
+	compactScheduleOnce       bool
 }
 
 // DecodeRequest decodes the JSON params of a node "mcp.call" RPC.
 func DecodeRequest(params json.RawMessage) (Request, error) {
 	var wire struct {
-		Name                   string                   `json:"name"`
-		Args                   json.RawMessage          `json:"args"`
-		SessionID              string                   `json:"session_id"`
-		CallerCwd              string                   `json:"caller_cwd"`
-		Origin                 string                   `json:"origin"`
-		Assistant              bool                     `json:"assistant"`
-		Guest                  bool                     `json:"guest"`
-		WaitUpdates            bool                     `json:"wait_updates"`
-		CallID                 json.RawMessage          `json:"call_id"`
-		OpID                   string                   `json:"op_id"`
-		Via                    assistantwire.MCPCallVia `json:"via,omitempty"`
-		SourcePermission       proto.SourcePermission   `json:"source_permission"`
-		VisibilitySessionID    wireids.SessionID        `json:"visibility_session_id"`
-		VisibilityUnattributed bool                     `json:"visibility_unattributed"`
-		VerifiedEventCaller    bool                     `json:"verified_event_caller"`
-		VerifiedLaneCaller     bool                     `json:"verified_lane_caller"`
-		ClientSchemaHash       string                   `json:"client_schema_hash"`
-		ClientSchemaSOTA       bool                     `json:"client_schema_sota"`
-		ClientSchemaCompact    bool                     `json:"client_schema_compact"`
-		CompactScheduleOnce    bool                     `json:"compact_schedule_once"`
+		Name                      string                   `json:"name"`
+		Args                      json.RawMessage          `json:"args"`
+		SessionID                 string                   `json:"session_id"`
+		CallerCwd                 string                   `json:"caller_cwd"`
+		Origin                    string                   `json:"origin"`
+		Assistant                 bool                     `json:"assistant"`
+		Guest                     bool                     `json:"guest"`
+		WaitUpdates               bool                     `json:"wait_updates"`
+		CallID                    json.RawMessage          `json:"call_id"`
+		OpID                      string                   `json:"op_id"`
+		Via                       assistantwire.MCPCallVia `json:"via,omitempty"`
+		SourcePermission          proto.SourcePermission   `json:"source_permission"`
+		VisibilitySessionID       wireids.SessionID        `json:"visibility_session_id"`
+		VisibilityUnattributed    bool                     `json:"visibility_unattributed"`
+		VerifiedEventCaller       bool                     `json:"verified_event_caller"`
+		VerifiedLaneCaller        bool                     `json:"verified_lane_caller"`
+		VerifiedSecretStoreCaller bool                     `json:"verified_secret_store_caller"`
+		ClientSchemaHash          string                   `json:"client_schema_hash"`
+		ClientSchemaSOTA          bool                     `json:"client_schema_sota"`
+		ClientSchemaCompact       bool                     `json:"client_schema_compact"`
+		CompactScheduleOnce       bool                     `json:"compact_schedule_once"`
 	}
 	if err := json.Unmarshal(params, &wire); err != nil {
 		return Request{}, err
 	}
 	return Request{
-		name:                   wire.Name,
-		args:                   wire.Args,
-		sessionID:              wire.SessionID,
-		callerCwd:              wire.CallerCwd,
-		origin:                 wire.Origin,
-		assistant:              wire.Assistant,
-		guest:                  wire.Guest,
-		waitUpdates:            wire.WaitUpdates,
-		callID:                 wire.CallID,
-		opID:                   wire.OpID,
-		via:                    wire.Via,
-		sourcePermission:       wire.SourcePermission,
-		visibilitySessionID:    wire.VisibilitySessionID,
-		visibilityUnattributed: wire.VisibilityUnattributed,
-		verifiedEventCaller:    wire.VerifiedEventCaller,
-		verifiedLaneCaller:     wire.VerifiedLaneCaller,
-		clientSchemaHash:       wire.ClientSchemaHash,
-		clientSchemaSOTA:       wire.ClientSchemaSOTA,
-		clientSchemaCompact:    wire.ClientSchemaCompact,
-		compactScheduleOnce:    wire.CompactScheduleOnce,
+		name:                      wire.Name,
+		args:                      wire.Args,
+		sessionID:                 wire.SessionID,
+		callerCwd:                 wire.CallerCwd,
+		origin:                    wire.Origin,
+		assistant:                 wire.Assistant,
+		guest:                     wire.Guest,
+		waitUpdates:               wire.WaitUpdates,
+		callID:                    wire.CallID,
+		opID:                      wire.OpID,
+		via:                       wire.Via,
+		sourcePermission:          wire.SourcePermission,
+		visibilitySessionID:       wire.VisibilitySessionID,
+		visibilityUnattributed:    wire.VisibilityUnattributed,
+		verifiedEventCaller:       wire.VerifiedEventCaller,
+		verifiedLaneCaller:        wire.VerifiedLaneCaller,
+		verifiedSecretStoreCaller: wire.VerifiedSecretStoreCaller,
+		clientSchemaHash:          wire.ClientSchemaHash,
+		clientSchemaSOTA:          wire.ClientSchemaSOTA,
+		clientSchemaCompact:       wire.ClientSchemaCompact,
+		compactScheduleOnce:       wire.CompactScheduleOnce,
 	}, nil
 }
 
@@ -129,6 +132,14 @@ func (r Request) VerifiedLaneCaller(main bool) bool {
 	return false
 }
 
+// VerifiedSecretStoreCaller is the node's attestation that it bound this
+// non-assistant secret_store call's peer process to session. Guests and
+// unattributed visibility calls never carry it.
+func (r Request) VerifiedSecretStoreCaller() bool {
+	return r.verifiedSecretStoreCaller && r.name == "secret_store" && r.sessionID != "" &&
+		!r.assistant && !r.guest && !r.visibilityUnattributed
+}
+
 // CallIDString returns the decoded string call_id, or "" if absent or non-string.
 func (r Request) CallIDString() string {
 	var id string
@@ -160,6 +171,9 @@ func (r Request) WithTransport(callID json.RawMessage, waitUpdates bool) Request
 func (r Request) WithSchema(ctx context.Context, machine string, scene toolfold.Scene,
 	catalog func(context.Context, string, string, bool, bool) ([]proto.Tool, error),
 	language func(context.Context) string, logf func(string, ...any)) context.Context {
+	if r.VerifiedSecretStoreCaller() {
+		ctx = assistantwire.WithVerifiedSecretStoreCaller(ctx, r.sessionID)
+	}
 	return toolschema.WithClient(ctx, r.name, r.clientSchemaHash, r.clientSchemaCompact, func() ([]proto.Tool, error) {
 		tools, err := catalog(ctx, machine, r.sessionID, r.assistant, r.guest)
 		if err == nil && r.clientSchemaSOTA && r.assistant && !r.guest {

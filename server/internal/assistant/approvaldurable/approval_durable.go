@@ -239,6 +239,15 @@ func (c *Component) Finish(ctx context.Context, ix proto.Interaction, d *approva
 	}
 }
 
+func readPreparedApprovalWithClock(ctx context.Context, st preparedApprovalStore, id string) (state string, createdAt, expiresAt, dbNow time.Time, envelope []byte, found bool, err error) {
+	if lst, ok := st.(preparedApprovalLifecycleStore); ok {
+		row, okFound, qErr := lst.GetPreparedApprovalLifecycle(ctx, id)
+		return row.State, row.CreatedAt, row.ExpiresAt, row.DBNow, row.Envelope, okFound, qErr
+	}
+	state, createdAt, expiresAt, envelope, found, err = st.GetPreparedApproval(ctx, id)
+	return state, createdAt, expiresAt, time.Time{}, envelope, found, err
+}
+
 // FinishExpired ends the durable row of card ix, which the restart's sweep cancelled, if it still waits: expired when
 // its deadline passed, cancelled otherwise.
 func (c *Component) FinishExpired(ctx context.Context, ix proto.Interaction) {
@@ -248,7 +257,7 @@ func (c *Component) FinishExpired(ctx context.Context, ix proto.Interaction) {
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-	state, createdAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, ix.ID)
+	state, createdAt, expiresAt, dbNow, envelope, found, err := readPreparedApprovalWithClock(readCtx, st, ix.ID)
 	cancel()
 	if err != nil || !found || state != db.PreparedApprovalPending {
 		return
@@ -261,8 +270,12 @@ func (c *Component) FinishExpired(ctx context.Context, ix proto.Interaction) {
 	} else if !ix.CreatedAt.IsZero() && !sameTimestampMicro(createdAt, ix.CreatedAt) {
 		return
 	}
+	refNow := time.Now()
+	if !dbNow.IsZero() {
+		refNow = dbNow
+	}
 	targetState := db.PreparedApprovalCancelled
-	if !expiresAt.After(time.Now()) {
+	if !expiresAt.After(refNow) {
 		targetState = db.PreparedApprovalExpired
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
@@ -382,7 +395,7 @@ func (c *Component) RetainWaitingWithAbort(ctx context.Context, entry JournalEnt
 	}
 	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
 	defer cancel()
-	state, storedAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, entry.ID)
+	state, storedAt, expiresAt, dbNow, envelope, found, err := readPreparedApprovalWithClock(readCtx, st, entry.ID)
 	if err != nil {
 		return false, err
 	}
@@ -448,7 +461,11 @@ func (c *Component) RetainWaitingWithAbort(ctx context.Context, entry JournalEnt
 		return false, nil
 	}
 	now := time.Now()
-	if !expiresAt.After(now) {
+	refNow := now
+	if !dbNow.IsZero() {
+		refNow = dbNow
+	}
+	if !expiresAt.After(refNow) {
 		return false, nil
 	}
 	rec, err := recorder.InteractionRecord(readCtx, entry.ID)
@@ -469,6 +486,7 @@ type RestoreSnapshot struct {
 	state        string
 	createdAt    time.Time
 	expiresAt    time.Time
+	dbNow        time.Time
 	durable      approvalops.Durable
 	validDurable bool
 	hasJournal   bool
@@ -492,7 +510,7 @@ func (c *Component) ReadForRestore(ctx context.Context, store platform.Store, ix
 		return RestoreSnapshot{}, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-	state, createdAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, ix.ID)
+	state, createdAt, expiresAt, dbNow, envelope, found, err := readPreparedApprovalWithClock(readCtx, st, ix.ID)
 	cancel()
 	if err != nil {
 		return RestoreSnapshot{}, err
@@ -505,6 +523,7 @@ func (c *Component) ReadForRestore(ctx context.Context, store platform.Store, ix
 		state:     state,
 		createdAt: createdAt,
 		expiresAt: expiresAt,
+		dbNow:     dbNow,
 	}
 	if err := json.Unmarshal(envelope, &snap.durable); err == nil {
 		snap.validDurable = true
@@ -546,14 +565,30 @@ func (c *Component) RestoreLocked(stored proto.Interaction, snap RestoreSnapshot
 	if !hasExec {
 		return false, time.Time{}, db.PreparedApprovalCancelled
 	}
-	if !snap.expiresAt.After(now) || !stored.ExpiresAt.After(now) {
+	refNow := now
+	if !snap.dbNow.IsZero() {
+		refNow = snap.dbNow
+	}
+	if !snap.expiresAt.After(refNow) || !stored.ExpiresAt.After(now) {
 		return false, time.Time{}, db.PreparedApprovalExpired
 	}
 
 	effectiveDeadline := stored.ExpiresAt.UTC()
-	durableExpires := snap.expiresAt.UTC()
-	if !snap.durable.ExpiresAt().IsZero() && sameTimestampMicro(snap.durable.ExpiresAt(), snap.expiresAt) {
-		durableExpires = snap.durable.ExpiresAt().UTC()
+	var durableExpires time.Time
+	if !snap.dbNow.IsZero() {
+		remDB := snap.expiresAt.Sub(snap.dbNow)
+		durableExpires = now.Add(remDB).UTC()
+		if !snap.durable.ExpiresAt().IsZero() {
+			remDurable := snap.durable.ExpiresAt().Sub(now)
+			if diff := remDurable - remDB; diff >= -5*time.Second && diff <= 5*time.Second {
+				durableExpires = snap.durable.ExpiresAt().UTC()
+			}
+		}
+	} else {
+		durableExpires = snap.expiresAt.UTC()
+		if !snap.durable.ExpiresAt().IsZero() && sameTimestampMicro(snap.durable.ExpiresAt(), snap.expiresAt) {
+			durableExpires = snap.durable.ExpiresAt().UTC()
+		}
 	}
 	if durableExpires.Before(effectiveDeadline) {
 		effectiveDeadline = durableExpires

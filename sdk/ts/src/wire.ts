@@ -7947,6 +7947,8 @@ export interface ConnectorMessageReaction {
   key: string;
   label?: string;
   count?: number;
+  /** Whether the owner placed this reaction, even when operator details are omitted or truncated. */
+  mine?: boolean;
   operators?: ConnectorReactionOperator[];
 }
 
@@ -8173,6 +8175,8 @@ export interface ConnectorKBItem {
   importance?: string;
   relevance?: number;
   tags?: string[];
+  /** Add-only sensitive-information categories attached by policy inspection, kept apart from tags. */
+  sensitive_categories?: string[];
   locked?: boolean;
   tagged_at?: string;
   pinned?: string;

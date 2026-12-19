@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -37,6 +39,10 @@ type adminState struct {
 	env  *AdminConfig // PERSONA_ADMIN_ACCESS / PERSONA_ADMIN_CIDRS, nil when unset
 	name *string      // hub.json's "name" once the admin UI changed or reloaded it; nil: h.cfg.Name
 	bad  string       // why the configured scope was refused (it then acts as loopback)
+
+	// core is the converged httpauth component (auth/setup/scope/books/handlers), built once and bound to h.
+	coreOnce sync.Once
+	core     *httpauth.Admin
 
 	setup          *setupCode  // the first-run setup code (admin_setupcode.go), nil when none is live
 	failures       authLimiter // failed sign-ins per source
@@ -296,4 +302,284 @@ func (h *Hub) restartHub() {
 	}
 	h.logf("admin: restart requested from the admin UI")
 	osproc.TerminateSelf()
+}
+func (h *Hub) adminCore() *httpauth.Admin {
+	h.adminInit()
+	h.admin.coreOnce.Do(func() {
+		h.admin.core = httpauth.New(h.adminDeps())
+	})
+	return h.admin.core
+}
+
+// adminDeps builds the component dependency surface. The seam closures read h.admin fields at call time so the
+// existing test overrides (h.admin.prefixes/container/gateways/now) keep working even when assigned after construction.
+func (h *Hub) adminDeps() httpauth.Deps {
+	d := httpauth.Deps{
+		Dir:       h.cfg.dir,
+		Listen:    h.cfg.Listen,
+		Token:     h.cfg.Token,
+		Version:   func() string { return h.version },
+		HubName:   h.hubName,
+		HubID:     h.hubID,
+		PublicURL: h.cfg.PublicURL,
+		Public: func() httpauth.PublicView {
+			return httpauth.PublicView{
+				TLSListen:     h.cfg.Public.TLSListen,
+				Advertise:     h.cfg.Public.Advertise,
+				AdvertiseIPv6: h.cfg.Public.AdvertiseIPv6,
+				AdvertiseLAN:  h.cfg.Public.AdvertiseLAN,
+			}
+		},
+		Security: func() httpauth.SecurityView {
+			return httpauth.SecurityView{
+				TrustedCIDRs:          h.cfg.Security.TrustedCIDRs,
+				AllowPublicPlaintext:  h.cfg.Security.AllowPublicPlaintext,
+				PlaintextLoopbackOnly: h.cfg.Security.PlaintextLoopbackOnly,
+				PrivateNetworkOnly:    h.cfg.Security.PrivateNetworkOnly,
+				AuthFailures:          h.cfg.Security.AuthFailures,
+				AuthWindowSeconds:     h.cfg.Security.AuthWindowSeconds,
+				AuthBlockSeconds:      h.cfg.Security.AuthBlockSeconds,
+				AuthMaxSources:        h.cfg.Security.AuthMaxSources,
+			}
+		},
+		File:       func() httpauth.AdminConfig { h.admin.mu.Lock(); defer h.admin.mu.Unlock(); return h.admin.file },
+		Env:        func() *httpauth.AdminConfig { h.admin.mu.Lock(); defer h.admin.mu.Unlock(); return h.admin.env },
+		FirstSetup: func() string { return h.cfg.Admin.FirstSetup },
+		Now: func() time.Time {
+			if h.admin.now != nil {
+				return h.admin.now()
+			}
+			return time.Now()
+		},
+		Logf:        h.logf,
+		RequestLang: h.requestLang,
+		PendingRestart: func(l i18n.Lang) httpauth.RestartView {
+			r := h.pendingRestart(l)
+			return httpauth.RestartView{Required: r.Required, Reasons: r.Reasons}
+		},
+		Prefixes: func() []httpauth.InterfacePrefix {
+			if h.admin.prefixes != nil {
+				ps := h.admin.prefixes()
+				out := make([]httpauth.InterfacePrefix, len(ps))
+				for i, p := range ps {
+					out[i] = httpauth.InterfacePrefix{Prefix: p.prefix, VPN: p.vpn}
+				}
+				return out
+			}
+			return httpauth.LocalInterfacePrefixes()
+		},
+		Container: func() bool {
+			if h.admin.container != nil {
+				return h.admin.container()
+			}
+			return httpauth.InContainer()
+		},
+		Gateways: func() []netip.Addr {
+			if h.admin.gateways != nil {
+				return h.admin.gateways()
+			}
+			if !httpauth.InContainer() {
+				return nil
+			}
+			return httpauth.CachedContainerGateways()
+		},
+		RemoteIP:   func(r *http.Request) netip.Addr { return remoteIP(r) },
+		FromPublic: fromPublicProxy,
+		LogGateway: func(ip netip.Addr) {
+			h.logf("admin: %s is this container's gateway (port mapping hides the real source): not let into the admin UI as LAN; "+
+				"see docs/operations/admin.md for Docker Desktop / OrbStack", ip)
+		},
+		Scope: func() httpauth.AdminScope { return h.adminScopeHTTP() },
+		AdminStore: func() (httpauth.AdminStore, bool) {
+			s, ok := h.store.(httpauth.AdminStore)
+			return s, ok && h.store != nil
+		},
+		DeviceStore: func() (httpauth.DeviceTokenStore, bool) {
+			s, ok := h.store.(httpauth.DeviceTokenStore)
+			return s, ok && h.store != nil
+		},
+		OwnerBindings: func() (httpauth.OwnerBindingStore, bool) {
+			s, ok := h.store.(httpauth.OwnerBindingStore)
+			return s, ok && h.store != nil
+		},
+		OwnerAuto: func() (httpauth.OwnerAutoStore, bool) {
+			s, ok := h.store.(httpauth.OwnerAutoStore)
+			return s, ok && h.store != nil
+		},
+		Reload: h.adminReload,
+		Disk: func() (*httpauth.DiskConfigView, error) {
+			cfg, err := h.diskConfig()
+			if err != nil || cfg == nil {
+				return nil, err
+			}
+			return &httpauth.DiskConfigView{
+				PublicURL: cfg.PublicURL,
+				Public: httpauth.PublicView{
+					TLSListen:     cfg.Public.TLSListen,
+					Advertise:     cfg.Public.Advertise,
+					AdvertiseIPv6: cfg.Public.AdvertiseIPv6,
+					AdvertiseLAN:  cfg.Public.AdvertiseLAN,
+				},
+			}, nil
+		},
+		TLSPin: h.tlsPin,
+		Endpoints: func() []httpauth.EndpointView {
+			eps := h.endpointList()
+			out := make([]httpauth.EndpointView, len(eps))
+			for i, e := range eps {
+				out[i] = httpauth.EndpointView{URL: e.URL, Kind: e.Kind, Port: e.Port, Scheme: e.Scheme, SeenAt: e.SeenAt}
+			}
+			return out
+		},
+		ApplyFileAccess: func(access string, cidrs []string) {
+			h.admin.mu.Lock()
+			defer h.admin.mu.Unlock()
+			h.admin.file.Access = access
+			if access == "cidrs" {
+				h.admin.file.CIDRs = cidrs
+			}
+		},
+		Machines: h.machineDeps(),
+	}
+	return d
+}
+
+func (h *Hub) machineDeps() httpauth.MachineDeps {
+	return httpauth.MachineDeps{
+		DiskMachines: func() ([]httpauth.MachineEntry, bool) {
+			cfg, err := h.diskConfig()
+			if err != nil || cfg == nil {
+				return nil, false
+			}
+			return machineEntriesHTTP(cfg.Machines), true
+		},
+		MachineList: h.machineList,
+		LocalMachine: func(id string) *httpauth.MachineDetail {
+			m := h.localMachine(id)
+			if m == nil {
+				return nil
+			}
+			return &httpauth.MachineDetail{Address: m.cfg.Address, Proxy: m.cfg.Proxy, Derived: m.derived, Paths: h.pathInfos(m)}
+		},
+		KnownEntries: func() []httpauth.MachineEntry { return machineEntriesHTTP(h.knownEntries()) },
+		KnownEntry: func(id string) *httpauth.MachineEntry {
+			mc := h.knownEntry(id)
+			if mc == nil {
+				return nil
+			}
+			e := machineEntryHTTP(*mc)
+			return &e
+		},
+		MachineByID: func(id string) *httpauth.MachineDetail {
+			m := h.machineByID(id)
+			if m == nil {
+				return nil
+			}
+			return &httpauth.MachineDetail{Address: m.cfg.Address, Proxy: m.cfg.Proxy, Derived: m.derived, Paths: h.pathInfos(m)}
+		},
+		KeptBy:       h.keptBy,
+		LinkPairable: h.linkPairable,
+		PendingRestart: func(l i18n.Lang) httpauth.RestartView {
+			r := h.pendingRestart(l)
+			return httpauth.RestartView{Required: r.Required, Reasons: r.Reasons}
+		},
+		RequestLang: h.requestLang,
+
+		AddOwnedLocalMachine: func(ctx context.Context, mc *httpauth.MachineConfigView, manager string, raw json.RawMessage) error {
+			if len(raw) > 0 {
+				// Exact original semantics: decode the full local config object and override only
+				// ID/Name/Kind/Icon from the request's top-level fields (`local := *in.Config; …`).
+				full := &MachineConfig{}
+				if err := json.Unmarshal(raw, full); err != nil {
+					return err
+				}
+				full.ID, full.Name, full.Kind, full.Icon = mc.ID, mc.Name, mc.Kind, mc.Icon
+				return h.addOwnedLocalMachine(ctx, full, manager)
+			}
+			return h.addOwnedLocalMachine(ctx, machineConfigFromHTTP(mc), manager)
+		},
+		AddSSHMachine: func(ctx context.Context, mc *httpauth.MachineConfigView, actor string) error {
+			return h.addSSHMachine(ctx, machineConfigFromHTTP(mc), actor)
+		},
+		AddMachine: func(ctx context.Context, mc *httpauth.MachineConfigView, by string) error {
+			return h.addMachine(machineConfigFromHTTP(mc), by)
+		},
+		RenameMachine: h.renameMachine,
+		ServeRemove:   h.serveMachineRemove,
+		TestSSH:       h.testMachineSSH,
+		PairConnector: h.pairConnector,
+		NewPairCode: func(ctx context.Context, machine string) (httpauth.PairInfo, error) {
+			p, err := h.newPairCode(ctx, machine)
+			if err != nil {
+				return httpauth.PairInfo{}, err
+			}
+			return httpauth.PairInfo{Token: p.Token, ExpiresAt: p.ExpiresAt, URL: p.URL, FP: p.FP, PairURL: p.PairURL}, nil
+		},
+		EditKept:     h.editKeptMachine,
+		KeeperErr:    keeperErr,
+		RefuseAdd:    func(status int, code string, err error) error { return refuseAdd(status, code, err) },
+		WriteAddErr:  writeAddMachineErr,
+		MachineAudit: h.machineAudit,
+		Reconnect: func(id string) {
+			if m := h.localMachine(id); m != nil {
+				m.reconnect()
+			}
+		},
+
+		MemberRefuses: h.memberRefuses,
+		IsMember:      h.isMember,
+		CenterID:      h.centerID,
+		HubNameOf:     h.hubNameOf,
+		ShortID:       shortID,
+
+		Revoked:         h.revoked,
+		SendRevocations: h.sendRevocations,
+		NewlyReachable: func(old, v any) []string {
+			var ov *meshView
+			if v != nil {
+				ov = v.(*meshView)
+			}
+			return newlyReachable(nil, ov)
+		},
+		MeshView: func() any { return h.meshView() },
+	}
+}
+
+// adminScopeHTTP converts the root effective scope (lowercase fields) to the httpauth alias shape.
+func (h *Hub) adminScopeHTTP() httpauth.AdminScope {
+	s := h.adminScope()
+	return httpauth.AdminScope{Access: s.access, CIDRs: s.cidrs, Trusted: s.trusted, FromEnv: s.fromEnv}
+}
+
+func machineEntriesHTTP(in []MachineConfig) []httpauth.MachineEntry {
+	out := make([]httpauth.MachineEntry, 0, len(in))
+	for _, m := range in {
+		out = append(out, machineEntryHTTP(m))
+	}
+	return out
+}
+
+func machineEntryHTTP(m MachineConfig) httpauth.MachineEntry {
+	return httpauth.MachineEntry{
+		ID: m.ID, Name: m.Name, Kind: m.Kind, Icon: m.Icon, SSHHost: m.SSHHost,
+		TailcatAddr: m.TailcatAddr, Address: m.Address, Proxy: m.Proxy,
+	}
+}
+
+// machineConfigFromHTTP rebuilds the root MachineConfig. When the handler captured the full local "config" object,
+// its raw JSON is decoded first so every field is preserved; the handler's ID/Name/Kind/Icon overrides win, matching
+// the original inline copy.
+func machineConfigFromHTTP(mc *httpauth.MachineConfigView) *MachineConfig {
+	cfg := &MachineConfig{}
+	if mc != nil {
+		cfg.ID, cfg.Name, cfg.Kind, cfg.Icon = mc.ID, mc.Name, mc.Kind, mc.Icon
+		cfg.SSHHost = mc.SSHHost
+		if mc.Address != "" {
+			cfg.Address = mc.Address
+		}
+		if mc.Proxy != "" {
+			cfg.Proxy = mc.Proxy
+		}
+	}
+	return cfg
 }

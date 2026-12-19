@@ -936,7 +936,7 @@ func (h *Manager) report() extwire.Report {
 		}
 		if d := h.desktopOf(m); d != nil {
 			x.Desktop = d
-			x.ScreenPort = x.ScreenPort || opensScreen(d) // a Linux desktop's VNC (#18142, desktop.go)
+			x.ScreenPort = x.ScreenPort || opensScreen(d) // a Linux or Windows desktop's VNC (desktop.go)
 		}
 		if x.Computer != nil || x.Browser != nil || x.IPhone != nil || x.Desktop != nil {
 			r.Machines[m.cfg.ID] = x

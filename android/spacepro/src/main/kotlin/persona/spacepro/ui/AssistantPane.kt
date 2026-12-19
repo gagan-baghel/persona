@@ -276,7 +276,7 @@ fun ConversationPane(
     }
     val speaker = if (session.assistant) stringResource(R.string.spacepro_app_name)
         else session.agentLabel.takeIf(String::isNotBlank) ?: session.displayTitle
-    val computerName = state.machines.firstOrNull { it.id == session.machineId }?.displayName
+    val computerName = state.machineById[session.machineId]?.displayName
     val dictatingHere = state.activeDictationSessionKey == session.key &&
         state.activeDictationOwner == dictationOwner
     val dictationLockedElsewhere = state.activeDictationSessionKey == session.key && !dictatingHere

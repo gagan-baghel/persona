@@ -1,5 +1,5 @@
 // Category content renderer for Settings v2 (#23352, #23508, #24153, #28869):
-// Routes all 18 Settings v2 categories and in-place subpages to their pages,
+// Routes all 19 Settings v2 categories and in-place subpages to their pages,
 // each page a chunk of its own behind a PageBoundary and Suspense.
 import { Suspense, type ReactNode } from "react";
 import type { SettingsV2Route } from "../../lib/settings/compat-routes";
@@ -28,6 +28,7 @@ import {
   RepositoriesPage,
   ShortcutSettings,
   SkillsPage,
+  backgroundAiPageNode,
 } from "./category-pages";
 import type { V2CategoryId } from "./registry";
 
@@ -135,6 +136,8 @@ function CategoryPage({
       );
     case "safety":
       return <PermissionsPage manager={linkedManager} />;
+    case "background-ai":
+      return backgroundAiPageNode();
     case "models":
       return (
         <ModelsPageV2

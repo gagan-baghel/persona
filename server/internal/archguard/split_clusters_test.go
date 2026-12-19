@@ -282,6 +282,11 @@ var movedClusters = []struct {
 	{"node", "node/actionbatchgate", nil, nil},
 	{"node", "node/launchhook", nil, nil},
 	{"node", "node/runtimeextras", nil, nil},
+	// The delivery evidence repository names and their matching (#35532) moved into node/workspace/deliveryrepo, next
+	// to the Git origins they are matched against; delivery_verify.go keeps the RPCs, the verifier registry and the
+	// checkout checks. The row locks the names they had in the root out of it.
+	{"node", "node/workspace/deliveryrepo", nil, []string{"normalizeDeliveryRepository", "validDeliveryHost",
+		"deliveryRepoRef", "splitDeliveryRepository", "requestDeliveryRepo", "deliveryOriginMatches"}},
 	{"assistant", "chatsearch", []string{"search_text"}, nil},
 	{"assistant", "assistant/saved", []string{"saved_"}, nil},
 	{"assistant", "../extensions/knowledge-history", []string{"kb_history"}, nil}, // moved on into the portable driver (#31852)
@@ -1311,6 +1316,33 @@ var movedClusters = []struct {
 	// nil the automatic exported-name cross-check locks every sessioncache export from being
 	// redeclared as an exported root symbol.
 	{"hub", "hub/sessioncache", nil, nil},
+	// Stage 2 ADMIN-1 (#34788): the nine flat admin_*.go files converged into the existing httpauth application
+	// package. The root keeps thin adapters, lowercase wrappers/aliases and route-literal registration shells; the
+	// automatic exported-name cross-check locks every other httpauth export out of the root. Four genuine
+	// coexistences are recorded in autoScanNameSkip: the public AdminCommand CLI entry, the AdminConfig alias the
+	// ~20 root test/config sites construct, and the pre-existing root Machine/Device core types the DTO aliases
+	// share a name with (reached by selector in the package).
+	{"hub", "hub/httpauth", nil, nil},
+	// Stage 2 A2A-1 (#34788, Plan X+): the stateful A2A core single-writer engine moved out of the assistant root
+	// into the existing assistant/a2ahop application package: the delivery queue and its ten-minute confirmation
+	// window / retry backoff (a2a_delivery.go), the task/body/launch and send-state core (a2a.go), the wake book,
+	// rate/coalesce limits and owner-turn hop verification (a2a_wake.go) and the in-session routing book
+	// (a2a_inturn.go). Those four root files are deleted, so their exact prefixes are locked against return.
+	// The root keeps a thin compatibility bridge: type aliases (a2aTask = a2ahop.Task, a2aWakeBook = a2ahop.WakeBook,
+	// inTurnNote = a2ahop.Note, ...), shared error/sentinel variables, status/window constants, the a2ahop.Deps
+	// adapter over *Service and the historical *Service delegators in a2ahop_wire.go / a2ahop_delegators.go, plus the
+	// not-yet-moved HTTP/tools/resolve/read entry points (A2A-2). The names below left under their old root names and
+	// must not be redeclared; names that remain as aliases or lowercase forwarders are intentionally omitted. The old
+	// mutable a2aWakeSenderMax package variable became a2ahop.WakeSenderMax (overridable via WakeBook.SenderMax for
+	// tests), so its old root name is locked too.
+	{"assistant", "assistant/a2ahop", []string{
+		"a2a_delivery.go", "a2a.go", "a2a_wake.go", "a2a_inturn.go",
+	}, []string{
+		"a2aTaskSendable", "a2aActiveDelivery", "a2aTrackedAuthPending", "a2aWaitingReason",
+		"a2aInteractionRecorder", "a2aWakeFailure", "a2aWakeKey", "a2aWakeSenderKey",
+		"a2aWakeSenderMax", "a2aAssistantWakeAllowed", "a2aCannotDeliverReason",
+		"a2aIsManagedWaitingReason", "a2aReportSuperseded",
+	}},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"
@@ -1342,8 +1374,8 @@ const nodeChildPackageCeiling = 49
 // nodeChildPackages returns the scanned admission packages that are direct children of internal/node:
 // exactly one path segment below the root (internal/node/<domain>). The root package internal/node
 // itself is not counted, and neither is a domain-internal second-level package such as
-// internal/node/secgate/inboxpolicy (three segments): that nested package is measured on its own by
-// the subpackage size guard but is not one of the flat children the micro-package ratchet caps. The
+// internal/node/secgate/inboxpolicy (three segments): that nested package is a domain-internal layer
+// and is not one of the flat children the micro-package ratchet caps. The
 // admission scan (scanInternalPackages) already yields only this depth; the explicit segment check
 // keeps the helper correct for any inventory it is handed, including the merge-base path list.
 func nodeChildPackages(packages []string) []string {
@@ -1480,11 +1512,12 @@ var componentNames = []string{"New", "Options"}
 // Every entry is keyed by the row's subpackage and names the exact root declaration it coexists with; new entries
 // need a comment on the row explaining why the root symbol stays.
 var autoScanNameSkip = map[string]map[string]bool{
-	"agentexec/cursor":  {"Launch": true},                    // cursor export.go Launch is the ACP launch constructor alias; root managed.go Launch is the managed launch entry
-	"node/runtimerelay": {"Relay": true},                     // subpkg Relay is the relay connection type; root attach.go Relay is the byte-copy pipe helper
-	"node/localext":     {"Probe": true, "MemoryFile": true}, // localext.Probe is the catalog probe func (absorbed mcpcatalog); root launcherprobe.go Probe is the launcher probe struct. localext.MemoryFile is the card engine's alias to its unexported shape; root memory.go keeps the manager-facing JSON wire record MemoryFile (frozen node record baseline) and converts at the seam.
-	"sessionexec":       {"Admission": true},                 // subpkg Admission is the route admission; root node_methods.go Admission is the root request descriptor
-	"hub/updateprogram": {"AdmitDirectSwitch": true},         // package AdmitDirectSwitch is the home-rooted rule; root AdmitDirectSwitch is the public hubcli entry delegating to it
+	"agentexec/cursor":  {"Launch": true},                                                             // cursor export.go Launch is the ACP launch constructor alias; root managed.go Launch is the managed launch entry
+	"node/runtimerelay": {"Relay": true},                                                              // subpkg Relay is the relay connection type; root attach.go Relay is the byte-copy pipe helper
+	"node/localext":     {"Probe": true, "MemoryFile": true},                                          // localext.Probe is the catalog probe func (absorbed mcpcatalog); root launcherprobe.go Probe is the launcher probe struct. localext.MemoryFile is the card engine's alias to its unexported shape; root memory.go keeps the manager-facing JSON wire record MemoryFile (frozen node record baseline) and converts at the seam.
+	"sessionexec":       {"Admission": true},                                                          // subpkg Admission is the route admission; root node_methods.go Admission is the root request descriptor
+	"hub/updateprogram": {"AdmitDirectSwitch": true},                                                  // package AdmitDirectSwitch is the home-rooted rule; root AdmitDirectSwitch is the public hubcli entry delegating to it
+	"hub/httpauth":      {"AdminCommand": true, "AdminConfig": true, "Machine": true, "Device": true}, // AdminCommand is the public hubcli CLI wrapper delegating to the package; AdminConfig is the root config alias ~20 test/config sites construct; Machine/Device are pre-existing root core types the moved wire aliases share names with
 }
 
 func TestMovedClustersStayOut(t *testing.T) {

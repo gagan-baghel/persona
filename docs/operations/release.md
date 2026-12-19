@@ -95,8 +95,9 @@ iOS crash reports carry instruction addresses and image UUIDs (#34818); the back
   client with `PERSONA_WEB_SOURCEMAPS` naming a temporary directory, where the build writes each script as served and
   its map (never into `web/dist` or a binary, and the directory is removed afterwards), then upload them with
   `sentry-cli releases new` and `sentry-cli sourcemaps upload --url-prefix ~/assets` under the release the page reports,
-  `persona-web@<hash>` (the entry script's hash in `web/dist/index.html`). Same `PERSONA_SYMBOLS_URL`, `_ORG`, token and
-  `_CLI` as above, and `PERSONA_WEB_SYMBOLS_PROJECT`, the project the web app's SDK sends to; the same rules for printing.
+  `persona-web@<hash>` (the hash of the entry script that the built web app's `index.html` loads). Same
+  `PERSONA_SYMBOLS_URL`, `_ORG`, token and `_CLI` as above, and `PERSONA_WEB_SYMBOLS_PROJECT`, the project the web
+  app's SDK sends to; the same rules for printing.
   Not configured: one line, and the deploy or release goes on; a failed upload is one warning.
 
 ## Unattended default-branch releases

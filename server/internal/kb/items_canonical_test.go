@@ -205,7 +205,7 @@ func TestMinutesLinkBecomesAStub(t *testing.T) {
 		At: time.Now().Add(-time.Hour).UTC(), CanonicalKey: "feishu_minute:obcnStub", Revision: 1, Content: "transcript",
 		Sources: []kbwire.SourceRef{syncRef("primary~a1", "drive")}})
 	meetings := 0
-	for _, it := range e.Store.Items(KindMeeting) {
+	for _, it := range e.Store.ItemsWithContent(KindMeeting) {
 		if strings.Contains(it.URL, "obcnStub") {
 			meetings++
 			if it.Content != "transcript" {

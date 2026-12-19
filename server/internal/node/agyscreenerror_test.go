@@ -266,13 +266,13 @@ func TestAgyPaneFilesScreenVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := &agyPaneFiles{source: agyTranscriptPath, primary: info}
-	current := &agyPaneFiles{source: agyTranscriptPath, primary: info, screen: 1}
+	old := agyNewPaneFiles(agyTranscriptPath, info, 0)
+	current := agyNewPaneFiles(agyTranscriptPath, info, 1)
 	later := time.Now().Add(time.Hour)
-	if !old.reusable(&agyPaneFiles{source: agyTranscriptPath, primary: info}, later) {
+	if !old.Reusable(agyNewPaneFiles(agyTranscriptPath, info, 0), later) {
 		t.Fatal("unchanged files are not reusable")
 	}
-	if old.reusable(current, later) {
+	if old.Reusable(current, later) {
 		t.Fatal("files read before a screen error are reusable after it")
 	}
 }

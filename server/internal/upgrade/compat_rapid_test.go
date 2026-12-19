@@ -257,8 +257,14 @@ func TestRapidTrackPredicatesMatchTheirDefinition(t *testing.T) {
 		}
 		previous := rapidValidPreviousPolicy(rt)
 		policy := rapidRandomPolicy(rt)
+		preserves := func(cur, old releaseTrack) bool {
+			return cur.Read[0] <= old.Read[0] && cur.Write[0] <= old.Write[0] &&
+				cur.Read[1] >= old.Read[1] && cur.Write[1] >= old.Write[1]
+		}
 		wantAnchorSafe := policy.format == preflightFormat &&
-			!clientFloorRaised(previous, policy) && !databaseFloorRaised(previous, policy)
+			!clientFloorRaised(previous, policy) &&
+			policy.Hub.From == 0 && policy.Manager.From == 0 &&
+			preserves(policy.Hub, previous.Hub) && preserves(policy.Manager, previous.Manager)
 		if bridgeAnchorSafe(previous, policy) != wantAnchorSafe {
 			rt.Fatalf("bridgeAnchorSafe=%v, want %v for %+v vs %+v",
 				bridgeAnchorSafe(previous, policy), wantAnchorSafe, policy, previous)

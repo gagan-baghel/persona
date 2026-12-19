@@ -284,24 +284,6 @@ func (rh *RuntimeHost) releaseSessionGates(sessions []string) {
 	}
 }
 
-func mergeUniqueStrings(a, b []string) []string {
-	out := make([]string, 0, len(a)+len(b))
-	seen := make(map[string]struct{}, len(a)+len(b))
-	for _, list := range [][]string{a, b} {
-		for _, s := range list {
-			if s == "" {
-				continue
-			}
-			if _, ok := seen[s]; ok {
-				continue
-			}
-			seen[s] = struct{}{}
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 func (rh *RuntimeHost) scheduleSessionGateRelease(h *runtimeConn, procID osproc.ProcIdentity, released []string) {
 	if len(released) == 0 {
 		return
@@ -324,7 +306,7 @@ func (rh *RuntimeHost) scheduleSessionGateRelease(h *runtimeConn, procID osproc.
 		if prev := rh.pendingReleases[id]; prev != nil {
 			prev.timer.Stop()
 			delete(rh.pendingReleases, id)
-			immediate = mergeUniqueStrings(prev.sessions, immediate)
+			immediate = runtimeextras.MergeUniqueStrings(prev.sessions, immediate)
 		}
 	} else {
 		if rh.pendingReleases == nil {
@@ -336,7 +318,7 @@ func (rh *RuntimeHost) scheduleSessionGateRelease(h *runtimeConn, procID osproc.
 			if prev.instance != "" && instance != "" && prev.instance != instance {
 				immediate = prev.sessions
 			} else {
-				sessions = mergeUniqueStrings(prev.sessions, sessions)
+				sessions = runtimeextras.MergeUniqueStrings(prev.sessions, sessions)
 			}
 		}
 		entry := &pendingLeaseRelease{instance: instance, sessions: sessions}
@@ -376,7 +358,7 @@ func (rh *RuntimeHost) onRuntimeHello(id, instance string, replacedSessions []st
 		}
 	}
 	rh.mu.Unlock()
-	toRelease = mergeUniqueStrings(toRelease, replacedSessions)
+	toRelease = runtimeextras.MergeUniqueStrings(toRelease, replacedSessions)
 	rh.releaseSessionGates(toRelease)
 }
 
@@ -788,6 +770,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	h.mu.Lock()
 	h.hubClosed = true
 	h.mu.Unlock()
+	h.stopLiveness()
 	rh.scheduleSessionGateRelease(h, procID, released)
 	if id := h.id(); id != "" {
 		relaunched := id == agyRuntimeID || h.isAgyDesktopRuntime() || h.isOpencodeRuntime() || h.isKiroRuntime()
@@ -842,8 +825,8 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 				return previous.Instance != instance && !old.isDaemon() && rh.outdatedExternalAgy(previous)
 			}
 		} else if rh.autoCompanions || instance != "" {
-			if builtinHash := builtinAgyPackageHash(); isOutdatedExternalAgy(hello, builtinHash) {
-				if canSelfUpdateExternalAgy(hello, builtinHash) {
+			if builtinHash := builtinAgyPackageHash(); runtimeextras.IsOutdatedExternalAgy(hello.CompanionHash, builtinHash) {
+				if hello.Package != nil && runtimeextras.CanSelfUpdateExternalAgy(hello.Package.Name, hello.Package.Hash, builtinHash, agyPackage) {
 					h.mu.Lock()
 					alreadyReady := h.ready
 					if !alreadyReady {
@@ -1149,6 +1132,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		helloKeepSeq, helloKeep := rh.keepSeq, slices.Clone(rh.keepSessions)
 		rh.mu.Unlock()
 		h.mu.Lock()
+		builtinAgy := h.builtinAgy
 		h.hubStateInit = true
 		h.hubLastConnected = helloHub
 		h.hubLastEpoch = helloEpoch
@@ -1165,8 +1149,19 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 			}
 		}
 		h.mu.Unlock()
-		if !rpc.AfterReply(ctx, func() { rh.releaseHubAfterHello(h) }) {
+		afterHello := func() {
 			rh.releaseHubAfterHello(h)
+			if !h.isDaemon() {
+				var onQuarantine func()
+				if builtinAgy {
+					onQuarantine = rh.wakeAgyBridge
+				}
+				runner := runtimeextras.NewRuntimeProbeRunner(hello.Runtime, h.serial, h.peer, runtimeextras.LivenessConfigFromEnv(), rh.logger.Printf, onQuarantine)
+				h.startLiveness(context.Background(), runner)
+			}
+		}
+		if !rpc.AfterReply(ctx, afterHello) {
+			afterHello()
 		}
 		res := map[string]any{"protocol": RuntimeProtocol, "node_version": rh.version, "hub": helloHub, "features": features}
 		if len(agyReadonlySandbox) > 0 {

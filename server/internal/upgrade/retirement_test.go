@@ -55,11 +55,14 @@ type retirement struct {
 }
 
 // fallbackConsumer pairs a consumer selector with the lowest Hub protocol
-// generation for which that legacy-Hub fallback is still retained. A zero
-// value is rejected: the window must be declared, never defaulted to 0.
+// generation for which that legacy-Hub fallback is still retained, and the
+// explicit reviewed files where the fallback call point lives. A zero window or
+// an empty file scope is rejected: neither the generation nor the call-site
+// scope may default to a blanket exemption.
 type fallbackConsumer struct {
 	selector
-	MinSupportedHubProtocol int `json:"min_supported_hub_protocol"`
+	MinSupportedHubProtocol int      `json:"min_supported_hub_protocol"`
+	Files                   []string `json:"files"`
 }
 
 type selector struct {
@@ -95,6 +98,19 @@ func (s selector) valid() bool {
 }
 
 func decodeRetirements(data []byte) (retirementLedger, error) {
+	return decodeRetirementsWithScope(data, true)
+}
+
+// decodeRetirementsBase reads the merge-base ledger for the monotonicity check.
+// It keeps unknown-field and structural validation but does not apply a scope
+// requirement introduced after that base was recorded: the previous release may
+// carry the earlier unscoped fallback shape, and the base is compared, not
+// audited, so its historical exemption cannot weaken the current gate.
+func decodeRetirementsBase(data []byte) (retirementLedger, error) {
+	return decodeRetirementsWithScope(data, false)
+}
+
+func decodeRetirementsWithScope(data []byte, requireFallbackFiles bool) (retirementLedger, error) {
 	var l retirementLedger
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -127,8 +143,13 @@ func decodeRetirements(data []byte) (retirementLedger, error) {
 			}
 		}
 		for _, f := range r.FallbackConsumers {
-			if !f.valid() || f.MinSupportedHubProtocol < 1 {
+			if !f.valid() || f.MinSupportedHubProtocol < 1 || (requireFallbackFiles && len(f.Files) == 0) {
 				return l, fmt.Errorf("%s: invalid fallback consumer %+v", r.ID, f)
+			}
+			for _, file := range f.Files {
+				if !fs.ValidPath(file) {
+					return l, fmt.Errorf("%s: invalid fallback scope file %q", r.ID, file)
+				}
 			}
 		}
 		targets = append(targets, r.Providers...)
@@ -331,7 +352,9 @@ func retirementBase(t *testing.T, root string) retirementLedger {
 	if retirementGit(t, root, "ls-tree", base, "--", retirementFile) == "" {
 		return retirementLedger{}
 	}
-	l, err := decodeRetirements([]byte(retirementGit(t, root, "show", base+":"+retirementFile)))
+	// Carry exact selectors only across actual Git renames. A new file
+	// with a similar key cannot replace a deleted target by editing the ledger.
+	l, err := decodeRetirementsBase([]byte(retirementGit(t, root, "show", base+":"+retirementFile)))
 	if err != nil {
 		t.Fatalf("merge base %s: %v", base, err)
 	}
@@ -443,24 +466,74 @@ func routeUse(method, line, rest string, loc []int) bool {
 	return strings.Contains(line[loc[0]:loc[1]], "/api/v1/") || strings.Contains(before, "request(") || strings.Contains(before, "fetch(")
 }
 
-func (r retirement) consumers(tree retirementTree, excluded map[string][]sourceSpan) []string {
-	return r.scanSelectors(tree, excluded, r.Consumers)
+// selectorHit is one selector match with the identity of the selector that
+// produced it. Locations alone are not enough to subtract an exemption: two
+// selectors can match the same line or, for config keys, the same file.
+type selectorHit struct {
+	location string // file:line, or the bare file for config-key hits
+	selector selector
 }
 
-// fallbackHits returns the locations matched by fallback selectors whose
-// declared Hub-protocol window is still legal for this build. A declaration
-// above the current protocol, or below the baseline, protects nothing.
-func (r retirement) fallbackHits(tree retirementTree, excluded map[string][]sourceSpan, policy releasePolicy) []string {
-	active := make([]selector, 0, len(r.FallbackConsumers))
-	for _, f := range r.FallbackConsumers {
-		if fallbackWindowActive(f.MinSupportedHubProtocol, policy) {
-			active = append(active, f.selector)
-		}
-	}
-	if len(active) == 0 {
+// exemptionKey pairs the reported location with the exact selector identity.
+// A fallback declaration protects only the consumer hit it actually matched.
+func (h selectorHit) exemptionKey() string {
+	return h.location + "\x00" + h.selector.Match + "\x00" + h.selector.Value
+}
+
+func hitLocations(hits []selectorHit) []string {
+	if len(hits) == 0 {
 		return nil
 	}
-	return r.scanSelectors(tree, excluded, active)
+	out := make([]string, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, h.location)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func (r retirement) consumers(tree retirementTree, excluded map[string][]sourceSpan) []string {
+	return hitLocations(r.consumerHits(tree, excluded))
+}
+
+func (r retirement) consumerHits(tree retirementTree, excluded map[string][]sourceSpan) []selectorHit {
+	return r.scanSelectorHits(tree, excluded, r.Consumers)
+}
+
+// fallbackHits returns the provenance-tagged locations matched by fallback
+// selectors whose declared Hub-protocol window is still legal for this build.
+// Each declaration is scanned only inside its explicitly reviewed Files scope,
+// so a new occurrence in an undeclared file is never exempted. A declaration
+// above the current protocol, or below the baseline, protects nothing.
+func (r retirement) fallbackHits(tree retirementTree, excluded map[string][]sourceSpan, policy releasePolicy) []selectorHit {
+	var hits []selectorHit
+	for _, f := range r.FallbackConsumers {
+		if !fallbackWindowActive(f.MinSupportedHubProtocol, policy) {
+			continue
+		}
+		scoped := make(retirementTree, len(f.Files))
+		for _, file := range f.Files {
+			if src, ok := tree[file]; ok {
+				scoped[file] = src
+			}
+		}
+		hits = append(hits, r.scanSelectorHits(scoped, excluded, []selector{f.selector})...)
+	}
+	return dedupSelectorHits(hits)
+}
+
+// validateFallbackScopes fails closed when a declared reviewed file is absent
+// from the scanned tree: a typo or a deleted call-site file must not silently
+// shrink the exemption to nothing while the declaration still claims coverage.
+func (r retirement) validateFallbackScopes(tree retirementTree) error {
+	for _, f := range r.FallbackConsumers {
+		for _, file := range f.Files {
+			if _, ok := tree[file]; !ok {
+				return fmt.Errorf("%s: fallback scope file %q contains no scanned %s call site", r.ID, file, f.Match)
+			}
+		}
+	}
+	return nil
 }
 
 // fallbackWindowActive reports whether minHubProtocol is a Hub generation this
@@ -471,27 +544,50 @@ func fallbackWindowActive(minHubProtocol int, policy releasePolicy) bool {
 	return minHubProtocol >= 1 && policy.Protocol >= minHubProtocol
 }
 
-// subtractLocations returns the sorted unique entries of hits that are not in
-// protected (both slices are file:line locations produced by the scanner).
-func subtractLocations(hits, protected []string) []string {
+// subtractFallback returns the unique blocking locations of consumer hits that
+// no active fallback declaration protects at the same location with the same
+// selector identity. A different selector on the same line or file, or the same
+// route in an out-of-scope file, stays blocking.
+func subtractFallback(consumers, protected []selectorHit) []string {
 	if len(protected) == 0 {
-		return hits
+		return hitLocations(consumers)
 	}
 	guard := make(map[string]bool, len(protected))
 	for _, p := range protected {
-		guard[p] = true
+		guard[p.exemptionKey()] = true
 	}
+	seen := make(map[string]bool, len(consumers))
 	var out []string
-	for _, h := range hits {
-		if !guard[h] {
-			out = append(out, h)
+	for _, h := range consumers {
+		if guard[h.exemptionKey()] || seen[h.location] {
+			continue
 		}
+		seen[h.location] = true
+		out = append(out, h.location)
 	}
-	return slices.Compact(slices.Clone(out))
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func dedupSelectorHits(hits []selectorHit) []selectorHit {
+	slices.SortFunc(hits, func(a, b selectorHit) int {
+		if c := strings.Compare(a.location, b.location); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.selector.Match, b.selector.Match); c != 0 {
+			return c
+		}
+		return strings.Compare(a.selector.Value, b.selector.Value)
+	})
+	return slices.CompactFunc(hits, func(a, b selectorHit) bool { return a.exemptionKey() == b.exemptionKey() })
 }
 
 func (r retirement) scanSelectors(tree retirementTree, excluded map[string][]sourceSpan, selectors []selector) []string {
-	var hits []string
+	return hitLocations(r.scanSelectorHits(tree, excluded, selectors))
+}
+
+func (r retirement) scanSelectorHits(tree retirementTree, excluded map[string][]sourceSpan, selectors []selector) []selectorHit {
+	var hits []selectorHit
 	patterns := make([]*regexp.Regexp, len(selectors))
 	for i, s := range selectors {
 		patterns[i] = s.pattern(true)
@@ -512,7 +608,7 @@ func (r retirement) scanSelectors(tree retirementTree, excluded map[string][]sou
 			}
 			if s.Match == "config-key" {
 				if len(configKey(text, s.Value)) != 0 {
-					hits = append(hits, file)
+					hits = append(hits, selectorHit{location: file, selector: s})
 				}
 				continue
 			}
@@ -541,14 +637,13 @@ func (r retirement) scanSelectors(tree retirementTree, excluded map[string][]sou
 					if s.Match == "route" && !routeUse(strings.Fields(s.Value)[0], line, tail, loc) {
 						continue
 					}
-					hits = append(hits, fmt.Sprintf("%s:%d", file, number))
+					hits = append(hits, selectorHit{location: fmt.Sprintf("%s:%d", file, number), selector: s})
 					break
 				}
 			}
 		}
 	}
-	slices.Sort(hits)
-	return slices.Compact(hits)
+	return dedupSelectorHits(hits)
 }
 
 func retains[T comparable](now, old []T) bool {
@@ -662,14 +757,18 @@ func (l retirementLedger) audit(tree retirementTree, policy releasePolicy, show 
 		if err := checkProviders(tree, r.Providers, removed, excluded); err != nil {
 			return fmt.Errorf("%s: %w", r.ID, err)
 		}
-		hits := r.consumers(tree, excluded)
+		if err := r.validateFallbackScopes(tree); err != nil {
+			return err
+		}
+		consumerHits := r.consumerHits(tree, excluded)
 		fallback := r.fallbackHits(tree, excluded, policy)
-		blocking := subtractLocations(hits, fallback)
+		blocking := subtractFallback(consumerHits, fallback)
+		hits := hitLocations(consumerHits)
 		if show != nil {
 			show(r, hits)
 		}
 		a := r.report(l, policy, blocking)
-		a.fallback = fallback
+		a.fallback = hitLocations(fallback)
 		if removed && !a.ready() {
 			return fmt.Errorf("%s: removal blocked: %+v", r.ID, a)
 		}
@@ -726,10 +825,11 @@ func TestRetirementInventory(t *testing.T) {
 	p := inventoryPolicy(t, real)
 	t.Logf("Minimum client protocol %d, verified bridge %q, %d retirements, %d permanent targets", p.MinClientProtocol, p.RecommendedBridge, len(l.Items), len(l.Keep))
 	show := func(r retirement, hits []string) {
+		consumerHits := r.consumerHits(tree, nil)
 		fallback := r.fallbackHits(tree, nil, p)
-		blocking := subtractLocations(hits, fallback)
+		blocking := subtractFallback(consumerHits, fallback)
 		a := r.report(l, p, blocking)
-		a.fallback = fallback
+		a.fallback = hitLocations(fallback)
 		t.Logf("%s (%s)", r.ID, r.Kind)
 		for _, target := range r.Providers {
 			t.Logf("  Provider: %s", target)

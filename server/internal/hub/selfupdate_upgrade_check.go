@@ -26,8 +26,8 @@ var (
 
 // UpgradeCheck reports whether this executable can start against the installation's current databases. It reads
 // the journal, configuration and ledgers without using any startup or installer entry point.
-func UpgradeCheck(ctx context.Context, out io.Writer) (bool, error) {
-	return updateprogram.CheckUpgrade(ctx, out)
+func UpgradeCheck(ctx context.Context, out io.Writer, allowClientIncompat bool) (bool, error) {
+	return updateprogram.CheckUpgrade(ctx, out, allowClientIncompat)
 }
 
 func inspectUpgrade(ctx context.Context, home string, declaration func() (json.RawMessage, error),

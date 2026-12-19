@@ -25,7 +25,12 @@ const (
 // EnableManagerLanes configures both bus peers before Serve. Cancel and credit acknowledgements already use control.
 // Large request/reply traffic is still interactive. HTTP upload bodies and relay streams use separate sockets.
 func EnableManagerLanes(p *rpc.Peer) {
-	p.EnableLanes([]string{MethodPing, assistantwire.MethodHello}, nil)
+	p.EnableLanes([]string{
+		MethodPing,
+		assistantwire.MethodHello,
+		assistantwire.MethodHealthDeep,
+		assistantwire.MethodDebugGoroutineDump,
+	}, nil)
 }
 
 func enableManagerReplies(p *rpc.Peer) {

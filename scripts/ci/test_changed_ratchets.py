@@ -1217,8 +1217,10 @@ class CoreUIGovernanceTests(CommandCase):
         self.edit(bar, "</Button>", "</Button><button onClick={forceMode}>Compact</button>")
         self.edit(reader, "chatLines(tr.items, { collaborationRoles }",
                   'chatLines(tr.items, { collaborationRoles, leaderTimelineMode: "focused" }')
-        self.edit(model, "chrome.showLeaderTimeline", "true")
-        self.commit("Try an extra switch, forced archive folding and a bypassed opt-in")
+        # The leader chrome gate is retiring with the timeline bar; the surviving core invariant is
+        # that foldBackground stays derived from the hub fold policy rather than hard-coded on.
+        self.edit(model, "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain", "true")
+        self.commit("Try an extra switch, forced archive folding and a bypassed projection")
         code, _, error = self.ui()
         self.assertEqual(code, 1, error)
         for path in (model, bar, reader):

@@ -250,6 +250,11 @@ func (d *Devices) rehook(ctx context.Context) {
 					return
 				}
 			}
+			release, err := d.acquireResync(ctx, peer)
+			if err != nil {
+				return
+			}
+			defer release()
 			m.configureConnectedNode(ctx, peer, at, false)
 		}()
 	}

@@ -48,7 +48,7 @@ func TestCCPluginCompactionAuthenticatesLifecycleAndClearsLive(t *testing.T) {
 		t.Fatalf("start live: %+v", live)
 	}
 	report, ok := n.ccPlugins.compaction(sidA)
-	if !ok || report.pid != os.Getpid() || report.trigger != "auto" {
+	if !ok || report.Pid != os.Getpid() || report.Trigger != "auto" {
 		t.Fatalf("report: %+v %v", report, ok)
 	}
 
@@ -90,12 +90,12 @@ func TestCCPluginCompactionLiveRefreshesAndEndsOnProcessOrTimeout(t *testing.T) 
 	noPaneEnv(t)
 	writeOutsideClaude(t, home, sidA, "claude-desktop", "busy", nil, nil)
 	now := time.Now()
-	n.ccPlugins.beginCompaction(sidA, ccPluginCompaction{pid: os.Getpid(), started: now}, now)
+	n.ccPlugins.beginCompaction(sidA, ccPluginCompaction{Pid: os.Getpid(), Started: now}, now)
 	if first := n.pluginCompactionLive(sidA, now.Add(100*time.Millisecond)); first == nil || first.ElapsedS != 1 {
 		t.Fatalf("first live: %+v", first)
 	}
 	n.ccPlugins.beginCompaction(sidA, ccPluginCompaction{
-		pid: os.Getpid(), trigger: "auto", started: now.Add(-7 * time.Second),
+		Pid: os.Getpid(), Trigger: "auto", Started: now.Add(-7 * time.Second),
 	}, now)
 	live := n.pluginCompactionLive(sidA, now)
 	if live == nil || live.Verb != "Compacting conversation" || live.ElapsedS != 6 || live.At == "" {
@@ -121,7 +121,7 @@ func TestCCPluginCompactionLiveRefreshesAndEndsOnProcessOrTimeout(t *testing.T) 
 	oldTTL := ccPluginCompactionTTL
 	ccPluginCompactionTTL = time.Second
 	t.Cleanup(func() { ccPluginCompactionTTL = oldTTL })
-	n.ccPlugins.beginCompaction(sidA, ccPluginCompaction{pid: os.Getpid(), started: now}, now)
+	n.ccPlugins.beginCompaction(sidA, ccPluginCompaction{Pid: os.Getpid(), Started: now}, now)
 	if live := n.pluginCompactionLive(sidA, now.Add(2*time.Second)); live != nil {
 		t.Fatalf("expired: %+v", live)
 	}
@@ -132,7 +132,7 @@ func TestCCPluginCompactionLiveRefreshesAndEndsOnProcessOrTimeout(t *testing.T) 
 
 func TestCCPluginCompactionRegistryRacesCleanly(t *testing.T) {
 	var r ccPluginRegistry
-	r.beginCompaction(sidA, ccPluginCompaction{pid: 10, started: time.Now()}, time.Now())
+	r.beginCompaction(sidA, ccPluginCompaction{Pid: 10, Started: time.Now()}, time.Now())
 	r.endCompaction(sidA, 11)
 	if _, ok := r.compaction(sidA); !ok {
 		t.Fatal("a different process ended the report")
@@ -147,7 +147,7 @@ func TestCCPluginCompactionRegistryRacesCleanly(t *testing.T) {
 			if i%2 == 0 {
 				id = sidB
 			}
-			r.beginCompaction(id, ccPluginCompaction{pid: os.Getpid(), started: time.Now()}, time.Now())
+			r.beginCompaction(id, ccPluginCompaction{Pid: os.Getpid(), Started: time.Now()}, time.Now())
 			_, _ = r.compaction(id)
 			r.endCompaction(id, os.Getpid())
 		}(i)

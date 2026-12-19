@@ -283,6 +283,13 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 // NodeRequest answers a node's requests that are the manager's (devices.Options.Answer); no tombstone check of their ids.
 func (s *Service) nodeRequest(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
 	switch method {
+	case assistantwire.NodeReadonlyStop:
+		p, err := mcpdedup.DecodeRequest(params)
+		if err != nil {
+			return nil, true, err
+		}
+		ctx = context.WithValue(ctx, readonlyStopReportKey{}, true)
+		return s.agentTool(ctx, s.canonical(machine), p.SessionID(), "report_to_supervisor", p.Args()), true, nil
 	case assistantwire.NodeTerminalReclaim:
 		var q assistantwire.TerminalReclaimQuery
 		if err := json.Unmarshal(params, &q); err != nil {

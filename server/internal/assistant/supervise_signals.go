@@ -381,6 +381,9 @@ func (g superviseSignal) id() string {
 	}
 	if g.Kind == sigReport || g.Kind == sigCheck {
 		id := g.Todo + "|" + g.Kind + ":" + g.Report
+		if g.Kind == sigReport && strings.HasPrefix(g.Key, supervisequeue.ReadonlyStopKey) {
+			return id + "@readonly-stop"
+		}
 		if g.Kind == sigReport && g.DeliveryAssociationPR != "" {
 			return id + "@delivery-association:" + normalizePRKey(g.DeliveryAssociationPR)
 		}
@@ -1736,6 +1739,7 @@ func (s *Service) superviseLoop(ctx context.Context) {
 		s.backgroundStranded(ctx)      // what waits for a background supervisor that is gone is told again (supervise_background.go)
 		s.superviseWatch(ctx, time.Now())
 		s.drainHeldRelays(ctx, time.Now()) // nothing held for the owner is left behind (relay_drain.go)
+		s.RunConversationPatrol(ctx, time.Now())
 		s.sweepKeptRelays(ctx, time.Now()) // kept messages unread past their look-by, or gone unread, are told (keptwatch)
 	}
 }
@@ -1977,8 +1981,14 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 	}
 	cfg := s.settings(ctx)
 	var tasks []Todo
+	satisfiedDependencies := map[string]bool{}
+	parents := map[string]string{}
 	s.todos.mu.RLock()
 	for _, t := range s.todos.todos {
+		parents[t.ID] = t.PartOf
+		if t.DoneAt != nil || t.Cancelled() {
+			satisfiedDependencies[t.ID] = true
+		}
 		if t.DoneAt == nil && !t.Cancelled() && !t.isConcern() && !isAskTodo(t.ID) && !isOutsideDecisionTodo(t.ID) && t.ItemType != db.ItemTypePersonal && (t.PartOf != "" || supervisorOf(*t) != "") {
 			tasks = append(tasks, copyTodoLocked(t))
 		}
@@ -1996,7 +2006,7 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 	if err != nil {
 		waits.Missing("schedule")
 	}
-	sweep := truth.NewSweep(waits, now)
+	sweep := truth.NewSweep(waits, now, satisfiedDependencies).WithMatterRoots(truth.MatterRoots(parents))
 	for _, f := range scheduled {
 		if f.Repeat == schedule.RepeatOnce && f.Enabled && f.LastRun.IsZero() {
 			sweep.Follow(f.TodoID, f.At)
@@ -2024,7 +2034,7 @@ taskLoop:
 		if !waits.Complete() { // A timed-out scan must not start new unbounded node reads.
 			for _, a := range t.Agents {
 				if _, ok := lists[a.MachineID]; !ok && a.active() {
-					sweep.Observe(t.ID, working, until, t.WaitState)
+					sweep.Observe(t.ID, working, until, t.WaitState, t.After)
 					continue taskLoop
 				}
 			}
@@ -2040,7 +2050,7 @@ taskLoop:
 				break
 			}
 		}
-		sweep.Observe(t.ID, working, until, t.WaitState)
+		sweep.Observe(t.ID, working, until, t.WaitState, t.After)
 	}
 	if err := sweep.Apply(ctx, st, cfg.Main, func(id, kind, key, to string) {
 		s.signal(superviseSignal{Todo: id, Kind: kind, Key: key, To: to, At: now})

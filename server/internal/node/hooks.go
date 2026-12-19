@@ -425,7 +425,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		foldMeta := compat.IsFoldMetaTool(in.ToolName)
 		foldInner, foldArgs, foldOK := compat.FoldInnerCall(in.ToolName, toolInput)
 		ix.Kind, ix.Summary = proto.IxPermission, toolSummary(in.ToolName, toolInput)
-		ix.LoopPathsVerified = !foldMeta && ix.Cwd == in.Cwd && secgate.LoopPaths(in.ToolName, toolInput, in.Cwd)
+		ix.LoopPathsVerified, ix.ReadPathsVerified = secgate.ReadPaths(in.ToolName, toolInput, in.Cwd, ix.Cwd)
 		ix.WorkspaceWriteVerified = !foldMeta && !n.isDispatchReadonly(sid) && ix.Cwd == in.Cwd && secgate.WorkspaceWrite(in.PermissionMode, in.ToolName, toolInput, in.Cwd)
 		if foldOK {
 			ix.ToolName = compat.FoldCanonicalName(in.ToolName, toolInput)
@@ -599,8 +599,8 @@ func (n *Node) dispatchReadonlyDecision(ctx context.Context, req sockRequest, in
 	if in.MCPServer != nil && in.MCPServer.Name != "" {
 		mcpServer = in.MCPServer.Name
 	}
-	if v, enforced := secgate.EvaluateDispatchReadonly(in.HookEventName, sid, in.ToolName, mcpServer, json.RawMessage(in.ToolInput), in.Cwd, req.ReportOnly, req.DispatchReadonly, lookup, func() error { return n.awaitStateLoaded(ctx) }, classify, n.dir, identity.DataDir(n.home)); enforced && !v.Allowed {
-		return preToolDecision("deny", i18n.T(i18n.From(ctx), "node-dispatch-readonly."+v.Code, i18n.Args{"subject": v.Subject})), true
+	if verdict, enforced := secgate.EvaluateDispatchReadonly(in.HookEventName, sid, in.ToolName, mcpServer, json.RawMessage(in.ToolInput), in.Cwd, req.ReportOnly, req.DispatchReadonly, lookup, func() error { return n.awaitStateLoaded(ctx) }, classify, n.dir, identity.DataDir(n.home)); enforced {
+		return n.hooks.ReadonlyDecision(ctx, in, verdict, n.reportReadonlyStop)
 	}
 	return nil, false
 }
@@ -734,65 +734,13 @@ func (n *Node) enterActiveAsk(ctx context.Context, ix proto.Interaction) func() 
 	}
 }
 
-// fileRuleScope is the permission rule content for a file tool's call: its file's directory and below
-// ("//abs/dir/**"), or "" for another tool or a path that is not absolute.
+// fileRuleScope delegates the pure path-scope rule to internal/hooks.
 func fileRuleScope(name string, input json.RawMessage) string {
-	switch name {
-	case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit":
-	default:
-		return ""
-	}
-	var a struct {
-		FilePath     string `json:"file_path"`
-		NotebookPath string `json:"notebook_path"`
-	}
-	_ = json.Unmarshal(input, &a)
-	p := a.FilePath
-	if p == "" {
-		p = a.NotebookPath
-	}
-	if p == "" || !filepath.IsAbs(p) {
-		return ""
-	}
-	dir := filepath.ToSlash(filepath.Dir(p))
-	if !strings.HasPrefix(dir, "/") {
-		dir = "/" + dir // a Windows drive path
-	}
-	return "/" + strings.TrimSuffix(dir, "/") + "/**"
+	return hooks.FileRuleScope(name, input)
 }
 
 func toolSummary(name string, input json.RawMessage) string {
-	var m map[string]any
-	_ = json.Unmarshal(input, &m)
-	pick := func(keys ...string) string {
-		for _, k := range keys {
-			if s, ok := m[k].(string); ok && s != "" {
-				return s
-			}
-		}
-		return ""
-	}
-	switch name {
-	case "Bash":
-		return pick("command")
-	case "Edit", "Write", "Read", "MultiEdit", "NotebookEdit":
-		return pick("file_path", "notebook_path")
-	case "WebFetch":
-		return pick("url")
-	case "WebSearch":
-		return pick("query")
-	}
-	if s := pick("description", "command", "path", "url", "query", "prompt"); s != "" {
-		return s
-	}
-	// The summary is a push's body, shown on the lock screen: never an argument named like a credential (#4734).
-	if s := proto.ArgGist(input); s != "" {
-		return snippet(s)
-	}
-	if s := proto.RedactArgs(input); s != "" && s != "{}" && s != "null" {
-		return snippet(s)
-	}
-	return name
+	return hooks.ToolSummary(name, input)
 }
 
 // callerTools are the agents' own tools that act for the agent calling them: the manager's

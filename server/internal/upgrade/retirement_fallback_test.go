@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,17 @@ func TestRetirementFallbackConsumersRealLedger(t *testing.T) {
 		f := r.FallbackConsumers[0]
 		if f.MinSupportedHubProtocol != 1 || f.Match != "route" {
 			t.Fatalf("%s: unexpected fallback window %+v", id, f)
+		}
+		if len(f.Files) == 0 {
+			t.Fatalf("%s: fallback must name reviewed files", id)
+		}
+		// Every reviewed scope must be a real repository file the selector
+		// actually reaches; a typo or a deleted call site must not hide behind
+		// the exemption.
+		for _, file := range f.Files {
+			if _, err := os.Stat(filepath.Join("../../..", file)); err != nil {
+				t.Errorf("%s: fallback scope %q does not exist: %v", id, file, err)
+			}
 		}
 	}
 }
@@ -70,8 +82,18 @@ func TestRetirementFallbackConsumersValidation(t *testing.T) {
 			want: "unknown field",
 		},
 		{
-			name: "legal window decodes",
+			name: "missing reviewed files is rejected",
 			json: withFallback(`"fallback_consumers":[{"match":"route","value":"GET /api/v1/todos","min_supported_hub_protocol":1}]`),
+			want: "invalid fallback consumer",
+		},
+		{
+			name: "invalid scope path is rejected",
+			json: withFallback(`"fallback_consumers":[{"match":"route","value":"GET /api/v1/todos","min_supported_hub_protocol":1,"files":["../outside.go"]}]`),
+			want: "invalid fallback scope file",
+		},
+		{
+			name: "legal window and scope decode",
+			json: withFallback(`"fallback_consumers":[{"match":"route","value":"GET /api/v1/todos","min_supported_hub_protocol":1,"files":["apple/Shared/LegacyFallback.swift"]}]`),
 			want: "",
 		},
 	}
@@ -103,6 +125,7 @@ func TestRetirementFallbackProtectsInWindow(t *testing.T) {
 	r.FallbackConsumers = []fallbackConsumer{{
 		selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
 		MinSupportedHubProtocol: 1,
+		Files:                   []string{"apple/Shared/LegacyFallback.swift"},
 	}}
 	// The Provider file is gone (server deleted the route); only a client
 	// fallback literal remains.
@@ -129,7 +152,11 @@ func TestRetirementFallbackWindowClosedBlocks(t *testing.T) {
 		{
 			name:   "declared floor ahead of current protocol",
 			policy: releasePolicy{MinClientProtocol: 2, Protocol: 1, RecommendedBridge: "v0.20.0"},
-			fb:     []fallbackConsumer{{selector: selector{Match: "route", Value: "GET /api/v1/todos"}, MinSupportedHubProtocol: 2}},
+			fb: []fallbackConsumer{{
+				selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
+				MinSupportedHubProtocol: 2,
+				Files:                   []string{"apple/Shared/LegacyFallback.swift"},
+			}},
 		},
 		{
 			name:   "no fallback declaration",
@@ -158,6 +185,7 @@ func TestRetirementUndeclaredResidualStillBlocked(t *testing.T) {
 	r.FallbackConsumers = []fallbackConsumer{{
 		selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
 		MinSupportedHubProtocol: 1,
+		Files:                   []string{"apple/Shared/LegacyFallback.swift"},
 	}}
 	// Add a second consumer pattern that no fallback entry covers.
 	r.Consumers = append(r.Consumers, selector{Match: "literal", Value: "legacy-residual-token"})
@@ -192,6 +220,7 @@ const list = "GET /api/v1/todos"`
 		l.Items[0].FallbackConsumers = []fallbackConsumer{{
 			selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
 			MinSupportedHubProtocol: 1,
+			Files:                   []string{"apple/Shared/LegacyFallback.swift"},
 		}}
 		if err := l.audit(covered, policy, nil); err != nil {
 			t.Fatalf("covered fallback must pass: %v", err)
@@ -202,6 +231,7 @@ const list = "GET /api/v1/todos"`
 		l.Items[0].FallbackConsumers = []fallbackConsumer{{
 			selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
 			MinSupportedHubProtocol: 1,
+			Files:                   []string{"apple/Shared/LegacyFallback.swift"},
 		}}
 		tree := covered
 		tree["scripts/extra.sh"] = retirementSource{text: "curl legacy-residual-token\n"}
@@ -222,5 +252,97 @@ func TestFallbackWindowPredicate(t *testing.T) {
 		if got := fallbackWindowActive(tc.min, p); got != tc.want {
 			t.Errorf("fallbackWindowActive(%d, Protocol=2)=%v want %v", tc.min, got, tc.want)
 		}
+	}
+}
+
+// A same-route occurrence in a file the fallback declaration does not review is
+// an undeclared residual caller and must still block removal, even though the
+// selector matches it tree-wide.
+func TestRetirementFallbackScopeBlocksUndeclaredFile(t *testing.T) {
+	l := exampleLedger(t)
+	r := &l.Items[0]
+	r.State, r.RemovedIn = "removed", "v1.1.0"
+	r.FallbackConsumers = []fallbackConsumer{{
+		selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
+		MinSupportedHubProtocol: 1,
+		Files:                   []string{"apple/Shared/ReviewedFallback.swift"},
+	}}
+	tree := retirementTree{
+		"apple/Shared/ReviewedFallback.swift": {text: "request(\"GET\", \"/api/v1/todos\")\n"},
+		"web/src/new-caller.ts":               {text: "fetch(\"/api/v1/todos\")\n"},
+	}
+	policy := releasePolicy{MinClientProtocol: 2, Protocol: 1, RecommendedBridge: "v0.20.0"}
+	err := l.audit(tree, policy, nil)
+	if err == nil {
+		t.Fatal("same-route call in an undeclared file must block removal")
+	}
+	if !strings.Contains(err.Error(), "consumers:[web/src/new-caller.ts:1]") {
+		t.Fatalf("blocking consumers must name only the undeclared file, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "fallback:[apple/Shared/ReviewedFallback.swift:1]") {
+		t.Fatalf("reviewed file must be recorded as a protected fallback, got %v", err)
+	}
+}
+
+// A missing declared scope is a ledger error rather than a silent narrowing of
+// the exemption.
+func TestRetirementFallbackScopeFileMustExist(t *testing.T) {
+	l := exampleLedger(t)
+	r := &l.Items[0]
+	r.State, r.RemovedIn = "removed", "v1.1.0"
+	r.FallbackConsumers = []fallbackConsumer{{
+		selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
+		MinSupportedHubProtocol: 1,
+		Files:                   []string{"apple/Shared/Gone.swift"},
+	}}
+	tree := retirementTree{
+		"apple/Shared/Other.swift": {text: "request(\"GET\", \"/api/v1/todos\")\n"},
+	}
+	policy := releasePolicy{MinClientProtocol: 2, Protocol: 1, RecommendedBridge: "v0.20.0"}
+	wantRejection(t, l.audit(tree, policy, nil), "fallback scope file")
+}
+
+// A different consumer selector matching the same line is not exempted by the
+// route fallback: subtraction keys on location plus selector identity.
+func TestRetirementFallbackDoesNotMaskOtherSelectorOnSameLine(t *testing.T) {
+	l := exampleLedger(t)
+	r := &l.Items[0]
+	r.State, r.RemovedIn = "removed", "v1.1.0"
+	r.Consumers = append(r.Consumers, selector{Match: "literal", Value: "legacy-residual-token"})
+	r.FallbackConsumers = []fallbackConsumer{{
+		selector:                selector{Match: "route", Value: "GET /api/v1/todos"},
+		MinSupportedHubProtocol: 1,
+		Files:                   []string{"apple/Shared/Fallback.swift"},
+	}}
+	tree := retirementTree{
+		"apple/Shared/Fallback.swift": {text: "request(\"GET\", \"/api/v1/todos\"); legacy-residual-token\n"},
+	}
+	policy := releasePolicy{MinClientProtocol: 2, Protocol: 1, RecommendedBridge: "v0.20.0"}
+	err := l.audit(tree, policy, nil)
+	if err == nil || !strings.Contains(err.Error(), "Fallback.swift:1") {
+		t.Fatalf("the unmatched selector on the same line must block, got %v", err)
+	}
+}
+
+// Unit-level check of provenance subtraction, including file-level config-key
+// hits where two distinct keys share a bare file location.
+func TestSubtractFallbackRequiresSameSelectorAndLocation(t *testing.T) {
+	consumers := []selectorHit{
+		{location: "f.go:10", selector: selector{Match: "route", Value: "GET /api/v1/todos"}},
+		{location: "f.go:10", selector: selector{Match: "literal", Value: "token"}},
+		{location: "c.go", selector: selector{Match: "config-key", Value: "a.b"}},
+		{location: "d.go:2", selector: selector{Match: "route", Value: "GET /api/v1/todos"}},
+	}
+	protected := []selectorHit{
+		{location: "f.go:10", selector: selector{Match: "route", Value: "GET /api/v1/todos"}},
+		{location: "c.go", selector: selector{Match: "config-key", Value: "a.other"}},
+	}
+	got := subtractFallback(consumers, protected)
+	want := []string{"c.go", "d.go:2", "f.go:10"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("blocking = %v, want %v", got, want)
+	}
+	if got := subtractFallback(consumers, nil); len(got) != 3 {
+		t.Fatalf("no protection must return unique locations, got %v", got)
 	}
 }

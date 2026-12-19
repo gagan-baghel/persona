@@ -1865,7 +1865,7 @@ func TestGuestRuntimeGuardsRound11Regressions(t *testing.T) {
 		if id, ok := n.runtimes.abortGuestStartIfUnattested(rec); ok || id != "" {
 			t.Fatalf("abortGuestStartIfUnattested before record = (%q, %v), want (\"\", false)", id, ok)
 		}
-		if err := n.runtimes.bindAttestedAssistantWorkerChecked(h, "agy-r11-aborted", os.Getpid(), true, true, rec.epoch, &rec.aborted); !errors.Is(err, errOriginTokenRevoked) {
+		if err := n.runtimes.bindAttestedAssistantWorkerChecked(h, "agy-r11-aborted", os.Getpid(), true, true, rec.Epoch(), rec.AbortFlag()); !errors.Is(err, errOriginTokenRevoked) {
 			t.Fatalf("bind after abort = %v, want errOriginTokenRevoked", err)
 		}
 		if n.runtimes.recordGuestAttested(rec, "agy-r11-aborted") {
@@ -2482,7 +2482,7 @@ func TestGuestRuntimeGuardsRound13Regressions(t *testing.T) {
 			if id == guestID && !persistFired {
 				persistFired = true
 				n.runtimes.mu.Lock()
-				rec.aborted = true
+				rec.SetAborted(true)
 				n.runtimes.mu.Unlock()
 			}
 		}

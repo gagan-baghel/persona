@@ -5,61 +5,46 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// Local registered-source file scanning moved to
+// agentexec/usagequota/orchestrator (including the POSIX ownership/mode walk).
+// These constants/seams keep the historical root names for the white-box
+// tests and the collector.
+
 const (
-	localUsageFileMaxBytes   = 64 << 10
-	localUsageFileMaxSources = 32
-	localUsageFileMaxEntries = 128
-	localUsageFileMaxWindows = 32
-	localUsageFileMaxMinutes = 10 * 365 * 24 * 60
-	localUsageFileScanBudget = 2 * time.Second
+	localUsageFileMaxBytes   = orchestrator.LocalFileMaxBytes
+	localUsageFileMaxSources = orchestrator.LocalFileMaxSources
+	localUsageFileMaxEntries = orchestrator.LocalFileMaxEntries
+	localUsageFileMaxWindows = orchestrator.LocalFileMaxWindows
+	localUsageFileMaxMinutes = orchestrator.LocalFileMaxMinutes
+	localUsageFileScanBudget = orchestrator.LocalFileScanBudget
 )
 
-// localUsageSlug validates the registered file name during the POSIX directory scan; the same
-// pattern is enforced on the parsed provider by usagequota.
+// localUsageSlug validates the registered file name during the POSIX scan.
 var localUsageSlug = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-func (n *Node) collectLocalUsageFiles(ctx context.Context, now time.Time) map[string]proto.UsageNodeAccount {
-	scan := &n.usageWin.localFileScan
-	if n.dir == "" || ctx.Err() != nil || !scan.TryLock() {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, localUsageFileScanBudget)
-	defer cancel()
-	found := make(chan map[string]proto.UsageNodeAccount, 1)
-	go func() {
-		samples := readLocalUsageFiles(ctx, n.dir, now)
-		scan.Unlock()
-		found <- samples
-	}()
-	select {
-	case samples := <-found:
-		if ctx.Err() == nil {
-			return samples
-		}
-	case <-ctx.Done():
-	}
-	return nil
-}
+// Keep the leaf slug wired to the same pattern source.
+var _ = orchestrator.LocalSlug
 
-// Keep the newest registrations if files are rotated faster than old samples expire.
 func boundLocalUsageFiles(accounts map[string]proto.UsageNodeAccount) {
-	usagequota.BoundLocalUsageFiles(accounts)
+	orchestrator.BoundLocalUsageFiles(accounts)
 }
 
-func localUsageFileKey(name string) string {
-	return usagequota.LocalFileKey(name)
-}
+func localUsageFileKey(name string) string { return orchestrator.LocalFileKey(name) }
 
-// Only the usage values in this file format can reach the node account. Source identity, labels, and freshness
-// metadata are owned by Persona.
+// Only the usage values in this file format can reach the node account.
 func parseLocalUsageFile(data []byte, now time.Time) (proto.UsageAccount, bool) {
-	return usagequota.ParseLocalUsageFile(data, now)
+	return orchestrator.ParseLocalUsageFile(data, now)
 }
 
-func validLocalUsageText(s string) bool {
-	return usagequota.ValidLocalUsageText(s)
+func validLocalUsageText(s string) bool { return usagequota.ValidLocalUsageText(s) }
+
+// readLocalUsageFiles is the root white-box entry for the POSIX scan; the
+// implementation lives in the orchestrator leaf (with the build-tagged files).
+func readLocalUsageFiles(ctx context.Context, stateDir string, now time.Time) map[string]proto.UsageNodeAccount {
+	return orchestrator.ReadLocalUsageFiles(ctx, stateDir, now)
 }

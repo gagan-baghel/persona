@@ -552,21 +552,18 @@ func (h *Hub) relayConversationWriter(w http.ResponseWriter, r *http.Request, ow
 	return w
 }
 
-// busBroadcast is ws.broadcast from a manager.
+// busBroadcast is ws.broadcast from a manager. Runs on the connection's read loop, so it must not block.
 func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
 	var p struct {
 		Message json.RawMessage `json:"message"`
 	}
 	err := json.Unmarshal(params, &p)
 	if err == nil {
-		var event managerBroadcast
-		event.typ, event.data, err = h.rewriteBusMessage(c, p.Message)
+		var typ string
+		var data []byte
+		typ, data, err = h.rewriteBusMessage(c, p.Message)
 		if err == nil {
-			// A single oversized projection occupies the entire byte budget.
-			event.weight = min(int64(len(event.data)), int64(h.busMaxMessage()))
-			// The worker outlives the reader and drains every admitted frame.
-			_ = c.broadcastBudget.Acquire(context.Background(), event.weight)
-			c.broadcasts <- event
+			c.broadcasts.Enqueue(typ, bus.BroadcastCoalesceKey(typ, data), data, int64(len(data)))
 			return
 		}
 	}
@@ -575,9 +572,20 @@ func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
 
 func (h *Hub) drainBroadcasts(c *busConn) {
 	ctx := context.WithoutCancel(c.ctx)
-	for event := range c.broadcasts {
-		h.deliverManagerBroadcast(ctx, c.managerID(), event)
-		c.broadcastBudget.Release(event.weight)
+	from := c.managerID()
+	for {
+		item, ok := c.broadcasts.Next()
+		if !ok {
+			return
+		}
+		if h.bus.onBroadcastDeliver != nil {
+			h.bus.onBroadcastDeliver()
+		}
+		if item.IsGap() {
+			h.deliverBroadcastGap(ctx, from, item.Dropped(), item.InboxInvalidated(), item.HealthInvalidated())
+			continue
+		}
+		h.deliverManagerBroadcast(ctx, from, managerBroadcast{typ: item.Type(), data: item.Data()})
 	}
 }
 

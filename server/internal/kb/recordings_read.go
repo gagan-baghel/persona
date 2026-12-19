@@ -5,6 +5,7 @@ package kb
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -107,8 +108,24 @@ func (s *Store) Recording(id string) (*Recording, bool) {
 
 // Recordings lists them all (the tombstones file is not one).
 func (s *Store) Recordings() []*Recording {
+	out, _ := s.RecordingsContext(context.Background())
+	return out
+}
+
+// RecordingsContext lists recordings, stopping before the next one when ctx is canceled.
+func (s *Store) RecordingsContext(ctx context.Context) ([]*Recording, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ids, _ := s.entityIDs(KindRecording)
 	var out []*Recording
-	for _, id := range s.IDs(KindRecording) {
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		if strings.HasPrefix(id, ".") {
 			continue
 		}
@@ -116,7 +133,7 @@ func (s *Store) Recordings() []*Recording {
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // RecordingSegments reads a recording's transcript of record (TranscriptOfRecord): its upload's segments, in hub mode

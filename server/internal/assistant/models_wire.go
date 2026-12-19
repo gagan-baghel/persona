@@ -71,6 +71,13 @@ func (h modelsHost) AssistantDefaultLauncher(ctx context.Context) string {
 
 func (h modelsHost) AssistantID() string { return h.s.id }
 
+// ModelPurposeAllowed applies the Inbox triage master switch at the common model-resolution checkpoint. Other
+// purposes, including manual translation and draft replies, are unaffected.
+func (h modelsHost) ModelPurposeAllowed(ctx context.Context, purpose string) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return inboxTriageModelAllowed(ctx, v, purpose)
+}
+
 func (h modelsHost) BotmuxOwnerNodeCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {
 	return h.s.botmuxOwner().NodeCall(ctx, machine)
 }

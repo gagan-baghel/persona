@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -814,12 +815,12 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			_, live := agents[s.SessionID]
 			n.enrichListedWorkspace(s, live, func() {
 				s.WorkspaceCwd = n.sessionWorkspaceCwd(s.Cwd)
-				fillGitPlace(s) // project, worktree and branch for the apps' tree (gitplace.go)
+				gitops.FillGitPlace(s) // project, worktree and branch for the apps' tree (gitplace.go)
 				// Only a live pane agent can carry a stale start cwd: its row Cwd is the shell's directory, while a Bash
 				// `cd` moves the transcript's latest cwd. Offline/transcript/runtime rows already carry their latest cwd
 				// (#2368), so they need no current_* pass and must not pay a transcript lookup per row.
 				if a, live := agents[s.SessionID]; live {
-					fillCurrentGitPlace(s, n.currentCwdForRow(s, a, pass)) // where the agent works now (#26986)
+					gitops.FillCurrentGitPlace(s, n.currentCwdForRow(s, a, pass)) // where the agent works now (#26986)
 				}
 			})
 			s.CanFork = n.forkableIn(*s, pass) // "Branch to New Chat" (fork.go)

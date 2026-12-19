@@ -1311,9 +1311,6 @@ func (s *Service) taskMetaNow() time.Time {
 }
 
 func taskDirCacheKey(machine, dir string) string { return planproposal.TaskDirCacheKey(machine, dir) }
-func cacheableWorktreeStatus(st proto.WorktreeStatus) bool {
-	return planproposal.CacheableWorktreeStatus(st)
-}
 
 // taskWorktreeStatus queries structural repository identity (Path, Worktree, Root) for dir on machine with short-TTL
 // caching and in-flight singleflight deduplication. Mutable worktree fields (dirty, unmerged, branch) are never cached.
@@ -1325,7 +1322,7 @@ func (s *Service) taskWorktreeStatus(ctx context.Context, machine, dir string, t
 		key,
 		key,
 		timeout,
-		cacheableWorktreeStatus,
+		planproposal.CacheableWorktreeStatus,
 		func(st proto.WorktreeStatus) []string {
 			if st.Path != "" && proto.NodeAbs(st.Path) {
 				return []string{taskDirCacheKey(machine, st.Path)}
@@ -1377,7 +1374,7 @@ func (s *Service) resolveTaskRepo(ctx context.Context, t *PlanTask) {
 		return
 	}
 	st := t.cwdStatus
-	if st == nil || (!statusNames(*st, t.cwdStatusOf, t.repoOf) && (t.cwdStatusResolved == "" || t.cwdStatusResolved != t.repoOf)) {
+	if st == nil || (!planproposal.StatusNames(*st, t.cwdStatusOf, t.repoOf) && (t.cwdStatusResolved == "" || t.cwdStatusResolved != t.repoOf)) {
 		ctx, cancel := context.WithTimeout(ctx, repoLookup)
 		defer cancel()
 		got, err := s.taskWorktreeStatus(ctx, t.Machine, dir, repoLookup)
@@ -1390,9 +1387,6 @@ func (s *Service) resolveTaskRepo(ctx context.Context, t *PlanTask) {
 	t.Repo = repoOfStatus(*st)
 }
 
-func statusNames(st proto.WorktreeStatus, of, want string) bool {
-	return planproposal.StatusNames(st, of, want)
-}
 func repoOfStatus(st proto.WorktreeStatus) string { return planproposal.RepoOfStatus(st) }
 
 func (s *Service) trustedKinds(ctx context.Context) map[string]bool {

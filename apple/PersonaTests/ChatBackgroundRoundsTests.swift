@@ -41,9 +41,34 @@ import PersonaWire
 
     private func folded(_ lines: [ChatLine]) -> (line: ChatLine, source: MessageSource?)? {
         for line in lines {
-            if case .supervision(_, _, _, let source) = line.content { return (line, source) }
+            switch line.content {
+            case .supervision(_, _, _, let source):
+                return (line, source)
+            case .backgroundGroup(_, let members, _, _):
+                for member in members {
+                    if case .round(let round) = member, case .supervision(_, _, _, let source) = round.content {
+                        return (line, source)
+                    }
+                }
+            default:
+                continue
+            }
         }
         return nil
+    }
+
+    private func roundMember(_ line: ChatLine) -> ChatLine? {
+        switch line.content {
+        case .supervision:
+            return line
+        case .backgroundGroup(_, let members, _, _):
+            for member in members {
+                if case .round(let round) = member { return round }
+            }
+            return nil
+        default:
+            return nil
+        }
     }
 
     private func askUser(_ seq: Int) -> [Item] {
@@ -213,7 +238,8 @@ import PersonaWire
         let items = [relayed(), item(2, text: "The delegated check finished")]
         let lines = build(items, relayPreference: true)
         let fold = try #require(folded(lines))
-        guard case .supervision(_, let trace, _, _) = fold.line.content else { return }
+        let round = try #require(roundMember(fold.line))
+        guard case .supervision(_, let trace, _, _) = round.content else { return }
         #expect(trace.contains { $0.holds(items[1].id) })
         // A leader conversation keeps the previous visible-reply fallback.
         #expect(folded(build(items, main: false, relayPreference: true)) == nil)
@@ -247,22 +273,38 @@ import PersonaWire
         #expect(shown.first { if case .row(.user) = $0.content { true } else { false } }?.hidesPrompt == true)
     }
 
-    @Test func runningRoundSaysSoAndHidesItsStream() throws {
+    @Test func runningLiveTailRoundStaysExpanded() throws {
         let lines = build([relayed(), item(2)], active: true)
-        let fold = try #require(folded(lines))
-        guard case .supervision(_, _, let live, _) = fold.line.content else { return }
-        #expect(live)
-        #expect(ChatLines.hidesLiveSupervision(lines, open: []))
+        #expect(folded(lines) == nil)
+        #expect(lines.contains { if case .row(.assistant(let shown)) = $0.content { shown.id == "synthetic-2#0" } else { false } })
+        #expect(!ChatLines.hidesLiveSupervision(lines, open: []))
     }
 
-    @Test func roundThatAskedTheUserStaysShown() {
-        let lines = build([relayed()] + askUser(2))
-        #expect(folded(lines) == nil)
-        #expect(lines.contains { if case .row(.user) = $0.content { true } else { false } })
-        // Only a successful call counts: a failed one leaves the round folded.
+    @Test func settledAskUserRoundAutoCollapsesWhileActiveCardStaysShown() throws {
+        let items = [relayed()] + askUser(2)
+        // A settled card (receipt present, no longer pending) collapses into the unified background summary.
+        let settled = build(items)
+        let fold = try #require(folded(settled))
+        let round = try #require(roundMember(fold.line))
+        #expect(round.backgroundCategory == .settledApproval)
+        #expect(!settled.contains { if case .row(.user) = $0.content { true } else { false } })
+        // An active pending interaction or tool call keeps the card fail-visible and expanded.
+        let root = ChatStore.rebuild(items, settled: nil).blocks
+        for pending in [BackgroundFoldPending(interactionIDs: ["ix-active"]), BackgroundFoldPending(toolUseIDs: ["synthetic-ask"])] {
+            var cards = askUser(2)
+            cards[1].text = #"{"interaction_id":"ix-active"}"#
+            let activeItems = [relayed()] + cards
+            let active = ChatLines(openWork: [], foldSupervision: true, foldBackground: true, main: true,
+                                   activePending: pending).build(ChatStore.rebuild(activeItems, settled: nil).blocks, live: nil)
+            #expect(folded(active) == nil)
+            #expect(active.contains { if case .row(.user) = $0.content { true } else { false } })
+        }
+        _ = root
+        // Only a successful call counts: a failed one leaves the round folded without a settled approval.
         var failed = askUser(2)
         failed[1].isError = true
-        #expect(folded(build([relayed()] + failed)) != nil)
+        let failedFold = try #require(folded(build([relayed()] + failed)))
+        #expect(try #require(roundMember(failedFold.line)).backgroundCategory == .conversation)
     }
 
     /// Persona continuing the user's own work keeps the answer shown: a usage-limit continuation, a wake-up, an
@@ -299,7 +341,9 @@ import PersonaWire
     @Test func recapsInsideStayInside() throws {
         let lines = build([scheduled(state: "daily"), narration(2), item(3, kind: .recap), narration(4)])
         #expect(lines.count == 1)
-        guard case .supervision(_, let trace, _, _) = try #require(folded(lines)).line.content else { return }
+        let fold = try #require(folded(lines))
+        let round = try #require(fold.line.backgroundMemberRound)
+        guard case .supervision(_, let trace, _, _) = round.content else { return }
         #expect(trace.contains { if case .row(.recap) = $0.content { true } else { false } })
         #expect(trace.last?.holds("synthetic-4#0") == true)
     }
@@ -339,8 +383,17 @@ import PersonaWire
         var owner = item(5, role: "user", text: "A real request"); owner.clientMsgID = "owner-1"
         let items = [relayed(1), narration(2), scheduled(3, state: "daily"), narration(4), owner, item(6)]
         let lines = build(items, background: true, main: false)
-        let folds = lines.compactMap { line -> MessageSource? in if case .supervision(_, _, _, let source) = line.content { return source } else { return nil } }
-        #expect(folds.map(\.kind) == ["conversation", "patrol"])
+        let sources = lines.flatMap { line -> [MessageSource?] in
+            if case .backgroundGroup(_, let members, _, _) = line.content {
+                return members.compactMap { member in
+                    if case .round(let round) = member, case .supervision(_, _, _, let source) = round.content { return source }
+                    return nil
+                }
+            }
+            if case .supervision(_, _, _, let source) = line.content { return [source] }
+            return []
+        }
+        #expect(sources.map { $0?.kind } == ["conversation", "patrol"])
         // the owner's exchange stays outside the folded rounds
         #expect(lines.contains { line in if case .row = line.content { true } else { false } })
         // The same transcript with folding off keeps every exchange open.

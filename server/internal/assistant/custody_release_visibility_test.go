@@ -196,7 +196,7 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 			task, err = decodeA2A(st.A2AGet(ctx, view.ID))
 			return err == nil && task != nil && task.Launch != nil && !task.Launch.Pending
 		})
-		child := task.target()
+		child := task.Target()
 		// Move the task into running state and mark the child session working.
 		if r := s.a2aTool(ctx, child, "a2a_report", json.RawMessage(`{"task_id":"`+view.ID+`","message_id":"prog-1","state":"progress","text":"working"}`)); r.IsError {
 			t.Fatalf("a2a_report progress: %s", resultText(r))

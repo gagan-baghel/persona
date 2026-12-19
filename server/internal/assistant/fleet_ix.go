@@ -423,7 +423,7 @@ func (s *Service) markTold(ix proto.Interaction) {
 func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
 	// Only native hook claims can reach the capability check. Never store
 	// them on a card or reuse them in another approval flow.
-	loop, write := dispatchcap.NativeClaims(ix)
+	loop, write, read := dispatchcap.NativeClaims(ix)
 	ix = codexq.StripCardFields(ix)
 	outboundvoice.ScrubIngress(&ix)
 	if reservedCard(ix) {
@@ -438,8 +438,8 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	}
 	// Session capabilities decide first, including read-only restrictions. Ambiguous commands still ask.
 	request := ix
-	request.LoopPathsVerified, request.WorkspaceWriteVerified = loop, write
-	if r, decided, err := s.capabilityDecide(ctx, request); decided || err != nil {
+	request.LoopPathsVerified, request.WorkspaceWriteVerified, request.ReadPathsVerified = loop, write, read
+	if r, decided, err := s.capabilityDecide(ctx, request, &ix.ReadPathsUnconfirmed); decided || err != nil {
 		return r, err
 	}
 	inAssistant := s.ixInAssistant(ctx, ix)
@@ -2249,8 +2249,8 @@ func honest(ix proto.Interaction, r proto.Resolution) proto.Resolution {
 // has a computer terminal to hand back to, a question no more than a permission (#23250), so NoHandBack is always set.
 func (s *Service) ownCard(ctx context.Context, ix proto.Interaction) proto.Interaction {
 	ix = s.resolveInteractionSessionTitle(ctx, ix)
-	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
-	ix.NoHandBack, ix.ReadOnlyCommand = true, false // only a node's shell card carries the manager's read-only proof
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = false, false, false
+	ix.NoHandBack, ix.ReadOnlyCommand, ix.ReadPathsUnconfirmed = true, false, false // only a node's shell card carries the manager's read-only proof
 	if ix.Kind != proto.IxPermission {
 		return ix
 	}

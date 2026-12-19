@@ -163,13 +163,3 @@ func (h *HeldLease) LeaseCtx() context.Context { return h.ctx }
 
 // LeaseEpoch is the epoch the lease was granted at.
 func (h *HeldLease) LeaseEpoch() int64 { return h.lease.Epoch }
-
-// NewTestHeldLease builds a live, unheartbeated lease for the root package's physical-boundary tests, which drive
-// logicalPhysical without a store.
-func NewTestHeldLease(ctx context.Context, epoch int64) *HeldLease {
-	execCtx, cancel := context.WithCancelCause(ctx)
-	h := &HeldLease{lease: &db.ConversationLease{Epoch: epoch}, ctx: execCtx, cancel: cancel,
-		stop: make(chan struct{}), done: make(chan struct{})}
-	h.clock.extend(time.Now())
-	return h
-}

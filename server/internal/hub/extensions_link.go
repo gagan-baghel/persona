@@ -236,7 +236,7 @@ func desktopEqual(a, b *proto.Desktop) bool {
 	return a.VNC == b.VNC &&
 		a.Port == b.Port &&
 		a.Version == b.Version &&
-		slices.Equal(a.SecurityTypes, b.SecurityTypes) &&
+		slices.Equal(a.SecurityTypes, b.SecurityTypes) && a.ScreenVideo.Equal(b.ScreenVideo) &&
 		a.Checked.Equal(b.Checked)
 }
 

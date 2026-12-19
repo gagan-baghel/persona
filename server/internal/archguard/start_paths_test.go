@@ -95,7 +95,7 @@ var startOptOuts = map[string]string{
 	"startSessionReview":        "an explicit independent reviewer: its source session's owner asked for it and answers its result card",
 	"deliverSessionReview":      "the owner chose Send on a finished review card: an explicit message or resume of the source session",
 	"StartRepairAgent":          "a launcher repair Agent: the launcher health checks follow it (models/launcher_repair.go)",
-	"a2aLaunch":                 "the persisted A2A task follows its Agent and returns questions, failures and results to the session that started it",
+	"A2ALaunch":                 "the persisted A2A task follows its Agent and returns questions, failures and results to the session that started it (assistant/a2ahop/delivery.go)",
 	"StartHandoffGuest":         "a proxy reply's one-tool guest: the lark module's handoff book follows it and ends it on post, decline or expiry (modules/lark/handoff.go)",
 	"StartGroupGuest":           "a group teammate's isolated guest: the lark module's guest book follows it, ends an unanswered turn and starts the next question in a fresh session (modules/lark/guest.go)",
 	"StartGuest":                "an allowlisted private-chat visitor's conversation (isolated guest, bounded read-only research session, or opt-in full Persona session): the larkxdm component book tracks each request, budgets and revocation, and the reply tool handles review and owner confirmation (assistant/larkxdm)",
@@ -152,9 +152,10 @@ func TestEveryStartPathIsSupervisedOrOptedOut(t *testing.T) {
 // startPaths are the functions of the root and of every package under internal/assistant and internal/modules that
 // starts on its own (a component that calls session.start on a node itself, as the models' launcher repair Agent,
 // #23574, and the checkpoint fork's candidate do, or that starts through its Host, as the schedule's runs, #23799, the
-// session review's reviewer and the side chats do, #7891), and the start entries among them. The packages are found by
-// walking the tree, not named, so a start a new package adds is an entry too. A component's entry whose name the root
-// (or another component) has too is named with its package's path (assistant/ownerwords/progress.begin).
+// session review's reviewer, the side chats, #7891, and the A2A engine's A2ALaunch do), and the start entries among
+// them. The packages are found by walking the tree, not named, so a start a new package adds is an entry too. A
+// component's entry whose name the root (or another component) has too is named with its package's path
+// (assistant/ownerwords/progress.begin).
 func startPaths(t *testing.T) (map[string]pkgFunc, []string) {
 	t.Helper()
 	root := filepath.Join("..", "assistant")

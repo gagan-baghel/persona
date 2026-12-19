@@ -17,17 +17,17 @@ type FollowUp struct {
 	parentID     string
 	parentPartOf string
 	partOf       string
-	title      string
-	notes      string
-	doneBy     string
-	doneWhen   []string
-	criteria   []db.TodoCriterion
-	after      []string
-	doneAt     *time.Time
-	cancelled  bool
-	concern    bool
-	startError string
-	supervised bool
+	title        string
+	notes        string
+	doneBy       string
+	doneWhen     []string
+	criteria     []db.TodoCriterion
+	after        []string
+	doneAt       *time.Time
+	cancelled    bool
+	concern      bool
+	startError   string
+	supervised   bool
 }
 
 // NewFollowUp builds the follow-up fact set.

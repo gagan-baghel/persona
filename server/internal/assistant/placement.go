@@ -75,7 +75,12 @@ type placementHit struct {
 
 type placementKey struct{}
 type placementBindKey struct{}
-type placementTaskKey struct{}
+
+// placementTaskKey is an alias of the shared wire key so the root placement
+// read and every launch writer (including the a2ahop engine) use the identical
+// context-key type. A package-local duplicate would not compare equal and the
+// task id would be lost.
+type placementTaskKey = assistantwire.PlacementTaskKey
 
 func newPlacement(machine, mode string) *placement {
 	p := &placement{ID: randomHex(16), At: time.Now().UTC(), PolicyVersion: 1, Mode: mode, Status: placementStatusPending, Requested: machine, ReasonKey: "requested_machine"}
@@ -327,7 +332,7 @@ func (s *Service) beginPlacementBind(ctx context.Context, machine string, raw js
 			Resume   string `json:"resume_session_id"`
 		}
 		_ = json.Unmarshal(raw, &target)
-		taskID, _ := ctx.Value(placementTaskKey{}).(string)
+		taskID := assistantwire.PlacementTaskFromContext(ctx)
 		p.TaskID = firstNonEmpty(taskID, p.TaskID, target.TodoID)
 		if p.TaskID == "" && target.Resume != "" {
 			if todo, ok := s.todoOfSession(ctx, machine, target.Resume); ok {

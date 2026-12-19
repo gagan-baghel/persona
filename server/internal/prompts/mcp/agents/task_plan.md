@@ -1,4 +1,4 @@
-Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
+Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
 
 wait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.{{template "shared/mcp_language" .}}
 
@@ -136,7 +136,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           "work_mode": {
             "type": "string",
             "enum": ["execute", "research", "coordinate"],
-            "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
+            "description": "research to check another PR (no delivery_pr)"
           },
           "completion_mode": {
             "type": "string",
@@ -144,7 +144,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "user_requested": {
             "type": "boolean",
-            "description": "if user's last message asked"
+            "description": "user's last msg asked"
           },
           "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"]},
           "why": {
@@ -157,7 +157,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "ja"}}検証可能な完了条件（日本語）。{{else}}Checkable ({{if eq .Lang "en"}}English{{else}}Chinese{{end}});{{end}} only guided writes require"
+            "description": "{{if eq .Lang "ja"}}検証可能な完了条件（日本語）。{{else}}Checkable ({{if eq .Lang "en"}}English{{else}}Chinese{{end}});{{end}} only guided writes need"
           },
           "goal": {
             "type": "string",
@@ -177,8 +177,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
             "description": "prior todo+continues_why"
           },
           "scope_revision": {
-            "type": "string",
-            "description": "scope rev"
+            "type": "string"
           },
           "continues_why": {
             "type": "string"
@@ -221,11 +220,11 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "project": {
             "type": "string",
-            "description": "existing kb project"
+            "description": "existing kb"
           },
           "audience": {
             "type": "string",
-            "description": "autonomous: caller; human: owner",
+            "description": "autonomous=caller; human=owner",
             "enum": [
               "human",
               "autonomous"
@@ -251,7 +250,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "inbox_item": {
             "type": "string",
-            "description": "Inbox id/none"
+            "description": "id/none"
           },
           "tier": {
             "type": "string",

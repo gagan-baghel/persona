@@ -158,7 +158,11 @@ object SpatialWorkbenchModel {
                     it.sourceKind != persona.spacepro.state.SpatialSessionStreamCoordinator.READ_ONLY_ARCHIVED_STUB_SOURCE_KIND
             }
             .groupBy { it.machineId }
-        return machines.map { machine ->
+        val deduplicatedMachines = LinkedHashMap<String, Machine>(machines.size)
+        for (machine in machines) {
+            deduplicatedMachines.putIfAbsent(machine.id, machine)
+        }
+        return deduplicatedMachines.values.map { machine ->
             val machineSessions = agentSessionsByMachine[machine.id].orEmpty()
             val sample = parity.machineLoads[machine.id]?.takeIf { machine.online }
             val memPercent = if (sample?.memUsed != null && sample.memTotal != null && sample.memTotal!! > 0L) {

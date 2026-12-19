@@ -376,3 +376,252 @@ func TestHubSettingGoesToTheHub(t *testing.T) {
 		t.Fatalf("asked %q, want %q", h.asked, want)
 	}
 }
+
+func TestRestoreLockedUsesDBNowUnderManagerPostgresClockSkew(t *testing.T) {
+	h := newFakeHost(t)
+	c := New(h)
+	now := time.Now().UTC()
+	created := now.Add(-time.Minute)
+	goDeadline := now.Add(15 * time.Minute)
+	ix := proto.Interaction{
+		ID: "ix_skew_restore", Kind: proto.IxPermission, MachineID: "m1", SessionID: "s1",
+		ToolName: "message_send", CreatedAt: created, ExpiresAt: goDeadline, Resumable: true,
+	}
+	d, err := approvalops.NewDurable(approvalops.FamilyMessageSend, "message_send", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = d.WithOrigin("m1", "s1").WithOccurrence(ix.ID, created, goDeadline)
+
+	// Manager Go clock is +20m ahead of Postgres: snap.expiresAt (PG clock = now - 5m) is
+	// in the past relative to Go time.Now(), but 15m ahead of snap.dbNow (PG clock = now - 20m).
+	pgNow := now.Add(-20 * time.Minute)
+	snap := RestoreSnapshot{
+		found:        true,
+		state:        db.PreparedApprovalPending,
+		createdAt:    created,
+		expiresAt:    pgNow.Add(15*time.Minute - 10*time.Millisecond), // small PG roundtrip jitter
+		dbNow:        pgNow,
+		durable:      d,
+		validDurable: true,
+		hasJournal:   true,
+	}
+	var armedDeadline time.Time
+	keep, _, cleanup := c.RestoreLocked(ix, snap, func(_ approvalops.Operation, deadline time.Time) {
+		armedDeadline = deadline
+	})
+	if !keep || cleanup != "" {
+		t.Fatalf("RestoreLocked(+20m manager clock ahead of PG) = (keep=%v, cleanup=%q), want (true, \"\")", keep, cleanup)
+	}
+	if !armedDeadline.Equal(goDeadline) {
+		t.Fatalf("armedDeadline = %v, want preserved Go deadline %v", armedDeadline, goDeadline)
+	}
+
+	// Conversely, if Postgres says the row expired (expiresAt <= dbNow), reject even if Go clock still thinks it's live.
+	snapExpired := snap
+	snapExpired.expiresAt = pgNow.Add(-time.Second)
+	keep, _, cleanup = c.RestoreLocked(ix, snapExpired, func(approvalops.Operation, time.Time) {})
+	if keep || cleanup != db.PreparedApprovalExpired {
+		t.Fatalf("RestoreLocked(PG-expired) = (keep=%v, cleanup=%q), want (false, expired)", keep, cleanup)
+	}
+}
+
+type clockedLifecycleStore struct {
+	*preparedStore
+	dbNow time.Time
+}
+
+var _ preparedApprovalLifecycleStore = (*clockedLifecycleStore)(nil)
+
+func (s *clockedLifecycleStore) SavePreparedApprovalTracked(_ context.Context, rec db.PreparedApprovalLifecycle) error {
+	s.rows[rec.InteractionID] = preparedRow{state: db.PreparedApprovalPending, createdAt: rec.CreatedAt, expiresAt: rec.ExpiresAt, envelope: rec.Envelope}
+	return nil
+}
+
+func (s *clockedLifecycleStore) ReservePreparedApprovalComposing(_ context.Context, rec db.PreparedApprovalLifecycle) error {
+	s.rows[rec.InteractionID] = preparedRow{state: db.PreparedApprovalComposing, createdAt: rec.CreatedAt, expiresAt: rec.ExpiresAt, envelope: rec.Envelope}
+	return nil
+}
+
+func (s *clockedLifecycleStore) CancelComposingPreparedApproval(_ context.Context, id string, _ time.Time) (bool, error) {
+	row, ok := s.rows[id]
+	if !ok || row.state != db.PreparedApprovalComposing {
+		return false, nil
+	}
+	row.state = db.PreparedApprovalCancelled
+	s.rows[id] = row
+	return true, nil
+}
+
+func (s *clockedLifecycleStore) PromotePreparedApprovalFromComposing(_ context.Context, id string, _, expiresAt time.Time, envelope []byte) (bool, string, error) {
+	row, ok := s.rows[id]
+	if !ok || row.state != db.PreparedApprovalComposing {
+		return false, row.state, nil
+	}
+	row.state, row.expiresAt, row.envelope = db.PreparedApprovalPending, expiresAt, envelope
+	s.rows[id] = row
+	return true, row.state, nil
+}
+
+func (s *clockedLifecycleStore) WithdrawPreparedApproval(_ context.Context, id, reason string, _ time.Time) (bool, db.PreparedApprovalLifecycle, bool, error) {
+	row, ok := s.rows[id]
+	if !ok {
+		return false, db.PreparedApprovalLifecycle{}, false, nil
+	}
+	return false, db.PreparedApprovalLifecycle{
+		InteractionID: id, State: row.state, CreatedAt: row.createdAt, ExpiresAt: row.expiresAt,
+		Envelope: row.envelope, WithdrawReason: reason, DBNow: s.dbNow,
+	}, true, nil
+}
+
+func (s *clockedLifecycleStore) GetPreparedApprovalLifecycle(_ context.Context, id string) (db.PreparedApprovalLifecycle, bool, error) {
+	row, ok := s.rows[id]
+	if !ok {
+		return db.PreparedApprovalLifecycle{}, false, nil
+	}
+	return db.PreparedApprovalLifecycle{
+		InteractionID: id, State: row.state, CreatedAt: row.createdAt, ExpiresAt: row.expiresAt,
+		Envelope: row.envelope, DBNow: s.dbNow,
+	}, true, nil
+}
+
+func (s *clockedLifecycleStore) FindActiveMessageSendByOrigin(_ context.Context, _ []string, _, _, _, _ string, _ time.Time) (*db.PreparedApprovalLifecycle, *db.PreparedApprovalLifecycle, error) {
+	return nil, nil, nil
+}
+
+func (s *clockedLifecycleStore) ListActiveMessageSendApprovalsForOrigin(_ context.Context, _ []string, _ string, _ time.Time, _ int) ([]db.PreparedApprovalLifecycle, error) {
+	return nil, nil
+}
+
+func TestPreparedApprovalReadWithClockAndLifecyclePaths(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	created := now.Add(-time.Minute)
+	goDeadline := now.Add(15 * time.Minute)
+
+	makeRow := func(t *testing.T, id string) (proto.Interaction, []byte) {
+		t.Helper()
+		ix, d := sendCard(t, id, created, goDeadline)
+		env, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ix, env
+	}
+
+	// 1. Lifecycle store with Manager Go clock +20m ahead of Postgres (pgNow = now - 20m):
+	// pgExpires = pgNow + 15m (= now - 5m, in the past vs Go time.Now(), but +15m alive vs pgNow).
+	t.Run("lifecycle-store-manager-ahead-20m", func(t *testing.T) {
+		pgNow := now.Add(-20 * time.Minute)
+		pgLiveExp := pgNow.Add(15*time.Minute - 5*time.Millisecond)
+		pgDeadExp := pgNow.Add(-time.Second)
+
+		h := newFakeHost(t)
+		st := &clockedLifecycleStore{preparedStore: newPreparedStore(), dbNow: pgNow}
+		h.SetStore(st)
+		h.journal = true
+		c := New(h)
+
+		// readPreparedApprovalWithClock captures non-zero DBNow from GetPreparedApprovalLifecycle.
+		ixLive, envLive := makeRow(t, "ix_lc_live")
+		st.rows[ixLive.ID] = preparedRow{state: db.PreparedApprovalPending, createdAt: created, expiresAt: pgLiveExp, envelope: envLive}
+		st.records[ixLive.ID] = &db.InteractionRecord{Interaction: ixLive, Status: "pending"}
+
+		state, _, gotExp, gotDBNow, _, found, err := readPreparedApprovalWithClock(ctx, st, ixLive.ID)
+		if err != nil || !found || state != db.PreparedApprovalPending || !gotExp.Equal(pgLiveExp) || !gotDBNow.Equal(pgNow) {
+			t.Fatalf("readPreparedApprovalWithClock(lifecycle) = (state=%q, exp=%v, dbNow=%v, found=%v, err=%v)", state, gotExp, gotDBNow, found, err)
+		}
+
+		// ReadForRestore -> RestoreLocked keeps the card and preserves the Go deadline despite pgLiveExp < time.Now().
+		snap, err := c.ReadForRestore(ctx, st, ixLive)
+		if err != nil || !snap.Found() || !snap.dbNow.Equal(pgNow) {
+			t.Fatalf("ReadForRestore(lifecycle) = (%+v, err=%v)", snap, err)
+		}
+		var armed time.Time
+		keep, _, cleanup := c.RestoreLocked(ixLive, snap, func(_ approvalops.Operation, dl time.Time) { armed = dl })
+		if !keep || cleanup != "" || !armed.Equal(goDeadline) {
+			t.Fatalf("RestoreLocked(lifecycle live) = (keep=%v, cleanup=%q, armed=%v), want (true, \"\", %v)", keep, cleanup, armed, goDeadline)
+		}
+
+		// RetainWaitingWithAbort keeps the live PG row even though pgLiveExp < time.Now().
+		retained, err := c.RetainWaitingWithAbort(ctx, JournalEntry{ID: ixLive.ID, CreatedAt: created}, func() bool { return false }, nil)
+		if err != nil || !retained {
+			t.Fatalf("RetainWaitingWithAbort(lifecycle live) = (%v, %v), want (true, nil)", retained, err)
+		}
+
+		// FinishExpired finishes an unexpired PG row as 'cancelled' (NOT 'expired') even though pgLiveExp < time.Now().
+		c.FinishExpired(ctx, ixLive)
+		if got := st.rows[ixLive.ID].state; got != db.PreparedApprovalCancelled {
+			t.Fatalf("FinishExpired(lifecycle live) state = %q, want %q", got, db.PreparedApprovalCancelled)
+		}
+
+		// PG-expired row (pgDeadExp < pgNow): RetainWaitingWithAbort rejects, ReadForRestore/RestoreLocked returns expired,
+		// and FinishExpired marks it 'expired' even when Manager Go clock is behind PG (pgDeadExp > time.Now()).
+		ixDead, envDead := makeRow(t, "ix_lc_dead")
+		st.rows[ixDead.ID] = preparedRow{state: db.PreparedApprovalPending, createdAt: created, expiresAt: pgDeadExp, envelope: envDead}
+		st.records[ixDead.ID] = &db.InteractionRecord{Interaction: ixDead, Status: "pending"}
+
+		retained, err = c.RetainWaitingWithAbort(ctx, JournalEntry{ID: ixDead.ID, CreatedAt: created}, func() bool { return false }, nil)
+		if err != nil || retained {
+			t.Fatalf("RetainWaitingWithAbort(lifecycle PG-expired) = (%v, %v), want (false, nil)", retained, err)
+		}
+		snapDead, err := c.ReadForRestore(ctx, st, ixDead)
+		if err != nil || !snapDead.Found() {
+			t.Fatalf("ReadForRestore(lifecycle dead) = (%+v, err=%v)", snapDead, err)
+		}
+		if keep, _, cleanup := c.RestoreLocked(ixDead, snapDead, func(approvalops.Operation, time.Time) {}); keep || cleanup != db.PreparedApprovalExpired {
+			t.Fatalf("RestoreLocked(lifecycle PG-expired) = (%v, %q), want (false, expired)", keep, cleanup)
+		}
+
+		// Also verify FinishExpired marks PG-expired row as 'expired' when Manager Go clock lags PG by 20m
+		// (pgNow = now + 20m, so pgExpires = pgNow - 1s is STILL > Go time.Now()!).
+		st.dbNow = now.Add(20 * time.Minute)
+		st.rows[ixDead.ID] = preparedRow{state: db.PreparedApprovalPending, createdAt: created, expiresAt: st.dbNow.Add(-time.Second), envelope: envDead}
+		c.FinishExpired(ctx, ixDead)
+		if got := st.rows[ixDead.ID].state; got != db.PreparedApprovalExpired {
+			t.Fatalf("FinishExpired(lifecycle PG-expired under lagging Go clock) state = %q, want %q", got, db.PreparedApprovalExpired)
+		}
+	})
+
+	// 2. Plain preparedApprovalStore (no lifecycle store, DBNow.IsZero()): falls back cleanly to Go time.Now().
+	t.Run("plain-store-fallback-zero-dbnow", func(t *testing.T) {
+		h, st := storedHost(t)
+		h.journal = true
+		c := New(h)
+
+		ixLive, envLive := makeRow(t, "ix_plain_live")
+		st.rows[ixLive.ID] = preparedRow{state: db.PreparedApprovalPending, createdAt: created, expiresAt: goDeadline, envelope: envLive}
+		st.records[ixLive.ID] = &db.InteractionRecord{Interaction: ixLive, Status: "pending"}
+
+		_, _, _, gotDBNow, _, found, err := readPreparedApprovalWithClock(ctx, st, ixLive.ID)
+		if err != nil || !found || !gotDBNow.IsZero() {
+			t.Fatalf("readPreparedApprovalWithClock(plain) = (dbNow=%v, found=%v, err=%v), want zero dbNow", gotDBNow, found, err)
+		}
+		snap, err := c.ReadForRestore(ctx, st, ixLive)
+		if err != nil || !snap.Found() || !snap.dbNow.IsZero() {
+			t.Fatalf("ReadForRestore(plain) = (%+v, err=%v)", snap, err)
+		}
+		var armed time.Time
+		if keep, _, cleanup := c.RestoreLocked(ixLive, snap, func(_ approvalops.Operation, dl time.Time) { armed = dl }); !keep || cleanup != "" || !armed.Equal(goDeadline) {
+			t.Fatalf("RestoreLocked(plain live) = (%v, %q, %v)", keep, cleanup, armed)
+		}
+		if retained, err := c.RetainWaitingWithAbort(ctx, JournalEntry{ID: ixLive.ID, CreatedAt: created}, func() bool { return false }, nil); err != nil || !retained {
+			t.Fatalf("RetainWaitingWithAbort(plain live) = (%v, %v), want (true, nil)", retained, err)
+		}
+		c.FinishExpired(ctx, ixLive)
+		if got := st.rows[ixLive.ID].state; got != db.PreparedApprovalCancelled {
+			t.Fatalf("FinishExpired(plain live) state = %q, want %q", got, db.PreparedApprovalCancelled)
+		}
+
+		ixExp, envExp := makeRow(t, "ix_plain_exp")
+		st.rows[ixExp.ID] = preparedRow{state: db.PreparedApprovalPending, createdAt: created, expiresAt: now.Add(-time.Minute), envelope: envExp}
+		st.records[ixExp.ID] = &db.InteractionRecord{Interaction: ixExp, Status: "pending"}
+		if retained, err := c.RetainWaitingWithAbort(ctx, JournalEntry{ID: ixExp.ID, CreatedAt: created}, func() bool { return false }, nil); err != nil || retained {
+			t.Fatalf("RetainWaitingWithAbort(plain expired) = (%v, %v), want (false, nil)", retained, err)
+		}
+		c.FinishExpired(ctx, ixExp)
+		if got := st.rows[ixExp.ID].state; got != db.PreparedApprovalExpired {
+			t.Fatalf("FinishExpired(plain expired) state = %q, want %q", got, db.PreparedApprovalExpired)
+		}
+	})
+}

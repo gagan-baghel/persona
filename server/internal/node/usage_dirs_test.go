@@ -381,16 +381,16 @@ func TestUsageDirsResolver(t *testing.T) {
 	u := newUsageDirs("/home/me")
 	calls := map[string]int{}
 	resolved := make(chan string, 8)
-	u.resolve = func(_ context.Context, _, dir string) (proto.UsageDir, bool) {
+	u.Resolve = func(_ context.Context, _, dir string) (proto.UsageDir, bool) {
 		calls[dir]++
 		defer func() { resolved <- dir }()
 		return proto.UsageDir{Dir: dir, Project: "folder:" + dir[2:]}, dir != "~/gone"
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go u.run(ctx)
+	go u.Run(ctx)
 	for _, d := range []string{"~/a", "~/b", "~/a", "~/gone", proto.UsageDirAssistant, ""} {
-		u.want(d)
+		u.Want(d)
 	}
 	for range 3 { // ~/a, ~/b and ~/gone, each once
 		select {
@@ -399,14 +399,14 @@ func TestUsageDirsResolver(t *testing.T) {
 			t.Fatal("not resolved")
 		}
 	}
-	got := u.take(false)
+	got := u.Take(false)
 	if len(got) != 2 || got[0].Dir != "~/a" || got[1].Dir != "~/b" {
 		t.Fatalf("taken %+v", got)
 	}
-	if again := u.take(false); len(again) != 0 {
+	if again := u.Take(false); len(again) != 0 {
 		t.Fatalf("taken again %+v", again)
 	}
-	if all := u.take(true); len(all) != 2 {
+	if all := u.Take(true); len(all) != 2 {
 		t.Fatalf("all %+v", all)
 	}
 	cancel()
@@ -430,10 +430,10 @@ func TestUsageMeterByDir(t *testing.T) {
 	a := write("a.jsonl", claudeReply(now, "ra", "claude-opus-5-5", 1, 0, 0, 10))
 	b := write("b.jsonl", claudeReply(now, "rb", "claude-opus-5-5", 1, 0, 0, 20))
 	m := newUsageMeter()
-	m.dirs = newUsageDirs(dir)
-	m.dirs.done = []proto.UsageDir{{Dir: "~/code/a", Project: "folder:a", Name: "a", Place: "~/code/a"}}
-	m.fileDir = func(f usagePath) string {
-		if f.path == a {
+	m.Dirs = newUsageDirs(dir)
+	m.Dirs.Done = []proto.UsageDir{{Dir: "~/code/a", Project: "folder:a", Name: "a", Place: "~/code/a"}}
+	m.FileDir = func(f usagePath) string {
+		if f.Path == a {
 			return "~/code/a"
 		}
 		return "~/code/b"
@@ -442,11 +442,11 @@ func TestUsageMeterByDir(t *testing.T) {
 	scanFile(t, m, a, cutoff)
 	scanFile(t, m, b, cutoff)
 	minute := now.Unix() / 60 * 60
-	ka, kb := usageKey{minute, "claude-opus-5-5", "", tokenuse.Claude, "~/code/a"}, usageKey{minute, "claude-opus-5-5", "", tokenuse.Claude, "~/code/b"}
-	if m.buckets[ka] == nil || m.buckets[ka].Output != 10 || m.buckets[ka].Dir != "~/code/a" || m.buckets[kb] == nil || m.buckets[kb].Output != 20 {
-		t.Fatalf("buckets %+v", m.buckets)
+	ka, kb := usageKey{Minute: minute, Model: "claude-opus-5-5", Launcher: "", Agent: tokenuse.Claude, Dir: "~/code/a"}, usageKey{Minute: minute, Model: "claude-opus-5-5", Launcher: "", Agent: tokenuse.Claude, Dir: "~/code/b"}
+	if m.Buckets[ka] == nil || m.Buckets[ka].Output != 10 || m.Buckets[ka].Dir != "~/code/a" || m.Buckets[kb] == nil || m.Buckets[kb].Output != 20 {
+		t.Fatalf("buckets %+v", m.Buckets)
 	}
-	params, ok := m.report(now)
+	params, ok := usageReportMap(m, now)
 	raw, _ := json.Marshal(params)
 	if !ok || !strings.Contains(string(raw), `"dirs":[{"dir":"~/code/a","project":"folder:a"`) {
 		t.Fatalf("report %s", raw)
@@ -454,7 +454,7 @@ func TestUsageMeterByDir(t *testing.T) {
 	// A meter that does not keep directories (an older manager) sends none, and its buckets name none.
 	plain := newUsageMeter()
 	scanFile(t, plain, a, cutoff)
-	params, _ = plain.report(now)
+	params, _ = usageReportMap(plain, now)
 	raw, _ = json.Marshal(params)
 	if strings.Contains(string(raw), `"dir`) {
 		t.Fatalf("plain report %s", raw)
@@ -550,11 +550,11 @@ func TestUsageMeterTempDirs(t *testing.T) {
 			t.Fatalf("temps=%v: no report", temps)
 		}
 		dirs := n.usageDirs.get()
-		dirs.mu.Lock()
-		asked := dirs.asked[want]
-		dirs.mu.Unlock()
-		if dirs.temps != temps || asked != temps { // a token is never resolved
-			t.Errorf("temps=%v: resolver temps %v, asked to resolve %v", temps, dirs.temps, asked)
+		dirs.Mu.Lock()
+		asked := dirs.Asked[want]
+		dirs.Mu.Unlock()
+		if dirs.Temps != temps || asked != temps { // a token is never resolved
+			t.Errorf("temps=%v: resolver temps %v, asked to resolve %v", temps, dirs.Temps, asked)
 		}
 		cancel()
 		<-done

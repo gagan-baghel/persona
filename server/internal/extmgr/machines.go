@@ -62,7 +62,7 @@ type Machine struct {
 	// iphone, iphoneAt: the same for the iPhones it reaches (iphone.status, the extension iphone; iphone.go).
 	iphone   *proto.IPhone
 	iphoneAt time.Time
-	// desktop, desktopAt: the same for a Linux computer's VNC (desktop.status, the screen-share module; desktop.go).
+	// desktop, desktopAt: the same for a Linux or Windows computer's VNC (desktop.status, the screen-share module; desktop.go).
 	desktop   *proto.Desktop
 	desktopAt time.Time
 	// streams are the manager's streams to its node (portStreams).

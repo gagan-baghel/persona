@@ -40,6 +40,7 @@ type stateFile struct {
 	// write changes or removes a record's GuestRoomID, which only meeting rooms have.
 	guestRooms map[string]string
 	persist    func(id string, v sessionState)
+	onDelete   func(id string)
 	// loading: the hub's copy has yet to come (Serve opens it before loadState runs, which closes it). Until then a
 	// session missing from Sessions may still be Persona's. Nil once loaded.
 	loading chan struct{}
@@ -1095,17 +1096,17 @@ func (s *stateFile) delete(id string) {
 			s.revokedGuestRooms[roomID] = revokedGuest{kind: cmp.Or(specificGuestKind(prevRoom.kind, effKind), guestMeeting), cwd: cmp.Or(prevRoom.cwd, effectiveCwd)}
 		}
 	}
-	persist := s.persist
+	persist, onDelete := s.persist, s.onDelete
 	s.mu.Unlock()
 	if wasGuest && persist != nil {
-		old.Guest = []string{}
-		old.GuestKind = tombstoneKind
-		old.GuestRoomID = ""
+		old.Guest, old.GuestKind, old.GuestRoomID = []string{}, tombstoneKind, ""
 		old.RevokedGuestRoomID = cmp.Or(roomID, strings.TrimSpace(old.RevokedGuestRoomID))
 		if old.Cwd == "" && effectiveCwd != "" {
 			old.Cwd = effectiveCwd
 		}
 		persist(id, old)
+	} else if !wasGuest && onDelete != nil {
+		onDelete(id)
 	}
 }
 

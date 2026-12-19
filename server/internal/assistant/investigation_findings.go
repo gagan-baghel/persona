@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"maps"
@@ -253,15 +254,9 @@ func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview,
 	return nil
 }
 func sameActiveAgents(a, b []TodoAgent) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].MachineID != b[i].MachineID || a[i].SessionID != b[i].SessionID || !a[i].LinkedAt.Equal(b[i].LinkedAt) {
-			return false
-		}
-	}
-	return true
+	return slices.EqualFunc(a, b, func(a, b TodoAgent) bool {
+		return a.MachineID == b.MachineID && a.SessionID == b.SessionID && a.LinkedAt.Equal(b.LinkedAt)
+	})
 }
 func (s *Service) todoAgentPositivelyStopped(ctx context.Context, a TodoAgent) bool {
 	list, err := s.sessions(ctx, a.MachineID)
@@ -780,7 +775,7 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 			continue
 		}
 		next := report.Items[idx].Next
-		for _, id := range d.followUpIDs() {
+		for _, id := range []string{d.FollowUp} { // never a split's: each receiver must name the action itself (#17981)
 			target, ok := s.todoNow(id)
 			if !ok {
 				continue
@@ -998,7 +993,12 @@ func (s *Service) investigationCloseErrorWithProbe(ctx context.Context, t Todo, 
 	if err := s.investigationTransitionErrorWithProbe(ctx, t, t.Supervision, nil, checked, workersGone); err != nil {
 		return err
 	}
-	return s.receivedFindingsCloseError(t, nil)
+	var checks []ReviewCheck
+	if v := t.Supervision; v != nil && len(v.Reviews) > 0 {
+		r := v.Reviews[len(v.Reviews)-1]
+		checks = roundbind.CurrentAcceptedReviewChecks(v.State, t.ReopenedAt, v.ResumedAt, v.DoneWhen, v.Criteria, r.At, r.Verdict == reviewAccepted && r.By == "" && !r.Cannot, r.Checks)
+	}
+	return s.receivedFindingsCloseError(t, checks)
 }
 func isInvestigationGuardError(err error) bool {
 	var message *i18n.Message

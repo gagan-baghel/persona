@@ -436,7 +436,9 @@ class WebHostTests(unittest.TestCase):
 
     def test_display_projection_cannot_be_replaced_with_an_unconditional_mode(self):
         for path, old, new in (
-            (chat_path("message-display-mode.ts"), "chrome.showLeaderTimeline", "true"),
+            # The unified fold decision must stay derived from the hub policy, not hard-coded.
+            (chat_path("message-display-mode.ts"),
+             "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain", "true"),
             (chat_path("message-display-mode.ts"), 'placements.visibility[id] === "pinned"', "true"),
             (chat_path("ChatView.tsx"), "main: isMain, leaderTimelineMode,", 'main: isMain, leaderTimelineMode: "full",'),
             (CHAT + "SegmentView.tsx", "useMessageProcessBlocks()", "DEFAULT_MESSAGE_PROCESS_BLOCKS"),
@@ -449,6 +451,121 @@ class WebHostTests(unittest.TestCase):
                 source = (ROOT / path).read_text(encoding="utf-8")
                 self.assertIn(old, source)
                 self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new, 1)}))
+
+    def test_fold_convergence_can_retire_legacy_switches_and_timeline_bar(self):
+        # Phase 3B (#35466): the heterogeneous leader/relay switches and the top timeline bar retire
+        # into the single derived foldBackground model. The upgraded guard must accept that removal
+        # while the core fold decision stays derived. This mirrors the merge-base guard that will
+        # validate the Phase 3B PR once this prep PR is on main.
+        model = chat_path("message-display-mode.ts")
+        view = chat_path("ChatView.tsx")
+        turns = "web/src/lib/turns.ts"
+        reader = CHAT + "ReadOnlyChatView.tsx"
+        bar = chat_path("LeaderTimelineBar.tsx")
+        sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (model, view, turns, reader, bar)}
+
+        def edit(path, old, new):
+            self.assertIn(old, sources[path], path)
+            sources[path] = sources[path].replace(old, new, 1)
+
+        edit(model,
+             '''export function projectMessageDisplayMode(
+  { chrome, assistantInfo, sid, isMain, isDirectionLeader, notFound }: ConversationDisplay, preferredFullLog: boolean,
+) {
+  // Before the hub replies, the cached main conversation already folds background rounds.
+  const foldBackground = assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain;
+  const foldRoutineRelayReplies = isMain && sid === assistantInfo?.main && assistantInfo.fold_routine_relay_replies;
+  // Hiding the switcher in Labs keeps an opted-in timeline focused without changing its saved choice.
+  const hidden = assistantInfo?.hide_leader_view_bar === true;
+  const leaderTimelineMode = resolveLeaderTimelineMode({
+    enabled: chrome.showLeaderTimeline, isDirectionLeader,
+    preferredFullLog: preferredFullLog && !hidden,
+  });
+  const leaderControls = leaderTimelineMode !== "legacy" && foldBackground && !notFound && !hidden
+    ? leaderTimelineMode : undefined;
+  return { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderControls };
+}''',
+             '''export function projectMessageDisplayMode(
+  { assistantInfo, sid, isMain }: ConversationDisplay,
+) {
+  // Before the hub replies, the cached main conversation already folds background rounds.
+  const foldBackground = assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain;
+  return { foldBackground };
+}''')
+        edit(model,
+             '''  const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderControls } =
+    projectMessageDisplayMode(conversation, leaderPreferredFullLog);''',
+             '''  const { foldBackground } = projectMessageDisplayMode(conversation);''')
+        edit(model,
+             "  return { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView };",
+             "  return { foldBackground, leaderView };")
+
+        edit(view,
+             '''  const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView } = useMessageDisplayMode(sessionKey, {
+    chrome: chromePlacements, assistantInfo, sid, isMain, isDirectionLeader, notFound,
+  });''',
+             '''  const { foldBackground, leaderView } = useMessageDisplayMode(sessionKey, {
+    assistantInfo, sid, isMain,
+  });''')
+        edit(view,
+             "background: foldBackground, main: isMain, leaderTimelineMode,\n"
+             "      collaborationRoles, foldRoutineRelayReplies, pushGrading,",
+             "background: foldBackground, main: isMain,\n      collaborationRoles, pushGrading,")
+
+        edit(turns,
+             '''function projectTurnDisplay(opts: ChatLinesOptions) {
+  const background = opts.background === true;
+  const leaderMode = opts.main ? "legacy" : opts.leaderTimelineMode ?? "legacy";
+  // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with both switches on, or a
+  // direction leader conversation in Focused view, folds every category that module names.
+  const mainFullFold = foldsMainChatBackground({ isMain: opts.main, foldBackground: background, pushGrading: opts.pushGrading });
+  const leaderFold = foldsLeaderChatBackground({ mode: leaderMode, foldBackground: background });
+  return { background, leaderMode, leaderFold, fullFold: mainFullFold || leaderFold };
+}''',
+             '''function projectTurnDisplay(opts: ChatLinesOptions) {
+  const background = opts.background === true;
+  const fullFold = foldsMainChatBackground({ isMain: opts.main, foldBackground: background, pushGrading: opts.pushGrading });
+  return { background, fullFold };
+}''')
+
+        before = {p: (ROOT / p).read_text(encoding="utf-8") for p in (model, view, turns, reader, bar)}
+        # The bar host is retired and deleted; its button entries are base-only removals, which the
+        # directional ratchet does not fail (the slots retirement ledger carries the slot key).
+        after = {p: sources[p] for p in (model, view, turns, reader)}
+        self.assertFalse(self.page_diff(before, after))
+
+    def test_display_projection_rejects_bypass_override_and_dropped_fold_return(self):
+        model = chat_path("message-display-mode.ts")
+        view = chat_path("ChatView.tsx")
+        model_source = (ROOT / model).read_text(encoding="utf-8")
+        view_source = (ROOT / view).read_text(encoding="utf-8")
+
+        # Removing the ChatView projection call and hard-coding the fold is a bypass.
+        bypass = view_source.replace(
+            '''  const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView } = useMessageDisplayMode(sessionKey, {
+    chrome: chromePlacements, assistantInfo, sid, isMain, isDirectionLeader, notFound,
+  });''',
+            "  const foldBackground = true;\n  const leaderView = undefined;", 1)
+        self.assertNotEqual(bypass, view_source)
+        self.assertTrue(self.page_diff({view: view_source}, {view: bypass}))
+
+        # Retaining the call behind a logical override is still a bypass.
+        override = view_source.replace(
+            '''  const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView } = useMessageDisplayMode(sessionKey, {
+    chrome: chromePlacements, assistantInfo, sid, isMain, isDirectionLeader, notFound,
+  });''',
+            '''  const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView } = (override ?? useMessageDisplayMode(sessionKey, {
+    chrome: chromePlacements, assistantInfo, sid, isMain, isDirectionLeader, notFound,
+  }));''', 1)
+        self.assertNotEqual(override, view_source)
+        self.assertTrue(self.page_diff({view: view_source}, {view: override}))
+
+        # The projector must keep exposing foldBackground in its return.
+        dropped_return = model_source.replace(
+            "return { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderControls };",
+            "return { foldRoutineRelayReplies, leaderTimelineMode, leaderControls };", 1)
+        self.assertNotEqual(dropped_return, model_source)
+        self.assertTrue(self.page_diff({model: model_source}, {model: dropped_return}))
 
     def test_message_hosts_reject_extra_buttons_even_with_a_borrowed_id(self):
         button = '<button data-ui-placement="core/message.share-image" onClick={share} />'
@@ -1246,6 +1363,45 @@ export function TypeSelect({ types, value, onChange }) {
                    {HOST: header('<IconButton icon="second" />')})
         self.check({HOST: header('<MenuItem key="copy" />')},
                    {HOST: header('<MenuItem key="move" />')}, "move")
+
+    def test_component_picked_from_a_lookup_table_is_followed(self):
+        # TakeoverAction's form: a module-level const object literal of components, one picked by key and rendered
+        # through a variable. Every component in the table is a mount, so the guard still sees each one's controls.
+        views = SHELL_CHAT + "views.tsx"
+        before = {
+            HOST: header('<Views kind={kind} />', imports='import Views from "./views";'),
+            views: '''import Alpha from "./Shell";
+                function Beta() { return <span />; }
+                const VIEWS = { alpha: Alpha, beta: Beta } as const;
+                export default function Views({ kind }) {
+                  const View = kind === "alpha" || kind === "beta" ? VIEWS[kind] : null;
+                  return View ? <View kind={kind} /> : null;
+                }''',
+            CHILD: 'export default function Alpha() { return <span />; }',
+        }
+        self.check(before, {CHILD: '''export default function Alpha() {
+            return <><IconButton icon="pin" /><div onClick={openPanel} /></>; }'''}, "IconButton", "openPanel")
+        self.check(before, {views: before[views].replace("<span />", "<Button onClick={stopRun} />")}, "stopRun")
+
+    def test_object_literal_that_is_not_a_rendered_component_table_is_not_a_mount(self):
+        # A table only mounts what a JSX tag picks from it: a component passed as a prop value from the same kind of
+        # table, a table of strings behind a variable tag, and a table built inside the component stay plain data.
+        views = SHELL_CHAT + "views.tsx"
+        before = {
+            HOST: header('<Views kind={kind} />', imports='import Views from "./views";'),
+            views: '''import Alpha from "./Shell";
+                const ICONS = { alpha: Alpha } as const;
+                const TAGS = { alpha: "section" } as const;
+                export default function Views({ kind }) {
+                  const LOCAL = { alpha: Alpha };
+                  const Tag = TAGS[kind];
+                  const Local = LOCAL[kind];
+                  return <Tag><Badge icon={ICONS[kind]} />{Local && <Local />}</Tag>;
+                }''',
+            CHILD: 'export default function Alpha() { return <span />; }',
+        }
+        self.check(before, {CHILD: '''export default function Alpha() {
+            return <><IconButton icon="pin" /><div onClick={openPanel} /></>; }'''})
 
     def test_only_child_changes_through_lazy_alias_and_barrel(self):
         before = {

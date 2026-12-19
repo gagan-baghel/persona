@@ -32,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
@@ -717,7 +718,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
 		params["after_seq"] = atoi(q.Get("after_seq"))
 	}
-	for _, key := range [...]string{"lazy_images", "fold_work"} {
+	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background"} {
 		if q.Get(key) == "1" {
 			params[key] = true
 		}
@@ -750,10 +751,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		return
 	}
 	sid := r.PathValue("sid")
-	row, listed := m.session(sid)
-	session := sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
-		m.conversationDeleted(sid) || listed && row.IsDeleted(), row.Rev)
-	key := sessioncache.NewKey(m.cfg.ID, sid)
+	key, session := m.cacheSession(sid)
 	cacheQuery := sessioncache.QueryFrom(q)
 	res, cached := h.sessionCache.Answer(key, session, cacheQuery, !m.reachable())
 	if !cached.Served() {
@@ -766,6 +764,9 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		if err != nil {
 			callErr(w, r, err)
 			return
+		}
+		if res.Stale() {
+			cached = sessioncache.AnswerStale
 		}
 		if strict && !res.StrictRead() {
 			writeErrCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.Err("chatexport.node_version"))
@@ -1645,7 +1646,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	if p.TodoID != "" {
 		// The manager links it (a session without a title is named from its prompt) and says the todo's title.
 		linked, err := h.asst().TodoLink(ctx, assistantwire.TodoLinkParams{TodoID: p.TodoID, MachineID: m.cfg.ID,
-			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom})
+			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom,
+			Started: p.ResumeSessionID == ""}) // a new session has no turn before its link (#34163)
 		if err != nil {
 			h.logf("startSession: link todo %s for %s/%s failed: %v", p.TodoID, m.cfg.ID, res.Session.SessionID, err)
 		} else {
@@ -1797,6 +1799,7 @@ type client struct {
 	uiRoute            chan uiStreamRequest // one dispatcher per app reader
 	uiManagers         map[string]bool
 	extTerm            *extterminal.Conn // the extension terminals it opened (hub/extterminal)
+	extSocket          extsocket.State   // the extension socket projection state (hub/extterminal/extsocket)
 	// pushDevice links the app registration to its paired credential.
 	pushDevice string
 	// delta clients retain the per-machine rows they last saw.
@@ -2374,9 +2377,11 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &client{cancel: cancel, done: ctx.Done(), hub: h, conn: conn, subs: map[[2]string]bool{}, since: time.Now(),
 		device: who.ID, role: who.Role, kind: who.Kind, scopes: slices.Clone(who.Scopes), expiresAt: who.ExpiresAt,
-		delta:    who.Role != roleScoped && who.Role != roleReadOnly && wantsFeature(r, featureSessionsDelta),
-		listMode: who.Role != roleScoped && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
+		delta:    who.Role != roleScoped && who.Role != roleReadOnly && who.Role != roleExtension && wantsFeature(r, featureSessionsDelta),
+		listMode: who.Role != roleScoped && who.Role != roleExtension && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
 		urlFeatures: urlFeatures(r), acceptLang: i18n.FromRequest(r), meta: requestClientOf(r.Context()).socketMeta(ctx.Done())}
+	c.extSocket = extsocket.New(who.Manager, c.scopes, who.Role == roleExtension && h.spacesHidden(r), h.machineOwner,
+		h.extensionSessionSpace, c.socketSubscribed)
 	c.devicePrefs.target.Name = clip(who.Name, 80)
 	appCtx := ctx
 	if c.role == roleReadOnly {
@@ -2586,7 +2591,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 	if json.Unmarshal(data, &msg) != nil {
 		return
 	}
-	if c.role == roleScoped && !scopedSocketCommand(msg.Type) {
+	if c.role == roleScoped && !scopedSocketCommand(msg.Type) || c.role == roleExtension && !extsocket.Command(msg.Type) {
 		return
 	}
 	if c.role == roleReadOnly && (h.rejectDisabledReadOnly(c) || !readOnlySocketCommand(msg.Type)) {
@@ -2657,7 +2662,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		if m == nil {
 			return
 		}
-		if (c.role == roleScoped || c.role == roleReadOnly) && !h.scopedPublicSession(m.cfg.ID, msg.SessionID) {
+		if (c.role == roleScoped || c.role == roleReadOnly) && !h.scopedPublicSession(m.cfg.ID, msg.SessionID) || c.role == roleExtension && !c.extSocket.SessionVisible(m.cfg.ID, msg.SessionID) {
 			return
 		}
 		// A deletion either clears this watch or is visible before it is added.
@@ -2764,7 +2769,13 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 }
 
 // backlogPages caps catch-up at 4,000 items and signals remaining pages.
-const backlogPages = 8
+const backlogPages = sessioncache.BacklogMaxPages
+
+func (m *Machine) cacheSession(sid string) (sessioncache.Key, sessioncache.Session) {
+	row, listed := m.session(sid)
+	return sessioncache.NewKey(m.cfg.ID, sid), sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
+		m.conversationDeleted(sid) || listed && row.IsDeleted(), row.Rev)
+}
 
 func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string, since int) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -2773,26 +2784,13 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 	c.mu.Lock()
 	lazy, fold := c.lazy, c.fold
 	c.mu.Unlock()
+	key, session := m.cacheSession(sid)
 	after := since
 	for page := 0; ; page++ {
-		params := map[string]any{"session_id": sid, "lazy_images": lazy}
-		if since > 0 {
-			params["after_seq"] = after
-		} else {
-			params["turns"] = 2 // the last two exchanges, however many rows they are
-			if fold {
-				params["fold_work"] = true
-			}
-		}
-		var res struct {
-			Items     []proto.Item `json:"items"`
-			HasMore   bool         `json:"has_more"`
-			MoreAfter bool         `json:"more_after"`
-			Partial   bool         `json:"partial,omitempty"`
-			Fallback  bool         `json:"fallback,omitempty"`
-			itemSpan
-		}
-		if err := m.call(ctx, "session.items", params, &res); err != nil {
+		res, err := h.sessionCache.BacklogFetch(key, session, sid, since, after, page, lazy, fold, func(params map[string]any, out *sessioncache.Page) error {
+			return m.call(ctx, "session.items", params, out)
+		})
+		if err != nil {
 			_, raw := callErrBytes(c.lang(), err)
 			var failure map[string]any
 			_ = json.Unmarshal(raw, &failure)
@@ -2800,30 +2798,26 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			c.sendJSON(failure)
 			return
 		}
-		h.noteInlineViewPage(m.cfg.ID, sid, res.Items, res.History, res.MoreAfter)
-		res.Items = clientItemsCompat(c.lang(), c.has(featureCardRing), c.has(featureMarkdownCloseout), c.has(proto.FeatureToolViews), transcripttext.Items(c.lang(), h.withInjected(res.Items)))
-		if lazy {
-			res.Items = proto.WithoutImageData(res.Items)
+		if !res.Stale() {
+			h.noteInlineViewPage(m.cfg.ID, sid, res.Items(), res.History(), res.MoreAfter())
 		}
+		items := clientItemsCompat(c.lang(), c.has(featureCardRing), c.has(featureMarkdownCloseout), c.has(proto.FeatureToolViews), transcripttext.Items(c.lang(), h.withInjected(res.Items())))
+		if lazy {
+			items = proto.WithoutImageData(items)
+		}
+		res.SetItems(items)
 		opts := itemsFrameOpts{
-			machineID: m.cfg.ID,
-			sessionID: sid,
-			items:     res.Items,
-			span:      res.itemSpan,
-			backlog:   true,
-			partial:   res.Partial,
-			fallback:  res.Fallback,
+			machineID: m.cfg.ID, sessionID: sid, items: items, backlog: true,
+			span:    itemSpan{History: res.History(), FromSeq: res.FromSeq(), ToSeq: res.ToSeq(), ClearFloorSeq: res.ClearFloorSeq()},
+			partial: res.Partial(), fallback: res.Fallback(), stale: res.Stale(),
 		}
 		if since == 0 {
-			// Only backward paging knows whether older items remain.
-			hasMore := res.HasMore
+			hasMore := res.HasMore()
 			opts.hasMore = &hasMore
 		}
-		// A catch-up continues page by page (one page used to be all: whatever came after its 500 items was lost).
-		more := since > 0 && res.MoreAfter && len(res.Items) > 0
-		if more && page+1 >= backlogPages {
+		nextAfter, more, capped := sessioncache.BacklogNext(since, page, backlogPages, res)
+		if capped {
 			opts.moreAfter = true
-			more = false
 		}
 		if frames, err := marshalItemsFrames(opts); err == nil {
 			if !m.queueConversationBacklog(sid, func() {
@@ -2838,13 +2832,12 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			}
 		}
 		if !more {
-			h.sendLiveText(c, m.cfg.ID, sid)
+			if !res.Stale() {
+				h.sendLiveText(c, m.cfg.ID, sid)
+			}
 			return
 		}
-		after = res.Items[len(res.Items)-1].Seq
-		if res.ToSeq != nil && *res.ToSeq > after {
-			after = *res.ToSeq
-		}
+		after = nextAfter
 	}
 }
 

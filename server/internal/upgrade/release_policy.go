@@ -101,17 +101,34 @@ func transitionRaisesBoth(previous, current releasePolicy) bool {
 	return clientFloorRaised(previous, current) && databaseFloorRaised(previous, current)
 }
 
+// windowPreservedSince reports whether current still serves every database
+// generation the source track served: its read/write minimum cannot rise and
+// its maximum cannot fall. Widening the maximum is the forward-compatible move
+// a bridge release carries; shrinking it would drop support the bridge exists
+// to preserve.
+func (t releaseTrack) windowPreservedSince(old releaseTrack) bool {
+	return t.Read[0] <= old.Read[0] && t.Write[0] <= old.Write[0] &&
+		t.Read[1] >= old.Read[1] && t.Write[1] >= old.Write[1]
+}
+
 // bridgeAnchorSafe judges whether current may be published as the self-bridge
-// waypoint immediately after previous. It is relation-based rather than a
-// fingerprint of one historical release: the bridge keeps the supported
-// preflight format and tightens neither the client floor nor a database
-// minimum/cutover, while it may widen maximum generation windows. This is what
-// lets a later bridge carry MinClientProtocol 2 -> 3 or a database generation
-// 2 -> 3 widening without hardcoding v0.20.0's exact windows.
+// waypoint after the verified source stable previous. It is relation-based
+// rather than a fingerprint of one historical release, so it supports a future
+// MinClientProtocol 2 -> 3 or database generation 2 -> 3 bridge: the bridge
+// keeps the source's client floor (the fleet the source represents can adopt
+// it), keeps every database generation the source covered, and carries no
+// active cutover. The pre-2 fleet is served by the earlier verified anchor
+// (v0.20.0) through the recommended-bridge chain, not by this later bridge.
 func bridgeAnchorSafe(previous, current releasePolicy) bool {
 	return current.format == preflightFormat &&
 		!clientFloorRaised(previous, current) &&
-		!databaseFloorRaised(previous, current)
+		// A self-bridge introduces no controlled switch on either track. The
+		// cutover activation belongs to the later bridge=required release; an
+		// anchor that retains From>0 would make the old program unable to adopt
+		// it even when From did not increase relative to previous.
+		current.Hub.From == 0 && current.Manager.From == 0 &&
+		current.Hub.windowPreservedSince(previous.Hub) &&
+		current.Manager.windowPreservedSince(previous.Manager)
 }
 
 type releasePlan struct {

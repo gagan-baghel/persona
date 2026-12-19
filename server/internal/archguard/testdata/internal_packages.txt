@@ -430,6 +430,7 @@ internal/hub legacy
 internal/hubcli legacy
 internal/hubclient legacy
 internal/hubedge legacy
+internal/hubhealth refactor-split extracted four-threshold manager health circuit state machine from internal/hub
 internal/i18n legacy
 internal/identity legacy
 internal/imageorient legacy

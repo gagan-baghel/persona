@@ -547,7 +547,8 @@ describe("a brief item", () => {
       expect(buttons[1].classList).toContain("shadow-btn");
       expect(buttons[2].classList).toContain("bg-ink");
       await act(async () => buttons[1].click());
-      expect(api.mock.calls.filter(([, opts]) => opts?.method && opts.method !== "GET")).toEqual([["/todos/todo_finish", { method: "PATCH", json: { done: true } }]]);
+      // W2-S5a: direct completion PATCH is sent to the canonical /tasks item twin.
+      expect(api.mock.calls.filter(([, opts]) => opts?.method && opts.method !== "GET")).toEqual([["/tasks/todo_finish", { method: "PATCH", json: { done: true } }]]);
       expect(getState().todos[0].done_at).toBe(ASKED);
       expect(getState().todos[0].ask).toBeUndefined();
       expect(host.querySelector("[data-brief-accepted=finished]")?.textContent).toBe("已完成，不再交由 Agent 处理");

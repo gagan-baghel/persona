@@ -326,19 +326,21 @@ func (n *Node) registerCanonicalCodex(home, thread, path string) string {
 	if path == "" {
 		path = oldPath
 	} else if oldPath != "" && oldPath != path {
-		// A process may still hold an older segment, or SQLite/remote metadata may still name a stale .jsonl
-		// path after Codex compressed it to .jsonl.zst. Never replace a live existing path with a missing or older one.
-		if runtime.GOOS == "windows" && strings.EqualFold(filepath.Clean(oldPath), filepath.Clean(path)) {
-			path = oldPath
-		} else if previous, err := os.Stat(oldPath); err == nil {
-			if next, err := os.Stat(path); err == nil {
-				if previous.ModTime().After(next.ModTime()) || previous.ModTime().Equal(next.ModTime()) && oldPath > path {
-					path = oldPath
-				}
-			} else if errors.Is(err, os.ErrNotExist) {
-				path = oldPath
-			}
+		// The merge decision is the codexhome path rule (W9-A5a); the node
+		// supplies the two Stat facts.
+		oldFact := codexhome.PathStat{}
+		if previous, err := os.Stat(oldPath); err == nil {
+			oldFact.OK = true
+			oldFact.ModTime = previous.ModTime().UnixNano()
 		}
+		newFact := codexhome.PathStat{}
+		if next, err := os.Stat(path); err == nil {
+			newFact.OK = true
+			newFact.ModTime = next.ModTime().UnixNano()
+		} else if errors.Is(err, os.ErrNotExist) {
+			newFact.Missing = true
+		}
+		path = codexhome.MergeRolloutPath(oldPath, path, oldFact, newFact)
 	}
 	r.threads[id] = codexSource{home, thread, path}
 	return id

@@ -3112,6 +3112,35 @@ notification. Explicit requests for the user’s attention and completed replies
 An older Hub that omits the opt-in keeps the default and hides the new switch. Each change writes only its own field.
 `ChatBackgroundRoundsTests` covers the wire values and transcript projection.
 
+### Server background folds, unified grouping and continuous history (Phase 4A, #35466)
+
+- **Wire model**: `Fold` decodes optional `scope`, `rounds` and `categories` (`FoldCategoryCount`); a missing scope
+  reads as `"work"` (older hubs), `"background"` marks a server-side cross-turn summary, and an unknown scope or
+  category kind is kept and grouped under the notice category. `Fold.roundCount` falls back to the category counts.
+- **List reads**: in the default folded mode for the main conversation and its direction leader conversations,
+  `GET /items` list reads (`turns` and `before_seq`/`before_clear`) attach `fold_background=1`
+  (`AppModel.requestsBackgroundFolds`). Incremental `after_seq` syncs, `from_seq..through_seq` range and fold
+  expansion reads, export/full-log reads and the switch-off mode never send it; older hubs ignore the parameter.
+- **Unified summary row**: `ChatLines.groupBackgroundActivity` coalesces consecutive non-user background activity
+  between real user exchanges (and at the end) into one compact row built on `ChatRecordDisclosure`: client
+  background rounds (supervision, conversation relay, patrol/follow-up, scheduled task, extension info, task
+  notice, inbox auto-forward), server `KindFold(scope="background")` placeholders, settled approval/decision
+  rounds and automated routed/inbox feed receipts. The row shows total count and a category breakdown and opens
+  in place to the existing rows.
+- **Fail-visible boundary**: active pending cards (`ask_user`, `task_plan` with active interaction/tool/plan ids),
+  running live tail rounds, `urgent_call`, owner-quoted/subscribed sources, terminal refusals/interrupts/API
+  errors and plain `notify_user` rounds stay expanded. A settled approval/decision round collapses automatically
+  as `settled_approval`; a P1 notice without the owner’s words folds as background news.
+- **Lazy expansion**: tapping a server placeholder (or opening its group) fetches one range page with
+  `from_seq..through_seq&fold_work=1&lazy_images=1` (never `fold_background=1`), continues while `more` is true,
+  filters nested background placeholders, and caches the result by `fold.id` in `ChatStore.backgroundFoldStates`
+  (session memory only, never written to the disk cache). Inner work folds expand in the same session cache.
+- **Continuous history window**: `ChatCache` keeps a bounded contiguous tail window (2,000 items and the existing
+  byte budget); `loadEarlier` pages merge into it, trimming only from the oldest end and forcing `has_more = true`
+  when anything is dropped. Reopening a chat restores the cached window at once and syncs only the delta with
+  `after_seq`; automatic top-fill paging is capped at 4 pages per visit (`ChatView.autoOlderPageLimit`) so a
+  folded viewport cannot page in a loop.
+
 ## Agent follow-up settings (#7005)
 
 The web's Settings › Assistant groups "Starting tasks" and "Agent follow-up" (`web/src/views/settings/AssistantSettings.tsx`,

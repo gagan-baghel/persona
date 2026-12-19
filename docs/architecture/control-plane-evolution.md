@@ -154,13 +154,12 @@ Extraction is meant to reduce the root package's coupling, not to scatter it int
   `internal/assistant` 344 and `internal/hub` 31 (`internal/node` already has its own 50-child ceiling). A coarse
   domain package is allowed only when it folds at least as many fragmented children; a convergence that lowers the
   count is what lowers the ceiling.
-- **No new fat extracted package.** Every single production package (one directory's direct non-test `.go` files,
-  excluding the three root packages already held by the root-size ratchets) under `internal/assistant`,
-  `internal/hub` and `internal/node` is capped at 25 files / 6,000 lines, just above the measured P98. The existing
-  over-cap packages are the one-time frozen grandfather list `server/internal/archguard/testdata/subpackage_size.txt`
-  (11 rows at landing): a row may only shrink, a package may not grow above its merge-base size, a package that
-  reaches the cap must drop its row, and no new grandfather row is accepted. Regenerate rows with
-  `SUBPACKAGE_SIZE_UPDATE=1`.
+- **Boundaries follow cohesion and ownership, not a size cap.** Split a subpackage only when it forms a clear bounded
+  context with high internal cohesion, low coupling to the root and a single business owner; do not split merely to
+  bring a file or line count under a number. There is deliberately no mechanical per-package limit on files or lines
+  and no grandfather list: a large, coherent package may stay together, while the flat-child ceilings and the
+  one-helper micro-package rule still refuse fragmentation. Size is a signal to inspect coupling and ownership, not
+  a threshold that forces a move.
 - **Carry violation baselines with the move.** A move that changes a package's recorded rule counts must not leave the
   baselines stale. Run `python3 scripts/test/name_freezes.py moves` to rewrite the source and target package lists along
   the packages moved since the merge base, and add a row to

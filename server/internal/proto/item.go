@@ -32,6 +32,36 @@ const (
 	KindFold = "fold"
 )
 
+// FoldScope says what a KindFold placeholder groups. The zero value and FoldScopeWork are the existing single-turn
+// tool-call fold; FoldScopeBackground groups a run of heterogeneous cross-turn background rounds (patrols, follow-ups,
+// relays, scheduled tasks, settled approvals) into one placeholder (#35466).
+type FoldScope string
+
+const (
+	FoldScopeWork       FoldScope = "work"
+	FoldScopeBackground FoldScope = "background"
+)
+
+// FoldBackgroundCategory is the closed classification of one background round counted in Fold.Categories. The values
+// mirror the web client's BackgroundFoldCategory and the transcript's source kinds.
+type FoldBackgroundCategory string
+
+const (
+	FoldCategorySupervision     FoldBackgroundCategory = "supervision"
+	FoldCategoryConversation    FoldBackgroundCategory = "conversation"
+	FoldCategoryPatrol          FoldBackgroundCategory = "patrol"
+	FoldCategoryScheduledTask   FoldBackgroundCategory = "scheduled_task"
+	FoldCategoryExtension       FoldBackgroundCategory = "extension"
+	FoldCategoryNotice          FoldBackgroundCategory = "notice"
+	FoldCategorySettledApproval FoldBackgroundCategory = "settled_approval"
+)
+
+// FoldCategoryCount counts background rounds of one category inside a scope="background" fold, in first-seen order.
+type FoldCategoryCount struct {
+	Kind  FoldBackgroundCategory `json:"kind"`
+	Count int                    `json:"count"`
+}
+
 // Fold is what a KindFold item stands for: a run of tool calls with their results and thoughts, from the item it is
 // named after ("fold:" + its id, at its seq and time) through ThroughID. A chat shows the run folded into counts;
 // opening it fetches the run (session.items with from_seq / through_seq), which replaces the fold.
@@ -39,6 +69,13 @@ type Fold struct {
 	Items    int `json:"items"`
 	Tools    int `json:"tools"`
 	Thoughts int `json:"thoughts"` // thoughts with words (blank ones are not shown)
+	// Scope distinguishes the legacy in-turn work fold (empty/"work") from a cross-turn background-round fold
+	// ("background", #35466). Older clients ignore the additive fields.
+	Scope FoldScope `json:"scope,omitempty"`
+	// Rounds is the number of real background rounds merged into a scope="background" fold.
+	Rounds int `json:"rounds,omitempty"`
+	// Categories counts the merged background rounds by FoldBackgroundCategory, in first-seen order.
+	Categories []FoldCategoryCount `json:"categories,omitempty"`
 	// Errors: how many of the run's tool results were errors, and ToolNames the tools it called, each once in the
 	// order first called, at most FoldToolNamesMax: what a reader needs to tell a run that went wrong without opening
 	// it (docs/protocol/protocol.md "Folded work"). ToolNames is always a list: a fold without it (an older node) says

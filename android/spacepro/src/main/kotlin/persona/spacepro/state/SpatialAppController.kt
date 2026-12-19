@@ -5,11 +5,12 @@ import android.view.View
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -73,6 +74,10 @@ class SpatialAppController(
     private val _state = MutableStateFlow(SpatialUiState())
     val state: StateFlow<SpatialUiState> = _state.asStateFlow()
 
+    /** Strictly session-scoped terminal snapshot stream suppressing unrelated session/draft/parity churn. */
+    fun terminalSnapshotFlow(sessionKey: SessionKey): Flow<TerminalSnapshot?> =
+        state.map { it.terminalSnapshots[sessionKey] }.distinctUntilChanged()
+
     private val runtime = SpatialHubRuntime()
 
     /** Injectable override for deterministic unit tests of SpacePro independent session reviews. */
@@ -122,9 +127,6 @@ class SpatialAppController(
     /** Settings › Connection › SSH tunnel, with the tunnel's status. */
     val sshTunnelView: Flow<SshTunnelForm> get() = sshTunnel.view
 
-    private var workspaceLayoutVersion: Long = 0L
-    /** Monotonic preset/restore layout version (distinct from Overview recall) fencing companion window ownership. */
-    private var presetLayoutVersion: Long = 0L
 
     private val parityCoordinator: SpatialParityCoordinator = SpatialParityCoordinator(
         hubStorageLock = runtime.hubStorageLock,
@@ -597,7 +599,38 @@ class SpatialAppController(
         onMessageDeliveredOrKeptLocked = { key, clientMsgId ->
             messageSendCoordinator.onMessageDeliveredOrKeptLocked(key, clientMsgId)
         },
-        currentLayoutVersionLocked = { presetLayoutVersion },
+        currentLayoutVersionLocked = { runtime.presetLayoutVersion },
+    )
+
+    internal val companionWindowsCoordinator: SpatialCompanionWindowsCoordinator = SpatialCompanionWindowsCoordinator(
+        runtime = runtime,
+        state = _state,
+        sessionStreamCoordinator = sessionStreamCoordinator,
+        onReconcileMachinesPeriodicRefreshLocked = { workspaceCoordinator.reconcileMachinesPeriodicRefreshLocked() },
+    )
+
+    internal val workspaceCoordinator: SpatialWorkspaceCoordinator = SpatialWorkspaceCoordinator(
+        runtime = runtime,
+        state = _state,
+        defaultScope = scope,
+        sessionStreamCoordinator = sessionStreamCoordinator,
+        companionWindows = companionWindowsCoordinator,
+        onCloseSubwindow = { expectedHubGen, restoreReturnDestination ->
+            closeSubwindow(expectedHubGen = expectedHubGen, restoreReturnDestination = restoreReturnDestination)
+        },
+        onSelectAssistantSession = { sessionKey, expectedHubGen ->
+            selectAssistantSession(sessionKey, expectedHubGen = expectedHubGen)
+        },
+        onPopOutAgentWindow = { context, sessionKey, expectedHubGen, expectedLayoutVersion ->
+            popOutAgentWindow(
+                context = context,
+                sessionKey = sessionKey,
+                expectedHubGen = expectedHubGen,
+                expectedLayoutVersion = expectedLayoutVersion,
+            )
+        },
+        onRefreshHubParityAutomatic = { refreshHubParity(automatic = true) },
+        onReconcileSwarmVisibility = { swarmBoardCoordinator.reconcileVisibility() },
     )
 
     private val messageSendCoordinator: SpatialMessageSendCoordinator = SpatialMessageSendCoordinator(
@@ -735,7 +768,7 @@ class SpatialAppController(
         if (!runtime.isCurrentHubGen(capturedHubGen)) return
         synchronized(runtime.hubStorageLock) {
             if (runtime.lifecycleGen == capturedHubGen) {
-                reconcileMachinesPeriodicRefreshLocked()
+                workspaceCoordinator.reconcileMachinesPeriodicRefreshLocked()
             }
         }
         serverSettingsCoordinator.stopActiveUpdateCheck()
@@ -841,7 +874,7 @@ class SpatialAppController(
         ) closeSubwindow()
         synchronized(runtime.hubStorageLock) {
             _state.update { it.copy(settingsOpen = true, settingsSection = section, activeWebDestination = null) }
-            reconcileMachinesPeriodicRefreshLocked()
+            workspaceCoordinator.reconcileMachinesPeriodicRefreshLocked()
         }
         if (section != SettingsSection.Connection) {
             serverSettingsCoordinator.stopActiveUpdateCheck()
@@ -852,7 +885,7 @@ class SpatialAppController(
     fun closeSettings() {
         synchronized(runtime.hubStorageLock) {
             _state.update { it.copy(settingsOpen = false) }
-            reconcileMachinesPeriodicRefreshLocked()
+            workspaceCoordinator.reconcileMachinesPeriodicRefreshLocked()
         }
         serverSettingsCoordinator.stopActiveUpdateCheck()
         swarmBoardCoordinator.reconcileVisibility()
@@ -1101,181 +1134,11 @@ class SpatialAppController(
         context: Context?,
         expectedHubGen: Long? = null,
         requireCompanionTarget: Boolean = false,
-    ): Boolean {
-        val capturedHubGen: Long
-        val capturedLayoutVersion: Long
-        val capturedPresetVersion: Long
-        val resolved: SpatialWorkspaceSnapshot
-        val screenMachine: Machine?
-        val overviewAlreadyOpen: Boolean
-        val hadSubwindow: Boolean
-        val isFocusRestore: Boolean
-        val detachedToClose: Set<SessionKey>
-        val screensToClose: Set<String>
-        var focusCleanupDelta: SubscriptionWireDelta? = null
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return false
-            val current = _state.value
-            if (current.workspaceMode == WorkspaceMode.Unpaired) return false
-            resolved = SpatialWorkspacePrefs.resolveAvailable(
-                snapshot = current.savedWorkspace,
-                state = current,
-                requireCompanionTarget = requireCompanionTarget,
-            ) ?: return false
-            capturedHubGen = runtime.lifecycleGen
-            workspaceLayoutVersion += 1L
-            capturedLayoutVersion = workspaceLayoutVersion
-            presetLayoutVersion += 1L
-            capturedPresetVersion = presetLayoutVersion
-            overviewAlreadyOpen = current.overviewWindowOpen
-            hadSubwindow = current.subwindowMode != SubwindowMode.None
-            screenMachine = resolved.remoteScreenMachineId?.let { id ->
-                current.machines.firstOrNull { it.id == id && it.online }
-            }
-            val restoredDestination = resolved.primaryDestination ?: when (resolved.activePreset) {
-                SpatialDeskPresetKind.Focus -> PrimaryDestination.Assistant
-                SpatialDeskPresetKind.MultiAgentCommand -> PrimaryDestination.Agents
-                SpatialDeskPresetKind.DualReview ->
-                    if (current.agentSessions.any(current::isSessionNeedsYou)) PrimaryDestination.Agents else PrimaryDestination.Assistant
-                null -> null
-            }
-            isFocusRestore = resolved.activePreset == SpatialDeskPresetKind.Focus && !resolved.hasCompanionTarget
-            val prunedPresetDetached: Set<SessionKey>
-            val prunedPresetScreens: Set<String>
-            if (isFocusRestore) {
-                prunedPresetDetached = emptySet()
-                prunedPresetScreens = emptySet()
-                detachedToClose = buildSet {
-                    addAll(sessionStreamCoordinator.collectAndMarkDetachedExcludedForFocusLocked())
-                    current.poppedAgentWindowKey?.let(::add)
-                }
-                screensToClose = buildSet {
-                    runtime.attachedRemoteScreens.forEach { add(it.machineId) }
-                    current.activeRemoteScreenMachineId?.let(::add)
-                    addAll(current.remoteScreenTargets.keys)
-                }
-                runtime.overviewExcludedByFocus = true
-                runtime.overviewFocusEpoch += 1L
-                runtime.pendingOverviewLaunch = null
-                runtime.remoteScreenFocusEpoch += 1L
-                runtime.pendingRemoteScreenLaunches.clear()
-                runtime.activeRemoteScreenLaunchToken = null
-                runtime.relocalizedMountedRemoteScreens.clear()
-            } else {
-                detachedToClose = emptySet()
-                screensToClose = emptySet()
-                prunedPresetDetached = sessionStreamCoordinator.pruneSupersededPresetLaunchesLocked(capturedPresetVersion)
-                prunedPresetScreens = pruneSupersededPresetRemoteScreensLocked(capturedPresetVersion)
-                if (resolved.overviewOpen) {
-                    runtime.overviewExcludedByFocus = false
-                } else {
-                    runtime.pendingOverviewLaunch = null
-                }
-            }
-            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
-            _state.update {
-                val nextActiveRemoteScreenId = when {
-                    isFocusRestore -> null
-                    it.activeRemoteScreenMachineId != null && it.activeRemoteScreenMachineId in prunedPresetScreens ->
-                        fallbackOnlineRemoteScreenIdLocked(it, markPromoted = true)
-                    else -> it.activeRemoteScreenMachineId
-                }
-                val nextPoppedAgentKey = when {
-                    isFocusRestore -> null
-                    it.poppedAgentWindowKey != null && it.poppedAgentWindowKey in prunedPresetDetached -> null
-                    else -> it.poppedAgentWindowKey
-                }
-                it.copy(
-                    primaryDestination = restoredDestination ?: it.primaryDestination,
-                    sidebarCollapsed = resolved.sidebarCollapsed ?: it.sidebarCollapsed,
-                    activeDeskPreset = resolved.activePreset ?: it.activeDeskPreset,
-                    selectedMachineFilterId = if (resolved.activePreset != null || resolved.primaryDestination != null) {
-                        resolved.selectedMachineId
-                    } else {
-                        resolved.selectedMachineId ?: it.selectedMachineFilterId
-                    },
-                    agentFilter = resolved.agentFilter ?: it.agentFilter,
-                    settingsOpen = false,
-                    activeWebDestination = null,
-                    forceWebParity = false,
-                    quickSwitcherOpen = false,
-                    poppedAgentWindowKey = nextPoppedAgentKey,
-                    detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
-                    activeRemoteScreenMachineId = nextActiveRemoteScreenId,
-                    remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
-                    overviewExcludedByFocus = runtime.overviewExcludedByFocus,
-                    overviewFocusEpoch = runtime.overviewFocusEpoch,
-                )
-            }
-            reconcileMachinesPeriodicRefreshLocked()
-            if (isFocusRestore) {
-                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(detachedToClose)
-            } else if (prunedPresetDetached.isNotEmpty()) {
-                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(prunedPresetDetached)
-            }
-        }
-        focusCleanupDelta?.let(sessionStreamCoordinator::dispatchWireDelta)
-        if (hadSubwindow && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
-        }
-        resolved.activeAssistantSessionKey?.let { key ->
-            if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                selectAssistantSession(key, expectedHubGen = capturedHubGen)
-            }
-        }
-        if (context != null) {
-            resolved.normalizedDetachedKeys.forEach { key ->
-                if (!isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) return true
-                popOutAgentWindow(
-                    context = context,
-                    sessionKey = key,
-                    expectedHubGen = capturedHubGen,
-                    expectedLayoutVersion = capturedPresetVersion,
-                )
-            }
-            if (screenMachine != null && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                openRemoteScreenWindow(
-                    context = context,
-                    machine = screenMachine,
-                    expectedHubGen = capturedHubGen,
-                    expectedLayoutVersion = capturedPresetVersion,
-                )
-            }
-            if (isFocusRestore && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                val (staleDetachedEpoch, staleScreenEpoch) = synchronized(runtime.hubStorageLock) {
-                    (sessionStreamCoordinator.detachedFocusEpochLocked() - 1L).coerceAtLeast(0L) to
-                        (runtime.remoteScreenFocusEpoch - 1L).coerceAtLeast(0L)
-                }
-                closeExcludedOverviewWindowIfStale(context)
-                detachedToClose.forEach { key ->
-                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                        closeExcludedDetachedAgentWindowIfStale(context, key, excludedFocusEpoch = staleDetachedEpoch)
-                    }
-                }
-                screensToClose.forEach { machineId ->
-                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                        closeExcludedRemoteScreenWindowIfStale(context, machineId, excludedFocusEpoch = staleScreenEpoch)
-                    }
-                }
-            } else if (resolved.overviewOpen && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                triggerOverviewOpenOrRecall(
-                    context = context,
-                    alreadyOpen = overviewAlreadyOpen,
-                    capturedHubGen = capturedHubGen,
-                    capturedLayoutVersion = capturedLayoutVersion,
-                )
-            }
-        }
-        if (runtime.isCurrentHubGen(capturedHubGen)) {
-            swarmBoardCoordinator.reconcileVisibility()
-        }
-        return true
-    }
-
-    private fun isCurrentWorkspaceLayout(expectedHubGen: Long, expectedLayoutVersion: Long): Boolean =
-        synchronized(runtime.hubStorageLock) {
-            runtime.lifecycleGen == expectedHubGen && workspaceLayoutVersion == expectedLayoutVersion
-        }
+    ): Boolean = workspaceCoordinator.restoreSavedWorkspace(
+        context = context,
+        expectedHubGen = expectedHubGen,
+        requireCompanionTarget = requireCompanionTarget,
+    )
 
     // ---- Wave 18: Overview Glance v2 Telemetry & Spatial Desk Workspace Presets ----
 
@@ -1301,296 +1164,37 @@ class SpatialAppController(
     fun detachMachineHistoryTrendConsumer(machineId: String, consumerId: Long) =
         machineMetricsCoordinator.detachHistoryTrendConsumer(machineId, consumerId)
 
-    fun attachMachinesWorkbench(expectedHubGen: Long? = null): Long? = synchronized(runtime.hubStorageLock) {
-        if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
-        val id = ++runtime.nextMachinesWorkbenchAttachmentId
-        runtime.attachedMachinesWorkbenches += id
-        reconcileMachinesPeriodicRefreshLocked()
-        id
-    }
+    fun attachMachinesWorkbench(expectedHubGen: Long? = null): Long? =
+        workspaceCoordinator.attachMachinesWorkbench(expectedHubGen = expectedHubGen)
 
-    fun detachMachinesWorkbench(attachmentId: Long) {
-        synchronized(runtime.hubStorageLock) {
-            if (!runtime.attachedMachinesWorkbenches.remove(attachmentId)) return
-            reconcileMachinesPeriodicRefreshLocked()
-        }
-    }
-
-    /** Caller MUST hold [runtime.hubStorageLock]. */
-    private fun shouldRunMachinesPeriodicRefreshLocked(): Boolean {
-        val current = _state.value
-        val mode = current.workspaceMode
-        val liveEligible = mode is WorkspaceMode.Live &&
-            mode.connectionState != ConnectionState.Revoked
-        if (!liveEligible) return false
-        if (runtime.attachedMachinesWorkbenches.isEmpty()) return false
-        if (current.activeWebDestination != HubWebDestination.Machines || current.settingsOpen || current.forceWebParity) {
-            return false
-        }
-        val overviewDriving = !runtime.overviewExcludedByFocus &&
-            runtime.attachedOverviews.any { it.focusEpoch >= runtime.overviewFocusEpoch }
-        return !overviewDriving
-    }
-
-    /** Caller MUST hold [runtime.hubStorageLock]. */
-    private fun reconcileMachinesPeriodicRefreshLocked() {
-        if (!shouldRunMachinesPeriodicRefreshLocked()) {
-            runtime.machinesPeriodicRefreshJob?.cancel()
-            runtime.machinesPeriodicRefreshJob = null
-            return
-        }
-        if (runtime.machinesPeriodicRefreshJob?.isActive == true) return
-        val capturedHubGen = runtime.lifecycleGen
-        val activeScope = runtime.hubCoroutineScope ?: scope
-        runtime.machinesPeriodicRefreshJob = activeScope.launch {
-            while (isActive) {
-                delay(MACHINES_PERIODIC_REFRESH_MS)
-                val stillEligible = synchronized(runtime.hubStorageLock) {
-                    runtime.lifecycleGen == capturedHubGen && shouldRunMachinesPeriodicRefreshLocked()
-                }
-                if (!stillEligible) break
-                refreshHubParity(automatic = true)
-            }
-        }
-    }
+    fun detachMachinesWorkbench(attachmentId: Long) =
+        workspaceCoordinator.detachMachinesWorkbench(attachmentId = attachmentId)
 
     fun applyDeskPreset(
         context: Context?,
         preset: SpatialDeskPresetKind,
         expectedHubGen: Long? = null,
-    ): SpatialDeskPresetPlan? {
-        val capturedHubGen: Long
-        val capturedLayoutVersion: Long
-        val capturedPresetVersion: Long
-        val capturedHubId: String?
-        val plan: SpatialDeskPresetPlan
-        val hadSubwindow: Boolean
-        val overviewAlreadyOpen: Boolean
-        val isFocusPreset: Boolean
-        val detachedToClose: Set<SessionKey>
-        val screensToClose: Set<String>
-        var focusCleanupDelta: SubscriptionWireDelta? = null
-        var nextSavedSnapshot: SpatialWorkspaceSnapshot? = null
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
-            val current = _state.value
-            if (current.workspaceMode == WorkspaceMode.Unpaired) return null
-            capturedHubGen = runtime.lifecycleGen
-            workspaceLayoutVersion += 1L
-            capturedLayoutVersion = workspaceLayoutVersion
-            presetLayoutVersion += 1L
-            capturedPresetVersion = presetLayoutVersion
-            capturedHubId = runtime.currentWorkspaceHubIdLocked()
-            plan = SpatialDeskPresetsModel.planFor(preset, current)
-            hadSubwindow = current.subwindowMode != SubwindowMode.None
-            overviewAlreadyOpen = current.overviewWindowOpen
-            isFocusPreset = preset == SpatialDeskPresetKind.Focus
-            val prunedPresetDetached: Set<SessionKey>
-            val prunedPresetScreens: Set<String>
-            if (isFocusPreset) {
-                prunedPresetDetached = emptySet()
-                prunedPresetScreens = emptySet()
-                detachedToClose = buildSet {
-                    addAll(sessionStreamCoordinator.collectAndMarkDetachedExcludedForFocusLocked())
-                    current.poppedAgentWindowKey?.let(::add)
-                }
-                screensToClose = buildSet {
-                    runtime.attachedRemoteScreens.forEach { add(it.machineId) }
-                    current.activeRemoteScreenMachineId?.let(::add)
-                    addAll(current.remoteScreenTargets.keys)
-                }
-                runtime.overviewExcludedByFocus = true
-                runtime.overviewFocusEpoch += 1L
-                runtime.pendingOverviewLaunch = null
-                runtime.remoteScreenFocusEpoch += 1L
-                runtime.pendingRemoteScreenLaunches.clear()
-                runtime.activeRemoteScreenLaunchToken = null
-                runtime.relocalizedMountedRemoteScreens.clear()
-            } else {
-                detachedToClose = emptySet()
-                screensToClose = emptySet()
-                prunedPresetDetached = sessionStreamCoordinator.pruneSupersededPresetLaunchesLocked(capturedPresetVersion)
-                prunedPresetScreens = pruneSupersededPresetRemoteScreensLocked(capturedPresetVersion)
-                if (plan.openOverviewWindow) {
-                    runtime.overviewExcludedByFocus = false
-                } else {
-                    runtime.pendingOverviewLaunch = null
-                }
-            }
-            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
-            _state.update { ui ->
-                val updatedSnapshot = SpatialWorkspaceSnapshot(
-                    detachedAgentKey = plan.detachedAgentKeys.firstOrNull(),
-                    detachedAgentKeys = plan.detachedAgentKeys,
-                    remoteScreenMachineId = plan.remoteScreenMachine?.id,
-                    overviewOpen = plan.openOverviewWindow,
-                    sidebarCollapsed = plan.sidebarCollapsed,
-                    activeAssistantSessionKey = plan.focusAssistantKey,
-                    selectedMachineId = plan.selectedMachineFilterId,
-                    agentFilter = plan.agentFilter ?: ui.agentFilter,
-                    activePreset = preset,
-                    primaryDestination = plan.primaryDestination,
-                ).takeIf { it.hasAnyPreference }
-                nextSavedSnapshot = updatedSnapshot
-                val nextActiveRemoteScreenId = when {
-                    isFocusPreset -> null
-                    ui.activeRemoteScreenMachineId != null && ui.activeRemoteScreenMachineId in prunedPresetScreens ->
-                        fallbackOnlineRemoteScreenIdLocked(ui, markPromoted = true)
-                    else -> ui.activeRemoteScreenMachineId
-                }
-                val nextPoppedAgentKey = when {
-                    isFocusPreset -> null
-                    ui.poppedAgentWindowKey != null && ui.poppedAgentWindowKey in prunedPresetDetached -> null
-                    else -> ui.poppedAgentWindowKey
-                }
-                ui.copy(
-                    primaryDestination = plan.primaryDestination,
-                    sidebarCollapsed = plan.sidebarCollapsed,
-                    settingsOpen = false,
-                    activeWebDestination = null,
-                    forceWebParity = false,
-                    quickSwitcherOpen = false,
-                    selectedMachineFilterId = plan.selectedMachineFilterId,
-                    agentFilter = plan.agentFilter ?: ui.agentFilter,
-                    activeDeskPreset = preset,
-                    savedWorkspace = updatedSnapshot,
-                    poppedAgentWindowKey = nextPoppedAgentKey,
-                    detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
-                    activeRemoteScreenMachineId = nextActiveRemoteScreenId,
-                    remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
-                    overviewExcludedByFocus = runtime.overviewExcludedByFocus,
-                    overviewFocusEpoch = runtime.overviewFocusEpoch,
-                )
-            }
-            reconcileMachinesPeriodicRefreshLocked()
-            if (isFocusPreset) {
-                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(detachedToClose)
-            } else if (prunedPresetDetached.isNotEmpty()) {
-                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(prunedPresetDetached)
-            }
-        }
-        focusCleanupDelta?.let(sessionStreamCoordinator::dispatchWireDelta)
-        if (hadSubwindow && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
-        }
-        plan.focusAssistantKey?.let { key ->
-            if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                selectAssistantSession(key, expectedHubGen = capturedHubGen)
-            }
-        }
-        if (context != null && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-            if (isFocusPreset) {
-                val (staleDetachedEpoch, staleScreenEpoch) = synchronized(runtime.hubStorageLock) {
-                    (sessionStreamCoordinator.detachedFocusEpochLocked() - 1L).coerceAtLeast(0L) to
-                        (runtime.remoteScreenFocusEpoch - 1L).coerceAtLeast(0L)
-                }
-                closeExcludedOverviewWindowIfStale(context)
-                detachedToClose.forEach { key ->
-                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                        closeExcludedDetachedAgentWindowIfStale(context, key, excludedFocusEpoch = staleDetachedEpoch)
-                    }
-                }
-                screensToClose.forEach { machineId ->
-                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                        closeExcludedRemoteScreenWindowIfStale(context, machineId, excludedFocusEpoch = staleScreenEpoch)
-                    }
-                }
-            } else if (plan.openOverviewWindow) {
-                triggerOverviewOpenOrRecall(
-                    context = context,
-                    alreadyOpen = overviewAlreadyOpen,
-                    capturedHubGen = capturedHubGen,
-                    capturedLayoutVersion = capturedLayoutVersion,
-                )
-            }
-            plan.detachedAgentKeys.forEach { key ->
-                if (!isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) return plan
-                popOutAgentWindow(
-                    context = context,
-                    sessionKey = key,
-                    expectedHubGen = capturedHubGen,
-                    expectedLayoutVersion = capturedPresetVersion,
-                )
-            }
-            plan.remoteScreenMachine?.let { machine ->
-                if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-                    openRemoteScreenWindow(
-                        context = context,
-                        machine = machine,
-                        expectedHubGen = capturedHubGen,
-                        expectedLayoutVersion = capturedPresetVersion,
-                    )
-                }
-            }
-        }
-        val targetContext = context ?: runtime.appContext
-        if (targetContext != null && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
-            SpatialWorkspacePrefs.save(targetContext, nextSavedSnapshot ?: SpatialWorkspaceSnapshot(), hubId = capturedHubId)
-        }
-        if (runtime.isCurrentHubGen(capturedHubGen)) {
-            swarmBoardCoordinator.reconcileVisibility()
-        }
-        return plan
-    }
+    ): SpatialDeskPresetPlan? = workspaceCoordinator.applyDeskPreset(
+        context = context,
+        preset = preset,
+        expectedHubGen = expectedHubGen,
+    )
 
     fun saveCurrentDeskLayout(
         context: Context?,
         expectedHubGen: Long? = null,
-    ): SpatialWorkspaceSnapshot? {
-        val capturedHubGen: Long
-        val capturedHubId: String?
-        val captured: SpatialWorkspaceSnapshot
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
-            val current = _state.value
-            if (current.workspaceMode == WorkspaceMode.Unpaired) return null
-            capturedHubGen = runtime.lifecycleGen
-            capturedHubId = runtime.currentWorkspaceHubIdLocked()
-            val detachedKeys = sessionStreamCoordinator.saveableDetachedWindowKeysLocked(includePendingLaunches = true)
-            val hasValidPendingOverview = runtime.pendingOverviewLaunch?.let { pending ->
-                !runtime.overviewExcludedByFocus &&
-                    pending.hubGen == capturedHubGen &&
-                    pending.layoutVersion == workspaceLayoutVersion &&
-                    pending.focusEpoch >= runtime.overviewFocusEpoch
-            } == true
-            val saveableOverviewOpen = !runtime.overviewExcludedByFocus &&
-                (current.overviewWindowOpen || hasValidPendingOverview)
-            val effectiveActiveScreenId = current.activeRemoteScreenMachineId?.takeIf { id ->
-                current.machines.any { it.id == id && it.online }
-            } ?: fallbackOnlineRemoteScreenIdLocked(current)
-            captured = SpatialDeskPresetsModel.captureCurrentSnapshot(
-                state = current.copy(activeRemoteScreenMachineId = effectiveActiveScreenId),
-                attachedDetachedKeys = detachedKeys,
-                overviewOpen = saveableOverviewOpen,
-            )
-            _state.update { ui ->
-                ui.copy(savedWorkspace = captured.takeIf { it.hasAnyPreference })
-            }
-        }
-        val targetContext = context ?: runtime.appContext
-        if (targetContext != null && runtime.isCurrentHubGen(capturedHubGen)) {
-            SpatialWorkspacePrefs.save(targetContext, captured, hubId = capturedHubId)
-        }
-        return captured
-    }
+    ): SpatialWorkspaceSnapshot? = workspaceCoordinator.saveCurrentDeskLayout(
+        context = context,
+        expectedHubGen = expectedHubGen,
+    )
 
     fun clearSavedDeskLayout(
         context: Context?,
         expectedHubGen: Long? = null,
-    ) {
-        val capturedHubGen: Long
-        val capturedHubId: String?
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
-            capturedHubGen = runtime.lifecycleGen
-            capturedHubId = runtime.currentWorkspaceHubIdLocked()
-            _state.update { it.copy(savedWorkspace = null, activeDeskPreset = null) }
-        }
-        val targetContext = context ?: runtime.appContext ?: return
-        if (runtime.isCurrentHubGen(capturedHubGen)) {
-            SpatialWorkspacePrefs.save(targetContext, SpatialWorkspaceSnapshot(), hubId = capturedHubId)
-        }
-    }
+    ) = workspaceCoordinator.clearSavedDeskLayout(
+        context = context,
+        expectedHubGen = expectedHubGen,
+    )
 
     fun handleBackNavigation(): Boolean {
         val current = _state.value
@@ -1832,355 +1436,26 @@ class SpatialAppController(
     fun retireUnattachedAgentLaunch(sessionKey: SessionKey, launchToken: Long) =
         sessionStreamCoordinator.retireUnattachedLaunch(sessionKey, launchToken)
 
-    fun retireUnattachedRemoteScreenLaunch(machineId: String, launchToken: Long) {
-        val cleanId = machineId.trim()
-        if (cleanId.isEmpty()) return
-        synchronized(runtime.hubStorageLock) {
-            val removed = runtime.removePendingRemoteScreenLaunchByTokenLocked(cleanId, launchToken) ?: return
-            reconcileActiveRemoteScreenAfterRollbackLocked(cleanId, removed)
-        }
-    }
+    fun retireUnattachedRemoteScreenLaunch(machineId: String, launchToken: Long) =
+        companionWindowsCoordinator.retireUnattachedRemoteScreenLaunch(machineId = machineId, launchToken = launchToken)
 
-    private fun triggerOverviewOpenOrRecall(
-        context: Context,
-        alreadyOpen: Boolean,
-        capturedHubGen: Long,
-        capturedLayoutVersion: Long,
-    ) {
-        val capturedFocusEpoch: Long
-        val launchToken: Long
-        synchronized(runtime.hubStorageLock) {
-            if (runtime.lifecycleGen != capturedHubGen || workspaceLayoutVersion != capturedLayoutVersion) return
-            capturedFocusEpoch = runtime.overviewFocusEpoch
-            launchToken = ++runtime.nextOverviewLaunchToken
-            runtime.pendingOverviewLaunch = SpatialHubRuntime.PendingOverviewLaunch(
-                token = launchToken,
-                hubGen = capturedHubGen,
-                layoutVersion = capturedLayoutVersion,
-                focusEpoch = capturedFocusEpoch,
-                isRecall = alreadyOpen,
-            )
-        }
-        if (alreadyOpen) {
-            PicoOsHooks.recallOverviewWindow(
-                context = context,
-                focusEpoch = capturedFocusEpoch,
-                shouldReopen = {
-                    synchronized(runtime.hubStorageLock) {
-                        val pending = runtime.pendingOverviewLaunch
-                        pending != null &&
-                            pending.token == launchToken &&
-                            !runtime.overviewExcludedByFocus &&
-                            pending.hubGen == runtime.lifecycleGen &&
-                            workspaceLayoutVersion == capturedLayoutVersion &&
-                            runtime.overviewFocusEpoch == capturedFocusEpoch
-                    }
-                },
-                onReopenFinished = { opened ->
-                    if (!opened) {
-                        synchronized(runtime.hubStorageLock) {
-                            if (runtime.pendingOverviewLaunch?.token == launchToken) {
-                                runtime.pendingOverviewLaunch = null
-                            }
-                        }
-                    }
-                },
-            )
-        } else {
-            val opened = PicoOsHooks.openOverviewWindow(context, focusEpoch = capturedFocusEpoch)
-            if (!opened) {
-                synchronized(runtime.hubStorageLock) {
-                    if (runtime.pendingOverviewLaunch?.token == launchToken) {
-                        runtime.pendingOverviewLaunch = null
-                    }
-                }
-            }
-        }
-    }
-
-    fun openOrRecallOverviewWindow(context: Context) {
-        val capturedHubGen: Long
-        val capturedLayoutVersion: Long
-        val capturedFocusEpoch: Long
-        val alreadyOpen: Boolean
-        synchronized(runtime.hubStorageLock) {
-            runtime.overviewExcludedByFocus = false
-            capturedHubGen = runtime.lifecycleGen
-            workspaceLayoutVersion += 1L
-            capturedLayoutVersion = workspaceLayoutVersion
-            capturedFocusEpoch = runtime.overviewFocusEpoch
-            alreadyOpen = _state.value.overviewWindowOpen || runtime.pendingOverviewLaunch?.isRecall == true
-            _state.update {
-                if (!it.overviewExcludedByFocus && it.overviewFocusEpoch == capturedFocusEpoch) {
-                    it
-                } else {
-                    it.copy(overviewExcludedByFocus = false, overviewFocusEpoch = capturedFocusEpoch)
-                }
-            }
-        }
-        triggerOverviewOpenOrRecall(
-            context = context,
-            alreadyOpen = alreadyOpen,
-            capturedHubGen = capturedHubGen,
-            capturedLayoutVersion = capturedLayoutVersion,
-        )
-    }
-
-    /** Caller MUST hold [runtime.hubStorageLock]. Invalidates unattached preset/restore Remote Screen launches older than [newPresetVersion]. */
-    private fun pruneSupersededPresetRemoteScreensLocked(newPresetVersion: Long): Set<String> {
-        val pruned = LinkedHashSet<String>()
-        val minEpoch = runtime.remoteScreenFocusEpoch
-        val activeToken = runtime.activeRemoteScreenLaunchToken
-        val iter = runtime.pendingRemoteScreenLaunches.entries.iterator()
-        while (iter.hasNext()) {
-            val (machineId, owners) = iter.next()
-            var removedActiveOwner = false
-            owners.removeAll { owner ->
-                val remove = owner.fromPreset && owner.layoutVersion < newPresetVersion
-                if (remove && activeToken != null && owner.launchToken == activeToken) {
-                    removedActiveOwner = true
-                }
-                remove
-            }
-            if (removedActiveOwner) {
-                runtime.activeRemoteScreenLaunchToken = null
-            }
-            val listEmpty = owners.isEmpty()
-            if (listEmpty) {
-                iter.remove()
-            }
-            if (listEmpty || removedActiveOwner) {
-                val hasMounted = runtime.attachedRemoteScreens.any {
-                    it.machineId == machineId && it.focusEpoch >= minEpoch
-                }
-                val hasRelocalized = runtime.relocalizedMountedRemoteScreens.any { it.machineId == machineId }
-                if (!hasMounted && !hasRelocalized) {
-                    pruned += machineId
-                }
-            }
-        }
-        return pruned
-    }
-
-    /** Caller MUST hold [runtime.hubStorageLock]. Returns the most recent online mounted or direct-launched Remote Screen machine ID. */
-    private fun fallbackOnlineRemoteScreenIdLocked(
-        current: SpatialUiState,
-        markPromoted: Boolean = false,
-    ): String? {
-        val onlineIds = current.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
-        return runtime.fallbackOnlineRemoteScreenIdLocked(onlineIds, markPromoted = markPromoted)
-    }
-
-    /** Caller MUST hold [runtime.hubStorageLock]. Reconciles activeRemoteScreenMachineId after a failed or superseded launch rollback. */
-    private fun reconcileActiveRemoteScreenAfterRollbackLocked(
-        machineId: String,
-        rolledBackOwner: SpatialHubRuntime.RemoteScreenLaunchOwnership? = null,
-    ) {
-        val removedActiveOwner = rolledBackOwner != null &&
-            runtime.activeRemoteScreenLaunchToken == rolledBackOwner.launchToken
-        if (removedActiveOwner) {
-            runtime.activeRemoteScreenLaunchToken = null
-        }
-        val minEpoch = runtime.remoteScreenFocusEpoch
-        val stillMounted = runtime.attachedRemoteScreens.any {
-            it.machineId == machineId && it.focusEpoch >= minEpoch
-        }
-        val stillRelocalized = runtime.relocalizedMountedRemoteScreens.any { it.machineId == machineId }
-        if (stillMounted || stillRelocalized) return
-        if (!removedActiveOwner && runtime.hasPendingRemoteScreenLaunchLocked(machineId)) return
-        _state.update { current ->
-            if (current.activeRemoteScreenMachineId != machineId) {
-                current
-            } else {
-                current.copy(activeRemoteScreenMachineId = fallbackOnlineRemoteScreenIdLocked(current, markPromoted = true))
-            }
-        }
-    }
+    fun openOrRecallOverviewWindow(context: Context) =
+        companionWindowsCoordinator.openOrRecallOverviewWindow(context = context)
 
     fun openRemoteScreenWindow(
         context: Context?,
         machine: Machine,
         expectedHubGen: Long? = null,
         expectedLayoutVersion: Long? = null,
-    ) {
-        val capturedHubGen: Long
-        val capturedFocusEpoch: Long
-        val capturedLayoutVersion: Long
-        val launchOwner: SpatialHubRuntime.RemoteScreenLaunchOwnership
-        val target: RemoteScreenTarget
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
-            if (expectedLayoutVersion != null && presetLayoutVersion != expectedLayoutVersion) return
-            val currentState = _state.value
-            val isDemo = currentState.workspaceMode == WorkspaceMode.Demo
-            val currentMachine = currentState.machines.firstOrNull { it.id == machine.id } ?: machine
-            if (!isDemo && currentState.machines.none { it.id == machine.id && it.online }) return
-            capturedHubGen = runtime.lifecycleGen
-            capturedFocusEpoch = runtime.remoteScreenFocusEpoch
-            capturedLayoutVersion = presetLayoutVersion
-            val alreadyMounted = runtime.attachedRemoteScreens.any {
-                it.machineId == machine.id && it.focusEpoch >= capturedFocusEpoch
-            }
-            val token = ++runtime.nextRemoteScreenLaunchToken
-            launchOwner = SpatialHubRuntime.RemoteScreenLaunchOwnership(
-                layoutVersion = capturedLayoutVersion,
-                fromPreset = expectedLayoutVersion != null,
-                launchToken = token,
-                hasBundleToken = context != null,
-            )
-            if (context != null || !alreadyMounted) {
-                runtime.recordPendingRemoteScreenLaunchLocked(machine.id, launchOwner)
-            }
-            val existing = currentState.remoteScreenTargets[machine.id]
-            val webAccess = runtime.resolveHubWebAccessLocked()
-            val liveUrl = webAccess?.hubUrl ?: runtime.activeLiveConnection?.route?.value?.endpoint?.url ?: runtime.activeHubUrl
-            val creds = if (isDemo) {
-                RemoteScreenTargets.demoCredentials
-            } else {
-                RemoteScreenTargets.credentialsFor(
-                    webAccess = webAccess,
-                    fallbackUrl = liveUrl,
-                    token = runtime.activeToken,
-                    fingerprint = runtime.activeFingerprint,
-                    systemOrigins = runtime.activeSystemOrigins,
-                )
-            }
-            target = RemoteScreenTarget(
-                machineId = machine.id,
-                machineName = currentMachine.displayName,
-                hubUrl = creds.hubUrl,
-                bearerToken = creds.bearerToken,
-                hubFingerprint = creds.hubFingerprint,
-                systemTrusted = creds.systemTrusted,
-                demoMode = isDemo,
-                viewOnly = existing?.viewOnly ?: true,
-                phase = if (alreadyMounted && existing != null) existing.phase else ScreenPhase.Unknown,
-                os = RemoteScreenTargets.osOf(currentMachine) ?: existing?.os,
-            )
-            if (context == null) {
-                runtime.activeRemoteScreenLaunchToken = if (alreadyMounted) null else launchOwner.launchToken
-                _state.update { current ->
-                    current.copy(
-                        remoteScreenTargets = current.remoteScreenTargets + (machine.id to target),
-                        activeRemoteScreenMachineId = machine.id,
-                    )
-                }
-            }
-        }
-        if (context != null && runtime.isCurrentHubGen(capturedHubGen)) {
-            val launched = PicoOsHooks.openDetachedRemoteScreenWindow(
-                context = context,
-                machineId = machine.id,
-                expectedHubGen = capturedHubGen,
-                focusEpoch = capturedFocusEpoch,
-                expectedLayoutVersion = expectedLayoutVersion,
-                launchToken = launchOwner.launchToken,
-            )
-            if (launched) {
-                var closeStaleLaunch = false
-                synchronized(runtime.hubStorageLock) {
-                    val layoutMatches = expectedLayoutVersion == null || presetLayoutVersion == expectedLayoutVersion
-                    if (runtime.lifecycleGen == capturedHubGen &&
-                        runtime.remoteScreenFocusEpoch == capturedFocusEpoch &&
-                        layoutMatches
-                    ) {
-                        val latestWebAccess = runtime.resolveHubWebAccessLocked()
-                        val latestLiveUrl = latestWebAccess?.hubUrl
-                            ?: runtime.activeLiveConnection?.route?.value?.endpoint?.url
-                            ?: runtime.activeHubUrl
-                        val latestCreds = RemoteScreenTargets.credentialsFor(
-                            webAccess = latestWebAccess,
-                            fallbackUrl = latestLiveUrl,
-                            token = runtime.activeToken,
-                            fingerprint = runtime.activeFingerprint,
-                            systemOrigins = runtime.activeSystemOrigins,
-                        )
-                        _state.update { current ->
-                            // Revalidate online eligibility under lock so a concurrent MachinesEvent taking this
-                            // computer offline while the OS window was launching never overwrites the online fallback.
-                            val stillEligible = if (current.workspaceMode == WorkspaceMode.Demo) {
-                                current.machines.isEmpty() || current.machines.any { it.id == machine.id && it.online }
-                            } else {
-                                current.machines.any { it.id == machine.id && it.online }
-                            }
-                            if (!stillEligible) {
-                                current
-                            } else {
-                                // Rehydrate against the latest active credentials under lock so a same-generation
-                                // route switch during openDetachedRemoteScreenWindow() is never overwritten by a stale target.
-                                val currentCreds = if (current.workspaceMode == WorkspaceMode.Demo) {
-                                    RemoteScreenTargets.demoCredentials
-                                } else {
-                                    current.remoteScreenCredentials ?: latestCreds
-                                }
-                                val existingNow = current.remoteScreenTargets[machine.id]
-                                val latestMachine = current.machines.firstOrNull { it.id == machine.id }
-                                val freshName = latestMachine?.displayName ?: existingNow?.machineName ?: target.machineName
-                                val freshOs = latestMachine?.let(RemoteScreenTargets::osOf) ?: existingNow?.os ?: target.os
-                                val freshTarget = RemoteScreenTargets.rehydrateTargetForRoute(
-                                    target = target.copy(
-                                        machineName = freshName,
-                                        os = freshOs,
-                                        viewOnly = existingNow?.viewOnly ?: target.viewOnly,
-                                    ),
-                                    credentials = currentCreds,
-                                )
-                                runtime.activeRemoteScreenLaunchToken = launchOwner.launchToken
-                                current.copy(
-                                    remoteScreenTargets = current.remoteScreenTargets + (machine.id to freshTarget),
-                                    activeRemoteScreenMachineId = machine.id,
-                                )
-                            }
-                        }
-                    } else {
-                        // Preserve a successful direct launch that survived an in-place Demo language relocalization
-                        // within the same Focus epoch; only remove invalidated/preset owners.
-                        val preservedDirectDemoLaunch = expectedLayoutVersion == null &&
-                            runtime.remoteScreenFocusEpoch == capturedFocusEpoch &&
-                            runtime.hasPendingRemoteScreenLaunchTokenLocked(machine.id, launchOwner.launchToken)
-                        if (!preservedDirectDemoLaunch) {
-                            val removed = runtime.removePendingRemoteScreenLaunchLocked(machine.id, launchOwner)
-                            if (removed) {
-                                reconcileActiveRemoteScreenAfterRollbackLocked(machine.id, launchOwner)
-                            }
-                            closeStaleLaunch = if (runtime.remoteScreenFocusEpoch != capturedFocusEpoch) {
-                                canSafelyCloseExcludedRemoteScreenLocked(machine.id, capturedFocusEpoch)
-                            } else {
-                                runtime.lifecycleGen == capturedHubGen &&
-                                    !runtime.hasPendingRemoteScreenLaunchLocked(machine.id) &&
-                                    runtime.relocalizedMountedRemoteScreens.none { it.machineId == machine.id } &&
-                                    runtime.attachedRemoteScreens.none {
-                                        it.machineId == machine.id && it.focusEpoch >= runtime.remoteScreenFocusEpoch
-                                    }
-                            }
-                        }
-                    }
-                }
-                if (closeStaleLaunch) {
-                    PicoOsHooks.closeDetachedRemoteScreenWindow(context, machine.id)
-                }
-            } else {
-                synchronized(runtime.hubStorageLock) {
-                    val removed = runtime.removePendingRemoteScreenLaunchLocked(machine.id, launchOwner)
-                    if (removed) {
-                        reconcileActiveRemoteScreenAfterRollbackLocked(machine.id, launchOwner)
-                    }
-                }
-            }
-        }
-    }
+    ) = companionWindowsCoordinator.openRemoteScreenWindow(
+        context = context,
+        machine = machine,
+        expectedHubGen = expectedHubGen,
+        expectedLayoutVersion = expectedLayoutVersion,
+    )
 
-    fun toggleRemoteScreenViewOnly(machineId: String? = null, expectedHubGen: Long? = null) {
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
-            _state.update { current ->
-                val target = if (machineId == null) current.remoteScreenTarget else current.remoteScreenTargetFor(machineId)
-                if (target == null) return@update current
-                val updated = target.copy(viewOnly = !target.viewOnly)
-                current.copy(remoteScreenTargets = current.remoteScreenTargets + (target.machineId to updated))
-            }
-        }
-    }
+    fun toggleRemoteScreenViewOnly(machineId: String? = null, expectedHubGen: Long? = null) =
+        companionWindowsCoordinator.toggleRemoteScreenViewOnly(machineId = machineId, expectedHubGen = expectedHubGen)
 
     fun setRemoteScreenPhase(
         machineId: String,
@@ -2189,29 +1464,14 @@ class SpatialAppController(
         expectedFocusEpoch: Long? = null,
         attachmentId: Long? = null,
         expectedRouteEpoch: Long? = null,
-    ) {
-        val cleanId = machineId.trim()
-        if (cleanId.isEmpty()) return
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
-            val minEpoch = runtime.remoteScreenFocusEpoch
-            if (expectedFocusEpoch != null && expectedFocusEpoch < minEpoch) return
-            if (expectedRouteEpoch != null && expectedRouteEpoch != runtime.remoteScreenRouteEpoch) return
-            val effectivePhase = if (attachmentId != null) {
-                val att = runtime.attachedRemoteScreens.firstOrNull {
-                    it.id == attachmentId && it.machineId == cleanId && it.focusEpoch >= minEpoch
-                } ?: return
-                att.phase = phase
-                runtime.effectiveRemoteScreenPhaseLocked(cleanId)
-            } else {
-                runtime.attachedRemoteScreens
-                    .lastOrNull { it.machineId == cleanId && it.focusEpoch >= minEpoch }
-                    ?.let { it.phase = phase }
-                phase
-            }
-            _state.update { current -> RemoteScreenTargets.withPhase(current, cleanId, effectivePhase) }
-        }
-    }
+    ) = companionWindowsCoordinator.setRemoteScreenPhase(
+        machineId = machineId,
+        phase = phase,
+        expectedHubGen = expectedHubGen,
+        expectedFocusEpoch = expectedFocusEpoch,
+        attachmentId = attachmentId,
+        expectedRouteEpoch = expectedRouteEpoch,
+    )
 
     fun resetRemoteScreenPhase(
         machineId: String,
@@ -2219,33 +1479,13 @@ class SpatialAppController(
         expectedFocusEpoch: Long? = null,
         attachmentId: Long? = null,
         expectedRouteEpoch: Long? = null,
-    ) {
-        val cleanId = machineId.trim()
-        if (cleanId.isEmpty()) return
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
-            val minEpoch = runtime.remoteScreenFocusEpoch
-            if (expectedFocusEpoch != null && expectedFocusEpoch < minEpoch) return
-            if (expectedRouteEpoch != null && expectedRouteEpoch != runtime.remoteScreenRouteEpoch) return
-            val effectivePhase = if (attachmentId != null) {
-                val att = runtime.attachedRemoteScreens.firstOrNull {
-                    it.id == attachmentId && it.machineId == cleanId && it.focusEpoch >= minEpoch
-                } ?: return
-                att.phase = ScreenPhase.Unknown
-                runtime.effectiveRemoteScreenPhaseLocked(cleanId)
-            } else {
-                runtime.attachedRemoteScreens
-                    .filter { it.machineId == cleanId && it.focusEpoch >= minEpoch }
-                    .forEach { it.phase = ScreenPhase.Unknown }
-                ScreenPhase.Unknown
-            }
-            _state.update { current ->
-                val existing = current.remoteScreenTargets[cleanId] ?: return@update current
-                if (existing.phase == effectivePhase) current
-                else current.copy(remoteScreenTargets = current.remoteScreenTargets + (cleanId to existing.copy(phase = effectivePhase)))
-            }
-        }
-    }
+    ) = companionWindowsCoordinator.resetRemoteScreenPhase(
+        machineId = machineId,
+        expectedHubGen = expectedHubGen,
+        expectedFocusEpoch = expectedFocusEpoch,
+        attachmentId = attachmentId,
+        expectedRouteEpoch = expectedRouteEpoch,
+    )
 
     fun attachRemoteScreenWindow(
         machineId: String,
@@ -2253,272 +1493,85 @@ class SpatialAppController(
         launchFocusEpoch: Long? = null,
         launchLayoutVersion: Long? = null,
         launchToken: Long? = null,
-    ): Long? {
-        val cleanId = machineId.trim()
-        if (cleanId.isEmpty()) return null
-        return synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
-            val matchesPendingToken = launchToken != null &&
-                runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, launchToken)
-            val relocIdx = if (matchesPendingToken) {
-                -1
-            } else {
-                runtime.relocalizedMountedRemoteScreens.indexOfFirst { entry ->
-                    entry.machineId == cleanId &&
-                        entry.launchLayoutVersion == launchLayoutVersion &&
-                        entry.launchToken == launchToken
-                }
-            }
-            val allowedByRelocalization = relocIdx >= 0
-            if (launchLayoutVersion != null && launchLayoutVersion != presetLayoutVersion && !allowedByRelocalization) {
-                return null
-            }
-            if (allowedByRelocalization) {
-                runtime.relocalizedMountedRemoteScreens.removeAt(relocIdx)
-            }
-            val id = ++runtime.nextRemoteScreenAttachmentId
-            val epoch = launchFocusEpoch ?: runtime.remoteScreenFocusEpoch
-            if (epoch >= runtime.remoteScreenFocusEpoch && !allowedByRelocalization) {
-                runtime.consumePendingRemoteScreenLaunchLocked(
-                    machineId = cleanId,
-                    launchToken = launchToken,
-                    launchLayoutVersion = launchLayoutVersion,
-                )
-            }
-            runtime.attachedRemoteScreens.add(
-                SpatialHubRuntime.RemoteScreenAttachment(
-                    id = id,
-                    hubGen = runtime.lifecycleGen,
-                    machineId = cleanId,
-                    focusEpoch = epoch,
-                    launchLayoutVersion = launchLayoutVersion,
-                    launchToken = launchToken,
-                ),
-            )
-            if (epoch >= runtime.remoteScreenFocusEpoch) {
-                _state.update { current ->
-                    val isOnline = current.machines.any { it.id == cleanId && it.online }
-                    when {
-                        current.activeRemoteScreenMachineId == null && isOnline -> {
-                            runtime.activeRemoteScreenLaunchToken = null
-                            current.copy(activeRemoteScreenMachineId = cleanId)
-                        }
-                        current.activeRemoteScreenMachineId == cleanId -> {
-                            val activeTok = runtime.activeRemoteScreenLaunchToken
-                            if (activeTok != null && !runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, activeTok)) {
-                                runtime.activeRemoteScreenLaunchToken = null
-                            }
-                            current
-                        }
-                        else -> current
-                    }
-                }
-            }
-            id
-        }
-    }
+    ): Long? = companionWindowsCoordinator.attachRemoteScreenWindow(
+        machineId = machineId,
+        expectedHubGen = expectedHubGen,
+        launchFocusEpoch = launchFocusEpoch,
+        launchLayoutVersion = launchLayoutVersion,
+        launchToken = launchToken,
+    )
 
     fun detachRemoteScreenWindow(
         machineId: String,
         expectedHubGen: Long? = null,
         attachmentId: Long? = null,
         finalContainerDispose: Boolean = false,
-    ) {
-        val cleanId = machineId.trim()
-        if (cleanId.isEmpty()) return
-        synchronized(runtime.hubStorageLock) {
-            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) {
-                if (!finalContainerDispose) return
-                val relocIdx = if (attachmentId != null) {
-                    runtime.relocalizedMountedRemoteScreens.indexOfFirst {
-                        it.machineId == cleanId && it.hubGen == expectedHubGen && it.id == attachmentId
-                    }
-                } else {
-                    runtime.relocalizedMountedRemoteScreens.indexOfLast {
-                        it.machineId == cleanId && it.hubGen == expectedHubGen
-                    }
-                }
-                if (relocIdx < 0) return
-                runtime.relocalizedMountedRemoteScreens.removeAt(relocIdx)
-                val minEpoch = runtime.remoteScreenFocusEpoch
-                val hasSaveable = runtime.attachedRemoteScreens.any {
-                    it.machineId == cleanId && it.focusEpoch >= minEpoch
-                }
-                val hasReloc = runtime.relocalizedMountedRemoteScreens.any { it.machineId == cleanId }
-                val hasActivePendingOwner = runtime.activeRemoteScreenLaunchToken?.let {
-                    runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, it)
-                } == true
-                if (!hasSaveable && !hasReloc && !hasActivePendingOwner) {
-                    _state.update { current ->
-                        if (current.activeRemoteScreenMachineId != cleanId) {
-                            current
-                        } else {
-                            current.copy(activeRemoteScreenMachineId = fallbackOnlineRemoteScreenIdLocked(current, markPromoted = true))
-                        }
-                    }
-                }
-                return
-            }
-            val idx = if (attachmentId != null) {
-                runtime.attachedRemoteScreens.indexOfFirst { it.id == attachmentId }
-            } else {
-                runtime.attachedRemoteScreens.indexOfLast { it.machineId == cleanId }
-            }
-            if (idx >= 0) {
-                runtime.attachedRemoteScreens.removeAt(idx)
-            }
-            val minEpoch = runtime.remoteScreenFocusEpoch
-            val hasSaveableForMachine = runtime.attachedRemoteScreens.any {
-                it.machineId == cleanId && it.focusEpoch >= minEpoch
-            }
-            // Preserve an explicit active pending launch token (e.g., newer direct A3 launched while older A2
-            // was mounted), but recompute fallback if no valid active pending owner remains for this machine.
-            val hasActivePendingOwner = runtime.activeRemoteScreenLaunchToken?.let {
-                runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, it)
-            } == true
-            val hasRelocalizedForMachine = runtime.relocalizedMountedRemoteScreens.any { it.machineId == cleanId }
-            _state.update { current ->
-                var next = current
-                if (!hasSaveableForMachine && !hasActivePendingOwner && !hasRelocalizedForMachine && next.activeRemoteScreenMachineId == cleanId) {
-                    val onlineIds = current.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
-                    val fallbackId = runtime.fallbackOnlineRemoteScreenIdLocked(onlineIds, markPromoted = true)
-                    next = next.copy(activeRemoteScreenMachineId = fallbackId)
-                }
-                val existingTarget = next.remoteScreenTargets[cleanId]
-                if (existingTarget != null) {
-                    val nextPhase = runtime.effectiveRemoteScreenPhaseLocked(cleanId)
-                    if (existingTarget.phase != nextPhase) {
-                        next = next.copy(
-                            remoteScreenTargets = next.remoteScreenTargets + (cleanId to existingTarget.copy(phase = nextPhase)),
-                        )
-                    }
-                }
-                next
-            }
-        }
-    }
+    ) = companionWindowsCoordinator.detachRemoteScreenWindow(
+        machineId = machineId,
+        expectedHubGen = expectedHubGen,
+        attachmentId = attachmentId,
+        finalContainerDispose = finalContainerDispose,
+    )
 
-    /** Caller MUST hold [runtime.hubStorageLock]. */
-    private fun canSafelyCloseExcludedOverviewLocked(): Boolean =
-        runtime.overviewExcludedByFocus &&
-            runtime.attachedOverviews.none { it.focusEpoch >= runtime.overviewFocusEpoch }
-
-    /** Caller MUST hold [runtime.hubStorageLock]. */
-    private fun canSafelyCloseExcludedRemoteScreenLocked(
-        machineId: String,
-        excludedFocusEpoch: Long?,
-    ): Boolean {
-        val staleEpoch = excludedFocusEpoch == null || excludedFocusEpoch < runtime.remoteScreenFocusEpoch
-        if (!staleEpoch) return false
-        if (runtime.hasPendingRemoteScreenLaunchLocked(machineId)) return false
-        if (runtime.relocalizedMountedRemoteScreens.any { it.machineId == machineId }) return false
-        return runtime.attachedRemoteScreens.none {
-            it.machineId == machineId && it.focusEpoch >= runtime.remoteScreenFocusEpoch
-        }
-    }
-
-    fun closeExcludedOverviewWindowIfStale(context: Context) {
-        val shouldClose = synchronized(runtime.hubStorageLock) { canSafelyCloseExcludedOverviewLocked() }
-        if (shouldClose) PicoOsHooks.closeOverviewWindow(context)
-    }
+    fun closeExcludedOverviewWindowIfStale(context: Context) =
+        companionWindowsCoordinator.closeExcludedOverviewWindowIfStale(context = context)
 
     fun closeExcludedDetachedAgentWindowIfStale(
         context: Context,
         sessionKey: SessionKey,
         excludedFocusEpoch: Long?,
-    ) {
-        val shouldClose = synchronized(runtime.hubStorageLock) {
-            sessionStreamCoordinator.canSafelyCloseExcludedDetachedLocked(sessionKey, excludedFocusEpoch)
-        }
-        if (shouldClose) PicoOsHooks.closeDetachedAgentWindow(context, sessionKey.machineId, sessionKey.sessionId)
-    }
+    ) = companionWindowsCoordinator.closeExcludedDetachedAgentWindowIfStale(
+        context = context,
+        sessionKey = sessionKey,
+        excludedFocusEpoch = excludedFocusEpoch,
+    )
 
     fun closeExcludedRemoteScreenWindowIfStale(
         context: Context,
         machineId: String,
         excludedFocusEpoch: Long?,
-    ) {
-        val shouldClose = synchronized(runtime.hubStorageLock) {
-            canSafelyCloseExcludedRemoteScreenLocked(machineId, excludedFocusEpoch)
-        }
-        if (shouldClose) PicoOsHooks.closeDetachedRemoteScreenWindow(context, machineId)
-    }
+    ) = companionWindowsCoordinator.closeExcludedRemoteScreenWindowIfStale(
+        context = context,
+        machineId = machineId,
+        excludedFocusEpoch = excludedFocusEpoch,
+    )
 
     fun closeRevokedDetachedAgentWindowIfStale(
         context: Context,
         sessionKey: SessionKey,
-    ) {
-        val shouldClose = synchronized(runtime.hubStorageLock) {
-            sessionStreamCoordinator.canSafelyCloseRevokedDetachedLocked(sessionKey)
-        }
-        if (shouldClose) PicoOsHooks.closeDetachedAgentWindow(context, sessionKey.machineId, sessionKey.sessionId)
-    }
+    ) = companionWindowsCoordinator.closeRevokedDetachedAgentWindowIfStale(
+        context = context,
+        sessionKey = sessionKey,
+    )
 
     fun closeRevokedRemoteScreenWindowIfStale(
         context: Context,
         machineId: String,
-    ) {
-        val shouldClose = synchronized(runtime.hubStorageLock) {
-            !runtime.hasPendingRemoteScreenLaunchLocked(machineId) &&
-                runtime.relocalizedMountedRemoteScreens.none { it.machineId == machineId } &&
-                runtime.attachedRemoteScreens.none {
-                    it.machineId == machineId && it.focusEpoch >= runtime.remoteScreenFocusEpoch
-                }
-        }
-        if (shouldClose) PicoOsHooks.closeDetachedRemoteScreenWindow(context, machineId)
-    }
+    ) = companionWindowsCoordinator.closeRevokedRemoteScreenWindowIfStale(
+        context = context,
+        machineId = machineId,
+    )
 
     fun attachOverviewWindow(
         launchFocusEpoch: Long? = null,
         context: Context? = null,
-    ): Long? {
-        var closeStale = false
-        val attachmentId = synchronized(runtime.hubStorageLock) {
-            val focusExcluded = runtime.overviewExcludedByFocus ||
-                (launchFocusEpoch != null && launchFocusEpoch < runtime.overviewFocusEpoch)
-            if (focusExcluded) {
-                closeStale = canSafelyCloseExcludedOverviewLocked()
-                return@synchronized null
-            }
-            runtime.nextOverviewAttachmentId += 1L
-            val id = runtime.nextOverviewAttachmentId
-            val effectiveEpoch = launchFocusEpoch ?: runtime.overviewFocusEpoch
-            runtime.attachedOverviews += SpatialHubRuntime.OverviewAttachment(id = id, focusEpoch = effectiveEpoch)
-            runtime.pendingOverviewLaunch = null
-            _state.update { if (it.overviewWindowOpen) it else it.copy(overviewWindowOpen = true) }
-            reconcileMachinesPeriodicRefreshLocked()
-            id
-        }
-        if (closeStale && context != null) {
-            PicoOsHooks.closeOverviewWindow(context)
-        }
-        return attachmentId
-    }
+    ): Long? = companionWindowsCoordinator.attachOverviewWindow(
+        launchFocusEpoch = launchFocusEpoch,
+        context = context,
+    )
 
-    fun detachOverviewWindow(attachmentId: Long? = null) {
-        synchronized(runtime.hubStorageLock) {
-            if (attachmentId != null) {
-                val removed = runtime.attachedOverviews.removeAll { it.id == attachmentId }
-                if (!removed) return
-            } else {
-                runtime.attachedOverviews.clear()
-            }
-            val stillOpen = runtime.attachedOverviews.any { it.focusEpoch >= runtime.overviewFocusEpoch }
-            _state.update { if (it.overviewWindowOpen == stillOpen) it else it.copy(overviewWindowOpen = stillOpen) }
-            reconcileMachinesPeriodicRefreshLocked()
-        }
-    }
+    fun detachOverviewWindow(attachmentId: Long? = null) =
+        companionWindowsCoordinator.detachOverviewWindow(attachmentId = attachmentId)
 
     fun setOverviewWindowOpen(
         open: Boolean,
         launchFocusEpoch: Long? = null,
         context: Context? = null,
-    ): Boolean = if (open) {
-        attachOverviewWindow(launchFocusEpoch = launchFocusEpoch, context = context) != null
-    } else {
-        detachOverviewWindow(attachmentId = null)
-        true
-    }
+    ): Boolean = companionWindowsCoordinator.setOverviewWindowOpen(
+        open = open,
+        launchFocusEpoch = launchFocusEpoch,
+        context = context,
+    )
 
     fun toggleSidebarCollapsed(context: Context? = null) {
         val nextCollapsed = !_state.value.sidebarCollapsed
@@ -2931,71 +1984,7 @@ class SpatialAppController(
                 if (target != null) popOutAgentWindow(context, target)
             }
             is PicoOsHooks.ResolvedIntentCommand.OpenRemoteScreen -> {
-                val requestedId = command.machineId?.trim()?.takeIf(String::isNotEmpty)
-                var resolvedMachine: Machine? = null
-                var fallbackTargetId: String? = null
-                var capturedGen: Long? = null
-                var capturedFocusEpoch: Long? = null
-                var fallbackHubGen = 0L
-                var fallbackEpoch = 0L
-                var fallbackLaunchOwner: SpatialHubRuntime.RemoteScreenLaunchOwnership? = null
-                synchronized(runtime.hubStorageLock) {
-                    val current = _state.value
-                    val machine = RemoteScreenTargets.machineForRequest(current, requestedId)
-                    val boundId = requestedId ?: machine?.id ?: current.activeRemoteScreenMachineId
-                    val isDemo = current.workspaceMode == WorkspaceMode.Demo
-                    val isUnpaired = current.workspaceMode == WorkspaceMode.Unpaired
-                    when {
-                        machine != null && (isDemo || machine.online) -> {
-                            resolvedMachine = machine
-                            capturedGen = runtime.lifecycleGen
-                        }
-                        boundId != null -> {
-                            fallbackTargetId = boundId
-                            fallbackHubGen = runtime.lifecycleGen
-                            fallbackEpoch = runtime.remoteScreenFocusEpoch
-                            val owner = SpatialHubRuntime.RemoteScreenLaunchOwnership(
-                                layoutVersion = presetLayoutVersion,
-                                fromPreset = false,
-                                launchToken = ++runtime.nextRemoteScreenLaunchToken,
-                            )
-                            fallbackLaunchOwner = owner
-                            capturedGen = if (isUnpaired) null else fallbackHubGen
-                            capturedFocusEpoch = if (isUnpaired) null else fallbackEpoch
-                            runtime.recordPendingRemoteScreenLaunchLocked(boundId, owner)
-                        }
-                    }
-                }
-                val machineToOpen = resolvedMachine
-                val fallbackId = fallbackTargetId
-                when {
-                    machineToOpen != null -> openRemoteScreenWindow(context, machineToOpen, expectedHubGen = capturedGen)
-                    fallbackId != null -> {
-                        val launched = PicoOsHooks.openDetachedRemoteScreenWindow(
-                            context = context,
-                            machineId = fallbackId,
-                            expectedHubGen = capturedGen,
-                            focusEpoch = capturedFocusEpoch,
-                            launchToken = fallbackLaunchOwner?.launchToken,
-                        )
-                        var closeStaleFallback = false
-                        synchronized(runtime.hubStorageLock) {
-                            if (!launched) {
-                                val owner = fallbackLaunchOwner
-                                if (owner != null && runtime.removePendingRemoteScreenLaunchLocked(fallbackId, owner)) {
-                                    reconcileActiveRemoteScreenAfterRollbackLocked(fallbackId, owner)
-                                }
-                            } else if (capturedFocusEpoch != null &&
-                                (runtime.lifecycleGen != fallbackHubGen || runtime.remoteScreenFocusEpoch != fallbackEpoch)
-                            ) {
-                                closeStaleFallback = canSafelyCloseExcludedRemoteScreenLocked(fallbackId, capturedFocusEpoch)
-                            }
-                        }
-                        if (closeStaleFallback) {
-                            PicoOsHooks.closeDetachedRemoteScreenWindow(context, fallbackId)
-                        }
-                    }
-                }
+                companionWindowsCoordinator.handleOpenRemoteScreenIntent(context, command.machineId)
             }
         }
     }

@@ -1,7 +1,7 @@
 import type { TodoGoalReview } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
-import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choice";
+import { currentHeaders, noteItemManager, sameManager } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
@@ -16,7 +16,9 @@ import type {
   TodoWriteDelta,
 } from "./todo-board-wire";
 import { api, ApiError, credentialOwner, enc } from "./api";
-import { acceptTodoWrite } from "./store";
+import { getState, acceptTodoWrite } from "./store";
+import { normalizeTaskWriteReply } from "./task-write-ack";
+import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
@@ -1286,30 +1288,56 @@ export async function updateTodo(id: string, patch: TodoPatch, manager?: string)
   return (await updateTodoReply(id, patch, manager)).todo;
 }
 
+/** The loaded row a scalar `/tasks` receipt is folded onto, so projection-only fields survive the optimistic update. */
+function currentTodoForAck(id: string, manager?: string): Todo | undefined {
+  return getState().todos.find((t) => t.id === id && (!manager || sameManager(t.manager, manager)));
+}
+
+/**
+ * A Core `/tasks/{id}` write first with the strict pre-handler N-1 fallback to `/todos/{id}` (#34278, W2-S5a). `sub`
+ * is the item sub-resource suffix (`""` for the item itself, `"/seen"` for the seen route). The task route relays by
+ * the request manager selector only (unlike legacy `byTodo`), so the owner header is resolved explicitly from the
+ * argument or the list-read stamp. The twin helper is a tiny module whose `api`/`manager-choice` dependencies are
+ * already in this module's graph, so a static import keeps the write call synchronously dispatched (the double-click
+ * guard asserts the single call within the same act tick).
+ */
+function taskWriteTwin<T>(
+  id: string,
+  manager: string | undefined,
+  sub: "" | "/seen",
+  method: string,
+  init: { json?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const encoded = enc(id);
+  const ownerHeaders = taskOwnerHeaders(encoded, manager);
+  return apiTaskTwin<T>(`/tasks/${encoded}${sub}`, `/todos/${encoded}${sub}`, {
+    method,
+    ...(ownerHeaders ? { headers: ownerHeaders } : {}),
+    ...init,
+  });
+}
+
 /** updateTodo with what the task's Agent still runs when the owner's Done closed it (#25811, lib/still-running.ts). */
 export async function updateTodoReply(id: string, patch: TodoPatch, manager?: string): Promise<{ todo: Todo; stillRunning?: TodoStillRunning | null }> {
   const owner = credentialOwner();
-  const r = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}`, {
-    method: "PATCH",
-    ...(manager && { headers: stampedHeaders(manager) }),
-    json: patch,
-  });
-  return { todo: confirmedTodoWrite(r, owner, manager), stillRunning: r?.still_running };
+  const raw = await taskWriteTwin<unknown>(id, manager, "", "PATCH", { json: patch });
+  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager));
+  // A successful PATCH always commits a row: the scalar receipt folds one and the legacy reply carries `todo`.
+  const todo = confirmedTodoWrite(r, owner, manager);
+  return { todo: todo as Todo, stillRunning: r?.still_running };
 }
 
 /** Clears `seen_at` and persists server-side `AutoSeenUndone` anti-rebound protection (#14658, #16100). */
 export async function unseeTodo(id: string, manager?: string): Promise<Todo | undefined> {
   const owner = credentialOwner();
-  const r = await api<TodoWriteDelta & { todo?: Todo }>(`/todos/${enc(id)}/seen`, {
-    method: "DELETE",
-    headers: manager ? stampedHeaders(manager) : currentHeaders(),
-  });
+  const raw = await taskWriteTwin<unknown>(id, manager, "/seen", "DELETE");
+  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager));
   return confirmedTodoWrite(r, owner, manager);
 }
 
 export async function deleteTodo(id: string, manager?: string): Promise<void> {
   const owner = credentialOwner();
-  const reply = await api<TodoWriteDelta & { ok: boolean }>(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
+  const reply = await taskWriteTwin<TodoWriteDelta & { ok: boolean }>(id, manager, "", "DELETE");
   if (owner !== credentialOwner()) return;
   if (reply) acceptTodoWrite(reply, manager);
   noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);

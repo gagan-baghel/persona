@@ -33,6 +33,61 @@ The table below is for Orca; where the herdr engine differs is in the table in t
 | Updating the resident node through the hub ([node-update.md](node-update.md)) | ✅ | **Redeploy** works as on Linux and macOS once the scheduled task's supervisor runs the node with `--supervised` (persona-link from this change on). With no exec on Windows, the node moves its running file aside, puts the new one in place and exits asking the supervisor to start it again at once ("Updates through the hub" below). A node under an older supervisor says to run `persona-link install` once; the hub needs a `personad-windows-<arch>.exe` build of its version to send: in its `bin/nodes` (`deploy.sh` puts it there, a hub update installs it from releases after v0.9.1), or the release's ("Node packages" in node-update.md) |
 | Passive mode (hub connects to this machine) | ✅ hub on the same computer | Checked on a real Windows 11 machine (2026-12-04, #23155) with a hub in Docker Desktop on the same computer: `persona-link pair --listen 127.0.0.1:<port> --addr host.docker.internal:<port>` and `persona-link run` in the foreground, the admin request behind **Computers › Add Computer › Hub connects** paired it, and the computer showed online with its node. Docker Desktop's relay for `host.docker.internal` connects from the computer's own loopback, so no firewall rule was needed. A hub on another computer has to reach a port on a LAN or public address, which needs the inbound rule `install --listen` prints (`New-NetFirewallRule`, in an administrator PowerShell); that was not checked. `install --listen` itself was not run on that machine (it registers the scheduled task) |
 
+## Desktop over VNC (see and control the screen)
+
+A Windows computer's own desktop can be viewed and taken over from the phone or the web over VNC, the same way a Linux
+computer's desktop is ([computer-use.md](../extensions/computer-use.md) "Linux and Windows desktops"). It needs a VNC
+server on the computer; Persona neither ships nor installs one.
+
+- **Server.** TightVNC, TigerVNC or UltraVNC, listening on the computer's loopback or LAN on port 5900 (another port:
+  set `PERSONA_DESKTOP_VNC_PORT` in the node's environment to it). Offer VNC Authentication (a password) or no
+  authentication; those are the sign-ins every client can do.
+- **Path.** The node probes its own loopback (the handshake only, never a sign-in) and reports the server; while the
+  `screen-share` module is on the hub opens the port relay for that one port, and the app's **Desktop** section or the
+  web's **View screen** draws it. Persona exposes no port of its own.
+- **Limits.** The node runs as the signed-in user's scheduled task with no administrator rights: the desktop is
+  reachable while the user stays signed in, and the secure desktop (UAC prompts, the lock screen, Ctrl+Alt+Del) is
+  outside what a VNC server running as that user can show or control. Without the Persona Screen helper (below) the
+  picture is the VNC server's own encoding.
+- **Checked?** The node's handshake probe and the hub's projection are covered by tests and run on every system; the
+  path has not been exercised end to end on a real Windows machine yet.
+
+## Persona Screen: the hardware video channel
+
+A Windows computer's VNC picture is the VNC server's own encoding. With the Persona Screen helper the node also
+offers the live-screen hardware video channel ([computer-use.md](../extensions/computer-use.md) "Live screen video
+(#3954)"): the helper captures the desktop with DXGI desktop duplication (Windows.Graphics.Capture, then GDI, where
+the desktop has no DXGI output), scales and converts it to NV12 on the GPU, and encodes it with the Media
+Foundation hardware encoder; the phone and the browser decode it with theirs. Input, clipboard and the fallback
+picture stay on VNC, so nothing changes for a viewer when the helper is absent.
+
+- **Where the node looks for it.** `persona-screen.exe` next to the node's own executable, then `~/.persona/bin`;
+  `PERSONA_SCREEN_HELPER` names one explicitly. Without it `screen.dial` answers `video_unavailable`.
+- **How the node starts it.** One loopback TCP connection per stream and a one-time token as the helper's first
+  line (`server/internal/modules/screen-share/nodescreen/screenhelper_stream.go`); the helper carries the video
+  wire (`spec/fixtures/screen-video`) and the node joins it to the pair's screen session. `--preflight` answers
+  `screen_recording: granted|missing` and the codecs the hardware encoder offers; the node reports that as
+  `screen_video` in `desktop.status`, and the hub projects it in `Machine.desktop`.
+- **Building it.** `native/persona-screen` is a Rust crate: `cargo build --release --target
+  x86_64-pc-windows-msvc` for the binary (it needs the Windows SDK linker; `cargo check` needs only the target's
+  standard library). Its portable core (wire, capture plan, rate control, idle refinement, timing, the frame
+  loop) has no Windows dependency and is tested on any host with `cargo test`.
+- **Checking a machine.** Run the helper from the signed-in user's interactive session: `--diagnose` prints the
+  adapters, outputs, monitors and capture items; `--preflight` prints `screen_recording` and the codecs;
+  `--bench 10` captures, converts and encodes for ten seconds and prints the codec, size, frame count and the
+  capture and encode medians (`--codec h264` forces a codec; `--window` captures a window of the helper's own
+  that the bench animates, for a machine whose desktop has no display attached). `--diagnose` says when no display
+  is attached to the desktop: that is a headless machine, where nothing is composed and every backend reads black.
+- **Limits.** The helper runs in the signed-in user's session with no administrator rights, like the node. It
+  cannot read the secure desktop (UAC prompts, the lock screen, Ctrl+Alt+Del): `DuplicateOutput` answers
+  `E_ACCESSDENIED` there and the helper pauses with `locked` until the session comes back.
+- **Checked?** The portable core is covered by 73 tests, including the shared wire fixtures, and the Windows
+  backends type-check for `x86_64-pc-windows-msvc` and build for `x86_64-pc-windows-gnu`. On a real Windows 11
+  machine (RTX 3080 Ti, driver 32.0.16.1656) `--diagnose`, `--preflight` and `--bench 10` ran: Media Foundation
+  encoded 1080p HEVC and H.264 in hardware (8-11 ms a frame), and Windows.Graphics.Capture captured real pixels
+  from a moving window and streamed them for ten seconds. That machine's desktop had no display attached, so its
+  monitor capture, DXGI desktop duplication and the node-to-hub-to-client path have not been seen with real pixels.
+
 ## Desktop projects and new sessions
 
 The node also lists Claude Desktop and Codex App projects independently of terminal engines. The existing web UI runs in the desktop app or browser; the independently installed Persona Link supplies local discovery, history and message delivery. Empty saved projects can appear before any Agent runs there. Claude's existing saved environments supply their native names and identities; sessions without an environment reference fall back to their original project folders, keeping desktop-created worktrees together.

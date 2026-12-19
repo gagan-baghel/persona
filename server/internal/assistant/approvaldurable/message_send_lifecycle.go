@@ -1218,23 +1218,15 @@ func (c *Component) ReserveComposingWithJournal(
 			expiresAt = ix.CreatedAt.Add(cmp.Or(c.host.ApprovalWaitingWindow(), 24*time.Hour)).UTC()
 		}
 		now := time.Now().UTC()
+		reserveRec := db.PreparedApprovalLifecycle{
+			InteractionID: ix.ID, CreatedAt: ix.CreatedAt, ExpiresAt: expiresAt,
+			Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+			MachineID: ix.MachineID, SessionID: ix.SessionID,
+			LogicalMachine: lm, LogicalSession: ls, TargetKey: targetKey, DraftPayloadHash: draftHash,
+			OutboundEventID: eventID, SendID: sendID, IdempotencyToken: token,
+		}
 		writeCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-		bySendID, byHash, reserved, rErr := checkedStore.ReservePreparedApprovalComposingChecked(writeCtx, db.PreparedApprovalLifecycle{
-			InteractionID:    ix.ID,
-			CreatedAt:        ix.CreatedAt,
-			ExpiresAt:        expiresAt,
-			Family:           approvalops.FamilyMessageSend,
-			ToolName:         "message_send",
-			MachineID:        ix.MachineID,
-			SessionID:        ix.SessionID,
-			LogicalMachine:   lm,
-			LogicalSession:   ls,
-			TargetKey:        targetKey,
-			DraftPayloadHash: draftHash,
-			OutboundEventID:  eventID,
-			SendID:           sendID,
-			IdempotencyToken: token,
-		}, expandAliases(lm, aliases), "", now)
+		bySendID, byHash, reserved, rErr := checkedStore.ReservePreparedApprovalComposingChecked(writeCtx, reserveRec, expandAliases(lm, aliases), "", now)
 		cancel()
 		if rErr != nil {
 			c.clearComposing(ix.ID)
@@ -1253,22 +1245,7 @@ func (c *Component) ReserveComposingWithJournal(
 			c.markComposing(ix.ID, ix.CreatedAt)
 			now2 := time.Now().UTC()
 			wCtx2, c2 := context.WithTimeout(ctx, c.host.HistoryTimeout())
-			byS2, byH2, res2, err2 := checkedStore.ReservePreparedApprovalComposingChecked(wCtx2, db.PreparedApprovalLifecycle{
-				InteractionID:    ix.ID,
-				CreatedAt:        ix.CreatedAt,
-				ExpiresAt:        expiresAt,
-				Family:           approvalops.FamilyMessageSend,
-				ToolName:         "message_send",
-				MachineID:        ix.MachineID,
-				SessionID:        ix.SessionID,
-				LogicalMachine:   lm,
-				LogicalSession:   ls,
-				TargetKey:        targetKey,
-				DraftPayloadHash: draftHash,
-				OutboundEventID:  eventID,
-				SendID:           sendID,
-				IdempotencyToken: token,
-			}, expandAliases(lm, aliases), bySendID.InteractionID, now2)
+			byS2, byH2, res2, err2 := checkedStore.ReservePreparedApprovalComposingChecked(wCtx2, reserveRec, expandAliases(lm, aliases), bySendID.InteractionID, now2)
 			c2()
 			if err2 != nil {
 				c.clearComposing(ix.ID)
@@ -1472,6 +1449,9 @@ func (c *Component) GetLifecycle(ctx context.Context, id string) (db.PreparedApp
 // InteractionRecord into the truthful JSON withdrawal status (including outbound_event_id
 // for already_sent). Store read errors are propagated rather than downgraded to "cancelled".
 func (c *Component) ClassifyEndedMessageSend(ctx context.Context, id string, row *db.PreparedApprovalLifecycle, rec *db.InteractionRecord, now time.Time) (string, error) {
+	if row != nil && !row.DBNow.IsZero() {
+		now = row.DBNow
+	}
 	if row != nil && row.State != "" {
 		switch row.State {
 		case db.PreparedApprovalWithdrawn:
@@ -1605,7 +1585,14 @@ func evaluateMessageSendCoalesce(
 	hasClarifyReplace func(id string) bool,
 ) (string, error) {
 	isActive := func(r *db.PreparedApprovalLifecycle) bool {
-		return r != nil && (r.State == db.PreparedApprovalComposing || (r.State == db.PreparedApprovalPending && r.ExpiresAt.After(now)))
+		if r == nil {
+			return false
+		}
+		ref := now
+		if !r.DBNow.IsZero() {
+			ref = r.DBNow
+		}
+		return r.State == db.PreparedApprovalComposing || (r.State == db.PreparedApprovalPending && r.ExpiresAt.After(ref))
 	}
 	if bySendID != nil {
 		samePayload := bySendID.TargetKey != "" && bySendID.DraftPayloadHash != "" &&

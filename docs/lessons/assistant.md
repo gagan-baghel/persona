@@ -1303,6 +1303,10 @@ failed, draining it again then (`TestNothingGoesIntoABackgroundSupervisorBeingRe
 
 ## Personal verification is unfinished work (#10047)
 
+Owner Pass must carry the current supervisor's saved acceptance proof through the same investigation handoff
+guard as direct supervisor acceptance (#35683). Reuse only a current accepted review with complete evidence;
+reopened work, changed criteria and unreviewed completion must still fail closed.
+
 A supervisor's accepted review is not the owner's personal verification. Keep an explicit `user_check` task open
 until Pass, so both completed-task and ordinary idle retirement leave its Agent available. Feedback starts a new
 work round even though the task was already open: otherwise its old Pass can verify rework. Test open counts and

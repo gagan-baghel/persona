@@ -136,7 +136,6 @@ type preflightDeps struct {
 	Topology      func(context.Context, installupgrade.CutoverPlan, bool) string
 	Inventory     ClientInventory
 	Requesters    func(context.Context) []Requester
-	NowBy         Requester
 	UpdateActive  func() bool
 }
 
@@ -443,9 +442,6 @@ func VisitUpgradeClients(ctx context.Context, d preflightDeps, apps map[string]a
 	var requests []Requester
 	if d.Requesters != nil {
 		requests = d.Requesters(ctx)
-	}
-	if d.NowBy != (Requester{}) && !slices.Contains(requests, d.NowBy) {
-		requests = append(requests, d.NowBy)
 	}
 	live := d.Inventory.LiveClients()
 	initiatorSeen := make([]bool, len(requests))

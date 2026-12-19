@@ -48,6 +48,8 @@ func (m inboxModule) Register(k seam.Kernel) {
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxTriagePreviewMethod, s.inboxTriagePreviewCall))
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxUnmuteMethod, s.inboxUnmuteCall))
 	k.Tool(seam.NewTool(inboxreconcile.ToolName, s.toolInboxReconcile))
+	k.Tool(seam.NewTool(inboxreconcile.ListToolName, s.toolInboxList))
+	k.Tool(seam.NewTool(inboxreconcile.GetToolName, s.toolInboxGet))
 	k.TurnSettled(s.inboxTurnSettled)
 	k.Connected(s.inboxConnected)
 	k.Snapshot(s.inboxSnapshot)

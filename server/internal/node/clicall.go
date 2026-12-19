@@ -705,8 +705,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			if isGuest {
 				mcpSID = n.guestMCPSessionID(session)
 			}
-			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
-				"assistant": assistant, "guest": isGuest}
+			params := assistantwire.LocalToolCallParams(req.Name, req.Args, mcpSID, assistant, isGuest)
 			if assistantwire.IsResourceLaneTool(req.Name) {
 				params["verified_lane_caller"] = true
 			}
@@ -1164,7 +1163,7 @@ func (n *Node) runtimeAgentCaller(line []int, req sockRequest, claimed string) (
 	}
 	owned := false
 	if id != "" {
-		if h.isAgyDesktopRuntime() {
+		if h.isAgyDesktopRuntime() || req.Name == "secret_store" { // a closed or historical session never gets a secret_store caller
 			owned = n.runtimes.ownsLive(h, id)
 		} else {
 			owned = n.runtimes.owns(h, id)

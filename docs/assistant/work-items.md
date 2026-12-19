@@ -28,13 +28,13 @@ Retained outcomes add a fifth source: `background_ended []BackgroundTask` (the l
 ### 1.2 The same unit is counted several times
 
 - A native background subagent is both a `Background` row with `kind: "agent"` and a `Subagents` row.
-- A workflow run is both a `Background` row with `kind: "workflow"` (when the hub lists it there) and a `Workflow` row keyed by the same `RunID` / `TaskID`.
+- A workflow run is both a `Background` row with `kind: "workflow"` (when the hub lists it there; its `ID` equals the `Workflow.TaskID`) and a `Workflow` row sharing the same `RunID`.
 - A runtime child thread is both a child session row and, depending on the runtime, a background task or subagent projection.
 - `Background` also contains `Daemon` services that outlive the turn and do not block it; `Session.BlockingBackground()` filters them out.
 
-The web client already papers over some of this. `otherBackground` in `web/src/lib/workflow-reads.ts` drops workflow rows from `Background` when `Workflows` is present, and `backgroundCount` falls back to the `background_count` scalar or recomputes `otherBackground(s).length + runningWorkflows(s).length`. `web/src/views/chat/BackgroundPanel.tsx` merges loops, workflows, background tasks and ended outcomes into sections at render time. The scalar contract in `web/src/lib/types.ts` carries four overlapping counts (`background_count`, `running_subagents`, `running_workflows`, `background_tasks_count`) with comments explaining which one excludes what.
+The web client already papers over some of this. `otherBackground` in `web/src/lib/workflow-reads.ts` drops workflow rows from `Background` when `Workflows` is present, and `backgroundCount` uses the `background_count` scalar on hubs that advertise the `waiting` flag and otherwise recomputes `otherBackground(s).length + runningWorkflows(s).length`. `web/src/views/chat/BackgroundPanel.tsx` merges loops, workflows, background tasks and ended outcomes into sections at render time. The scalar contract in `web/src/lib/types.ts` carries four overlapping counts (`background_count`, `running_subagents`, `running_workflows`, `background_tasks_count`) with comments explaining which one excludes what.
 
-Older clients used a `max(native background agents, running child sessions)` merge. None of these rules is authoritative in one place, so the chip, the panel and the fleet list can disagree.
+The current `backgroundWork` helper in `web/src/lib/background-work.ts` still merges native agents and runtime child sessions with `Math.max(own, runningChildren(session))` (its comment says a Paseo parent may list the same units as background agents, so the larger count stands rather than their sum). None of these rules is authoritative in one place, so the chip, the panel and the fleet list can disagree.
 
 ### 1.3 The wording collapses three axes
 
@@ -140,7 +140,7 @@ The `refs` object is the dedup key material. The hub resolves one item per unit 
 
 - shell/monitor: `BackgroundTask.ID` (`task_id`).
 - native agent: `BackgroundTask` id ↔ `Subagent.ID` / agent id ↔ `Subagent.SessionID` (`<parent>@<id>`).
-- workflow: `BackgroundTask.RunID` / `TaskID` ↔ `Workflow.RunID` / `TaskID`.
+- workflow: `BackgroundTask.ID` and `BackgroundTask.RunID` ↔ `Workflow.TaskID` and `Workflow.RunID` (the background row's `ID` is the workflow's `TaskID`; `BackgroundTask` has no `TaskID` field).
 - runtime child session: child session row `parent_session_id` (+ `parent_machine_id`) ↔ the matching `Subagent.SessionID` or background agent reference.
 - workflow child agents: linked by the workflow journal's agent ids and `parent_item_id`.
 
@@ -208,7 +208,12 @@ Per `docs/protocol/rolling-upgrade-compatibility.md`:
 
 ### 7.2 Navigation strips stay, but share identity
 
-`AgentStrip` (web) and the iOS subagent strip / `apple/Persona/Views/Chat/BackgroundActivitySheet.swift` are **reading navigation**: they switch which transcript is on screen. They keep their place, but their rows are the `agent` items of the same projection, keyed by `WorkItem.id` / refs. The folded child-session cards in the chat remain the inline reading surface; the panel is the inventory. This separates "what is running and what do I do about it" (panel) from "which conversation am I reading" (strip/cards).
+The reading-navigation surfaces are **not** the inventory panel and keep their place:
+
+- Apple: ordinary unhosted chats on iPhone, iPad and Mac show the one-line `HeaderStatusLine` (defined in `apple/Persona/Views/Session/SessionPanes.swift`, wired as `statusLine` in `apple/Persona/Views/Chat/ChatView.swift`). The chip row `AgentStrip`, also defined in `SessionPanes.swift`, is used only in hosted headers (`ChatView.hostedAgentStrip`, `host != nil`, e.g. a task's sheet) and its chips switch which transcript is on screen.
+- Web: there is no `AgentStrip` component; subagent transcripts open in `web/src/views/chat/SubagentPanel.tsx` (the side panel driven by `web/src/lib/subagent-link.ts`), and inline `SubagentCard` / `ChildSessionCard` cards in the chat are the inline reading surface.
+
+Their rows are the `agent` items of the same projection, keyed by `WorkItem.id` / refs. (`apple/Persona/Views/Chat/BackgroundActivitySheet.swift` is a different surface: the sheet of a conversation's completed silent rounds, not the subagent strip.) The folded child-session cards in the chat remain the inline reading surface; the panel is the inventory. This separates "what is running and what do I do about it" (panel) from "which conversation am I reading" (strip/panel/cards).
 
 ### 7.3 Session list and state language
 
@@ -230,7 +235,7 @@ The chip label is a count ("3 running"), never the ambiguous "background tasks" 
 **Phasing**
 
 - **P0 (this PR):** RFC, taxonomy, identity rules, decisions closed. No code.
-- **P1 server:** `workitems` domain slice under `convwork` (or a sibling core slice), collector + dedup, `GET …/work`, item-derived totals, wire generation, tests with real-shaped fixtures for every source and correlation case. This touches `schema/core-paths.txt` paths, so the implementation PR carries the `core-change` label and the three extension-first questions per `CLAUDE.md`.
+- **P1 server:** `workitems` domain slice under `convwork` (or a sibling core slice), collector + dedup, `GET …/work`, item-derived totals, wire generation, tests with real-shaped fixtures for every source and correlation case. The `server/internal/assistant` tree (including `convwork`) is classified `core` in `schema/module-classification.txt` under the `classified core go server` rule in `schema/core-paths.txt`; module-owned directories such as `server/extensions/<id>` are the exception and stay outside the core-change gate. The implementation PR therefore carries the `core-change` label and answers the three extension-first questions per `CLAUDE.md`.
 - **P2 web:** panel consumes the endpoint with the legacy fallback; chip and strip keyed by item id; unit tests for ordering/grouping/counts; light/dark screenshots.
 - **P3 iOS / Android:** parity sheet and chip; iOS simulator screenshots light/dark (including watch if the chip appears there), Android shots via the standard script.
 

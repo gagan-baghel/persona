@@ -2186,6 +2186,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     autoEarlierCountRef.current = 0;
   }, [sessionKey]);
   const [showCollapseEarlierPill, setShowCollapseEarlierPill] = useState(false);
+  // What the pill was last set to. Its sync runs from every windowed-row commit (a child's layout effect) and every
+  // scroll event: setting the same value again there still renders this whole view, and under a streaming reply
+  // those renders chained past React's nested-update limit (#185, the chat replaced by its error page). Only a change
+  // is set.
+  const collapsePillShown = useRef(false);
   const manualBoundaryRowIndexRef = useRef(-1);
   const collapsePillStateRef = useRef<{
     expanded: boolean;
@@ -2195,18 +2200,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }>({ expanded: false, searchOpen: false });
   const syncCollapseEarlierPill = useCallback(() => {
     const { expanded, searchOpen, section: currentSection, boundaryKey } = collapsePillStateRef.current;
-    if (!expanded || searchOpen || !currentSection || !boundaryKey) {
-      setShowCollapseEarlierPill(false);
-      return;
-    }
-    const next = currentSection.shouldShowCollapseEarlierPill({
+    const next = !!(expanded && !searchOpen && currentSection && boundaryKey && currentSection.shouldShowCollapseEarlierPill({
       expanded,
       searchOpen,
       scroller: scroller.current,
       boundaryRange: virtualRef.current?.rangeOfKey(boundaryKey),
       boundaryRowIndex: manualBoundaryRowIndexRef.current,
-    });
-    setShowCollapseEarlierPill((prev) => (prev === next ? prev : next));
+    }));
+    if (collapsePillShown.current === next) return;
+    collapsePillShown.current = next;
+    setShowCollapseEarlierPill(next);
   }, []);
 
   // A windowed transcript commits its rows on its own: refresh the reading anchor from the DOM that commit produced
@@ -3454,8 +3457,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     semanticAnchor.current = null;
     clearKeptPlace();
     pendingCollapseScrollRef.current = true;
-    setShowCollapseEarlierPill(false);
-    setExpandedSession(undefined);
+    setExpandedSession(undefined); // the pill goes with the section: its sync (a layout effect) hides it before paint
   }, [stopGlide, clearKeptPlace]);
   const assistantLines = useMemo(() => {
     if (!assistant || holdUnanchoredFeed) return NO_DISPLAY_LINES;

@@ -141,6 +141,10 @@ internal class SpatialHubRuntime(
     var nextRemoteScreenLaunchToken: Long = 0L
     var nextRemoteScreenAttachmentId: Long = 0L
     var remoteScreenFocusEpoch: Long = 0L
+    /** Monotonic workspace layout version fencing Overview/preset/restore operations; guarded by [hubStorageLock]. */
+    var workspaceLayoutVersion: Long = 0L
+    /** Monotonic preset/restore layout version (distinct from Overview recall) fencing companion window ownership; guarded by [hubStorageLock]. */
+    var presetLayoutVersion: Long = 0L
 
     /** Caller MUST hold [hubStorageLock]. Appends a pending launch for [machineId]. */
     fun recordPendingRemoteScreenLaunchLocked(machineId: String, owner: RemoteScreenLaunchOwnership) {
@@ -309,8 +313,13 @@ internal class SpatialHubRuntime(
         current: SpatialUiState,
         machines: List<persona.core.contracts.Machine>,
     ): SpatialUiState {
-        val machinesById = machines.associateBy { it.id }
-        val onlineIds = machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+        val machinesById = LinkedHashMap<String, persona.core.contracts.Machine>(machines.size)
+        val onlineIds = HashSet<String>(machines.size)
+        for (machine in machines) {
+            if (machinesById.putIfAbsent(machine.id, machine) == null && machine.online) {
+                onlineIds.add(machine.id)
+            }
+        }
         pendingRemoteScreenLaunches.entries.removeIf { it.key !in machinesById }
         relocalizedMountedRemoteScreens.removeAll { it.machineId !in machinesById }
         val nextRemoteTargets = buildMap(current.remoteScreenTargets.size) {

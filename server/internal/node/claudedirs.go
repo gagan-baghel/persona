@@ -871,40 +871,36 @@ var claudeScanGOOS = runtime.GOOS
 
 func scannedConfigDir(goos, dir string) string { return mcpcatalog.ScannedConfigDir(goos, dir) }
 
-// setKnownClaudeDirs takes the hub's mixed list without explicit-source metadata, as an older hub sends it.
-func (n *Node) setKnownClaudeDirs(dirs []string) {
-	n.setKnownClaudeDirsWithExplicit(dirs, nil)
-}
+func (n *Node) setKnownClaudeDirs(dirs []string) { n.setKnownClaudeDirsWithExplicit(dirs, nil) }
 
-// setKnownClaudeDirsWithExplicit takes the hub's mixed list (node.configure claude_dirs) and, when the hub supplies it,
-// the explicit configured subset (claude_config_dirs). A nil subset means an older hub: the mixed list is ambiguous and
-// temporary roots in it stay conservative.
+// setKnownClaudeDirsWithExplicit applies node.configure claude_dirs and optional explicit subset,
+// re-reporting previously found directories missing from the manager's list after reconnect.
 func (n *Node) setKnownClaudeDirsWithExplicit(dirs []string, explicit *[]string) {
 	if n.cdirs == nil {
 		return
 	}
+	missing := n.resident.StateDirty().MissingClaudeDirs(dirs)
 	n.cdirs.mu.Lock()
-	n.cdirs.known = slices.Clone(dirs)
-	n.cdirs.explicit = nil
-	n.cdirs.explicitKnown = false
+	n.cdirs.known, n.cdirs.explicit, n.cdirs.explicitKnown = slices.Clone(dirs), nil, false
 	if explicit != nil {
-		n.cdirs.explicit = slices.Clone(*explicit)
-		n.cdirs.explicitKnown = true
+		n.cdirs.explicit, n.cdirs.explicitKnown = slices.Clone(*explicit), true
 	}
+	for _, d := range missing {
+		if !slices.Contains(n.cdirs.found, d) {
+			n.cdirs.found = append(n.cdirs.found, d)
+		}
+	}
+	blocked, report := n.cdirs.blocked, n.cdirs.report
 	n.cdirs.mu.Unlock()
 	n.invalidateClaudeSearchDirsCache()
+	if report != nil {
+		if resend := n.reportableDirs(missing, blocked); len(resend) > 0 {
+			report(resend)
+		}
+	}
 }
 
-// refreshClaudeDirs rescans running claudes when the last scan is old; new directories are reported to the hub.
-// scanned reports whether this call performed a scan, so discovery can reuse it rather than immediately refresh again.
-func (n *Node) refreshClaudeDirs() bool {
-	return n.refreshClaudeDirsOnce(false, nil)
-}
-
-// refreshClaudeDirsForExpiration bypasses the Claude refresh TTL and the shared Linux process snapshot before
-// discovery hides a temporary root. generation makes concurrent callers coalesce: a scan that completed after the
-// caller's snapshot already answers the question. A recursive refresh from claudeSessionFile returns at once instead
-// of waiting on the scan its own caller holds.
+func (n *Node) refreshClaudeDirs() bool { return n.refreshClaudeDirsOnce(false, nil) }
 func (n *Node) refreshClaudeDirsForExpiration(generation uint64) {
 	n.refreshClaudeDirsOnce(true, &generation)
 }
@@ -1054,15 +1050,11 @@ func (n *Node) refreshClaudeDirsOnce(force bool, afterGeneration *uint64) (scann
 		}
 	}
 	found, report := slices.Clone(d.found), d.report
+	blocked := d.blocked
 	d.mu.Unlock()
-	// A blocked directory is kept in found (unblocking it lists it again at once) but never reported.
-	if report != nil {
-		d.mu.Lock()
-		blocked := d.blocked
-		d.mu.Unlock()
-		if len(n.reportableDirs(added, blocked)) > 0 {
-			report(n.reportableDirs(found, blocked))
-		}
+	n.resident.StateDirty().RecordFoundClaudeDirs(found)
+	if report != nil && len(n.reportableDirs(added, blocked)) > 0 {
+		report(n.reportableDirs(found, blocked))
 	}
 	return true
 }

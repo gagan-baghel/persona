@@ -57,6 +57,12 @@ func (p personalTodoPort) List(ctx context.Context) ([]modapi.PersonalTodo, erro
 	if err != nil {
 		return nil, err
 	}
+	if modapi.PersonalTodoExtensionScope(ctx) {
+		verdicts, storeErr := p.s.todoVerdictsRead(ctx, modapi.PersonalTodoIDs(items), nil, nil)
+		if items, err = modapi.FilterPersonalTodosForExtension(items, verdicts, storeErr); err != nil {
+			return nil, err
+		}
+	}
 	err = p.addLinkedTasks(ctx, items)
 	return items, err
 }
@@ -133,10 +139,7 @@ func (p personalTodoPort) addLinkedTasks(ctx context.Context, items []modapi.Per
 	if !ok || len(items) == 0 {
 		return nil
 	}
-	ids := make([]string, len(items))
-	for i, item := range items {
-		ids[i] = string(item.ID)
-	}
+	ids := modapi.PersonalTodoIDs(items)
 	links, err := store.PersonalTodoTaskIDs(ctx, ids)
 	if err != nil || len(links) == 0 {
 		return err
@@ -208,8 +211,7 @@ func personalTodoPlan(plan modapi.PersonalTodoPlan, e *db.TodoEdit) error {
 	return nil
 }
 
-func personalTodoDetailsEdit(plan modapi.PersonalTodoPlan) (db.PersonalTodoFieldsEdit, error) {
-	var edit db.PersonalTodoFieldsEdit
+func personalTodoDetailsEdit(plan modapi.PersonalTodoPlan) (edit db.PersonalTodoFieldsEdit, err error) {
 	if plan.Section != nil {
 		section := strings.TrimSpace(*plan.Section)
 		if utf8.RuneCountInString(section) > 64 || strings.ContainsRune(section, 0) {
@@ -217,11 +219,10 @@ func personalTodoDetailsEdit(plan modapi.PersonalTodoPlan) (db.PersonalTodoField
 		}
 		edit.Section = &section
 	}
-	materials, err := taskapp.PersonalTodoMaterialsEdit(plan.MaterialReceipts)
+	edit.MaterialReceipts, err = taskapp.PersonalTodoMaterialsEdit(plan.MaterialReceipts)
 	if err != nil {
 		return edit, err
 	}
-	edit.MaterialReceipts = materials
 	if plan.Checklist == nil {
 		return edit, nil
 	}
@@ -238,8 +239,7 @@ func personalTodoDetailsEdit(plan modapi.PersonalTodoPlan) (db.PersonalTodoField
 		ids[id] = true
 		steps = append(steps, modapi.PersonalTodoStep{ID: modapi.PersonalTodoStepID(id), Title: title, Done: step.Done})
 	}
-	raw, err := json.Marshal(steps)
-	edit.Checklist = raw
+	edit.Checklist, err = json.Marshal(steps)
 	return edit, err
 }
 

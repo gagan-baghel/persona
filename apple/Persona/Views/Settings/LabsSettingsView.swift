@@ -239,9 +239,10 @@ extension APIClient.AssistantState {
     @ObservationIgnored private var client: APIClient? = nil
     @ObservationIgnored private var reads = 0
 
+    /// Trivial, because both pages hold this model in `@State` (docs/apple/performance.md, P3): the settings the app
+    /// already holds are adopted by `load()`, which each page starts in `.task`, before its first await.
     init(deps: Deps = .live) {
         self.deps = deps
-        self.state = deps.held()
     }
 
     private var api: APIClient? {

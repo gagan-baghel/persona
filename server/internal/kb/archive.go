@@ -151,6 +151,10 @@ type Engine struct {
 	Retries    *Retries
 	ownRetries Retries
 
+	// itemAliasScanNext throttles the background scan for hollow duplicate aliases (items_alias_dedup.go).
+	itemAliasScanMu   sync.Mutex
+	itemAliasScanNext time.Time
+
 	// ownerNow is how the owner is called as the knowledge base loop last read it (SetOwner); its lanes read it while
 	// it is set (#4247), so it is not the Owner field. Nil: Owner.
 	ownerNow atomic.Pointer[string]
@@ -268,14 +272,16 @@ func (e *Engine) Prune(now time.Time) (removed int) {
 			e.Store.SearchIndexPurge() // what retention removed leaves the search index at its next update
 		}
 	}()
+	deduped := e.reconcileHollowItemsDue(now)
 	if sel := e.selection(); sel != nil {
 		if sel.Stopgap() {
-			return 0
+			return deduped
 		}
 		removed = e.Store.PruneSelected(now, sel, e.Retention()) + e.pruneDocs(now, sel)
 	} else {
 		removed = e.Store.PruneBySource(now, or(e.TextDays, 365), e.AttachmentDaysFor)
 	}
+	removed += deduped
 	removed += e.Store.PruneTrash(now, e.TrashDays)
 	removed += e.Store.PruneSelect(now, e.SelectDays)
 	e.Store.syncIndexIfRelevant()
@@ -686,6 +692,16 @@ func (e *Engine) noteDoc(u string, chat *Chat, at time.Time) {
 		if days, ok := sel.DocDays(DocFacts{Source: chat.Connector, ID: id}); ok && docExpired(it, now, days) {
 			return
 		}
+	}
+	if canonical, ok := e.Store.canonicalItemByName(kind, id); ok {
+		// The canonical record already knows this alias. Merge the link sighting instead of recreating the
+		// hollow file that a previous reconciliation removed. A repeat with nothing new returns before any
+		// full-item read or metadata lock.
+		if !e.restrictedSightingChanges(canonical, it) {
+			return
+		}
+		_, _, _ = e.convergeHollowPair(kind, canonical.ID, "", it)
+		return
 	}
 	_ = e.Store.PutItem(it)
 }

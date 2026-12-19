@@ -235,6 +235,7 @@ func ChainSplit(managed []proto.ManagedLauncher, name, currentLauncher string) (
 // ExpandLimitSuffix expands configured limit-fallback names into concrete launcher names.
 // When an entry is a composite fallback provider containing currentLauncher, only targets strictly
 // after currentLauncher are emitted so limit handoff never bounces backwards to exhausted primaries.
+// A plain launcher name stays as configured, as before composite providers existed.
 func ExpandLimitSuffix(managed []proto.ManagedLauncher, currentLauncher string, configured []string) []string {
 	currentLauncher = strings.TrimPrefix(strings.TrimSpace(currentLauncher), "launcher.")
 	byName := make(map[string]bool)
@@ -245,9 +246,9 @@ func ExpandLimitSuffix(managed []proto.ManagedLauncher, currentLauncher string, 
 	}
 	var out []string
 	seen := make(map[string]bool)
-	add := func(ln string) {
+	add := func(ln string, chained bool) {
 		ln = strings.TrimPrefix(strings.TrimSpace(ln), "launcher.")
-		if ln == "" || ln == currentLauncher || seen[ln] {
+		if ln == "" || chained && ln == currentLauncher || seen[ln] {
 			return
 		}
 		seen[ln] = true
@@ -261,17 +262,14 @@ func ExpandLimitSuffix(managed []proto.ManagedLauncher, currentLauncher string, 
 		if byName[name] {
 			chain := ExpandLauncherNames(managed, []string{name})
 			if idx := slices.Index(chain, currentLauncher); idx >= 0 {
-				for _, ln := range chain[idx+1:] {
-					add(ln)
-				}
-			} else {
-				for _, ln := range chain {
-					add(ln)
-				}
+				chain = chain[idx+1:]
+			}
+			for _, ln := range chain {
+				add(ln, true)
 			}
 			continue
 		}
-		add(name)
+		add(name, false)
 	}
 	return out
 }

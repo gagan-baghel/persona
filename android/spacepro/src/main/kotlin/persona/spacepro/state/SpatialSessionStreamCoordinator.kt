@@ -3,7 +3,6 @@ package persona.spacepro.state
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -16,23 +15,11 @@ import kotlinx.serialization.json.put
 import persona.core.contracts.Hello
 import persona.core.contracts.HubScope
 import persona.core.contracts.Interaction
-import persona.core.contracts.InteractionEvent
-import persona.core.contracts.InteractionReansweredEvent
-import persona.core.contracts.InteractionResolvedEvent
-import persona.core.contracts.ItemsEvent
-import persona.core.contracts.MachinesEvent
-import persona.core.contracts.MessageSendStateEvent
-import persona.core.contracts.Pong
-import persona.core.contracts.SavedPromptsEvent
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
-import persona.core.contracts.SessionRowEvent
-import persona.core.contracts.SessionsEvent
-import persona.core.contracts.StarredMessagesEvent
 import persona.core.contracts.TerminalControlEvent
 import persona.core.contracts.TerminalEvent
-import persona.core.contracts.TodoSendStateEvent
 import persona.core.contracts.api.ChatTransport
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.ItemsErrorKind
@@ -40,7 +27,6 @@ import persona.core.contracts.api.ItemsQuery
 import persona.core.contracts.api.TerminalTransport
 import persona.core.hub.HttpInboxAssistantTransport
 import persona.core.hub.HttpMessageTransport
-import persona.core.hub.HubTerminalTransport
 import persona.core.hub.OkHttpHubConnection
 import persona.spacepro.hooks.PicoOsHooks
 
@@ -136,9 +122,44 @@ internal class SpatialSessionStreamCoordinator(
     private var focusExclusionEpoch: Long = 0L
     private val itemsAutoRetryJobs = mutableMapOf<SessionKey, Job>()
     private val itemsAutoRetryAttempts = mutableMapOf<SessionKey, Int>()
-    private var eventCollectorJob: Job? = null
-    private var wsSnapshotRefreshJob: Job? = null
-    private var wsParityRefreshJob: Job? = null
+    internal val eventDispatcher: SpatialServerEventDispatcher = SpatialServerEventDispatcher(
+        runtime = runtime,
+        state = state,
+        defaultScope = defaultScope,
+        onApplyTerminalEvent = onApplyTerminalEvent,
+        onApplyTerminalControlEvent = onApplyTerminalControlEvent,
+        onEventStreamHello = onEventStreamHello,
+        onEventStreamPong = onEventStreamPong,
+        onEnsureTerminalPreview = onEnsureTerminalPreview,
+        onRefreshLiveSnapshot = onRefreshLiveSnapshot,
+        onRefreshHubParity = onRefreshHubParity,
+        onActiveAssistantChanged = onActiveAssistantChanged,
+        onSavedPromptsEvent = onSavedPromptsEvent,
+        onStarredMessagesEvent = onStarredMessagesEvent,
+        onHubUpdateEvent = onHubUpdateEvent,
+        onReconcileSessionsLocked = onReconcileSessionsLocked,
+        onVisibilityChanged = onVisibilityChanged,
+        onLiveSessionActivity = onLiveSessionActivity,
+        onMessageDeliveredOrKeptLocked = onMessageDeliveredOrKeptLocked,
+        onFindPromotedStubTerminalsLocked = ::findPromotedStubTerminalsLocked,
+        onCloseSubwindowIfInspecting = ::closeSubwindowIfInspecting,
+        onCancelItemsAutoRetryLocked = { key ->
+            itemsAutoRetryJobs.remove(key)?.cancel()
+            itemsAutoRetryAttempts.remove(key)
+        },
+        onReconcileEchoedItemsLocked = ::reconcileEchoedItemsLocked,
+        onUpdatePendingInteraction = { interactionId, replacement, expectedHubGen, expectedHubScope, chatTransport, childScope, reloadResolvedSession ->
+            updatePendingInteraction(
+                interactionId = interactionId,
+                replacement = replacement,
+                expectedHubGen = expectedHubGen,
+                expectedHubScope = expectedHubScope,
+                chatTransport = chatTransport,
+                childScope = childScope,
+                reloadResolvedSession = reloadResolvedSession,
+            )
+        },
+    )
     /** Monotonic token bumped on every navigation/subwindow/terminal-launch action under `runtime.hubStorageLock`. */
     private var terminalNavigationToken: Long = 0L
 
@@ -1255,12 +1276,7 @@ internal class SpatialSessionStreamCoordinator(
             relocalizedMountedDetachedAgents.clear()
             focusExclusionEpoch += 1L
         }
-        wsSnapshotRefreshJob?.cancel()
-        wsSnapshotRefreshJob = null
-        wsParityRefreshJob?.cancel()
-        wsParityRefreshJob = null
-        eventCollectorJob?.cancel()
-        eventCollectorJob = null
+        eventDispatcher.cancelForTeardownLocked()
         clearAutoRetryLocked()
     }
 
@@ -1805,274 +1821,16 @@ internal class SpatialSessionStreamCoordinator(
         activeScope: CoroutineScope,
         chatTransport: ChatTransport,
         hubScope: HubScope,
-    ) {
-        eventCollectorJob?.cancel()
-        // UNDISPATCHED registers the SharedFlow subscriber synchronously BEFORE connection.connect() runs,
-        // guaranteeing Socket 1's initial Hello frame is never missed on fast loopback links.
-        eventCollectorJob = activeScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.events.collect { event ->
-                if (!runtime.isCurrentHubGen(hubGen)) return@collect
-                applyServerEvent(
-                    event = event,
-                    hubGen = hubGen,
-                    hubScope = hubScope,
-                    chatTransport = chatTransport,
-                    activeScope = activeScope,
-                    liveConnection = connection as? OkHttpHubConnection,
-                )
-            }
-        }
-    }
+    ) = eventDispatcher.attachHubCollectorsLocked(
+        connection = connection,
+        hubGen = hubGen,
+        activeScope = activeScope,
+        chatTransport = chatTransport,
+        hubScope = hubScope,
+    )
 
-    fun applyServerEventForTest(event: ServerEvent, expectedHubGen: Long? = null) {
-        val hubGen: Long
-        val hubScope: HubScope
-        val transport: ChatTransport?
-        val activeScope: CoroutineScope
-        val liveConn: OkHttpHubConnection?
-        synchronized(runtime.hubStorageLock) {
-            hubGen = expectedHubGen ?: runtime.lifecycleGen
-            hubScope = runtime.activeHubScope ?: HubScope("test-hub", "gen-$hubGen")
-            transport = runtime.activeChatTransport
-            activeScope = runtime.hubCoroutineScope ?: defaultScope
-            liveConn = runtime.activeLiveConnection
-        }
-        applyServerEvent(
-            event = event,
-            hubGen = hubGen,
-            hubScope = hubScope,
-            chatTransport = transport,
-            activeScope = activeScope,
-            liveConnection = liveConn,
-        )
-    }
-
-    private fun applyServerEvent(
-        event: ServerEvent,
-        hubGen: Long,
-        hubScope: HubScope,
-        chatTransport: ChatTransport?,
-        activeScope: CoroutineScope,
-        liveConnection: OkHttpHubConnection?,
-    ) {
-        if (!runtime.isCurrentHubGen(hubGen)) return
-        when (event) {
-            is MachinesEvent -> synchronized(runtime.hubStorageLock) {
-                if (runtime.lifecycleGen != hubGen) return
-                runtime.machinesEventSeq += 1L
-                state.update { current ->
-                    runtime.reconcileMachinesForRemoteScreenLocked(current, event.machines)
-                }
-            }
-            is SessionsEvent -> {
-                var assistantManagerChanged = false
-                var confirmedRemovals: List<SessionKey> = emptyList()
-                var promotedTerminalKeys: List<SessionKey> = emptyList()
-                synchronized(runtime.hubStorageLock) {
-                    if (runtime.lifecycleGen != hubGen) return
-                    val previousSessions = state.value.sessions
-                    runtime.recordSessionsEventLocked(event.machineId, event.sessions)
-                    val prevManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
-                    // Reconcile against raw authoritative machine rows BEFORE merging preserved search stubs so
-                    // confirmed removals drop stale stubs while authoritative offline rows in event.sessions stay visible.
-                    confirmedRemovals = onReconcileSessionsLocked(event.sessions, false, event.machineId)
-                    if (confirmedRemovals.isNotEmpty()) {
-                        confirmedRemovals.forEach { runtime.searchOpenedSessions.remove(it) }
-                    }
-                    state.update { current ->
-                        val combined = runtime.mergeMachineSessionsEventLocked(current.sessions, event.machineId, event.sessions)
-                        current.copy(sessions = combined)
-                    }
-                    promotedTerminalKeys = findPromotedStubTerminalsLocked(previousSessions)
-                    val nextManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
-                    assistantManagerChanged = prevManager != nextManager
-                }
-                confirmedRemovals.forEach { closeSubwindowIfInspecting(hubGen, it) }
-                if (runtime.isCurrentHubGen(hubGen)) {
-                    promotedTerminalKeys.forEach { key -> onEnsureTerminalPreview(key, hubGen, true) }
-                }
-                if (assistantManagerChanged) onActiveAssistantChanged()
-                onVisibilityChanged()
-                onLiveSessionActivity(hubGen)
-            }
-            is SessionRowEvent -> {
-                var assistantManagerChanged = false
-                var confirmedRemovals: List<SessionKey> = emptyList()
-                var promotedTerminalKeys: List<SessionKey> = emptyList()
-                synchronized(runtime.hubStorageLock) {
-                    if (runtime.lifecycleGen != hubGen) return
-                    val previousSessions = state.value.sessions
-                    runtime.recordSessionRowEventLocked(event.session)
-                    val prevManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
-                    runtime.searchOpenedSessions.remove(event.session.key)
-                    state.update { current ->
-                        val nextSessions = SpatialServerEventProjection.upsertSessionRow(current.sessions, event.session)
-                        if (nextSessions === current.sessions) current else current.copy(sessions = nextSessions)
-                    }
-                    confirmedRemovals = onReconcileSessionsLocked(listOf(event.session), false, null)
-                    promotedTerminalKeys = findPromotedStubTerminalsLocked(previousSessions)
-                    val nextManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
-                    assistantManagerChanged = prevManager != nextManager
-                }
-                confirmedRemovals.forEach { closeSubwindowIfInspecting(hubGen, it) }
-                if (runtime.isCurrentHubGen(hubGen)) {
-                    promotedTerminalKeys.forEach { key -> onEnsureTerminalPreview(key, hubGen, true) }
-                }
-                if (assistantManagerChanged) onActiveAssistantChanged()
-                onVisibilityChanged()
-                onLiveSessionActivity(hubGen)
-            }
-            is ItemsEvent -> {
-                synchronized(runtime.hubStorageLock) {
-                    if (runtime.lifecycleGen != hubGen) return
-                    val key = SessionKey(event.machineId, event.sessionId)
-                    val authoritativeBacklog = event.backlog && !event.fallback
-                    if (authoritativeBacklog) {
-                        itemsAutoRetryJobs.remove(key)?.cancel()
-                        itemsAutoRetryAttempts.remove(key)
-                    }
-                    state.update { current ->
-                        val merged = SpatialParityCodecs.mergeSessionItems(current.itemsBySession[key].orEmpty(), event.items)
-                        val nextLoads = if (authoritativeBacklog) {
-                            current.itemsLoadBySession + (
-                                key to SessionItemsLoadState(
-                                    anchored = true,
-                                    partial = false,
-                                    errorKind = null,
-                                    errorMessage = null,
-                                    retrying = false,
-                                    autoRetryPending = false,
-                                )
-                            )
-                        } else {
-                            current.itemsLoadBySession
-                        }
-                        current.copy(
-                            itemsBySession = current.itemsBySession + (key to merged),
-                            itemsLoadBySession = nextLoads,
-                        )
-                    }
-                    reconcileEchoedItemsLocked(key, event.items)
-                }
-                if (event.items.isNotEmpty()) onLiveSessionActivity(hubGen)
-            }
-            is MessageSendStateEvent -> synchronized(runtime.hubStorageLock) {
-                if (runtime.lifecycleGen != hubGen) return
-                val normalized = event.state.trim().lowercase()
-                if (event.clientMessageId.isNotBlank() && (normalized == "delivered" || normalized == "kept")) {
-                    onMessageDeliveredOrKeptLocked(
-                        SessionKey(event.machineId, event.sessionId),
-                        event.clientMessageId,
-                    )
-                }
-                state.update { current ->
-                    val nextOptimistic = SpatialServerEventProjection.applyMessageSendState(current.optimisticMessages, event)
-                    if (nextOptimistic === current.optimisticMessages) current
-                    else current.copy(optimisticMessages = nextOptimistic)
-                }
-            }
-            is TodoSendStateEvent -> {
-                var shouldRefresh = false
-                synchronized(runtime.hubStorageLock) {
-                    if (runtime.lifecycleGen != hubGen) return
-                    val (nextMutating, refresh) = SpatialServerEventProjection.applyTodoSendState(state.value.mutatingTodoIds, event)
-                    shouldRefresh = refresh
-                    if (nextMutating != state.value.mutatingTodoIds) {
-                        state.update { it.copy(mutatingTodoIds = nextMutating) }
-                    }
-                }
-                if (shouldRefresh && liveConnection != null) {
-                    scheduleCoalescedParityRefresh(hubGen, liveConnection, activeScope)
-                }
-            }
-            is InteractionEvent -> updatePendingInteraction(
-                interactionId = event.interaction.id,
-                replacement = event.interaction,
-                expectedHubGen = hubGen,
-                expectedHubScope = hubScope,
-                chatTransport = chatTransport,
-                childScope = activeScope,
-            )
-            is InteractionResolvedEvent -> updatePendingInteraction(
-                interactionId = event.id,
-                expectedHubGen = hubGen,
-                expectedHubScope = hubScope,
-                chatTransport = chatTransport,
-                childScope = activeScope,
-                reloadResolvedSession = false,
-            )
-            is InteractionReansweredEvent -> synchronized(runtime.hubStorageLock) {
-                if (runtime.lifecycleGen != hubGen) return
-                runtime.recordInteractionReansweredLocked()
-                state.update { current -> SpatialServerEventProjection.applyInteractionReanswered(current, event) }
-            }
-            is Hello -> onEventStreamHello(event, hubGen)
-            is Pong -> onEventStreamPong(event.id, hubGen)
-            is TerminalEvent -> onApplyTerminalEvent(event, hubGen)
-            is TerminalControlEvent -> onApplyTerminalControlEvent(event, hubGen)
-            is SavedPromptsEvent -> onSavedPromptsEvent(event.manager, hubGen)
-            is StarredMessagesEvent -> onStarredMessagesEvent(event.manager, hubGen)
-            is persona.core.contracts.HubUpdateEvent -> onHubUpdateEvent(event.update, event.redacted, hubGen)
-            else -> {
-                if (liveConnection == null) return
-                when (SpatialServerEventProjection.classifyRefreshSignal(event)) {
-                    ServerEventRefreshSignal.LiveSnapshot ->
-                        scheduleCoalescedLiveSnapshotRefresh(hubGen, liveConnection, activeScope)
-                    ServerEventRefreshSignal.HubParity ->
-                        scheduleCoalescedParityRefresh(hubGen, liveConnection, activeScope)
-                    ServerEventRefreshSignal.SavedPrompts ->
-                        onSavedPromptsEvent(null, hubGen)
-                    ServerEventRefreshSignal.StarredMessages ->
-                        onStarredMessagesEvent(null, hubGen)
-                    ServerEventRefreshSignal.None -> Unit
-                }
-            }
-        }
-    }
-
-    private fun scheduleCoalescedLiveSnapshotRefresh(
-        hubGen: Long,
-        connection: OkHttpHubConnection,
-        childScope: CoroutineScope,
-    ) {
-        synchronized(runtime.hubStorageLock) {
-            if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return
-            val chat = runtime.activeChatTransport ?: return
-            val msg = runtime.activeMessageTransport as? HttpMessageTransport ?: return
-            val inbox = runtime.activeInboxTransport as? HttpInboxAssistantTransport ?: return
-            val terminal = runtime.activeTerminalTransport as? HubTerminalTransport ?: return
-            val scopeObj = runtime.activeHubScope ?: return
-            wsSnapshotRefreshJob?.cancel()
-            wsSnapshotRefreshJob = childScope.launch {
-                delay(WS_REFRESH_COALESCE_MS)
-                onRefreshLiveSnapshot(
-                    hubGen,
-                    connection,
-                    scopeObj,
-                    childScope,
-                    chat,
-                    msg,
-                    terminal,
-                    inbox,
-                )
-            }
-        }
-    }
-
-    private fun scheduleCoalescedParityRefresh(
-        hubGen: Long,
-        connection: OkHttpHubConnection,
-        childScope: CoroutineScope,
-    ) {
-        synchronized(runtime.hubStorageLock) {
-            if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return
-            wsParityRefreshJob?.cancel()
-            wsParityRefreshJob = childScope.launch {
-                delay(WS_REFRESH_COALESCE_MS)
-                onRefreshHubParity(hubGen, connection, childScope)
-            }
-        }
-    }
+    fun applyServerEventForTest(event: ServerEvent, expectedHubGen: Long? = null) =
+        eventDispatcher.applyServerEventForTest(event = event, expectedHubGen = expectedHubGen)
 
     /**
      * Reconciles echoed `clientMsgId`s from authoritative transcript items (backlog or live items) so a
@@ -2106,7 +1864,6 @@ internal class SpatialSessionStreamCoordinator(
     }
 
     companion object {
-        private const val WS_REFRESH_COALESCE_MS = 250L
         internal const val READ_ONLY_ARCHIVED_STUB_SOURCE_KIND: String = "archived_stub"
     }
 }

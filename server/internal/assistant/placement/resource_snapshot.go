@@ -44,7 +44,10 @@ func SilentNode(d assistantwire.Device, sample *proto.MetricSample, connectedAt,
 	if !d.Reachable || sample == nil {
 		return false, 0
 	}
-	last := time.Unix(sample.T, 0)
+	last := sample.ObservedAt()
+	if last.IsZero() {
+		return false, 0
+	}
 	if connectedAt.After(last) {
 		last = connectedAt
 	}
@@ -72,7 +75,11 @@ func RecordResourceSample(row *MachineFacts, sum *assistantwire.MachineResourceS
 	if sample == nil {
 		return
 	}
-	age := now.Sub(time.Unix(sample.T, 0)).Seconds()
+	obs := sample.ObservedAt()
+	if obs.IsZero() {
+		return
+	}
+	age := now.Sub(obs).Seconds()
 	if age < 0 {
 		row.SetSampleAgeSeconds(UnknownFact("sample_clock_in_future"))
 		row.SetSampleUnknown("sample_clock_in_future")
@@ -84,7 +91,7 @@ func RecordResourceSample(row *MachineFacts, sum *assistantwire.MachineResourceS
 	reason := "sample_stale"
 	if age <= 30 && d.Reachable {
 		reason = "metric_not_reported"
-		if !connectedAt.IsZero() && sample.T <= connectedAt.Unix() {
+		if !connectedAt.IsZero() && (obs.Before(connectedAt) || sample.ReceivedAt.IsZero() && obs.Unix() <= connectedAt.Unix()) {
 			reason = "sample_before_current_connection"
 		}
 	} else if age <= 30 {

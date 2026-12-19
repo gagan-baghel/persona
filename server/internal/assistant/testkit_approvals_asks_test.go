@@ -40,6 +40,13 @@ func answerOutboundSettingsCard(s *Service, id string, owner bool, answer string
 	return w
 }
 
+// answerEnded reports whether err answers an owner answer as want: no error for "", else the 410 code (#35410) of
+// an approval that ended without applying (approval_stale, approval_not_applied, approval_cancelled).
+func answerEnded(err error, want string) bool {
+	var ended *answeredJustNow
+	return want == "" && err == nil || want != "" && errors.As(err, &ended) && ended.code == want
+}
+
 type preparedTestResult struct {
 	out approvalops.Outcome
 	err error

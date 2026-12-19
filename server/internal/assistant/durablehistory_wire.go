@@ -30,7 +30,7 @@ func (s *Service) durableHistory() *durablehistory.Component {
 	if c := s.history.Load(); c != nil {
 		return c
 	}
-	s.history.CompareAndSwap(nil, durablehistory.New(durableHistoryHost{s, s, s}))
+	s.history.CompareAndSwap(nil, durablehistory.New(durableHistoryHost{s, s, s}, durablehistory.WithPendingInteractions(s.pendingInteractionsForSession)))
 	return s.history.Load()
 }
 

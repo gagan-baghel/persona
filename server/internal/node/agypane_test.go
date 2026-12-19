@@ -1826,7 +1826,7 @@ func TestAgyPerfOptimizationsPreserveSemantics(t *testing.T) {
 			t.Fatalf("%s warm-up: %v", sc.name, err)
 		}
 		snap, _ := sn.agySnapshots.peek(sKey)
-		if snap.files.sameSettledSidecars(snap.files, time.Now()) || !snap.files.sameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
+		if snap.files.SameSettledSidecars(snap.files, time.Now()) || !snap.files.SameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
 			t.Fatalf("%s sameSettledSidecars settle check failed", sc.name)
 		}
 		snap.history.SetToken("stale-sidecar-cache")

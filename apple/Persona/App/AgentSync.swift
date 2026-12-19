@@ -334,7 +334,7 @@ final class AgentSync {
         guard let api = model.api(key.group) else { return .failed(refused: false) }
 
         do {
-            try await pullToDisk(key, api, cacheFolder: model.stateFolder)
+            try await pullToDisk(key, api, cacheFolder: model.stateFolder, foldBackground: model.requestsBackgroundFolds(key))
             return .pulled
         } catch let error where Task.isCancelled || error.isCancellation {
             return .stopped
@@ -366,7 +366,7 @@ final class AgentSync {
     /// No store in memory: update the disk cache the chat will open from (decoding and writing off the main thread).
     /// What comes after the cache's `covered` is added when it continues it; anything else (a capped catch-up, a
     /// replaced transcript) writes the latest page instead. Not cancelled once it writes: a file is never left half done.
-    private func pullToDisk(_ key: SessionKey, _ api: APIClient, cacheFolder: URL?) async throws {
+    private func pullToDisk(_ key: SessionKey, _ api: APIClient, cacheFolder: URL?, foldBackground: Bool) async throws {
         let cached = await withCheckedContinuation { continuation in
             CacheWrites.enqueue { continuation.resume(returning: ChatCache.load(key, in: cacheFolder)) }
         }
@@ -381,22 +381,22 @@ final class AgentSync {
                     () -> (items: [Item], hasMore: Bool, history: String?, covered: Int)? in
                     let have = Set(cached.items.map(\.id))
                     let all = ChatStore.ordered(cached.items + ChatStore.withImageRefs(r.items, key).filter { !have.contains($0.id) })
-                    let tail = ChatCache.tail(all, turns: 2)
-                    let hasMore = cached.hasMore || tail.count < all.count
+                    let window = ChatCache.continuousWindow(all)
+                    let hasMore = cached.hasMore || window.trimmed || window.items.count < all.count
                     let history = r.history ?? cached.history
                     // With nothing new to show the next read can safely replay from the saved cursor.
-                    guard !Self.unchanged(cached, items: tail, hasMore: hasMore, history: history) else { return nil }
-                    return (tail, hasMore, history, max(covered, r.toSeq ?? all.last?.seq ?? covered))
+                    guard !Self.unchanged(cached, items: window.items, hasMore: hasMore, history: history) else { return nil }
+                    return (window.items, hasMore, history, max(covered, r.toSeq ?? all.last?.seq ?? covered))
                 }.value
                 try checkDiskPull(key, api)
                 guard let snapshot else { return }
                 ChatCache.queueSave(key, items: snapshot.items, hasMore: snapshot.hasMore, history: snapshot.history,
-                                    covered: snapshot.covered, clearFloorSeq: cached.clearFloorSeq, in: cacheFolder, trimsTail: false)
+                                    covered: snapshot.covered, clearFloorSeq: cached.clearFloorSeq, in: cacheFolder)
                 await CacheWrites.drain()
                 return
             }
         }
-        let page = try await api.items(key, beforeSeq: nil)
+        let page = try await api.items(key, beforeSeq: nil, foldBackground: foldBackground)
         let items = await Task.detached(priority: .utility) { () -> [Item]? in
             let items = ChatStore.withImageRefs(page.items, key)
             guard !items.isEmpty || page.clearFloorSeq != nil else { return nil }
@@ -406,7 +406,7 @@ final class AgentSync {
         try checkDiskPull(key, api)
         guard let items else { return }
         ChatCache.queueSave(key, items: items, hasMore: page.hasMore, history: page.history, covered: page.toSeq,
-                            clearFloorSeq: page.clearFloorSeq, in: cacheFolder, trimsTail: false)
+                            clearFloorSeq: page.clearFloorSeq, in: cacheFolder)
         await CacheWrites.drain()
     }
 

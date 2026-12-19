@@ -275,7 +275,7 @@ func (m *Machine) snapshot() proto.Machine {
 	return s
 }
 
-// desktopOf is machine m's Linux desktop (VNC, #18142) as the manager reports it, nil when it reports none.
+// desktopOf is machine m's Linux or Windows desktop (VNC) as the manager reports it, nil when it reports none.
 func (h *Hub) desktopOf(m *Machine) *proto.Desktop {
 	d := h.extReport().Machines[m.cfg.ID].Desktop
 	if d == nil {
