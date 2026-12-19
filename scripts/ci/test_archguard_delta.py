@@ -81,3 +81,54 @@ class DeltaTests(unittest.TestCase):
         self.write("undefined()")
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(RuntimeError, "named test"):
             delta.check(self.root, self.base)
+
+    def test_multiline_error_continuation_catches_extra_violation_on_base_red_test(self):
+        target = delta.Target(
+            name="multiline",
+            packages=("./internal/archguard",),
+            include_continuations=True,
+        )
+        self.write('t.Errorf("more Chinese written into the code:\\n%s", "a.go: 2 (baseline 1)")')
+        self.git("add", ".")
+        self.git("-c", "user.name=test", "-c", "user.email=me@example.com", "commit", "-qm", "base-multiline")
+        base_multi = self.git("rev-parse", "HEAD").strip()
+
+        # Identical multiline failure passes with warning.
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, delta.check(self.root, base_multi, suite="cross-cutting", targets=(target,)), out.getvalue())
+        self.assertIn("::warning::", out.getvalue())
+
+        # Adding a second offending line inside the same static-header t.Errorf must block.
+        self.write('t.Errorf("more Chinese written into the code:\\n%s\\n%s", "a.go: 2 (baseline 1)", "b.go: 1 (baseline 0)")')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, delta.check(self.root, base_multi, suite="cross-cutting", targets=(target,)), out.getvalue())
+        self.assertIn("::error::", out.getvalue())
+        self.assertIn("b.go: 1 (baseline 0)", out.getvalue())
+
+    def test_prompt_size_ratchet_shrinking_warns_and_growing_fails(self):
+        old = "fixed_prefix.main grew from 83742 to 84668 bytes; shorten the text\n"
+        shrunk = "fixed_prefix.main grew from 83742 to 84600 bytes; shorten the text\n"
+        grew = "fixed_prefix.main grew from 83742 to 84700 bytes; shorten the text\n"
+        self.assertTrue(delta.inherited("TestPromptSizeRatchet", delta.Counter([old]), delta.Counter([shrunk])))
+        self.assertFalse(delta.inherited("TestPromptSizeRatchet", delta.Counter([old]), delta.Counter([grew])))
+
+    def test_cross_cutting_suite_targets_and_explicit_tests_exist_in_server(self):
+        import re
+        server = Path(__file__).resolve().parents[2] / "server"
+        func_re = re.compile(r"^func (Test\w*)\(\w+ \*testing\.T\)", re.M)
+        for target in delta.SUITES["cross-cutting"]:
+            defined = set()
+            for pkg in target.packages:
+                pkg_dir = server / pkg
+                test_files = sorted(pkg_dir.glob("*_test.go"))
+                self.assertTrue(test_files, f"{target.name}: {pkg} has no *_test.go files")
+                for tf in test_files:
+                    defined.update(func_re.findall(tf.read_text(encoding="utf-8")))
+            if target.run:
+                m = re.fullmatch(r"\^\(?(.+?)\)?\$", target.run)
+                self.assertIsNotNone(m, f"{target.name}: unexpected -run pattern {target.run}")
+                for entry in m.group(1).split("|"):
+                    self.assertTrue(
+                        any(re.fullmatch(entry, name) for name in defined),
+                        f"{target.name}: -run entry {entry!r} matches no top-level func Test* in {target.packages}",
+                    )
