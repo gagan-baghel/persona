@@ -69,11 +69,11 @@ func (b *visitorStarts) gave(id string) bool {
 // would not run under the id it is given: an owner's too, until the books read again.
 //
 // A visitor's start also takes what the hub knows of machine's sessions before it is sent (before: listed, noted,
-// recorded), for its answer (KeepAnswer); while that cannot be read it is not sent. The id any start is given is noted
-// too, so no visitor's start answered under another start's id is kept as theirs.
+// recorded), for its answer (KeepAnswer); while what its computer lists there, or its to-dos, cannot be read it is not
+// sent. The id any start is given is noted too, so no visitor's start answered under another start's id is kept as theirs.
 func (s *Service) KeepStart(ctx context.Context, root, from, machine, method string, p map[string]any,
 	runs func(ctx context.Context, machine, launcher string) (agent, engine string, ownID bool),
-	before func(ctx context.Context, machine string) (func(id string) bool, error)) (string, func(string) bool, error) {
+	before func(ctx context.Context, machine string) (func(id string) (bool, error), error)) (string, func(string) (bool, error), error) {
 	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
 	if id, _ := p[key].(string); id != "" {
 		s.starts.give(id)
@@ -122,11 +122,12 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 // listed it, or the hub noted it, while the start was under way. That holds only for an id the hub did not know before
 // the start was sent (known, KeepStart's before: a conversation's origin, a session the computer listed, main, the
 // background supervisor, a meeting's room, an Agent's to-do or custody record; else these books: a full session, a
-// kept start; or another start's id): one it knew, or cannot tell of, is someone else's, so the start is refused with
-// nothing kept, nothing stopped and no answer (nil) for its caller to read an id from. One that cannot be kept is
-// stopped, and the start fails so too.
+// kept start; or another start's id): one it knew is someone else's, so the start is refused with nothing kept,
+// nothing stopped and no answer (nil) for its caller to read an id from. One no record it read knows, while another
+// cannot be read (known's error, or these books'), was not on its computer before the start: it is stopped, nothing
+// kept, and the start refused; so is one that cannot be kept.
 func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, params any, res json.RawMessage, err error,
-	known func(id string) bool) (json.RawMessage, error) {
+	known func(id string) (bool, error)) (json.RawMessage, error) {
 	p, _ := params.(map[string]any)
 	var a struct {
 		ID      string `json:"session_id"`
@@ -139,16 +140,26 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		return res, err
 	}
 	id := cmp.Or(a.Session.ID, a.ID)
-	if kept, err := s.VisitorKept(ctx, id); err != nil || kept != "" || s.starts.gave(id) || known == nil || known(id) {
-		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows or cannot tell of (%v); refused, nothing kept", root, id, machine, err)
-		return nil, refused("a visitor's start was answered under another session id than the one it was given, which names a " +
-			"session already known (or one that cannot be told of); nothing was kept as theirs or stopped")
+	kept, unread := s.VisitorKept(ctx, id)
+	knew := known == nil
+	if !knew {
+		k, err := known(id)
+		knew, unread = k, errors.Join(unread, err)
 	}
-	if err := s.keepStart(ctx, root, id); err != nil {
+	if knew || kept != "" || s.starts.gave(id) {
+		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows; refused, nothing kept", root, id, machine)
+		return nil, refused("a visitor's start was answered under another session id than the one it was given, which names a " +
+			"session already known; nothing was kept as theirs or stopped")
+	}
+	if err = unread; err == nil {
+		err = s.keepStart(ctx, root, id)
+	}
+	if err != nil {
 		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(ctx, machine, id) {
-			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be kept or stopped: %v", id, machine, err)
+			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be told of or kept, or stopped: %v", id, machine, err)
 		}
-		return nil, refused("a visitor's start was answered under another session id than the one it was given, which could not be kept as theirs (%v); its computer was asked to stop it", err)
+		return nil, refused("a visitor's start was answered under another session id than the one it was given, which could not be told of "+
+			"or kept as theirs (%v); it was not on its computer before the start, which was asked to stop it", err)
 	}
 	return res, nil
 }

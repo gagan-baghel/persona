@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -36,6 +37,19 @@ func (s *custodyDown) Custody(ctx context.Context, machine, session string) (*db
 		return nil, errors.New("custody cannot be read")
 	}
 	return s.DB.Custody(ctx, machine, session)
+}
+
+// todosDown is a database whose to-dos cannot be read while down is set.
+type todosDown struct {
+	*db.DB
+	down atomic.Bool
+}
+
+func (s *todosDown) ListTodos(ctx context.Context) ([]db.TodoRow, error) {
+	if s.down.Load() {
+		return nil, errors.New("the to-dos cannot be read")
+	}
+	return s.DB.ListTodos(ctx)
 }
 
 // request is the status and body of the owner's app's request (a full device's).
@@ -72,8 +86,9 @@ func (w *visitorWorld) labs() {
 // A visitor's start that a computer answers under an id the hub already knows (the owner's Agent, main conversation or
 // own conversation, a guest's, one of the visitor's own) is refused: nothing is kept as the visitor's, nothing is
 // stopped, the visitor is handed no id and no to-do of theirs is bound to it, and the owner keeps every tool of theirs
-// on it, also after a restart. So is one under an id whose record cannot be read. One under an id nothing knows is
-// still kept as theirs (TestVisitorStartsRunOnlyUnderTheHubsID).
+// on it, also after a restart. One under an id nothing it read names while a record cannot be read (not listed before
+// it was sent) is stopped and refused, nothing kept; one under an id nothing knows is still kept as theirs
+// (TestVisitorStartsRunOnlyUnderTheHubsID).
 func TestVisitorStartsAnsweredUnderAKnownIDAreRefused(t *testing.T) {
 	w := newVisitorWorld(t)
 	ctx := t.Context()
@@ -135,7 +150,7 @@ func TestVisitorStartsAnsweredUnderAKnownIDAreRefused(t *testing.T) {
 		w.hub.vmu.Lock()
 		stopped := slices.Clone(w.hub.stopped)
 		w.hub.vmu.Unlock()
-		if !refused || strings.Contains(out, c.id) || book()[c.id] != before || slices.Contains(stopped, c.id) || bound(c.id) != boundBefore {
+		if !refused || strings.Contains(out, c.id) || book()[c.id] != before || slices.Contains(stopped, c.id) != (c.id == "picked-untold") || bound(c.id) != boundBefore {
 			t.Errorf("a visitor's %s answered under %s (%s): refused %v, kept %q (was %q), stopped %v, bound to %d of their to-dos (was %d): %s",
 				c.tool, c.name, c.id, refused, book()[c.id], before, stopped, bound(c.id), boundBefore, out)
 		}
@@ -341,4 +356,120 @@ func TestVisitorStartsListedBeforeTheyAnswerAreTheirs(t *testing.T) {
 			t.Errorf("the owner's %s lost mail_list", o.id)
 		}
 	}
+}
+
+// While the conversations' origins (and the visitors' books) cannot be read, a Claude start a to-do makes is still sent
+// under the hub's id, the visitor's and the owner's alike, and one answered under it is kept. One its computer answers
+// under another id is refused: under an id the hub knows (the owner's Agent) with nothing kept or stopped, under one
+// nothing it read names (listed before it answered) stopped too, nothing kept and nothing bound to the visitor's to-do.
+// While the to-dos cannot be read a visitor's start is not sent at all; the owner's is.
+func TestVisitorStartsSentWhileTheOriginsCannotBeRead(t *testing.T) {
+	w := newVisitorWorld(t)
+	ctx := t.Context()
+	plan := func(session, title string) string {
+		out, refused := w.on(session, session, true).Call("task_plan", `{"tasks":[{"title":"`+title+`","prompt":"Read the `+title+` report","machine":"server",`+
+			`"cwd":"/home/u/work/`+title+`","launcher":"claude","role":"worker","why":"the repository is there","goal":"the `+title+` report is read",`+
+			`"done_when":["the report is summarised"],"owner_step":"irreversible"}]}`)
+		for _, word := range strings.Fields(out) {
+			if word = strings.Trim(word, ".,;:()"); strings.HasPrefix(word, "plan_") && !refused {
+				return word
+			}
+		}
+		t.Fatalf("task_plan: %s", out)
+		return ""
+	}
+	titles := []string{"outage-same", "outage-owner", "outage-known", "outage-untold"}
+	plans := map[string]string{}
+	for _, title := range titles {
+		plans[title] = plan(map[bool]string{true: "owner-main", false: w.full}[title == "outage-owner"], title)
+	}
+	down := outage{&toggled{DB: w.db, keys: []string{"assistant.origins", "assistant.larkx_dm_sessions"}}}
+	w.restart(down)
+	down.down.Store(true)
+	todo := func(title string) (db.TodoRow, []string) { // and the sessions bound to it
+		todos, err := w.db.ListTodos(ctx)
+		must(t, err)
+		agents, err := w.db.ListAllTodoAgents(ctx)
+		must(t, err)
+		for _, row := range todos {
+			if row.Title == title {
+				var bound []string
+				for _, a := range agents {
+					if a.TodoID == row.ID {
+						bound = append(bound, a.SessionID)
+					}
+				}
+				return row, bound
+			}
+		}
+		return db.TodoRow{}, nil
+	}
+	answers := map[string]string{"outage-known": w.ownAgent, "outage-untold": "picked-in-the-outage"}
+	given := map[string]string{} // the id each start was sent under
+	for _, title := range titles {
+		w.hub.vmu.Lock()
+		w.hub.pick, w.hub.early = nil, title == "outage-untold"
+		if a := answers[title]; a != "" {
+			w.hub.pick = func(string) string { return a }
+		}
+		w.hub.vmu.Unlock()
+		w.serve("POST", "/api/v1/task-plans/"+plans[title]+"/start", map[string]any{"allow_overlap_indices": []int{0}}) // the visitor's plans alike
+		if !pollGuidedUntil(time.Minute, func() bool { row, bound := todo(title); return row.StartError != "" || len(bound) > 0 }) {
+			t.Fatalf("the plan %s neither started nor was refused", title)
+		}
+		for _, p := range w.hub.agentStarts() {
+			if cwd, _ := p["cwd"].(string); strings.HasSuffix(cwd, "/"+title) {
+				given[title], _ = p["session_id"].(string)
+			}
+		}
+	}
+	w.picking(false)
+	var book map[string]string
+	_, err := w.db.Setting(ctx, "assistant.larkx_dm_visitor_starts", &book)
+	must(t, err)
+	w.hub.vmu.Lock()
+	stopped := slices.Clone(w.hub.stopped)
+	w.hub.vmu.Unlock()
+	for _, title := range []string{"outage-same", "outage-owner"} { // sent under the hub's id, and kept so
+		if row, bound := todo(title); given[title] == "" || !slices.Equal(bound, []string{given[title]}) || book[given[title]] == "" || row.StartError != "" {
+			t.Errorf("%s during the outage: sent as %q, bound %v, kept as %q, refused %q", title, given[title], bound, book[given[title]], row.StartError)
+		}
+	}
+	if row, bound := todo("outage-known"); given["outage-known"] == "" || !strings.Contains(row.StartError, "already known") || len(bound) != 0 ||
+		book[w.ownAgent] != "" || slices.Contains(stopped, w.ownAgent) {
+		t.Errorf("a visitor's start answered under the owner's Agent during the outage: refused %q, bound %v, kept as %q, stopped %v", row.StartError, bound, book[w.ownAgent], stopped)
+	}
+	if row, bound := todo("outage-untold"); given["outage-untold"] == "" || !strings.Contains(row.StartError, "could not be told of") || len(bound) != 0 ||
+		book["picked-in-the-outage"] != "" || !slices.Contains(stopped, "picked-in-the-outage") {
+		t.Errorf("a visitor's start answered under an id nothing read names during the outage: refused %q, bound %v, kept as %q, stopped %v", row.StartError, bound, book["picked-in-the-outage"], stopped)
+	}
+	down.down.Store(false)
+	w.closeTodos(w.full)
+	w.restart(w.db)
+	if c := w.on("the visitor's Agent started during the outage", given["outage-same"], false); !refusedMail(w, c) {
+		t.Errorf("%s %q ran mail_list", c.Who, given["outage-same"])
+	}
+	for _, id := range []string{given["outage-owner"], w.ownAgent} {
+		if !ranMail(w.on("the owner's Agent", id, false)) {
+			t.Errorf("the owner's Agent %s lost mail_list", id)
+		}
+	}
+
+	gone := &todosDown{DB: w.db}
+	gone.down.Store(true)
+	w.restart(gone)
+	starts, last := len(w.hub.agentStarts()), w.hub.last("server")
+	full := w.on("full session", w.full, true)
+	for _, c := range []struct{ tool, args string }{
+		{"agent_start", `{"machine":"server","cwd":"/home/u/work/no-todos","prompt":"build it"}`},
+		{"conversation_new", `{"text":"look into it"}`},
+	} {
+		if out, refused := full.Call(c.tool, c.args); !refused || !strings.Contains(out, "cannot be read") || len(w.hub.agentStarts()) != starts || w.hub.last("server") != last {
+			t.Errorf("a visitor's %s while the to-dos cannot be read: refused %v, sent %v: %s", c.tool, refused, len(w.hub.agentStarts()) != starts || w.hub.last("server") != last, out)
+		}
+	}
+	if out, refused := w.on("owner", "owner-main", true).Call("conversation_new", `{"text":"look into it"}`); refused || w.hub.last("server") == last {
+		t.Errorf("the owner's conversation_new while the to-dos cannot be read: refused %v: %s", refused, out)
+	}
+	gone.down.Store(false)
 }

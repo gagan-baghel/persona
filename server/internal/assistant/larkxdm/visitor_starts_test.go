@@ -18,8 +18,10 @@ var errLost = errors.New("the answer was lost")
 // Claude, Claude's desktop app, a runtime engine's host, a node that does not take it), or whose book cannot be saved
 // is not made; the owner's starts, a resume and a guest's are not looked at. While its tree cannot be told, only a
 // Claude start that comes from somewhere is made, kept as come from there. An answer under another id is kept too,
-// or the session stopped, unless that id is one the hub knows or cannot tell of: then the start is refused, nothing
-// kept or stopped. An unreadable book is no answer, and it is read again once it reads.
+// or the session stopped, unless that id is one the hub knows: then the start is refused, nothing kept or stopped. One
+// no record it read knows while another cannot be read is stopped, nothing kept. A start is not sent while what the
+// computer lists, or the to-dos, cannot be read; while the origins cannot be, it is. An unreadable book is no answer,
+// and it is read again once it reads.
 func TestVisitorStartsAreKept(t *testing.T) {
 	ctx := context.Background()
 	h := &stopHost{testHost: &testHost{store: &testStore{}}, stopped: &[]string{}}
@@ -38,14 +40,15 @@ func TestVisitorStartsAreKept(t *testing.T) {
 		}
 	}
 	from, machine := "", "mac"
-	// What the hub knows of the machine's sessions before a start is sent (KeepStart's before); unread: it cannot be read.
-	known, unread := map[string]bool{"owner-main": true, "owner-agent": true}, false
-	before := func(_ context.Context, m string) (func(string) bool, error) {
+	// What the hub knows of the machine's sessions before a start is sent (KeepStart's before); unread: what the computer
+	// lists, or the to-dos, cannot be read; unnoted: the origins cannot be, and an id it does not know is untold of.
+	known, unread, unnoted := map[string]bool{"owner-main": true, "owner-agent": true}, false, false
+	before := func(_ context.Context, m string) (func(string) (bool, error), error) {
 		if unread {
 			return nil, errLost
 		}
-		snapshot := maps.Clone(known)
-		return func(id string) bool { return m != "mac" || snapshot[id] }, nil
+		snapshot, untold := maps.Clone(known), map[bool]error{true: errLost}[unnoted]
+		return func(id string) (bool, error) { return m != "mac" || snapshot[id], untold }, nil
 	}
 	start := func(s *Service, root, method string, p map[string]any) error {
 		t.Helper()
@@ -195,9 +198,12 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	if err := answer(down, "full", "session.start", "asked", "lost-one"); err == nil || len(*h.stopped) != 1 || (*h.stopped)[0] != "mac/lost-one" {
 		t.Errorf("an answer under another id that could not be kept: %v, stopped %v", err, *h.stopped)
 	}
-	flaky.unsaved, flaky.down = false, true
-	if err := answer(down, "full", "session.start", "asked", "untold-one"); err == nil || len(*h.stopped) != 1 {
+	flaky.unsaved, flaky.down = false, true // the books cannot be read: an id nothing read knows is stopped, a known one not
+	if err := answer(down, "full", "session.start", "asked", "untold-one"); err == nil || len(*h.stopped) != 2 || (*h.stopped)[1] != "mac/untold-one" {
 		t.Errorf("an answer under an id that cannot be told of: %v, stopped %v", err, *h.stopped)
+	}
+	if err := answer(down, "full", "session.start", "asked", "owner-agent"); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 2 {
+		t.Errorf("an answer under an id the hub knows while the books cannot be read: %v, stopped %v", err, *h.stopped)
 	}
 	if _, err := down.VisitorKept(ctx, "owner-agent"); err == nil {
 		t.Error("an unreadable book is read as saying nothing")
@@ -219,6 +225,38 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	check(s, "full", "full")
 	if err := answer(s, "other", "session.start", "given-9", "full"); err == nil { // a visitor's full session
 		t.Errorf("an answer under a full session's id was kept: %v", err)
+	}
+
+	// While the origins cannot be read a Claude start is still sent, a visitor's and one whose tree cannot be told that
+	// comes from somewhere: one answered under its own id is kept; under an id the hub knows, refused with nothing
+	// stopped; under one nothing read knows (it was not listed before), stopped and refused, nothing kept.
+	unnoted, from = true, "conv-of-the-todo"
+	for _, root := range []string{"full", Unsure} {
+		sent := map[string]any{"launcher": "claude"}
+		if err := start(s, root, "session.start", sent); err != nil || sent["session_id"] == nil {
+			t.Fatalf("a Claude start (%s) while the origins cannot be read was not sent: %v %v", root, sent, err)
+		}
+		id, keeps := sent["session_id"].(string), map[bool]string{true: startedFrom + from, false: root}[root == Unsure]
+		if err := answer(s, keeps, "session.start", id, id); err != nil {
+			t.Errorf("an answer under the id it was given, while the origins cannot be read: %v", err)
+		}
+		check(s, id, keeps)
+		stopped := len(*h.stopped)
+		if err := answer(s, keeps, "session.start", id, "owner-main"); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != stopped {
+			t.Errorf("an answer under an id the hub knows, while the origins cannot be read: %v, stopped %v", err, *h.stopped)
+		}
+		if err := answer(s, keeps, "session.start", id, "untold-"+root); err == nil || len(*h.stopped) != stopped+1 || (*h.stopped)[stopped] != "mac/untold-"+root {
+			t.Errorf("an answer under an id nothing read knows, while the origins cannot be read: %v, stopped %v", err, *h.stopped)
+		}
+		check(s, "owner-main", "")
+		check(s, "untold-"+root, "")
+	}
+	unnoted, unread, from = false, true, ""
+	for _, method := range []string{"session.start", "assistant.send"} { // what the computer lists, or the to-dos, unread
+		p := map[string]any{"launcher": "claude"}
+		if err := start(s, "full", method, p); err == nil || !strings.Contains(err.Error(), "cannot be read") || p["session_id"] != nil || p["new_session_id"] != nil {
+			t.Errorf("a visitor's %s sent while what the hub knows cannot be read: %v %v", method, p, err)
+		}
 	}
 }
 
