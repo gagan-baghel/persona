@@ -77,7 +77,6 @@ func (s *Service) recordingOn() bool { return s.rec != nil }
 const (
 	purposeMeetingAnswer  = recordingwire.PurposeMeetingAnswer
 	purposeMeetingMinutes = recordingwire.PurposeMeetingMinutes
-	purposeMeetingTitle   = recordingwire.PurposeMeetingTitle
 	purposeMeetingRoom    = recordingwire.PurposeMeetingRoom
 )
 

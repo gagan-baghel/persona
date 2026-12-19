@@ -525,13 +525,6 @@ func classifyRecoveryCoverage(plan recoveryTaskPlan, ev nodeRecoveryEvent) recov
 	return recoveryCoverage{kind: recoveryCoverageKind(kind), by: by, detail: detail}
 }
 
-func detectDivergingProgress(old recoveryTarget, other TodoAgent, otherSess proto.Session, otherListed bool, outageStart time.Time) (string, bool) {
-	return taskapp.DetectDivergingProgress(old.agent.MachineID, old.agent.SessionID, old.step, old.listed, old.session,
-		other.MachineID, other.SessionID, other.Title, other.LinkedAt, otherListed, otherSess, outageStart)
-}
-
-func sessionHasCommitProgress(c proto.Session) bool { return taskapp.SessionHasCommitProgress(c) }
-
 // releaseCoveredNodeAgents releases old Agents on the returning node whose work
 // has already been covered elsewhere, stops live ones, and withdraws their
 // leftover background waits and pending approval gates.

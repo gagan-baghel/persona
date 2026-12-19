@@ -311,8 +311,6 @@ func (s *Service) resolveSelectedInboxSender(ctx context.Context, spec inboxOutb
 	return *chosen, nil
 }
 
-type validatedInboxMention = outboundtext.ValidatedInboxMention
-
 func inboxMentionsForPrepareDetail(text string, mentions []InboxMention) ([]connectorwire.OutboundMention, []string) {
 	return outboundtext.InboxMentionsForPrepareDetail(text, mentions)
 }

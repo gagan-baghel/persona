@@ -20,14 +20,12 @@ const (
 )
 
 var (
-	splitDecisionText     = decisionformat.Split
-	clipWordSafe          = decisionformat.ClipWordSafe
-	appendDecisionDetail  = decisionformat.AppendDetail
-	clipMultilineWordSafe = decisionformat.ClipMultilineWordSafe
-	clipMultilineRaw      = decisionformat.ClipMultilineRaw
-	closeOpenMarkdown     = decisionformat.CloseOpenMarkdown
-	cleanDecisionText     = decisionformat.Clean
-	isTokenRune           = decisionformat.IsTokenRune
+	splitDecisionText    = decisionformat.Split
+	clipWordSafe         = decisionformat.ClipWordSafe
+	appendDecisionDetail = decisionformat.AppendDetail
+	closeOpenMarkdown    = decisionformat.CloseOpenMarkdown
+	cleanDecisionText    = decisionformat.Clean
+	isTokenRune          = decisionformat.IsTokenRune
 )
 
 // decisionHeadlineAndDetail resolves a decision ask's concise first-screen headline (<= 120 runes) and
