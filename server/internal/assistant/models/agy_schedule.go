@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -28,6 +29,9 @@ func (c *Component) AgyProfiles(ctx context.Context, machine string) assistantwi
 }
 
 func (c *Component) LimitFallbackOrder(ctx context.Context, current ConversationExecution, configured []string, isQuota, auto bool, limit int, launchers func(context.Context) ([]proto.Launcher, error)) []string {
+	stored := c.StoredLaunchers(ctx)
+	managed := managedLaunchersOf(stored)
+	configured = fallback.ExpandLimitSuffix(managed, current.Launcher, configured)
 	if proto.IsAgyAccountLauncher(current.Launcher) {
 		profiles := c.AgyProfiles(ctx, current.Machine)
 		if profiles.PoolMode == "" || !auto || current.Launcher != "agy" || slices.ContainsFunc(profiles.Profiles, func(profile assistantwire.AgyProfileView) bool {
@@ -43,7 +47,26 @@ func (c *Component) LimitFallbackOrder(ctx context.Context, current Conversation
 	available = slices.DeleteFunc(slices.Clone(available), func(launcher proto.Launcher) bool {
 		return strings.HasPrefix(launcher.Name, "agy@")
 	})
-	return autonomy.LimitFallbackOrder(available, current.Launcher, limit)
+	autoOrder := autonomy.LimitFallbackOrder(available, current.Launcher, limit)
+	chainSuffix, chainEarlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
+	if len(chainSuffix) == 0 && len(chainEarlier) == 0 {
+		return autoOrder
+	}
+	var out []string
+	for _, ln := range chainSuffix {
+		if slices.ContainsFunc(available, func(l proto.Launcher) bool { return l.Name == ln }) && !slices.Contains(out, ln) {
+			out = append(out, ln)
+		}
+	}
+	for _, ln := range autoOrder {
+		if !slices.Contains(chainEarlier, ln) && !slices.Contains(out, ln) {
+			out = append(out, ln)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func (c *Component) agyLimitFallbackOrder(ctx context.Context, current ConversationExecution, profiles assistantwire.AgyProfiles, configured []string, isQuota bool) []string {
@@ -91,9 +114,21 @@ func (c *Component) LimitFallbackStillAllowed(ctx context.Context, current, targ
 		return false, true
 	}
 	settings := c.host.Settings(ctx)
-	configured := CleanLimitFallbacks(settings.limitFallbacks)
+	rawConfigured := CleanLimitFallbacks(settings.limitFallbacks)
+	if !settings.automaticLimitFallbacks && len(rawConfigured) == 0 {
+		if !proto.IsAgyAccountLauncher(current.Launcher) || !proto.IsAgyAccountLauncher(target.Launcher) {
+			return false, true
+		}
+	}
+	stored := c.StoredLaunchers(ctx)
+	managed := managedLaunchersOf(stored)
+	configured := fallback.ExpandLimitSuffix(managed, current.Launcher, rawConfigured)
 	if !proto.IsAgyAccountLauncher(current.Launcher) || !proto.IsAgyAccountLauncher(target.Launcher) {
-		return settings.automaticLimitFallbacks || slices.Contains(configured, target.Launcher), true
+		if settings.automaticLimitFallbacks {
+			_, earlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
+			return !slices.Contains(earlier, target.Launcher), true
+		}
+		return slices.Contains(configured, target.Launcher), true
 	}
 	profiles := c.AgyProfiles(ctx, current.Machine)
 	if profiles.PoolMode == "" {
@@ -101,6 +136,46 @@ func (c *Component) LimitFallbackStillAllowed(ctx context.Context, current, targ
 	}
 	quota := c.host.LimitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit
 	return slices.Contains(c.agyLimitFallbackOrder(ctx, current, profiles, configured, quota), target.Launcher), true
+}
+
+// FallbackHasLauncher reports whether name is a managed kind: "fallback" provider expanding to at least
+// one concrete launcher present in ls.
+func (c *Component) FallbackHasLauncher(ctx context.Context, name string, ls []proto.Launcher) bool {
+	stored := c.StoredLaunchers(ctx)
+	if !slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Name == name && l.Kind == proto.KindFallback }) {
+		return false
+	}
+	for _, ln := range fallback.ExpandLauncherNames(managedLaunchersOf(stored), []string{name}) {
+		if slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Name == ln }) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Component) activeFallbackSplit(ctx context.Context, stored []StoredLauncher, managed []proto.ManagedLauncher, currentLauncher string) (suffix, earlier []string) {
+	for _, pid := range []string{PurposeMain, "assistant"} {
+		b, err := c.ResolveModel(ctx, pid)
+		if err != nil {
+			continue
+		}
+		name, ok := strings.CutPrefix(b.Provider, "launcher.")
+		if !ok || !slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Name == name && l.Kind == proto.KindFallback }) {
+			continue
+		}
+		s, e := fallback.ChainSplit(managed, name, currentLauncher)
+		for _, ln := range s {
+			if !slices.Contains(suffix, ln) {
+				suffix = append(suffix, ln)
+			}
+		}
+		for _, ln := range e {
+			if !slices.Contains(earlier, ln) {
+				earlier = append(earlier, ln)
+			}
+		}
+	}
+	return suffix, earlier
 }
 
 type agyAccountRank struct {

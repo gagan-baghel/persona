@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models/probeutil"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -22,157 +23,11 @@ import (
 // CapabilitiesTimeout bounds GET /v1/model-capabilities, which only adds to a list already read (a var for the tests).
 var CapabilitiesTimeout = 5 * time.Second
 
-// Fields naming a model's kind, task or mode, and the values that say it is no chat model: an image, video, audio,
-// embedding, rerank or moderation model (magpie's kind, Vercel's type, LiteLLM's mode).
-var (
-	modelKindFields = []string{"kind", "type", "mode", "model_type", "task"}
-	nonChatKinds    = []string{"image", "images", "image_generation", "image-generation", "video", "video_generation",
-		"video-generation", "embedding", "embeddings", "rerank", "reranker", "reranking", "moderation", "moderations",
-		"audio", "audio_speech", "audio_transcription", "speech", "tts", "stt", "transcription"}
-	// new-api's supported_endpoint_types that are no chat API: a model with only these is no chat model.
-	nonChatEndpoints = []string{"image-generation", "image-edit", "embeddings", "embedding", "jina-rerank", "rerank",
-		"openai-video", "video", "audio", "tts", "moderation"}
-	// supported_parameters entries that say a model takes a thinking level (OpenRouter's, magpie's).
-	reasoningParameters = []string{"reasoning", "reasoning_effort", "reasoning_budget", "include_reasoning", "thinking"}
-	// supported_parameters entries every chat model takes: a list naming one is the model's whole parameter list
-	// (OpenRouter's), so what it leaves out it doesn't take; a list naming none may be a few capabilities picked out.
-	samplingParameters = []string{"temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens", "stop", "seed"}
-)
-
-// readModelMeta reads what one entry of a model list or of a capability report says beyond id, name and window into
-// m: the thinking levels in the gateway's words (m.AllEfforts, the default in m.DefaultEffort, an explicit none as
-// m.NoEffort; settleDiscoveredEfforts projects them), the output limit, image input and tool calls. chat is false when
-// the entry marks a model that is no chat model; guessed is true when its parameter list only suggests it takes no
-// level (reportedEfforts), which discovery applies last and only to a model nothing else said levels for
-// (guessNoEffort).
-// A null, or a list with an entry of a shape it can't read, says nothing (rawBool, rawStrings).
 func readModelMeta(fields map[string]json.RawMessage, m *proto.ProviderModel) (chat, guessed bool) {
-	for _, k := range modelKindFields {
-		if v := strings.ToLower(rawString(fields[k])); v != "" && slices.Contains(nonChatKinds, v) {
-			return false, false
-		}
-	}
-	modalities := rawObject(fields["modalities"])
-	architecture := rawObject(fields["architecture"])
-	if out, ok := firstStrings(modalities["output"], fields["output_modalities"], architecture["output_modalities"]); ok &&
-		!modalityHasText(out) {
-		return false, false
-	}
-	if ends, ok := rawStrings(fields["supported_endpoint_types"]); ok && len(ends) > 0 &&
-		!slices.ContainsFunc(ends, func(e string) bool { return !slices.Contains(nonChatEndpoints, e) }) {
-		return false, false
-	}
-	m.AllEfforts, m.NoEffort, guessed, m.DefaultEffort = reportedEfforts(fields)
-	limit := rawObject(fields["limit"])
-	top := rawObject(fields["top_provider"])
-	m.MaxOutputTokens = firstTokens(fields["max_output_tokens"], fields["max_completion_tokens"], fields["output_token_limit"],
-		fields["outputTokenLimit"], fields["maxOutputTokens"], limit["output"], top["max_completion_tokens"])
-	capabilities := rawObject(fields["capabilities"])
-	m.ImageInput = firstBool(fields["supports_image_input"], fields["supports_vision"], fields["vision"],
-		capabilities["vision"], capabilities["image_input"], rawObject(capabilities["image_input"])["supported"])
-	if m.ImageInput == nil {
-		if in, ok := firstStrings(modalities["input"], fields["input_modalities"], architecture["input_modalities"]); ok {
-			m.ImageInput = BoolPtr(modalityHasImage(in))
-		}
-	}
-	params, _ := rawStrings(fields["supported_parameters"])
-	m.ToolCalls = firstBool(fields["tool_call"], fields["tool_calls"], fields["supports_tool_calls"], fields["supports_tools"],
-		fields["supports_function_calling"], fields["function_calling"], capabilities["tool_use"], capabilities["function_calling"])
-	if m.ToolCalls == nil && (slices.Contains(params, "tools") || fullParameters(params)) {
-		m.ToolCalls = BoolPtr(slices.Contains(params, "tools"))
-	}
-	return true, guessed
+	return probeutil.ReadModelMeta(fields, m)
 }
 
-// fullParameters: a supported_parameters list is the model's whole parameter list (samplingParameters), so an entry
-// it leaves out is one the model doesn't take.
-func fullParameters(params []string) bool {
-	return slices.ContainsFunc(params, func(p string) bool { return slices.Contains(samplingParameters, p) })
-}
-
-// reportedEfforts is what an entry says of its thinking levels: the levels in EffortWords' words (anything else
-// dropped; a list naming none of them says nothing), or none (a top-level list that is empty or names only none, a
-// reasoning object whose status is unsupported, reasoning false); and the default level it names, if any. A top-level
-// list wins over the signals of none, the first list in the order below over the others. A reasoning object's levels
-// count only when it names some and its status is neither unknown nor unsupported (a capability report's
-// {"status","allowed","default"}). Last, a whole parameter list (fullParameters) without a reasoning parameter
-// suggests none (guessed, not none: guessNoEffort decides once everything else is read), unless reasoning is said to
-// be true.
-func reportedEfforts(fields map[string]json.RawMessage) (levels []string, none, guessed bool, def string) {
-	reasoning := rawObject(fields["reasoning"])
-	def = effortWord(cmp.Or(rawString(fields["default_reasoning_level"]), rawString(fields["default_reasoning_effort"]),
-		rawString(fields["default_effort"]), rawString(reasoning["default"]), rawString(reasoning["default_effort"])))
-	if def == "none" {
-		def = ""
-	}
-	status := strings.ToLower(rawString(reasoning["status"]))
-	for _, raw := range []json.RawMessage{fields["reasoning_levels"], fields["supported_reasoning_levels"],
-		fields["supported_efforts"], fields["reasoning_efforts"], fields["efforts"]} {
-		if words, ok := rawStrings(raw); ok {
-			if levels, none, said := effortList(words); said {
-				return levels, none, false, def
-			}
-		}
-	}
-	if status == "unsupported" {
-		return nil, true, false, ""
-	}
-	if status != "unknown" {
-		for _, raw := range []json.RawMessage{reasoning["allowed"], reasoning["supported_efforts"], reasoning["efforts"], reasoning["levels"]} {
-			if words, ok := rawStrings(raw); ok && len(words) > 0 {
-				if levels, none, said := effortList(words); said {
-					return levels, none, false, def
-				}
-			}
-		}
-	}
-	thinks := false // said to reason: supported_parameters then says nothing of levels
-	for _, raw := range []json.RawMessage{fields["reasoning"], fields["supports_reasoning"], fields["supports_reasoning_effort"]} {
-		if b, ok := rawBool(raw); ok && !b {
-			return nil, true, false, ""
-		} else if ok {
-			thinks = true
-		}
-	}
-	if params, _ := rawStrings(fields["supported_parameters"]); !thinks && fullParameters(params) &&
-		!slices.ContainsFunc(params, func(p string) bool { return slices.Contains(reasoningParameters, p) }) {
-		return nil, false, true, def
-	}
-	return nil, false, false, def
-}
-
-// effortList reads one list of levels: said is false when it names only words outside EffortWords (a vendor's own),
-// none when it is empty or names none alone. Beside other levels none stays: a direct API can send it.
-func effortList(words []string) (levels []string, none, said bool) {
-	known := knownEfforts(words)
-	if len(words) > 0 && len(known) == 0 {
-		return nil, false, false
-	}
-	if !slices.ContainsFunc(known, func(e string) bool { return e != "none" }) {
-		return nil, true, true
-	}
-	return known, false, true
-}
-
-// knownEfforts is words lowered, those in EffortWords only, each once, weakest first.
-func knownEfforts(words []string) []string {
-	var out []string
-	for _, w := range proto.EffortWords {
-		if slices.ContainsFunc(words, func(x string) bool { return effortWord(x) == w }) {
-			out = append(out, w)
-		}
-	}
-	return out
-}
-
-// effortWord is s as an EffortWords level, "" when it is none of them.
-func effortWord(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if slices.Contains(proto.EffortWords, s) {
-		return s
-	}
-	return ""
-}
+func knownEfforts(words []string) []string { return probeutil.KnownEfforts(words) }
 
 // guessNoEffort settles a model whose parameter list suggested it takes no level (readModelMeta's guessed), once its
 // repeated entries and the capability report are read: it takes none only if none of them said anything of its levels
@@ -377,144 +232,11 @@ func (t *probeTarget) applyCapabilities(ctx context.Context, models []proto.Prov
 	return out
 }
 
-// rawString is raw as a string, trimmed; "" when it is not one.
-func rawString(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) != nil {
-		return ""
-	}
-	return strings.TrimSpace(s)
-}
-
-// rawBool is raw as a bool, ok false when it is not one (null included: a field left empty says nothing).
-func rawBool(raw json.RawMessage) (b, ok bool) {
-	var v *bool
-	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil || v == nil {
-		return false, false
-	}
-	return *v, true
-}
-
-// rawObject is raw as an object's fields, nil when it is not one.
-func rawObject(raw json.RawMessage) map[string]json.RawMessage {
-	var o map[string]json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &o) != nil {
-		return nil
-	}
-	return o
-}
-
-// rawStrings is raw as a list of words, lowered and trimmed: strings, or objects naming one in effort, value, id or
-// name ({"effort":"low"}, Codex's supported_reasoning_levels); a blank string is skipped. ok is false when raw is no
-// list (null included), when an entry is of another shape, and when it has entries but only blank ones: a list read
-// only in part says nothing, rather than less than it holds.
-func rawStrings(raw json.RawMessage) (out []string, ok bool) {
-	var list []json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &list) != nil || list == nil {
-		return nil, false
-	}
-	for _, item := range list {
-		var s string
-		if json.Unmarshal(item, &s) == nil && strings.TrimSpace(s) == "" && string(item) != "null" {
-			continue // "" or blanks
-		}
-		s = rawString(item)
-		if s == "" {
-			o := rawObject(item)
-			s = cmp.Or(rawString(o["effort"]), rawString(o["value"]), rawString(o["id"]), rawString(o["name"]))
-		}
-		if s == "" {
-			return nil, false
-		}
-		out = append(out, strings.ToLower(s))
-	}
-	if len(list) > 0 && len(out) == 0 {
-		return nil, false
-	}
-	return out, true
-}
-
-// firstStrings is the first of raws that is a list of some words: an empty list, like one it can't read, is one left
-// unfilled (modalities, input kinds), so the next spelling is read.
-func firstStrings(raws ...json.RawMessage) ([]string, bool) {
-	for _, raw := range raws {
-		if out, ok := rawStrings(raw); ok && len(out) > 0 {
-			return out, true
-		}
-	}
-	return nil, false
-}
-
-// firstBool is the first of raws that is a bool, nil when none is.
-func firstBool(raws ...json.RawMessage) *bool {
-	for _, raw := range raws {
-		if b, ok := rawBool(raw); ok {
-			return BoolPtr(b)
-		}
-	}
-	return nil
-}
-
-// firstTokens is the first of raws that is a token count (above 0, at most 1e9), 0 when none is.
-func firstTokens(raws ...json.RawMessage) int {
-	for _, raw := range raws {
-		var f float64
-		if len(raw) > 0 && json.Unmarshal(raw, &f) == nil && f > 0 && f <= 1e9 {
-			return int(f)
-		}
-	}
-	return 0
-}
+func rawString(raw json.RawMessage) string            { return probeutil.RawString(raw) }
+func rawStrings(raw json.RawMessage) ([]string, bool) { return probeutil.RawStrings(raw) }
+func firstTokens(raws ...json.RawMessage) int         { return probeutil.FirstTokens(raws...) }
 
 func BoolPtr(b bool) *bool { return &b }
-
-// isValidMIMESubtypeOrWildcard reports whether sub is "*" or a non-empty RFC 6838 lowercase MIME subtype token
-// (letters, digits, and !#$&^_.+-), preventing malformed entries such as "image/" or "image/a/b".
-func isValidMIMESubtypeOrWildcard(sub string) bool {
-	if sub == "*" {
-		return true
-	}
-	if sub == "" || len(sub) > 127 {
-		return false
-	}
-	for i := 0; i < len(sub); i++ {
-		ch := sub[i]
-		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
-			continue
-		}
-		switch ch {
-		case '!', '#', '$', '&', '^', '_', '.', '+', '-':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// modalityHasImage reports whether a lowered, trimmed input-modality list advertises image input:
-// either the bare word "image" or an image MIME type such as "image/jpeg", "image/png",
-// "image/webp", "image/gif", or "image/*".
-func modalityHasImage(in []string) bool {
-	return slices.ContainsFunc(in, func(v string) bool {
-		if v == "image" {
-			return true
-		}
-		sub, ok := strings.CutPrefix(v, "image/")
-		return ok && isValidMIMESubtypeOrWildcard(sub)
-	})
-}
-
-// modalityHasText reports whether a lowered, trimmed output-modality list advertises text output:
-// either the bare word "text" or a text MIME type such as "text/plain" or "text/*".
-func modalityHasText(out []string) bool {
-	return slices.ContainsFunc(out, func(v string) bool {
-		if v == "text" {
-			return true
-		}
-		sub, ok := strings.CutPrefix(v, "text/")
-		return ok && isValidMIMESubtypeOrWildcard(sub)
-	})
-}
 
 // staleFalseImageInputIDs returns the sorted IDs of stored models whose cached image_input is
 // explicitly false while fresh gateway discovery reports image_input true.

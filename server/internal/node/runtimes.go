@@ -305,16 +305,6 @@ func (h *runtimeConn) packageAccess() (runtimeID, updatePackage, updateRuntime s
 	return h.hello.Runtime, h.updatePackage, h.updateRuntime
 }
 
-// instance is the runtime's instance identifier from hello ("" before hello or when omitted).
-func (h *runtimeConn) instance() string {
-	if h == nil {
-		return ""
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.hello.Instance
-}
-
 // supportsBinaryUpdate reports whether the runtime can switch new workers to an updated CLI binary live.
 func (h *runtimeConn) supportsBinaryUpdate() bool {
 	if h == nil {

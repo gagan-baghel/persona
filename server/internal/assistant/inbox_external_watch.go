@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/externalwatch"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -56,7 +56,7 @@ func (s *Service) activeExternalWatchWake(machine, session string, now time.Time
 		return externalWatchWakeMark{}, false
 	}
 	mark := raw.(externalWatchWakeMark)
-	if !externalwatch.WakeLive(mark.machine, mark.watchID, mark.at, machine, now, reportLead, schedule.RunWatchTimeout) {
+	if !inboxread.WakeLive(mark.machine, mark.watchID, mark.at, machine, now, reportLead, schedule.RunWatchTimeout) {
 		return externalWatchWakeMark{}, false
 	}
 	return mark, true
@@ -78,7 +78,7 @@ func (s *Service) ownerSubscribedExternalWatch(ctx context.Context, machine, ses
 		return false
 	}
 	watch, exists, err := store.ExternalWatch(ctx, mark.watchID)
-	return err == nil && externalwatch.OwnerSubscribed(watch, exists, mark.watchID, mark.triggeredAt)
+	return err == nil && inboxread.OwnerSubscribed(watch, exists, mark.watchID, mark.triggeredAt)
 }
 
 func (s *Service) deliverExternalWatches(ctx context.Context, store externalInboxStore, now time.Time, work w.ExternalInboxWork, watches []w.ExternalWatch) error {

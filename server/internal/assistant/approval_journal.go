@@ -107,18 +107,18 @@ func (s *Service) findApprovalJournal(ctx context.Context, matches func(approval
 	return approvalJournalEntry{}, false, nil
 }
 
-func (s *Service) approvalJournalGrantRecord(ctx context.Context, id string, grant detachedGrant) (approvalJournalEntry, bool, error) {
+func (s *Service) approvalJournalGrantRecord(ctx context.Context, id, fingerprint string, createdAt time.Time) (approvalJournalEntry, bool, error) {
 	b := &s.approvals
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.loadApprovalJournalLocked(ctx) {
 		return approvalJournalEntry{}, false, errors.New("the clarification journal is unavailable")
 	}
-	digest, _ := commandgate.StoredFingerprintDigest(grant.Fingerprint)
+	digest, _ := commandgate.StoredFingerprintDigest(fingerprint)
 	for i := len(b.list) - 1; i >= 0; i-- {
 		a := b.list[i]
 		if a.ID == id && (a.Fingerprint != "" && digest != "" && a.Fingerprint == digest ||
-			a.Fingerprint == "" && detachedGrantMatchesJournal(grant, a)) {
+			a.Fingerprint == "" && approvaldurable.DetachedGrantMatchesJournal(fingerprint, createdAt, a.Fingerprint, a.UpdatedAt, a.Status)) {
 			return a, true, nil
 		}
 	}
@@ -543,8 +543,8 @@ func (s *Service) deliverApprovalResult(a approvalJournalEntry) error {
 		// Serialize with grant consumption through the actual conversation/queue
 		// handoff. If another call consumed first, the late result must not tell
 		// the model to execute that same call again (especially under Always).
-		s.approvals.detached.mu.Lock()
-		defer s.approvals.detached.mu.Unlock()
+		s.approvals.detached.Lock()
+		defer s.approvals.detached.Unlock()
 		// An inline consumer can retire the result after the drain took its snapshot.
 		if _, found, err := s.findApprovalJournal(ctx, a.sameResult); err != nil || !found {
 			return err
@@ -640,8 +640,8 @@ func (s *Service) tryQueuedApprovalRelay(ctx context.Context, machine, to string
 		return s.tryQueuedRelay(ctx, machine, to, original)
 	}
 	msg := *original
-	s.approvals.detached.mu.Lock()
-	defer s.approvals.detached.mu.Unlock()
+	s.approvals.detached.Lock()
+	defer s.approvals.detached.Unlock()
 	id := strings.TrimPrefix(msg.From, approvalResultFrom)
 	pending, err := s.detachedContinuationPendingLocked(ctx, id, msg.ContinuationDigest, msg.At)
 	if err != nil {
@@ -654,10 +654,11 @@ func (s *Service) tryQueuedApprovalRelay(ctx context.Context, machine, to string
 	return s.tryQueuedRelayText(ctx, machine, to, original, msg)
 }
 
-// retireInlineApprovalResult holds detached.mu through both removals. The
+// retireInlineApprovalResult holds the detached grant book lock through both removals. The
 // journal and relay locks are acquired separately. A drain that already read
 // the queued head checks that head again under relays.mu before sending it.
-func (s *Service) retireInlineApprovalResult(ctx context.Context, to, id string, grant detachedGrant, a approvalJournalEntry) {
+// matchesContinuation tests a queued relay message against the consumed grant.
+func (s *Service) retireInlineApprovalResult(ctx context.Context, to, id string, matchesContinuation func(digest string, cutoff time.Time) bool, a approvalJournalEntry) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyTimeout)
 	defer cancel()
 	if a.ID != "" {
@@ -671,7 +672,7 @@ func (s *Service) retireInlineApprovalResult(ctx context.Context, to, id string,
 	}
 	q := b.st.Queue[to]
 	kept := slices.DeleteFunc(q, func(m relayMsg) bool {
-		return m.Continuation && m.From == approvalResultFrom+id && grant.matchesContinuation(m.ContinuationDigest, m.At)
+		return m.Continuation && m.From == approvalResultFrom+id && matchesContinuation(m.ContinuationDigest, m.At)
 	})
 	if len(kept) == len(q) {
 		return

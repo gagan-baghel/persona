@@ -230,20 +230,3 @@ func (s *Store) photosHereLocked(id string) bool {
 	_, err := os.Stat(s.path(KindRecording, id, "meta.json"))
 	return err == nil
 }
-
-// bumpPhotosRev moves recording id's PartPhotos revision (its minutes changed which photos they cite). The caller holds
-// recMu.
-func (s *Store) bumpPhotosRev(id string, start time.Time) error {
-	zone := s.Zone()
-	s.recFilesMu.Lock()
-	defer s.recFilesMu.Unlock()
-	if !s.photosHereLocked(id) {
-		return nil
-	}
-	b, _, err := s.readPhotosLocked(id)
-	if err != nil {
-		return err
-	}
-	b.Rev++
-	return s.putPhotosLocked(id, &b, start, zone)
-}

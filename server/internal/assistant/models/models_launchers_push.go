@@ -102,7 +102,7 @@ func (c *Component) ManagedForNodes(ctx context.Context) ([]proto.ManagedLaunche
 func (c *Component) NodeLaunchers(stored []StoredLauncher) ([]proto.ManagedLauncher, error) {
 	out := []proto.ManagedLauncher{}
 	for _, l := range stored {
-		if l.Kind == "api" && !MessagesAPI(l.API) {
+		if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) {
 			continue
 		}
 		m, err := c.OpenStoredLauncher(l)

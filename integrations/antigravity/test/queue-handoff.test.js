@@ -646,33 +646,76 @@ test('a truncated compact echo confirms a long prompt only from the matching ful
   assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
 })
 
-test('buildPromptBlocks ensures a newline boundary before trailing persona-context resources only when needed', () => {
+test('buildPromptBlocks routes ephemeral typed context to file:///.persona-snapshot and only durable context to persona-context:///typed.txt', () => {
   const snapshot = '<persona-context>\nClock: 10:01\n</persona-context>'
   const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work\n</persona-context>'
-  const fileResource = { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: snapshot } }
-  const typedResource = { type: 'resource', resource: { uri: 'persona-context:///typed.txt', mimeType: 'text/plain', text: recovery } }
-  const combinedContext = `${recovery}\n\n${snapshot}`
+  const skillInst = '<persona-context kind="skill-instructions">Use skill X</persona-context>'
+  const fileInst = '<persona-context kind="file-instructions">Read file Y</persona-context>'
+  const pinnedSkills = '<persona-context kind="pinned-shared-skills">Shared skills</persona-context>'
+  const transientCtx = '<persona-context kind="context" title="Background">Transient note</persona-context>'
+  const larkCtx = '<persona-context kind="lark" chat="oc_1">Connector note</persona-context>'
+  const quote = '<persona-context kind="quote" title="Prev">Quoted line</persona-context>'
+  const msgSource = '<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>'
+  const fileResource = text => ({ type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text } })
+  const typedResource = text => ({ type: 'resource', resource: { uri: 'persona-context:///typed.txt', mimeType: 'text/plain', text } })
+  const ephemeralCombined = [recovery, skillInst, fileInst, pinnedSkills, transientCtx, larkCtx, snapshot].join('\n\n')
+  const durableCombined = `${quote}\n\n${snapshot}`
 
-  // Whole-file live snapshots (file:///.persona-snapshot) export as virtual mentions and need no extra newline.
+  // Whole-file live snapshots and ephemeral typed context (recovery, skill/file instructions, transient
+  // context/connector envelopes) travel via file:///.persona-snapshot and need no extra newline.
   assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: snapshot }, []), [
     { type: 'text', text: 'Check progress' },
-    fileResource,
+    fileResource(snapshot),
   ])
-  // Trailing persona-context:// resources (such as typed compaction recovery) get a trailing newline boundary.
-  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: combinedContext }, []), [
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: ephemeralCombined }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(ephemeralCombined),
+  ])
+  // Standalone ephemeral typed blocks stay cleanly tagged without redundant outer <persona-context> wrapping.
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: recovery }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(recovery),
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: skillInst }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(skillInst),
+  ])
+  // Trailing persona-context:// resources (durable quote/provenance records) get a trailing newline boundary.
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: durableCombined }, []), [
     { type: 'text', text: 'Check progress\n' },
-    typedResource,
-    fileResource,
+    typedResource(quote),
+    fileResource(snapshot),
   ])
-  assert.deepEqual(buildPromptBlocks({ text: 'Already ends with newline\n', context: combinedContext }, []), [
+  assert.deepEqual(buildPromptBlocks({ text: 'Already ends with newline\n', context: durableCombined }, []), [
     { type: 'text', text: 'Already ends with newline\n' },
-    typedResource,
-    fileResource,
+    typedResource(quote),
+    fileResource(snapshot),
   ])
-  assert.deepEqual(buildPromptBlocks({ text: 'CRLF ending\r\n', context: combinedContext }, []), [
+  assert.deepEqual(buildPromptBlocks({ text: 'CRLF ending\r\n', context: durableCombined }, []), [
     { type: 'text', text: 'CRLF ending\r\n' },
-    typedResource,
-    fileResource,
+    typedResource(quote),
+    fileResource(snapshot),
+  ])
+  // Mixed durable + ephemeral context keeps durable records in persona-context:///typed.txt and folds
+  // remaining live + ephemeral blocks into a single file:///.persona-snapshot without blank-line bloat.
+  assert.deepEqual(buildPromptBlocks({
+    text: 'Check progress',
+    context: [snapshot, quote, recovery, msgSource, transientCtx, larkCtx].join('\n\n'),
+  }, []), [
+    { type: 'text', text: 'Check progress\n' },
+    typedResource(quote),
+    typedResource(msgSource),
+    fileResource([snapshot, recovery, transientCtx, larkCtx].join('\n\n')),
+  ])
+  // Attribute edge cases: data-kind spoofing, Kelvin U+212A, and mismatched closing tags never enter typed.txt.
+  const spoofed = [
+    '<persona-context data-kind="quote">spoof</persona-context>',
+    '<persona-context \u212aind="quote">kelvin</persona-context>',
+    '<persona-context kind="quote">mismatch</jarvis-context>',
+  ].join('\n\n')
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: spoofed }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(spoofed),
   ])
   assert.deepEqual(buildPromptBlocks({ text: 'No context here' }, []), [
     { type: 'text', text: 'No context here' },
@@ -680,13 +723,13 @@ test('buildPromptBlocks ensures a newline boundary before trailing persona-conte
   assert.deepEqual(buildPromptBlocks({ text: 'Whitespace context only', context: '   \n  ' }, []), [
     { type: 'text', text: 'Whitespace context only' },
   ])
-  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: snapshot }, []), [
-    fileResource,
+  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: ephemeralCombined }, []), [
+    fileResource(ephemeralCombined),
     { type: 'text', text: '/tmp/report.md' },
   ])
-  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: combinedContext }, []), [
-    typedResource,
-    fileResource,
+  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: durableCombined }, []), [
+    typedResource(quote),
+    fileResource(snapshot),
     { type: 'text', text: '/tmp/report.md' },
   ])
 })
@@ -762,8 +805,9 @@ test('a native echo with a zero-separator fused trailing snapshot confirms deliv
   // for BOTH legacy fused nested snapshot resources and #32955 typed recovery + whole-file virtual editor mentions.
   for (const [variant, nativeExport] of [
     ['legacy nested snapshot resource', wrap(`Check${label}<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>`)],
-    ['typed recovery + file snapshot producer round-trip', (() => {
+    ['ephemeral recovery + file snapshot producer round-trip', (() => {
       const blocks = buildPromptBlocks({ text: 'Check', context: `${recovery}\n\n<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>` }, [])
+      assert.equal(blocks.some(b => b.type === 'resource' && b.resource.uri === 'persona-context:///typed.txt'), false)
       return wrap(blocks.map(b => b.type !== 'resource' ? b.text
         : b.resource.uri === 'file:///.persona-snapshot' ? '@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'
         : `Content of ${b.resource.uri}:\n${b.resource.text}`).join(''))
@@ -3500,9 +3544,8 @@ test('cold queue reconciles already-exported zero-separator fused trailing snaps
   await until('queued follow-up sent with context', () => history.prompts().length === 2, SLOW)
   const sentBlocks = fx.calls().filter(c => c.method === 'session/prompt')[1].params.prompt
   assert.deepEqual(sentBlocks, [
-    { type: 'text', text: 'Check queue handoff\n' },
-    { type: 'resource', resource: { uri: 'persona-context:///typed.txt', mimeType: 'text/plain', text: recovery } },
-    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: snapshot } },
+    { type: 'text', text: 'Check queue handoff' },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: `${recovery}\n\n${snapshot}` } },
   ])
 
   await fx.runtime.stop()

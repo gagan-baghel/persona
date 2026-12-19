@@ -719,7 +719,15 @@ func (rh *RuntimeHost) attachRuntimeDriver(h *runtimeConn, hello runtimeHello) {
 	if rh.remoteBridge == nil || h.relayExt == "" || h.peer == nil {
 		return
 	}
-	if _, err := rh.remoteBridge.AttachNode(remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver)); err != nil {
+	// A reconnect marks this conn superseded before its async close; skip a
+	// late hello so the older lower-serial Attach cannot preempt the new owner.
+	rh.reg.mu.Lock()
+	superseded := h.superseded
+	rh.reg.mu.Unlock()
+	if superseded {
+		return
+	}
+	if _, err := rh.remoteBridge.AttachNode(remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver, h.serial)); err != nil {
 		rh.logger.Printf("runtime %s #%d driver registry failed: %v", hello.Runtime, h.serial, err)
 	}
 }
@@ -1361,7 +1369,12 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 		return
 	}
 	if event == "driver.descriptor.changed" { // W7-3b-2: hot descriptor refresh for relay drivers
-		if rh.remoteBridge != nil && h.relayExt != "" && h.peer != nil && !h.isDaemon() {
+		// A reconnect marks the old conn superseded before its async close; its
+		// buffered event must not reach the bridge and overwrite the new owner.
+		rh.reg.mu.Lock()
+		superseded := h.superseded
+		rh.reg.mu.Unlock()
+		if !superseded && rh.remoteBridge != nil && h.relayExt != "" && h.peer != nil && !h.isDaemon() {
 			if err := rh.remoteBridge.UpdateDescriptor(h.peer, params); err != nil {
 				rh.logger.Printf("runtime %s #%d driver descriptor update rejected: %v", h.id(), h.serial, err)
 			}

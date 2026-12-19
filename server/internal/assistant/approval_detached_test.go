@@ -15,6 +15,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -102,6 +103,22 @@ func shortDetachedTimers(t *testing.T) {
 	oldInitial, oldWaiting := approvalInitialWait, approvalWaitingWindow
 	approvalInitialWait, approvalWaitingWindow = 20*time.Millisecond, 80*time.Millisecond
 	t.Cleanup(func() { approvalInitialWait, approvalWaitingWindow = oldInitial, oldWaiting })
+}
+
+// detachedGrantSeed mirrors the unexported approvaldurable grant JSON for direct seeding.
+type detachedGrantSeed struct {
+	Fingerprint string    `json:"fingerprint"`
+	CreatedAt   time.Time `json:"created_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+func seedDetachedGrant(t *testing.T, st Store, id, fingerprint string) {
+	t.Helper()
+	now := time.Now().UTC()
+	grants := map[string]detachedGrantSeed{id: {Fingerprint: fingerprint, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}}
+	if err := st.PutSetting(context.Background(), approvaldurable.DetachedGrantSetting, grants); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The original decision deadline can be fifteen minutes away. The turn is
@@ -470,7 +487,7 @@ func TestInterruptedApprovedGrantIsRevokedDuringRecovery(t *testing.T) {
 func TestFailedGrantRevocationKeepsRecoveryUntilAnotherRestart(t *testing.T) {
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
-	st, fail := settingWriteFail(ft.st, detachedGrantSetting, "synthetic grant revocation write failure")
+	st, fail := settingWriteFail(ft.st, approvaldurable.DetachedGrantSetting, "synthetic grant revocation write failure")
 	ft.s.setStore(func() Store { return st })
 	ix := detachedTestCard("ix_revocation_write_failure")
 	if err := ft.s.approvalJournalStarted(context.Background(), ix); err != nil {
@@ -1192,11 +1209,7 @@ func TestPreCanonicalDetachedGrantRemainsConsumable(t *testing.T) {
 	if legacy == canonical {
 		t.Fatal("fixture did not distinguish the PR1 raw and canonical fingerprints")
 	}
-	if err := ft.st.PutSetting(context.Background(), detachedGrantSetting, map[string]detachedGrant{ix.ID: {
-		Fingerprint: legacy, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	seedDetachedGrant(t, ft.st, ix.ID, legacy)
 	// Repeating Apply after an upgrade is idempotent with the old on-disk form.
 	if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{}); err != nil {
 		t.Fatalf("old grant was rejected as a different approval: %v", err)
@@ -1223,11 +1236,7 @@ func TestPreCanonicalDetachedGrantAcceptsReorderedRetry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := ft.st.PutSetting(context.Background(), detachedGrantSetting, map[string]detachedGrant{ix.ID: {
-				Fingerprint: legacy, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
-			}}); err != nil {
-				t.Fatal(err)
-			}
+			seedDetachedGrant(t, ft.st, ix.ID, legacy)
 			retry := ix
 			retry.ToolInput = json.RawMessage(`{"command":"pwd","x":1}`)
 			if tc.checkPut {
@@ -1701,11 +1710,7 @@ func TestAlwaysAllowClosesLateSiblingWithoutAnotherContinuation(t *testing.T) {
 		if got := len(ft.s.pendingInteractions()); got != 0 {
 			t.Fatalf("the covered sibling stayed actionable; pending = %d", got)
 		}
-		ft.s.approvals.detached.mu.Lock()
-		_, siblingGrant := ft.s.approvals.detached.grants[sibling.ID]
-		_, sourceGrant := ft.s.approvals.detached.grants[source.ID]
-		ft.s.approvals.detached.mu.Unlock()
-		if siblingGrant || !sourceGrant {
+		if siblingGrant, sourceGrant := ft.s.approvals.detached.Contains(sibling.ID), ft.s.approvals.detached.Contains(source.ID); siblingGrant || !sourceGrant {
 			t.Fatalf("grants after Always: sibling=%v source=%v, want no sibling grant and the source's one retry", siblingGrant, sourceGrant)
 		}
 	})
@@ -2162,9 +2167,7 @@ func TestDetachedApprovalEditedTextDualFingerprint(t *testing.T) {
 					t.Fatalf("tampered retry %s unexpectedly consumed grant: %+v ok=%v err=%v", tc.name, got, ok, err)
 				}
 				// Grant must still remain intact after rejected tamper probe.
-				ft.s.approvals.detached.mu.Lock()
-				_, stillPresent := ft.s.approvals.detached.grants[ix.ID]
-				ft.s.approvals.detached.mu.Unlock()
+				stillPresent := ft.s.approvals.detached.Contains(ix.ID)
 				if !stillPresent {
 					t.Fatalf("rejected tamper probe %s evicted unused grant", tc.name)
 				}
@@ -2181,11 +2184,8 @@ func TestDetachedApprovalEditedTextDualFingerprint(t *testing.T) {
 		if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{Allow: &allow, EditedText: "edited body"}); err != nil {
 			t.Fatal(err)
 		}
-		ft.s.approvals.detached.mu.Lock()
-		grant := ft.s.approvals.detached.grants[ix.ID]
-		ft.s.approvals.detached.mu.Unlock()
-		if grant.EditedFingerprint != "" {
-			t.Fatalf("non-rewritable input unexpectedly populated EditedFingerprint=%q", grant.EditedFingerprint)
+		if editedFingerprint := ft.s.approvals.detached.EditedFingerprint(ix.ID); editedFingerprint != "" {
+			t.Fatalf("non-rewritable input unexpectedly populated EditedFingerprint=%q", editedFingerprint)
 		}
 		msg := detachedContinuationText(ix, proto.Resolution{Allow: &allow, EditedText: "edited body"})
 		if !strings.Contains(msg, "original unmodified input") || strings.Contains(msg, "Use the normal edited-answer path") {

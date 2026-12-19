@@ -3,6 +3,8 @@ package secgate
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -227,5 +229,41 @@ func TestResolveAndEvaluateDispatchReadonly(t *testing.T) {
 		func() error { return errors.New("state missed") }, nil)
 	if !enforced || v.Allowed || v.Code != "write_denied" {
 		t.Fatalf("reqReadonly PowerShell = (%+v, %v), want write_denied", v, enforced)
+	}
+}
+
+func TestEvaluateReadonlyDispatchScratchWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	state := filepath.Join(home, ".persona")
+	scratchDir := filepath.Join(state, "scratch", "todo_secgate1")
+	logsDir := filepath.Join(state, "logs")
+	for _, dir := range []string{scratchDir, logsDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "readme.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "node.log"), []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, cmd := range []string{"echo ok", "pwd", "ls", "cat readme.txt"} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if v := Evaluate("Bash", raw, scratchDir, nil, state); !v.Allowed {
+			t.Fatalf("Evaluate(Bash, %q) in scratch dir = %+v, want allowed", cmd, v)
+		}
+	}
+	for _, cmd := range []string{"cat ../../logs/node.log", "ls ..", "touch out.txt"} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if v := Evaluate("Bash", raw, scratchDir, nil, state); v.Allowed {
+			t.Fatalf("Evaluate(Bash, %q) in scratch dir = allowed, want denied", cmd)
+		}
+	}
+	rawEcho, _ := json.Marshal(map[string]string{"command": "echo ok"})
+	if v := Evaluate("Bash", rawEcho, filepath.Join(state, "scratch"), nil, state); v.Allowed || v.Code != "deny_protected_path" {
+		t.Fatalf("Evaluate(Bash, echo ok) in scratch parent = %+v, want deny_protected_path", v)
 	}
 }

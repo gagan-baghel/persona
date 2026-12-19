@@ -1078,13 +1078,18 @@ database in that profile's data directory, so the node looks there too. A row th
 does one the companion reports with `agy_acp_active: false` while no terminal holds its presence lock, since the
 workers run in their coordinator's agy. Idle compaction and replacing an assistant conversation's segment wait for working workers too.
 
-The companion sends a live Assistant snapshot as an embedded whole-file ACP resource
-(`file:///.persona-snapshot`). No file is created. agy puts the editor buffer in `ADDITIONAL_METADATA`.
-Only two short mentions enter `USER_REQUEST`, which agy copies into the checkpoint's user request list.
-The companion and pane readers remove that pair. Typed records such as compaction recovery travel separately
-and remain available to the summary. The native trajectory owns existing requests. Editing the exported logs
-cannot change them, so both readers still recognize the old `Content of persona-context:///snapshot.txt:`
-envelope (#12813, #32861). A complete trailing
+The companion sends live Assistant snapshots and ephemeral per-turn typed context blocks (such as
+`compaction-recovery`, `skill-instructions`, `file-instructions`, `pinned-shared-skills`, and transient
+`context`/connector envelopes) as an embedded whole-file ACP resource (`file:///.persona-snapshot`). No file is
+created. agy puts the editor buffer in `ADDITIONAL_METADATA` for the current turn only. Only two short mentions
+enter `USER_REQUEST`, which agy copies into the checkpoint's user request list. The companion and pane readers
+remove that pair. Durable user-request and provenance records (`forward`, `quote`, `quoted-message`,
+`message-source`, `owner-request`, `side-conversation`, `engine-switch`, `meeting-speech`, `selection`, `file`,
+`skill`, `workspace`) stay in `persona-context:///typed.txt` when passed through `context` so downstream history,
+pagination, and authorship readers see them in `USER_REQUEST`. The native trajectory owns existing requests. Editing
+the exported logs cannot change them, so both readers still recognize historical
+`Content of persona-context:///typed.txt:` recovery/skill-instruction envelopes and the old
+`Content of persona-context:///snapshot.txt:` envelope (#12813, #32861, #35311). A complete trailing
 envelope may contain literal `<persona-context>` tags and attributed recovery / skill-instruction blocks; malformed or
 whitespace URIs, bare labels, other URI schemes and ordinary quoted text retain their existing behavior. If ordinary
 prose follows a resource, only the envelope is removed and the prose stays. History format versions invalidate

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -89,22 +90,19 @@ func (s *Recordings) followupRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 // meetingRunning: recording rec's meeting is not over for a follow-up: no ended_at (counted as ended feedStale after
-// its last upload, and a trimmed one as ended), or a room still starting, ready or unavailable.
+// its last upload, and a trimmed one as ended), or a room still starting, ready or unavailable. The rule is
+// livealgo.MeetingRunning; the stored recording/meeting shapes are mapped onto the pure snapshot.
 func meetingRunning(rec recordingwire.Recording, m recordingwire.Meeting, now time.Time) bool {
-	if rec.Trimmed() {
-		return false
+	in := livealgo.MeetingRunningInput{
+		Trimmed:    rec.Trimmed(),
+		EndedAtSet: rec.EndedAt != nil,
+		Updated:    rec.Updated,
 	}
-	if rec.EndedAt == nil && now.Sub(rec.Updated) < feedStale {
-		return true
+	if m.Room != nil {
+		in.RoomPresent = true
+		in.RoomState = livealgo.RoomState(m.Room.State)
 	}
-	if m.Room == nil {
-		return false
-	}
-	switch m.Room.State {
-	case recordingwire.RoomStarting, recordingwire.RoomReady, recordingwire.RoomUnavailable:
-		return true
-	}
-	return false
+	return livealgo.MeetingRunning(in, now)
 }
 
 // followupSend sends msg to recording id's follow-up, making it with msg the first time; the follow-up and whether
@@ -257,12 +255,6 @@ func (s *Recordings) followupSeed(ctx context.Context, store followupStore, rec 
 	return prompts.RenderMeetingFollowupSeed(d)
 }
 
-// cutMiddle is s within n runes: its start and its end with the middle left out; true when it was cut.
-func cutMiddle(s string, n int) (string, bool) {
-	r := []rune(s)
-	if len(r) <= n {
-		return s, false
-	}
-	half := n / 2
-	return string(r[:half]) + "\n…\n" + string(r[len(r)-half:]), true
-}
+// cutMiddle is s within n runes: its start and its end with the middle left out; true when it was cut. The rule is
+// livealgo.CutMiddle.
+func cutMiddle(s string, n int) (string, bool) { return livealgo.CutMiddle(s, n) }

@@ -26,7 +26,7 @@ func attachUpdatePeer(t *testing.T, r *agentexec.Registry, peer *rpc.Peer, runti
 	t.Helper()
 	b := NewBridge(r)
 	reg, err := b.AttachNode(NewNodeHello(peer, runtime, "agent-"+runtime, "Hello "+runtime,
-		true, true, true, true, true, desc))
+		true, true, true, true, true, desc, 0))
 	if err != nil {
 		t.Fatalf("AttachNode(%s): %v", runtime, err)
 	}

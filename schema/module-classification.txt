@@ -209,7 +209,6 @@ go server/internal/assistant/aisearch core
 go server/internal/assistant/archiveread core
 go server/internal/assistant/archiverecovery core
 go server/internal/assistant/aside core
-go server/internal/assistant/asidepolicy core
 go server/internal/assistant/askround core
 go server/internal/assistant/askround/askroundwire core
 go server/internal/assistant/askround/integration core
@@ -268,7 +267,6 @@ go server/internal/assistant/conversationhistory core
 go server/internal/assistant/conversationtopics core
 go server/internal/assistant/conversationtopics/conversationtopicsadapt core
 go server/internal/assistant/conversationtopics/topicprogress core
-go server/internal/assistant/convinturn core
 go server/internal/assistant/convorganize core
 go server/internal/assistant/convpins core
 go server/internal/assistant/convpins/integration core
@@ -313,7 +311,6 @@ go server/internal/assistant/externalbinding core
 go server/internal/assistant/externalbinding/externalbindingadapt core
 go server/internal/assistant/externalsources core
 go server/internal/assistant/externalsourcestore core
-go server/internal/assistant/externalwatch core
 go server/internal/assistant/exttools core
 go server/internal/assistant/exttranscribe core
 go server/internal/assistant/factbooks core
@@ -344,7 +341,6 @@ go server/internal/assistant/hometerm core
 go server/internal/assistant/inboxage core
 go server/internal/assistant/inboxfollow core
 go server/internal/assistant/inboxfollow/inboxfollowadapt core
-go server/internal/assistant/inboxlark core
 go server/internal/assistant/inboxoffer core
 go server/internal/assistant/inboxoffer/inboxofferadapt core
 go server/internal/assistant/inboxoffer/inboxoffertest core
@@ -423,6 +419,9 @@ go server/internal/assistant/memrecall core
 go server/internal/assistant/missingreply core
 go server/internal/assistant/modeleval core
 go server/internal/assistant/models core
+go server/internal/assistant/models/fallback core
+go server/internal/assistant/models/headroom core
+go server/internal/assistant/models/probeutil core
 go server/internal/assistant/modruntime core
 go server/internal/assistant/modruntime/integration core
 go server/internal/assistant/nativearchive core
@@ -760,7 +759,6 @@ go server/internal/hooks/hookwire core
 go server/internal/hooks/reportindex core
 go server/internal/host core
 go server/internal/hub core
-go server/internal/hub/artifactcsp core
 go server/internal/hub/artifactrules core
 go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core

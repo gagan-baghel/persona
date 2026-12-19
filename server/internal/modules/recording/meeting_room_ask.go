@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/channel"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -330,14 +330,6 @@ func roomAnswered(a recordingwire.LiveAsk, reply string, sources []recordingwire
 	return a
 }
 
-var (
-	mdLink    = lazyre.New(`\[([^\]]*)\]\([^)]*\)`)
-	mdHeading = lazyre.New(`(?m)^\s{0,3}(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)`)
-)
-
-// stripMarkdown is a reply without Markdown: links as their text, no headings, list marks or quotes.
-func stripMarkdown(s string) string {
-	s = mdLink.ReplaceAllString(s, "$1")
-	s = mdHeading.ReplaceAllString(s, "")
-	return s
-}
+// stripMarkdown is a reply without Markdown: links as their text, no headings, list marks or quotes. The rule is
+// livealgo.StripMarkdown (its patterns are precompiled with the standard library).
+func stripMarkdown(s string) string { return livealgo.StripMarkdown(s) }

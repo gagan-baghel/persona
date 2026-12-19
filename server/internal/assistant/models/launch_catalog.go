@@ -865,6 +865,51 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			selLauncher, selModel = presetLauncher, cmp.Or(selModel, strings.TrimSpace(presetInput.Model))
 		}
 	}
+	wantRO := draftIn.ReadonlyWork || draftIn.Capability == "readonly" || draftIn.LegacyPermissionMode == "plan" ||
+		presetPerm == "plan" || presetPerm == "readonly" || spaceDefs.Capability == "plan" || spaceDefs.Capability == "readonly" ||
+		modelDefs.Capability == "plan" || modelDefs.Capability == "readonly" || req.Caller.Ceiling == "readonly"
+	fallbackPurpose := "agent.new"
+	if wantRO && req.KeepLegacyDefaults {
+		fallbackPurpose = PurposeReviewCode
+	}
+	if selLauncher != "" {
+		if resolved, isFB, rerr := c.resolveFallbackLauncherBinding(ctx, fallbackPurpose, targetMachine, assistantwire.ModelBinding{Provider: LauncherProvider(selLauncher), Model: selModel, Effort: draftIn.Effort}); rerr != nil {
+			return assistantwire.ResolvedLaunchWire{}, pick, rerr
+		} else if isFB {
+			selLauncher = strings.TrimPrefix(resolved.Provider, "launcher.")
+			selModel = resolved.Model
+			if strings.TrimSpace(draftIn.Launcher) != "" {
+				draftIn.Launcher, draftIn.Model, draftIn.Effort = selLauncher, resolved.Model, resolved.Effort
+			} else if presetInput != nil {
+				presetInput.Launcher, presetInput.Model, presetInput.Effort = selLauncher, resolved.Model, resolved.Effort
+				presetLauncher = selLauncher
+			}
+		}
+	}
+	explicitSel := hasLaunchSelection(selLauncher, strings.TrimSpace(draftIn.Runtime), strings.TrimSpace(draftIn.Channel))
+	if spaceDefs.Launcher != "" {
+		if resolved, isFB, rerr := c.resolveFallbackLauncherBinding(ctx, fallbackPurpose, targetMachine, assistantwire.ModelBinding{Provider: LauncherProvider(spaceDefs.Launcher), Model: spaceDefs.Model, Effort: spaceDefs.Effort}); rerr != nil {
+			if !explicitSel {
+				return assistantwire.ResolvedLaunchWire{}, pick, rerr
+			}
+			spaceDefs.Launcher = ""
+		} else if isFB {
+			spaceDefs.Launcher = strings.TrimPrefix(resolved.Provider, "launcher.")
+			spaceDefs.Model, spaceDefs.Effort = resolved.Model, resolved.Effort
+		}
+	}
+	spaceSel := hasLaunchSelection(spaceDefs.Launcher, strings.TrimSpace(spaceDefs.Runtime), strings.TrimSpace(spaceDefs.Channel))
+	if modelDefs.Launcher != "" {
+		if resolved, isFB, rerr := c.resolveFallbackLauncherBinding(ctx, fallbackPurpose, targetMachine, assistantwire.ModelBinding{Provider: LauncherProvider(modelDefs.Launcher), Model: modelDefs.Model, Effort: modelDefs.Effort}); rerr != nil {
+			if !explicitSel && !spaceSel {
+				return assistantwire.ResolvedLaunchWire{}, pick, rerr
+			}
+			modelDefs.Launcher = ""
+		} else if isFB {
+			modelDefs.Launcher = strings.TrimPrefix(resolved.Provider, "launcher.")
+			modelDefs.Model, modelDefs.Effort = resolved.Model, resolved.Effort
+		}
+	}
 	if effLauncher := cmp.Or(selLauncher, spaceDefs.Launcher, modelDefs.Launcher); proto.IsExternalLauncher(effLauncher) {
 		return assistantwire.ResolvedLaunchWire{}, pick, i18n.Err("external-adapter.purpose_unsupported")
 	} else if slices.ContainsFunc(c.StoredLaunchers(ctx), func(sl StoredLauncher) bool {
@@ -892,9 +937,6 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 	}
 	d := c.ExecDeclOf(ctx, true, "", preloaded)
 	wantModel := cmp.Or(selModel, spaceDefs.Model, modelDefs.Model)
-	wantRO := draftIn.ReadonlyWork || draftIn.Capability == "readonly" || draftIn.LegacyPermissionMode == "plan" ||
-		presetPerm == "plan" || presetPerm == "readonly" || spaceDefs.Capability == "plan" || spaceDefs.Capability == "readonly" ||
-		modelDefs.Capability == "plan" || modelDefs.Capability == "readonly" || req.Caller.Ceiling == "readonly"
 	aliases := []string{draftIn.Launcher, presetLauncher, spaceDefs.Launcher, modelDefs.Launcher}
 	if strings.TrimSpace(draftIn.Runtime) != "" && selLauncher == "" {
 		aliases = append(aliases, draftIn.Runtime)

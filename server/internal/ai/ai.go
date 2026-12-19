@@ -40,6 +40,7 @@ type Client struct {
 	cfg          Config
 	http         *http.Client
 	resolve      func(context.Context) (*Client, error)
+	delegate     func(context.Context, Request) (Reply, error)
 	run          func(context.Context, Request) (Reply, error)
 	onResult     func(Reply, error)
 	onCallResult func(Reply, error, bool)
@@ -50,6 +51,14 @@ type Client struct {
 // NewResolved resolves the execution configuration at the start of every request.
 func NewResolved(resolve func(context.Context) (*Client, error)) *Client {
 	return &Client{resolve: resolve}
+}
+
+// NewDelegate returns a client that delegates each request to a custom executor
+// (for example, a sequential fallback chain of concrete clients). Because the
+// delegated concrete clients perform their own spending-cap admission and
+// accounting, NewDelegate propagates spendSource into ctx without double-counting.
+func NewDelegate(cfg Config, delegate func(context.Context, Request) (Reply, error)) *Client {
+	return &Client{cfg: cfg, delegate: delegate}
 }
 
 // Config returns the immutable connection configuration, never an API response.
@@ -415,6 +424,9 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 		if class, existing := spendcap.CallerFromContext(ctx); existing == "" {
 			ctx = spendcap.WithCaller(ctx, class, c.spendSource)
 		}
+	}
+	if c.delegate != nil {
+		return c.delegate(ctx, r)
 	}
 	if c.run != nil {
 		finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, "model_cli")

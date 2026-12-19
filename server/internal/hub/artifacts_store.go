@@ -25,10 +25,10 @@ var errArtifactLinkKeyUnavailable = errors.New("published link decryption key un
 type artifactsRuntimeState struct {
 	paused atomic.Bool
 
-	ingress artifactIngress
+	ingress artifactrules.Ingress
 
 	// state rate-limits the page storage and owner sign-in routes, separately from page opens (artifacts_state.go).
-	state artifactStateLimiter
+	state artifactrules.StateLimiter
 
 	viewsMu sync.Mutex
 	views   map[string]*db.ArtifactViewDelta

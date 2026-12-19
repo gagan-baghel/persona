@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models/headroom"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,7 +24,10 @@ func TestUsageWindowMinutes(t *testing.T) {
 			t.Errorf("%+v: %d, want %d", c.w, got, c.want)
 		}
 	}
-	if paceFor(300) != paceShort || paceFor(10080) != paceLong || paceFor(60) != paceShort {
+	sShort, rShort := headroom.PaceParams(300)
+	sLong, rLong := headroom.PaceParams(10080)
+	s60, r60 := headroom.PaceParams(60)
+	if sShort != s60 || rShort != r60 || sShort == sLong || rShort == rLong {
 		t.Fatal("pace parameters by window length")
 	}
 }

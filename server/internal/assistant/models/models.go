@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -61,6 +62,7 @@ type ModelProvider struct {
 	Machines        []string                `json:"machines,omitempty"`
 	Hidden          bool                    `json:"hidden,omitempty"`
 	HasKey          bool                    `json:"has_key,omitempty"`
+	Fallbacks       []proto.FallbackTarget  `json:"fallbacks,omitempty"`
 	PermissionModes proto.PermissionModeSet `json:"permission_modes,omitempty"`
 	Models          []proto.ProviderModel   `json:"models,omitempty"`
 	ModelSync       *gatewayModelSync       `json:"model_sync,omitempty"`
@@ -647,6 +649,9 @@ func catalogPluginPurpose(l i18n.Lang, id, name string) ModelPurpose {
 
 // legacyModelConfig reads the connection from the merged manager config and hello, before any purpose overrides.
 func (s *Component) legacyModelConfig(ctx context.Context, id string) ai.Config {
+	if !fallback.IsKnownLegacyProvider(id) {
+		return ai.Config{}
+	}
 	m := s.host.Hello(ctx).Models
 	c := m.AI
 	switch id {
@@ -737,7 +742,11 @@ func (s *Component) connectionProviders(ctx context.Context, launchers []ZshrcLa
 				FableModel: v.FableModel, SmallModel: v.SmallModel,
 			}})
 		}
-		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
+		hasKey := v.HasKey
+		if kind == proto.KindFallback {
+			apiName, agent, hasKey = "", "", len(v.Fallbacks) > 0
+		}
+		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: hasKey, Fallbacks: v.Fallbacks, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
 	}
 	if !slices.ContainsFunc(out, func(p ModelProvider) bool { return p.ID == "launcher.claude" }) {
 		p := ModelProvider{ID: "launcher.claude", Name: Mc(l, "provider_claude_default"), Kind: "launcher", Source: "builtin", Agent: "claude"}

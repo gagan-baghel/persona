@@ -3,7 +3,6 @@ package models
 import (
 	"cmp"
 	"context"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -49,126 +48,18 @@ func LauncherGroupOf(groups []LauncherGroup, launcher string) (LauncherGroup, bo
 	return LauncherGroup{}, false
 }
 
-// paceWindow is one window length's start share and reserve.
-type paceWindow struct {
-	start, reserve float64
-}
+func usageWindowMinutes(w proto.UsageWindow) int { return headroom.UsageWindowMinutes(w) }
 
-var (
-	paceShort = paceWindow{start: 0.2, reserve: 0.15}     // the 5-hour window
-	paceLong  = paceWindow{start: 1.0 / 7, reserve: 0.10} // the weekly window
-)
-
-// paceFor is the parameters of a window of this length: a window under a day is paced like the 5-hour one, a longer
-// one like the weekly one.
-func paceFor(minutes int) paceWindow {
-	if minutes < 24*60 {
-		return paceShort
-	}
-	return paceLong
-}
-
-// usageWindowMinutes is a window's length from its label ("5h", "7d"), falling back to window_minutes, as the web's
-// windowMinutes does.
-func usageWindowMinutes(w proto.UsageWindow) int {
-	label := strings.TrimSpace(strings.ToLower(w.Label))
-	if n := len(label); n > 1 {
-		var v int
-		ok := true
-		for _, r := range label[:n-1] {
-			if r < '0' || r > '9' {
-				ok = false
-				break
-			}
-			v = v*10 + int(r-'0')
-		}
-		if ok && v > 0 {
-			switch label[n-1] {
-			case 'm':
-				return v
-			case 'h':
-				return v * 60
-			case 'd':
-				return v * 24 * 60
-			}
-		}
-	}
-	return w.WindowMinutes
-}
-
-// windowHeadroom is one window's headroom in percentage points and when it turns positive again; ok is false when the
-// window cannot be judged (no length, no reset time on a window in use, or a reset time that has passed or lies beyond
-// one window). A window with nothing used and no reset time has not started its clock (Antigravity's per-model pools
-// report no reset until their first use, #17011): it is judged as one that has just reset, its start share.
 func windowHeadroom(w proto.UsageWindow, now time.Time) (pp float64, recovers time.Time, ok bool) {
 	return windowHeadroomFor(w, now, CandidatePolicyPace)
 }
 
-// windowHeadroomFor is windowHeadroom under policy. Ordered ignores elapsed pace and keeps the whole allowance above
-// the window's reserve available until it is used; exhaustion recovers only at the window reset.
 func windowHeadroomFor(w proto.UsageWindow, now time.Time, policy string) (pp float64, recovers time.Time, ok bool) {
-	minutes := usageWindowMinutes(w)
-	if minutes <= 0 {
-		return 0, time.Time{}, false
-	}
-	p := paceFor(minutes)
-	// Round the percentage before subtracting usage. A fused multiply-subtract
-	// can otherwise leave positive headroom at exactly 90% weekly usage.
-	allowed := float64((1 - p.reserve) * 100)
-	ordered := policy == CandidatePolicyOrdered
-	if w.ResetsAt == nil || w.ResetsAt.IsZero() || w.ResetsAt.Unix() <= 0 {
-		if w.UsedPercent != 0 {
-			return 0, time.Time{}, false
-		}
-		if ordered {
-			return allowed, now, true
-		}
-		return p.start * allowed, now, true
-	}
-	length := time.Duration(minutes) * time.Minute
-	left := w.ResetsAt.Sub(now)
-	if left <= 0 || left > length {
-		return 0, time.Time{}, false
-	}
-	if ordered {
-		pp = allowed - w.UsedPercent
-		if pp > 0 {
-			return pp, now, true
-		}
-		return pp, *w.ResetsAt, true
-	}
-	elapsed := float64(length-left) / float64(length)
-	share := max(elapsed, p.start)
-	pp = share*allowed - w.UsedPercent
-	if pp > 0 {
-		return pp, now, true
-	}
-	// The window turns positive once the elapsed share needs no more than used; past the end, at its reset.
-	need := w.UsedPercent / allowed
-	start := w.ResetsAt.Add(-length)
-	recovers = *w.ResetsAt
-	if need < 1 {
-		if at := start.Add(time.Duration(need * float64(length))); at.Before(recovers) {
-			recovers = at
-		}
-	}
-	return pp, recovers, true
+	return headroom.WindowHeadroomFor(w, now, policy, CandidatePolicyOrdered)
 }
 
-// Antigravity reports either a model ID or a named allowance shared by a model family.
 func accountWindowForModel(a proto.UsageAccount, w proto.UsageWindow, model string) bool {
-	if canonicalHeadroomProvider(a.Provider) != "antigravity" {
-		return headroom.WindowForModel(w, model)
-	}
-	family := proto.ModelFamily(proto.ChannelModel{}, strings.TrimSpace(model))
-	switch a.AntigravityQuotaScope(w) {
-	case "gemini":
-		return family == "gemini"
-	case "claude/gpt":
-		return family == "claude" || family == "gpt"
-	default:
-		return w.Model == "" || model != "" && proto.SameLauncherModel(w.Model, model)
-	}
+	return headroom.AccountWindowForModel(a, w, model)
 }
 
 // candidateHeadroom is a candidate's pace-based headroom (the contract's dispatch headroom).
@@ -207,10 +98,7 @@ func (l windowLimit) deficit() float64 { return max(0, -l.pp) }
 // lower case, with the Antigravity launcher's short name folded into the provider's.
 func canonicalHeadroomProvider(p string) string { return headroom.CanonicalProvider(p) }
 
-// accountStale is the client rule of docs/server/usage-windows.md: Stale, or past StaleAt.
-func accountStale(a proto.UsageAccount, now time.Time) bool {
-	return a.Stale || a.StaleAt != nil && !now.Before(*a.StaleAt)
-}
+func accountStale(a proto.UsageAccount, now time.Time) bool { return headroom.AccountStale(a, now) }
 
 // HeadroomOf is provider's pace-based headroom for model over the merged accounts at now. Pure. Accounts are
 // deduplicated by their row id (the merge already folds one account seen by several sources into one row).
@@ -280,34 +168,8 @@ func headroomOfFor(accounts []proto.UsageAccount, provider, model string, now ti
 	return out
 }
 
-// accountHeadroomFor returns the tightest applicable window's headroom and reported use, pace recovery and the
-// last reset of a truly exhausted window. All exhausted windows must reset before a start.
 func accountHeadroomFor(a proto.UsageAccount, model string, now time.Time, policy string) (float64, float64, time.Time, time.Time, bool) {
-	var (
-		least, leastUsed         float64
-		recovers, exhaustedUntil time.Time
-		found                    bool
-	)
-	for _, w := range a.Windows {
-		if !accountWindowForModel(a, w, model) {
-			continue
-		}
-		pp, at, ok := windowHeadroomFor(w, now, policy)
-		if !ok {
-			continue
-		}
-		if !found || pp < least {
-			least, leastUsed = pp, w.UsedPercent
-		}
-		if pp <= 0 && at.After(recovers) {
-			recovers = at
-		}
-		if w.UsedPercent >= 100 && w.ResetsAt != nil && w.ResetsAt.After(exhaustedUntil) {
-			exhaustedUntil = *w.ResetsAt
-		}
-		found = true
-	}
-	return least, leastUsed, recovers, exhaustedUntil, found
+	return headroom.AccountHeadroomFor(a, model, now, policy, CandidatePolicyOrdered)
 }
 
 // UsageAccounts is the merged usage accounts; nil without a fleet.
@@ -374,7 +236,7 @@ func (c *Component) headroomSelectionFor(ctx context.Context, accounts []proto.U
 			return headroomSelection{}, false
 		}
 		sel.provider = sel.pool.Provider
-		accounts = poolAccounts(accounts, sel.pool.Source)
+		accounts = headroom.PoolAccounts(accounts, sel.pool.Source)
 	} else {
 		sel.provider = canonicalHeadroomProvider(cmp.Or(target.Agent, c.LauncherProvider(ctx, machine, launcher)))
 		sel.customGateway = c.isCustomGatewayLauncher(ctx, machine, launcher)
@@ -428,20 +290,9 @@ func (c *Component) candidateHeadroom(ctx context.Context, accounts []proto.Usag
 	return capacityHeadroom(c.CapacitySnapshot(ctx), provider)
 }
 
-// isCustomGatewayLauncher reports whether launcher on machine routes through a non-official third-party gateway
-// BaseURL (not an empty local endpoint and not official Anthropic / OpenAI API hosts). Such launchers do not use
-// the machine's local subscription accounts and may fall back to provider-wide capacity when unmatched to a pool.
 func (c *Component) isCustomGatewayLauncher(ctx context.Context, machine, launcher string) bool {
 	baseURL := strings.TrimSpace(c.launcherBaseURL(ctx, machine, launcher))
-	if baseURL == "" || proto.AnthropicAPI(baseURL) || isOfficialOpenAIAPI(baseURL) {
-		return false
-	}
-	return true
-}
-
-func isOfficialOpenAIAPI(base string) bool {
-	u, err := url.Parse(strings.TrimSpace(base))
-	return err == nil && strings.EqualFold(u.Hostname(), "api.openai.com")
+	return baseURL != "" && !proto.AnthropicAPI(baseURL) && !headroom.IsOfficialOpenAIAPI(baseURL)
 }
 
 // machineLocalAccounts keeps only usage accounts that belong to machine's local subscriptions.
@@ -458,7 +309,7 @@ func (c *Component) machineLocalAccounts(ctx context.Context, accounts []proto.U
 	var exact, legacy []proto.UsageAccount
 	keyedOnMachine := false
 	for _, a := range accounts {
-		if canonicalHeadroomProvider(a.Provider) != provider || !matchesLocalAccountMachine(a, ids, names) {
+		if canonicalHeadroomProvider(a.Provider) != provider || !headroom.MatchesLocalAccountMachine(a, ids, names) {
 			continue
 		}
 		readings := a.LocalReadings
@@ -466,7 +317,7 @@ func (c *Component) machineLocalAccounts(ctx context.Context, accounts []proto.U
 			readings = []proto.UsageAccount{a}
 		}
 		for _, r := range readings {
-			if !matchesLocalAccountMachine(r, ids, names) {
+			if !headroom.MatchesLocalAccountMachine(r, ids, names) {
 				continue
 			}
 			id, key, keyed := strings.Cut(r.Origin, "/source/")
@@ -497,37 +348,8 @@ func (c *Component) machineLocalAccounts(ctx context.Context, accounts []proto.U
 	return nil, false
 }
 
-// Node source keys identify a profile directory, a wrapper's own usage command,
-// or the built-in Antigravity companion's single active account.
 func localQuotaSource(provider string, target proto.Launcher) string {
-	launcher, scope := target.Name, target.QuotaScope
-	if target.Assistant && target.Source != "" && proto.MatchesRuntimeQuotaScope(scope, target.Source, launcher) {
-		return "runtime:" + target.Source
-	}
-	switch provider {
-	case "codex":
-		if key, ok := strings.CutPrefix(scope, "codex:"); ok {
-			return key
-		}
-	case "claude":
-		if key, ok := strings.CutPrefix(scope, "claude:"); ok && key != "" {
-			return "claude-cli:" + key
-		}
-	case "antigravity":
-		if id, ok := strings.CutPrefix(launcher, "agy@"); ok && id != "" {
-			if source := proto.AgyProfileUsageSource(proto.AgyProfileID(id)); scope == source {
-				return source
-			}
-			return ""
-		}
-		if launcher == "agy" && (scope == "" || proto.MatchesRuntimeQuotaScope(scope, "agy", launcher)) {
-			return "runtime:agy"
-		}
-		if scope == "" {
-			return proto.AgyLauncherUsageSource(launcher)
-		}
-	}
-	return ""
+	return headroom.LocalQuotaSource(provider, target)
 }
 
 func (c *Component) machineUsageMatchers(ctx context.Context, machine string) (ids, names []string) {
@@ -570,39 +392,7 @@ func (c *Component) machineUsageMatchers(ctx context.Context, machine string) (i
 	return ids, names
 }
 
-func matchesLocalAccountMachine(a proto.UsageAccount, machineIDs, machineNames []string) bool {
-	if len(a.MachineIDs) > 0 {
-		for _, mid := range a.MachineIDs {
-			if slices.Contains(machineIDs, mid.String()) {
-				return true
-			}
-		}
-		return false
-	}
-	originID := headroom.LocalAccountOriginMachine(a)
-	if originID != "" && len(a.Machines) <= 1 {
-		return slices.Contains(machineIDs, originID)
-	}
-	if originID != "" || len(a.Machines) > 0 {
-		if originID != "" && slices.Contains(machineIDs, originID) {
-			return true
-		}
-		for _, name := range a.Machines {
-			if slices.Contains(machineNames, name) {
-				return true
-			}
-		}
-		return false
-	}
-	if len(a.Sources) > 0 || a.Ref != "" || a.Pass {
-		return false
-	}
-	return true
-}
-
-func isQuotaProvider(p string) bool {
-	return p == "claude" || p == "codex" || p == "antigravity"
-}
+func isQuotaProvider(p string) bool { return headroom.IsQuotaProvider(p) }
 
 // GatewayPoolFor resolves launcher's gateway quota pool on machine: an explicit admission-group or channel-alias
 // binding first (gatewayPool), else an unambiguous gateway match by the launcher's custom BaseURL (such as
@@ -730,43 +520,11 @@ func (c *Component) resolvePoolProvider(ctx context.Context, machine, launcher, 
 	return pool, poolModel, true
 }
 
-// poolAccounts keeps the usage rows gateway source reported: their gateway reference or origin is scoped by the
-// source's id ("<source>:<account>", "<source>#<n>").
-func poolAccounts(accounts []proto.UsageAccount, source string) []proto.UsageAccount {
-	var out []proto.UsageAccount
-	for _, a := range accounts {
-		if strings.HasPrefix(a.Ref, source+":") || strings.HasPrefix(a.Origin, source+":") || strings.HasPrefix(a.Origin, source+"#") {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// Relay inventory can include seats that produced no usage row. Their capacity is
-// unknown to the window scorer, so an incomplete set of readings cannot refuse a pool.
 func poolWindowsCoverInventory(accounts []proto.UsageAccount, inventory proto.GatewayAccounts, pool GatewayQuotaPool) bool {
-	for _, source := range inventory.Sources {
-		if source.ID == pool.Source && (!source.Complete || source.Error != "") {
-			return false
-		}
-	}
-	for _, seat := range inventory.Accounts {
-		if seat.Source != pool.Source || canonicalHeadroomProvider(seat.Provider) != pool.Provider || seat.Status == "disabled" {
-			continue
-		}
-		ref := seat.Source + ":" + seat.AccountID
-		if seat.Stale || !slices.ContainsFunc(accounts, func(a proto.UsageAccount) bool {
-			return canonicalHeadroomProvider(a.Provider) == pool.Provider && a.Ref == ref
-		}) {
-			return false
-		}
-	}
-	return true
+	return headroom.PoolWindowsCoverInventory(accounts, inventory, pool.Source, pool.Provider)
 }
 
-// noReadingHeadroom is what one schedulable account with no window reading counts: a window that has just reset, the
-// short window's start share (0.17).
-var noReadingHeadroom = paceShort.start * (1 - paceShort.reserve)
+var noReadingHeadroom = headroom.NoReadingHeadroom
 
 // inventoryHeadroom is a gateway pool's headroom from its account list when its accounts carry no window numbers.
 // Pure. Each fresh, enabled account of the pool's provider counts noReadingHeadroom when the gateway can schedule it
@@ -790,14 +548,14 @@ func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, model s
 		}
 		cooling := a.CooldownUntil != nil && a.CooldownUntil.After(now)
 		if model != "" && len(a.ModelAvailability) > 0 {
-			answer, found := gatewayModelAnswer(a, model)
+			answer, found := headroom.GatewayModelAnswer(a, model)
 			if found && answer.Stale {
 				stale++
 				continue
 			}
 			out.Known = true
 			out.Accounts++
-			if found && a.Schedulable && !cooling && gatewayModelSelectableNow(answer, now) {
+			if found && a.Schedulable && !cooling && headroom.GatewayModelSelectableNow(answer, now) {
 				out.H += noReadingHeadroom
 				continue
 			}
@@ -827,49 +585,6 @@ func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, model s
 		out.RecoversAt = recovers
 	}
 	return out
-}
-
-// gatewayModelAnswer is the account's answer for model, matching the id itself or a public alias the gateway reported.
-// No base-name/effort inference is made without such an alias.
-func gatewayModelAnswer(a proto.GatewayAccount, model string) (proto.GatewayModelAvailability, bool) {
-	for _, answer := range a.ModelAvailability {
-		if proto.SameLauncherModel(answer.Model, model) {
-			return answer, true
-		}
-		for _, public := range answer.PublicModels {
-			if proto.SameLauncherModel(public, model) {
-				return answer, true
-			}
-		}
-	}
-	return proto.GatewayModelAvailability{}, false
-}
-
-// gatewayModelSelectableNow is whether a model answer lets work through now. Explicit yes/available answers are
-// authoritative; a support-only entry (no selectable, state or capability answer) leaves readiness to the account's
-// scheduling and cooldown fields. An explicit unknown, no, unsupported or other blocking state never counts.
-func gatewayModelSelectableNow(m proto.GatewayModelAvailability, now time.Time) bool {
-	if m.CooldownUntil.After(now) || m.AvailableAt.After(now) {
-		return false
-	}
-	switch m.Selectable {
-	case "", "yes":
-	default: // no, unknown or an unrecognized value
-		return false
-	}
-	switch m.State {
-	case "", "available":
-	default:
-		return false
-	}
-	switch m.Capability {
-	case "unsupported":
-		return false
-	case "unknown":
-		return m.Selectable == "yes" || m.State == "available"
-	default: // "" (not reported) or supported
-		return true
-	}
 }
 
 // capacityHeadroom is a provider's headroom from the account-pool capacity view when no window says more. Pure.

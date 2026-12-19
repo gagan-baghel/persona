@@ -88,6 +88,7 @@ type LauncherView struct {
 	Agent                  string                  `json:"agent,omitempty"`
 	API                    string                  `json:"api,omitempty"`
 	Name                   string                  `json:"name"`
+	Fallbacks              []proto.FallbackTarget  `json:"fallbacks,omitempty"`
 	DisplayName            string                  `json:"display_name,omitempty"` // managed: the name shown, "" shows Name
 	Source                 string                  `json:"source"`                 // zshrc (an rc file's) | persona | agy | builtin (plain claude)
 	BaseURL                string                  `json:"base_url,omitempty"`
@@ -179,7 +180,7 @@ type LauncherView struct {
 
 // launcherView is a managed launcher for the app: never the key or the headers.
 func launcherView(l StoredLauncher) LauncherView {
-	return LauncherView{Kind: l.Kind, Agent: l.Agent, API: l.API, Name: l.Name, DisplayName: l.DisplayName, Source: "persona", BaseURL: l.BaseURL, Model: l.Model, SmallModel: l.SmallModel,
+	v := LauncherView{Kind: l.Kind, Agent: l.Agent, API: l.API, Name: l.Name, Fallbacks: l.Fallbacks, DisplayName: l.DisplayName, Source: "persona", BaseURL: l.BaseURL, Model: l.Model, SmallModel: l.SmallModel,
 		SubagentModel: l.SubagentModel, CustomModel: l.CustomModel, CustomModelName: l.CustomModelName,
 		CustomModelDescription: l.CustomModelDescription, Args: l.Args, HasKey: l.KeySealed != "", Auth: l.Auth,
 		Models: l.Models, OpusModel: l.OpusModel, SonnetModel: l.SonnetModel, HaikuModel: l.HaikuModel, FableModel: l.FableModel,
@@ -188,6 +189,18 @@ func launcherView(l StoredLauncher) LauncherView {
 		Channel: l.ChannelAlias,
 		Share:   l.share(), ScopeMachines: l.ScopeMachines, Delivery: l.delivery(), OwnService: l.ownService(), LegacyScope: l.Share == "",
 		Pi: l.PiAPI() != "" && l.share() != ShareNone, ViaMachine: l.ViaMachine, keySealed: l.KeySealed}
+	if l.Kind == proto.KindFallback {
+		v.Share, v.Delivery, v.OwnService, v.LegacyScope, v.Pi = "", "", "", false, false
+	}
+	return v
+}
+
+func managedLaunchersOf(list []StoredLauncher) []proto.ManagedLauncher {
+	out := make([]proto.ManagedLauncher, len(list))
+	for i, l := range list {
+		out[i] = l.ManagedLauncher
+	}
+	return out
 }
 
 // launcherView adds the only header metadata safe to reopen in an editor: field names, never their values. An

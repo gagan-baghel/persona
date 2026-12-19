@@ -332,6 +332,23 @@ func (s *store) putArtifactWithImageLocked(id string, a storedArtifact, imageDat
 	return s.putArtifactsLocked(id, b, start, zone)
 }
 
+// bumpArtifactsRev moves recording id's PartArtifacts revision (its minutes changed which artifacts they cite). The
+// caller holds recMu; the same files-lock, gone-recording and fail-closed rules as bumpPhotosRev apply.
+func (s *store) bumpArtifactsRev(id string, start time.Time) error {
+	zone := s.Zone()
+	b, err := s.readArtifacts(id)
+	if err != nil {
+		return err
+	}
+	s.recFilesMu.Lock()
+	defer s.recFilesMu.Unlock()
+	if !s.photosHereLocked(id) {
+		return nil
+	}
+	b.Rev++
+	return s.putArtifactsLocked(id, &b, start, zone)
+}
+
 // artifactCitedChanged is the materialalgo.ArtifactCitedChanged rule.
 func artifactCitedChanged(b artifactBook, before, after map[int]bool) bool {
 	return materialalgo.ArtifactCitedChanged(toAlgoArtifactBook(b), before, after)

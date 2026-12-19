@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -52,8 +52,10 @@ const (
 	maxAsks             = 100 // in one meeting
 	maxAsksAnswering    = 2   // being answered at once in one meeting
 	maxAskQuestionRunes = 1000
-	maxAnswerRunes      = 400
-	heardSeconds        = 45.0 // a question not typed is what was said this long before the tap
+	// The answer/heard limits have one home in livealgo; these names keep the
+	// module's call sites and tests reading unchanged.
+	maxAnswerRunes = livealgo.MaxAnswerRunes
+	heardSeconds   = livealgo.HeardSeconds // a question not typed is what was said this long before the tap
 )
 
 // The questions' times; tests shorten them.
@@ -579,12 +581,15 @@ func awaitLive(ctx context.Context, tm timings, reader liveReader, id string, ne
 
 // heardLines are the live sentences with text said in the heardSeconds up to at: any that overlaps them, so a
 // sentence still being said at the tap (its end can fall a little past at once the phone cuts its audio) is kept.
+// The rule is livealgo.HeardLines; the stored live-log shape is mapped here and nil stays nil.
 func heardLines(segs []recordingwire.LiveSegment, at float64) []recordingwire.LiveSegment {
-	var out []recordingwire.LiveSegment
-	for _, sg := range segs {
-		if sg.Text != "" && sg.Start <= at && sg.End >= at-heardSeconds {
-			out = append(out, sg)
-		}
+	got := livealgo.HeardLines(toLiveSegments(segs), at)
+	if got == nil {
+		return nil
+	}
+	out := make([]recordingwire.LiveSegment, len(got))
+	for i, sg := range got {
+		out[i] = recordingwire.LiveSegment{Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source}
 	}
 	return out
 }
@@ -648,66 +653,34 @@ func (s *Recordings) answerInput(ctx context.Context, m recordingwire.MeetingMat
 	return in
 }
 
-// meetingClock is seconds from a recording's start as a clock: m:ss, or h:mm:ss from the first hour on.
-func meetingClock(sec float64) string {
-	n := int(max(sec, 0))
-	if n >= 3600 {
-		return fmt.Sprintf("%d:%02d:%02d", n/3600, n/60%60, n%60)
-	}
-	return fmt.Sprintf("%d:%02d", n/60, n%60)
-}
+// meetingClock is seconds from a recording's start as a clock: m:ss, or h:mm:ss from the first hour on. The rule is
+// livealgo.MeetingClock.
+func meetingClock(sec float64) string { return livealgo.MeetingClock(sec) }
 
 // plainAnswer is the model's answer as the phone shows and says it: one paragraph without Markdown emphasis or code
-// marks, at most maxAnswerRunes, cut at the end of a sentence when one ends in the latter half.
-func plainAnswer(s string) string {
-	s = oneLine(strings.NewReplacer("**", "", "__", "", "`", "").Replace(s))
-	if utf8.RuneCountInString(s) <= maxAnswerRunes {
-		return s
-	}
-	head := textfmt.Cut(s, maxAnswerRunes-1)
-	if i := strings.LastIndexAny(head, ".!?。！？"); i >= len(head)/2 { // i18n-ignore: sentence ends, not text
-		_, size := utf8.DecodeRuneInString(head[i:])
-		return head[:i+size]
-	}
-	return head + "…"
-}
+// marks, at most maxAnswerRunes, cut at the end of a sentence when one ends in the latter half. The rule is
+// livealgo.PlainAnswer.
+func plainAnswer(s string) string { return livealgo.PlainAnswer(s) }
 
 // answerSources are the sources the model named that the material holds: its earlier meetings (by id) and their
-// projects (by slug), each once, in the model's order. Anything else is dropped.
+// projects (by slug), each once, in the model's order. Anything else is dropped. The rule is livealgo.AnswerSources;
+// the material's stored shapes are mapped onto the pure contract and the result back to recordingwire.
 func answerSources(m recordingwire.MeetingMaterial, named []json.RawMessage) []recordingwire.AskSource {
-	out := []recordingwire.AskSource{}
-	add := func(src recordingwire.AskSource) {
-		if !slices.ContainsFunc(out, func(x recordingwire.AskSource) bool { return x.Kind == src.Kind && x.ID == src.ID }) {
-			out = append(out, src)
+	earlier := make([]livealgo.EarlierMeeting, len(m.Earlier))
+	for i, em := range m.Earlier {
+		lm := livealgo.EarlierMeeting{
+			ID: livealgo.MeetingID(em.ID), Name: em.Name, When: em.When, Start: em.Start, End: em.End,
+			Projects: make([]livealgo.EarlierProject, len(em.Projects)),
 		}
+		for j, p := range em.Projects {
+			lm.Projects[j] = livealgo.EarlierProject{Slug: livealgo.ProjectSlug(p.Slug), Name: p.Name, Status: livealgo.ProjectStatus(p.Status)}
+		}
+		earlier[i] = lm
 	}
-	for _, raw := range named {
-		var ref string
-		if json.Unmarshal(raw, &ref) != nil {
-			var obj struct {
-				ID   string `json:"id"`
-				Slug string `json:"slug"`
-			}
-			if json.Unmarshal(raw, &obj) != nil {
-				continue
-			}
-			ref = cmp.Or(obj.ID, obj.Slug)
-		}
-		ref = strings.TrimSpace(ref)
-		ref = strings.TrimPrefix(strings.TrimPrefix(ref, recordingwire.KindRecording+"/"), recordingwire.KindProject+"/")
-		if ref == "" {
-			continue
-		}
-		for _, em := range m.Earlier {
-			if strings.EqualFold(em.ID, ref) {
-				add(recordingwire.AskSource{Kind: recordingwire.KindRecording, ID: em.ID, Name: em.Name, When: em.When, Start: em.Start, End: em.End})
-			}
-			for _, p := range em.Projects {
-				if p.Slug == ref {
-					add(recordingwire.AskSource{Kind: recordingwire.KindProject, ID: p.Slug, Name: p.Name})
-				}
-			}
-		}
+	srcs := livealgo.AnswerSources(earlier, named)
+	out := make([]recordingwire.AskSource, len(srcs))
+	for i, src := range srcs {
+		out[i] = recordingwire.AskSource{Kind: string(src.Kind), ID: string(src.ID), Name: src.Name, When: src.When, Start: src.Start, End: src.End}
 	}
 	return out
 }

@@ -56,7 +56,6 @@ internal/assistant/approvaldurable legacy
 internal/assistant/archiveread legacy
 internal/assistant/archiverecovery legacy
 internal/assistant/aside legacy
-internal/assistant/asidepolicy legacy
 internal/assistant/askround legacy
 internal/assistant/askvalidation refactor-split extracted ask_user argument aggregation and validation from the assistant root package tools.go
 internal/assistant/attachments legacy
@@ -100,7 +99,6 @@ internal/assistant/commandgate legacy
 internal/assistant/convattention legacy
 internal/assistant/conversationhistory legacy
 internal/assistant/conversationtopics legacy
-internal/assistant/convinturn legacy
 internal/assistant/convorganize legacy
 internal/assistant/convpins legacy
 internal/assistant/convproject legacy
@@ -133,7 +131,6 @@ internal/assistant/entrysources legacy
 internal/assistant/externalbinding legacy
 internal/assistant/externalsources legacy
 internal/assistant/externalsourcestore legacy
-internal/assistant/externalwatch legacy
 internal/assistant/exttools legacy
 internal/assistant/exttranscribe legacy
 internal/assistant/factbooks legacy
@@ -161,7 +158,6 @@ internal/assistant/inboxage legacy
 internal/assistant/inboxautoagent legacy
 internal/assistant/inboxcontext legacy
 internal/assistant/inboxfollow legacy
-internal/assistant/inboxlark legacy
 internal/assistant/inboxoffer legacy
 internal/assistant/inboxreconcile legacy
 internal/assistant/inboxread refactor-split Inbox read-only snapshot deep-copy kernel and follow/brief projections extracted from the assistant root package (#34262)

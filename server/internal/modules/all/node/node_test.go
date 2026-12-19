@@ -34,10 +34,29 @@ func TestOfficeFollowsTheBuildTags(t *testing.T) {
 	}
 }
 
-// The node's screen sessions come from the screen-share module exactly when the build tags keep it.
+// The node's screen sessions and the screen-share media/status/input seams come from the screen-share module exactly
+// when the build tags keep it. Run with -tags persona_without_screen_share or persona_core_only as well
+// (scripts/ci/server.sh).
 func TestScreenShareFollowsTheBuildTags(t *testing.T) {
-	if got := screenport.New() != nil; got != slices.Contains(want, "screen-share") {
-		t.Fatalf("screen sessions provided to the node: %v, want %v for this build's tags", got, !got)
+	built := slices.Contains(want, "screen-share")
+	if got := screenport.New() != nil; got != built {
+		t.Fatalf("screen sessions provided to the node: %v, want %v for this build's tags", got, built)
+	}
+	if got := screenport.NewMedia(nil) != nil; got != built {
+		t.Fatalf("screen media provided to the node: %v, want %v for this build's tags", got, built)
+	}
+	if got := screenport.StatusFor(moduleswitch.Set{}) != nil; got != built {
+		t.Fatalf("screen status provided to the node: %v, want %v for this build's tags", got, built)
+	}
+	if got := screenport.InputWrapFor(moduleswitch.Set{}) != nil; got != built {
+		t.Fatalf("screen input wrap provided to the node: %v, want %v for this build's tags", got, built)
+	}
+	// A run-time switch-off hides every screen-share seam even in a full build.
+	if built {
+		off := moduleswitch.Off("screen-share")
+		if screenport.MediaOn(off) || screenport.StatusFor(off) != nil || screenport.InputWrapFor(off) != nil {
+			t.Fatal("screen-share switched off still hands out its seams")
+		}
 	}
 }
 

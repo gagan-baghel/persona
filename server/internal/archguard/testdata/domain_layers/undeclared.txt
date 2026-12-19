@@ -127,6 +127,7 @@ internal/modules/phone-extra/iphonectl
 internal/modules/phone-extra/nodeiphone
 internal/modules/recording
 internal/modules/screen-share
+internal/modules/screen-share/nodescreen
 internal/modules/screen-share/screenlink
 internal/modules/screen-share/vncbench
 internal/modules/voice
@@ -141,7 +142,6 @@ internal/node/clipshare
 internal/node/imessageport
 internal/node/iphoneport
 internal/node/nodekit
-internal/node/screenport
 internal/node/transcripttail
 internal/nodeclient
 internal/nodecmd

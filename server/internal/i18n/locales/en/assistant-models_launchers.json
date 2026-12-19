@@ -67,5 +67,17 @@
   "err_scope_empty": "Choose at least one computer for this provider",
   "err_scope_unknown_machine": "{machine} is not one of your computers",
   "err_via_kind": "Only a direct API connection can send through a computer",
-  "err_via_machine": "{machine} is not one of this assistant’s computers"
+  "err_via_machine": "{machine} is not one of this assistant’s computers",
+  "err_fallback_targets_required": "Fallback provider needs at least one target",
+  "err_fallback_targets_limit": "A fallback provider can list at most {max} targets",
+  "err_fallback_target_provider": "Every fallback target needs a provider",
+  "err_fallback_self": "Fallback provider {name} cannot reference itself",
+  "err_fallback_cycle": "Fallback provider {name} creates a reference cycle",
+  "err_fallback_depth": "Fallback providers can nest at most {max} levels deep",
+  "err_fallback_duplicate": "Fallback target {target} is listed more than once",
+  "err_fallback_model_invalid": "Fallback target model is invalid",
+  "err_fallback_effort": "Fallback thinking effort {effort} is not supported",
+  "err_fallback_fields": "Fallback providers only accept name, display_name and fallbacks",
+  "err_fallback_kind_change": "Cannot change a fallback provider to or from another connection type",
+  "err_fallback_no_target": "Fallback provider {name} has no usable target"
 }

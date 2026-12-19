@@ -147,6 +147,25 @@ func (s *store) putPhotoLocked(id string, p storedPhoto, data []byte, b *photoBo
 	return s.putPhotosLocked(id, b, start, zone)
 }
 
+// bumpPhotosRev moves recording id's PartPhotos revision (its minutes changed which photos they cite). The caller holds
+// recMu; the files lock below is the store's, so a trim, delete or recovery cannot interleave the read-modify-write.
+// A recording that is gone (tombstoned or its meta.json removed) is left untouched: an empty book read for a missing
+// domain must never revive a deleted directory. A corrupt or unreadable book fails closed instead of being overwritten.
+func (s *store) bumpPhotosRev(id string, start time.Time) error {
+	zone := s.Zone()
+	b, err := s.readPhotos(id)
+	if err != nil {
+		return err
+	}
+	s.recFilesMu.Lock()
+	defer s.recFilesMu.Unlock()
+	if !s.photosHereLocked(id) {
+		return nil
+	}
+	b.Rev++
+	return s.putPhotosLocked(id, &b, start, zone)
+}
+
 // Photos are recording rawID's listed photos, oldest first, each cited as its current minutes say, and PartPhotos'
 // revision; also on a read-only knowledge base. ErrRecordingDeleted after a delete, ErrNotFound with no upload of it.
 func (e *engine) Photos(rawID string) ([]Photo, int64, error) {
@@ -267,13 +286,10 @@ func (e *engine) photoDelete(id string, n int) (bool, error) {
 		if !st.photosHereLocked(id) {
 			return ErrNotFound
 		}
-		// The entry before the file: a listed photo always has its file. A repeat makes photos.md what photos.json
-		// lists first: the delete it repeats may have stopped between the two.
-		if i >= 0 {
-			if err := st.putPhotosLocked(id, &b, r.StartedAt, zone); err != nil {
-				return err
-			}
-		} else if _, err := st.putPhotosTextLocked(id, &b, r.StartedAt, zone); err != nil {
+		// The entry before the file: a listed photo always has its file. A repeat writes the unchanged book back
+		// idempotently, so photos.json and photos.md are both finished from it: the delete it repeats may have stopped
+		// between writing the entry and the markdown.
+		if err := st.putPhotosLocked(id, &b, r.StartedAt, zone); err != nil {
 			return err
 		}
 		return st.removePhotoFileLocked(id, n)

@@ -13,7 +13,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -29,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -548,23 +548,11 @@ func (s *shareIngress) enter(ip, token string, now time.Time) (func(), bool) {
 }
 
 // shareSourceKey groups an IPv6 source by its /64, the unit one subscriber
-// usually controls, so rotating addresses inside it buys no extra budget.
+// usually controls, so rotating addresses inside it buys no extra budget. The
+// canonical pure implementation lives with the artifact limiters; this root
+// forwarder keeps the sharing and review call sites unchanged.
 func shareSourceKey(remote string) string {
-	host, _, err := net.SplitHostPort(remote)
-	if err != nil {
-		host = remote
-	}
-	a, err := netip.ParseAddr(host)
-	if err != nil {
-		return host
-	}
-	a = a.Unmap()
-	if a.Is6() {
-		if p, err := a.Prefix(64); err == nil {
-			return p.String()
-		}
-	}
-	return a.String()
+	return artifactrules.SourceKey(remote)
 }
 func (h *Hub) sharingPeer(r *http.Request, now time.Time) (string, bool) {
 	if h.cfg != nil && h.cfg.Sharing != nil {

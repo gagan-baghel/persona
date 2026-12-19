@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -35,15 +33,13 @@ import (
 // write's Origin must be the publishing origin, so another site cannot send a request with the owner's cookie.
 
 const (
-	artifactOwnerSessionTTL   = 30 * 24 * time.Hour
-	artifactOwnerRenewAfter   = time.Hour
-	artifactOwnerClaimTTL     = 60 * time.Second
-	hdrArtifactServedOrigin   = "X-Persona-Artifact-Origin"     // the publishing origin an entry hub received a request on
-	hdrArtifactAppOrigin      = "X-Persona-Artifact-App-Origin" // the entry hub's web app origin, for the sign-in redirect
-	artifactStateMaxBody      = 300 << 10
-	artifactStateBatchMax     = 50
-	artifactStateMaxActive    = 64
-	artifactStateBucketsLimit = 8192
+	artifactOwnerSessionTTL = 30 * 24 * time.Hour
+	artifactOwnerRenewAfter = time.Hour
+	artifactOwnerClaimTTL   = 60 * time.Second
+	hdrArtifactServedOrigin = "X-Persona-Artifact-Origin"     // the publishing origin an entry hub received a request on
+	hdrArtifactAppOrigin    = "X-Persona-Artifact-App-Origin" // the entry hub's web app origin, for the sign-in redirect
+	artifactStateMaxBody    = 300 << 10
+	artifactStateBatchMax   = 50
 
 	// The guest-append scope's own caps (#27556; docs/server/web-publishing.md "Guest entries"): an entry's compacted
 	// JSON, an append's request body, and a page's entries and their bytes. Guest bytes also count toward the owner's
@@ -53,92 +49,6 @@ const (
 	artifactGuestAppendMaxKeys  = 1000
 	artifactGuestAppendMaxBytes = 1 << 20
 )
-
-// --- Rate limits ---------------------------------------------------------------------------------------------------
-
-type artifactRate struct{ perMin, burst float64 }
-
-// The page storage limits (docs/server/web-publishing.md "Rate limits"), separate from page opens (artifactIngress).
-var (
-	artifactRateAnonIP   = artifactRate{perMin: 60, burst: 30}
-	artifactRateAnonPage = artifactRate{perMin: 300, burst: 100}
-	artifactRateOwner    = artifactRate{perMin: 120, burst: 40}
-	artifactRateAuthIP   = artifactRate{perMin: 20, burst: 10}
-	artifactRatePreview  = artifactRate{perMin: 60, burst: 20}
-	// artifactRateGuestAppend bounds appends per client address (IPv6 per /64) per page, on top of the limits above.
-	artifactRateGuestAppend = artifactRate{perMin: 10, burst: 5}
-)
-
-type artifactRateKey struct {
-	key  string
-	rate artifactRate
-}
-
-// artifactStateLimiter is the token-bucket limiter of the publishing origin's platform routes.
-type artifactStateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]artifactBucket
-	active  int
-}
-
-// enter bounds concurrent platform requests; release when done.
-func (l *artifactStateLimiter) enter() (func(), bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.active >= artifactStateMaxActive {
-		return nil, false
-	}
-	l.active++
-	return func() {
-		l.mu.Lock()
-		l.active--
-		l.mu.Unlock()
-	}, true
-}
-
-// take spends one request from every bucket, or from none: it returns how long to wait when one is empty.
-func (l *artifactStateLimiter) take(now time.Time, keys ...artifactRateKey) (time.Duration, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.buckets == nil {
-		l.buckets = map[string]artifactBucket{}
-	}
-	if len(l.buckets) >= artifactStateBucketsLimit {
-		for k, b := range l.buckets {
-			if now.Sub(b.timeSeen) > 5*time.Minute {
-				delete(l.buckets, k)
-			}
-		}
-	}
-	next := make([]artifactBucket, len(keys))
-	for i, k := range keys {
-		rate := k.rate.perMin / 60
-		b, ok := l.buckets[k.key]
-		if !ok {
-			b = artifactBucket{credit: k.rate.burst, at: now}
-		}
-		b.credit = min(k.rate.burst, b.credit+now.Sub(b.at).Seconds()*rate)
-		b.at, b.timeSeen = now, now
-		if b.credit < 1 {
-			l.buckets[k.key] = b
-			return time.Duration(math.Ceil((1-b.credit)/rate)) * time.Second, false
-		}
-		b.credit--
-		next[i] = b
-	}
-	if len(l.buckets)+len(keys) > artifactStateBucketsLimit {
-		for k := range l.buckets { // still full of live buckets: start over rather than grow without bound
-			delete(l.buckets, k)
-			if len(l.buckets)+len(keys) <= artifactStateBucketsLimit {
-				break
-			}
-		}
-	}
-	for i, k := range keys {
-		l.buckets[k.key] = next[i]
-	}
-	return 0, true
-}
 
 // --- Responses ------------------------------------------------------------------------------------------------------
 
@@ -231,10 +141,10 @@ func (h *Hub) artifactWriteOriginOK(r *http.Request, served string) bool {
 	return false
 }
 
-func (h *Hub) artifactAnonymousKeys(r *http.Request, tokenHash string) []artifactRateKey {
-	return []artifactRateKey{
-		{key: "anon:ip:" + shareSourceKey(r.RemoteAddr), rate: artifactRateAnonIP},
-		{key: "anon:page:" + tokenHash, rate: artifactRateAnonPage},
+func (h *Hub) artifactAnonymousKeys(r *http.Request, tokenHash string) []artifactrules.RateKey {
+	return []artifactrules.RateKey{
+		artifactrules.NewRateKey("anon:ip:"+shareSourceKey(r.RemoteAddr), artifactrules.RateAnonIP),
+		artifactrules.NewRateKey("anon:page:"+tokenHash, artifactrules.RateAnonPage),
 	}
 }
 
@@ -244,7 +154,7 @@ func (h *Hub) resolveArtifactStateCaller(w http.ResponseWriter, r *http.Request,
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	if isPreview {
-		if wait, ok := h.artifacts.state.take(now, artifactRateKey{key: "preview:" + tokenHash, rate: artifactRatePreview}); !ok {
+		if wait, ok := h.artifacts.state.Take(now, artifactrules.NewRateKey("preview:"+tokenHash, artifactrules.RatePreview)); !ok {
 			h.artifactStateRateLimited(w, r, wait)
 			return artifactrules.Caller{}, false
 		}
@@ -264,12 +174,12 @@ func (h *Hub) resolveArtifactStateCaller(w http.ResponseWriter, r *http.Request,
 	sid := artifactrules.OwnerSID(r, origin)
 	charged := false
 	if sid != "" {
-		if wait, ok := h.artifacts.state.take(now, artifactRateKey{key: "owner:" + hashToken(sid), rate: artifactRateOwner}); !ok {
+		if wait, ok := h.artifacts.state.Take(now, artifactrules.NewRateKey("owner:"+hashToken(sid), artifactrules.RateOwner)); !ok {
 			h.artifactStateRateLimited(w, r, wait)
 			return artifactrules.Caller{}, false
 		}
 	} else {
-		if wait, ok := h.artifacts.state.take(now, h.artifactAnonymousKeys(r, tokenHash)...); !ok {
+		if wait, ok := h.artifacts.state.Take(now, h.artifactAnonymousKeys(r, tokenHash)...); !ok {
 			h.artifactStateRateLimited(w, r, wait)
 			return artifactrules.Caller{}, false
 		}
@@ -304,7 +214,7 @@ func (h *Hub) resolveArtifactStateCaller(w http.ResponseWriter, r *http.Request,
 		return artifactrules.Caller{}, false
 	}
 	if !charged {
-		if wait, ok := h.artifacts.state.take(now, h.artifactAnonymousKeys(r, tokenHash)...); !ok {
+		if wait, ok := h.artifacts.state.Take(now, h.artifactAnonymousKeys(r, tokenHash)...); !ok {
 			h.artifactStateRateLimited(w, r, wait)
 			return artifactrules.Caller{}, false
 		}
@@ -364,7 +274,7 @@ func (h *Hub) serveArtifactPlatform(w http.ResponseWriter, r *http.Request, isPr
 		artifactNotFound(w, r)
 		return
 	}
-	release, ok := h.artifacts.state.enter()
+	release, ok := h.artifacts.state.Enter()
 	if !ok {
 		w.Header().Set("Retry-After", "1")
 		h.artifactStateErr(w, r, http.StatusTooManyRequests, "RATE_LIMITED", map[string]any{"retry_after": 1})
@@ -635,7 +545,7 @@ func (h *Hub) serveArtifactOwnerAuth(w http.ResponseWriter, r *http.Request, tok
 			artifactNotFound(w, r)
 			return
 		}
-		if wait, ok := h.artifacts.state.take(now, artifactRateKey{key: "auth:ip:" + shareSourceKey(r.RemoteAddr), rate: artifactRateAuthIP}); !ok {
+		if wait, ok := h.artifacts.state.Take(now, artifactrules.NewRateKey("auth:ip:"+shareSourceKey(r.RemoteAddr), artifactrules.RateAuthIP)); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait/time.Second))))
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
@@ -669,11 +579,11 @@ func (h *Hub) serveArtifactOwnerAuth(w http.ResponseWriter, r *http.Request, tok
 			return
 		}
 		sid := artifactrules.OwnerSID(r, origin)
-		key := artifactRateKey{key: "owner:" + hashToken(sid), rate: artifactRateOwner}
+		key := artifactrules.NewRateKey("owner:"+hashToken(sid), artifactrules.RateOwner)
 		if sid == "" {
-			key = artifactRateKey{key: "anon:ip:" + shareSourceKey(r.RemoteAddr), rate: artifactRateAnonIP}
+			key = artifactrules.NewRateKey("anon:ip:"+shareSourceKey(r.RemoteAddr), artifactrules.RateAnonIP)
 		}
-		if wait, ok := h.artifacts.state.take(now, key); !ok {
+		if wait, ok := h.artifacts.state.Take(now, key); !ok {
 			h.artifactStateRateLimited(w, r, wait)
 			return
 		}

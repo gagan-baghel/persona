@@ -31,7 +31,7 @@ import (
 const (
 	feedBatchEvery = time.Minute             // at most one batch a minute per recording (the end batch does not wait for it)
 	feedBatchRunes = livealgo.FeedBatchRunes // of live text in a batch: older lines are noted as left out
-	feedEndWait    = 3 * time.Minute
+	feedEndWait    = livealgo.FeedEndWait
 	feedBusyPoll   = 20 * time.Second // a session that is busy is looked at again; kicks come no faster either
 	feedRetry      = time.Minute      // a session that cannot take batches, or a failure
 	feedKickDelay  = time.Second      // an upload and its first lines make one look
@@ -39,7 +39,7 @@ const (
 	feedSendWait   = 2 * time.Minute // a stopped Persona chat is resumed first
 	// feedStale: a meeting nothing came of for this long (no upload, its end long past) is not looked at again until
 	// it changes, so a session that never became free is not asked about every minute for the recording's days.
-	feedStale = 12 * time.Hour
+	feedStale = livealgo.FeedStale
 )
 
 // attendState is the Service's part for attended meetings.

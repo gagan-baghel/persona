@@ -618,7 +618,8 @@ Android don't decode video yet: they keep RFB and show no switcher.
     and a keyframe; no new `hello`); a new display or codec restarts capture with a fresh `hello`, `format` and keyframe. `paused` says why capture stopped (`permission`, `locked`, `login_window`,
     `display_gone`, `busy`); when the Mac unlocks it sends `resumed` and starts again. The stream closing ends the
     helper.
-- **Node** (`screen.dial {id, pair, keep_awake, x264}`, `node/screen.go`, `node/screenhelper.go`): starts the helper and
+- **Node** (`screen.dial {id, pair, keep_awake, x264}`, `internal/modules/screen-share/nodescreen/screen.go`,
+  `internal/modules/screen-share/nodescreen/screenhelper.go`): starts the helper and
   joins its socket to the stream, or refuses with `video_unavailable` (no helper or no permission), `not_signed_in` (no
   RFB stream with this `pair` past Screen Sharing's SecurityResult) or `busy` (two streams already open). It binds the
   video to the signed-in 5900 stream carrying the same `pair` and follows that handshake's security types (30, 2, 1)
@@ -1121,7 +1122,7 @@ scrolling stays on RFB's notches.
   (CGMomentumScrollPhase: 0 none, 1 begin, 2 continue, 3 end), three reserved bytes, then dy and dx as `f32` Mac points
   (> 0 shows what is above or to the left, as the RFB wheel's up and CGEvent's axes). Another version is refused, never
   guessed at. The node hands the helper the same 16 bytes.
-- **The node** (`node/rfbinput.go`, `node/inputhelper.go`): on a Mac every paired 5900 stream (after the login observer)
+- **The node** (`internal/modules/screen-share/nodescreen/rfbinput.go`, `node/inputhelper.go`): on a Mac every paired 5900 stream (after the login observer)
   is read on the phone's side.
   - **The handshake** is followed as the bytes go by. With types 1, 2 and 30, macOS's Screen Sharing speaks plain RFB
     after the login (type 30's key length comes from Screen Sharing's own bytes). With Apple's other types (33, 35, 36)
@@ -1178,7 +1179,7 @@ comes back in 1.5–2.8 ms p50 (1.7–4.5 ms p95), against VideoToolbox's 7–8 
   command-line arguments as communication between separate programs. Never `dlopen` libx264 or libavcodec into the
   helper: that makes one program with them, and code the user installed would run inside the process that holds the
   Screen Recording grant. Docs may tell the user to install ffmpeg (`brew install ffmpeg`); nothing installs it for them.
-- **Finding ffmpeg** (node, `node/screenx264.go`): at fixed paths only, `/opt/homebrew/bin`, `/usr/local/bin` and
+- **Finding ffmpeg** (node, `internal/modules/screen-share/nodescreen/screenx264.go`): at fixed paths only, `/opt/homebrew/bin`, `/usr/local/bin` and
   `/opt/local/bin`, never `PATH`. One counts when `-encoders` lists libx264 and a 3-frame self-test through the
   helper's command line gives back 3 FLV frames, the first a keyframe. A pass is kept for the file's path, size and
   modification time (a `brew upgrade` is tested again; a probe takes about 0.15–0.3 s); a failure is tried again after
@@ -1314,7 +1315,7 @@ keeps its notice, `THIRD_PARTY_NOTICES.md`).
 - **Ending**: when the node closes the socket (the phone sent `stop`, its RFB stream ended, or the node went away) or the
   helper gets SIGTERM, it puts every window back, lets the display go, waits until it is offline and sets back what moved.
   A display let go while the Mac's monitor sleeps goes offline only when it wakes (Snug).
-- **Node** (`phonescreen.go`): `screen.phone {pair, op, width, height, pid, window}` with `op` start, windows, place or
+- **Node** (`internal/modules/screen-share/nodescreen/phonescreen.go`): `screen.phone {pair, op, width, height, pid, window}` with `op` start, windows, place or
   stop. Like the video channel it needs the RFB stream carrying `pair` open and signed in (`not_signed_in`), allows one
   session per Mac (`busy` for another pair), and attaches the session to that stream, so it ends when the stream does.
   Requests go to the helper one at a time; one that takes longer than its limit (start 30 s, place 30 s, windows 15 s)

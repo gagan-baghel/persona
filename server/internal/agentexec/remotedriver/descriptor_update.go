@@ -16,6 +16,9 @@ import (
 var (
 	// ErrPeerNotAttached means the peer has no live bridged registration.
 	ErrPeerNotAttached = errors.New("remotedriver: descriptor update from an unregistered peer")
+	// ErrPeerSuperseded means a newer connection already owns the same key's
+	// descriptor slot, so the sending peer is the replaced generation.
+	ErrPeerSuperseded = errors.New("remotedriver: descriptor update from a superseded connection")
 	// ErrDescriptorPayload means the event params are not the typed
 	// {"descriptor": {...}} envelope or the JSON is malformed/wrong-typed.
 	ErrDescriptorPayload = errors.New("remotedriver: invalid driver.descriptor.changed payload")
@@ -88,6 +91,25 @@ func (b *Bridge) UpdateDescriptor(peer *rpc.Peer, params json.RawMessage) error 
 		desc.Presentation.DisplayName = reg.displayName
 	}
 
+	// Commit the ownership check and the generation swap under one lock so a
+	// reconnect cannot hand the key to a newer owner in between. A registration
+	// that once claimed a dynamic descriptor slot must still be that slot's
+	// current owner: either it was replaced by a newer connection (owner is
+	// another registration) or the newer owner already detached and revoked the
+	// key (the owner entry is absent). Both mean this connection is stale and
+	// its update must be rejected; otherwise replaceDescriptor would mint a
+	// fresh generation nothing revokes, leaking a ghost descriptor after this
+	// registration's later leave. Builtin-owned registrations never claimed a
+	// dynamic slot, so they fall through to replaceDescriptor and keep the
+	// ErrBuiltinKey contract.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.active[peer] != reg {
+		return ErrPeerNotAttached
+	}
+	if reg.descriptorClaimed && b.descriptorOwners[reg.key] != reg {
+		return ErrPeerSuperseded
+	}
 	if err := reg.replaceDescriptor(&b.registry.Descriptors, desc); err != nil {
 		return err
 	}

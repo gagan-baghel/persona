@@ -194,7 +194,7 @@ older deployment paths such as `releases/`, `deps/`, and `hub.json.bak-*` on exi
 | `browser-downloads/` | [Node browser tool](../../server/internal/modules/computer-use/nodebrowser/browser.go) | No | No | Files downloaded by the browser tool live on the Node. |
 | `lark-read/` | [Manager Lark integration](../../server/internal/modules/lark/read.go) | No | No | Files exported locally for Lark reads can be fetched again. |
 | `iphone/` | [Node phone bridge](../../server/internal/modules/phone-extra/iphone/manager.go) | No | No | Phone bridge pairings are owned by the computer running the bridge. |
-| `phone-screen.json` | [Node phone tool](../../server/internal/node/phonescreen.go) | No | No | Node-local phone screen settings belong to that computer. |
+| `phone-screen.json` | [Node phone tool](../../server/internal/modules/screen-share/nodescreen/phonescreen.go) | No | No | Node-local phone screen settings belong to that computer. |
 | `daemons.json` | [Node runtime host](../../server/internal/node/daemons.go) | No | No | Node-side runtime daemon configuration has its own lifecycle. |
 | `t3code-waiting.json` | [Node T3 Code bridge](../../server/internal/agentexec/t3code/t3codebridge_waiting.go) | No | No | Which T3 Code thread each started waiting session goes on in belongs to that computer's bridge. |
 | `managed-agents.json` | [Managed Agents runtime](../../integrations/managed-agents/lib/config.js) | No | No | The Managed Agents runtime reads its own configuration on the Node. |

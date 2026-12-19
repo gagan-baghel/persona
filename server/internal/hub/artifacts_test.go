@@ -323,29 +323,6 @@ func TestArtifactsEndToEndServingIsolationHKDFAndHumanOnly(t *testing.T) {
 	}
 }
 
-func TestArtifactsRateLimitExcludesSubresources(t *testing.T) {
-	var lim artifactIngress
-	now := time.Unix(1700000000, 0)
-	limits := defaultArtifactLimits()
-	limits.RateLimitIPPerMin = 60
-	limits.RateLimitTokenPerMin = 120
-
-	// 50 asset requests must NOT exhaust the HTML page-open bucket.
-	for i := range 50 {
-		rel, ok := lim.enter("2001:db8:abcd:0012::"+fmt.Sprintf("%x", i+1), "tokhash", false, limits, now)
-		if !ok {
-			t.Fatalf("asset request %d unexpectedly rate-limited", i)
-		}
-		rel()
-	}
-	// HTML page open must still succeed immediately afterwards.
-	rel, ok := lim.enter("2001:db8:abcd:0012::99", "tokhash", true, limits, now)
-	if !ok {
-		t.Fatalf("HTML page open after 50 assets should not be rate-limited")
-	}
-	rel()
-}
-
 func TestArtifactsHumanOnlyRefusalsAllSixActionsAndBus(t *testing.T) {
 	h, srv, store := newBusHub(t)
 	ctx := t.Context()

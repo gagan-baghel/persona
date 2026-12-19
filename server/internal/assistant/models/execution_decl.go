@@ -277,8 +277,8 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 	}
 	storedByName := map[string]StoredLauncher{}
 	for _, l := range stored {
-		if l.Kind == "api" && !MessagesAPI(l.API) {
-			continue // a Responses or Chat Completions connection runs no runtime: the API purposes call it
+		if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) {
+			continue // virtual fallback providers and non-Messages API connections run no runtime
 		}
 		storedByName[l.Name] = l
 		runtime := l.AgentType()
@@ -361,7 +361,7 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 			}
 		}
 		for _, l := range stored {
-			if l.Kind == "api" && !MessagesAPI(l.API) || s.ScopeReason(l, dev.ID) != "" {
+			if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) || s.ScopeReason(l, dev.ID) != "" {
 				continue
 			}
 			if !s.usableOnAsking(ctx, l, dev.ID, false) {

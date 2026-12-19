@@ -149,7 +149,7 @@ func (n *e2eNode) serve(c net.Conn) {
 		reg, err := n.bridge.AttachNode(remotedriver.NewNodeHello(
 			peer, id.RuntimeID(), h.Agent, h.Name,
 			h.Caps.Start, h.Caps.Send, h.Caps.Interrupt,
-			h.Caps.Close, h.Caps.DriverSPI, h.Driver,
+			h.Caps.Close, h.Caps.DriverSPI, h.Driver, 0,
 		))
 		if err != nil {
 			return nil, err
@@ -695,5 +695,64 @@ func TestRelayDriverDescriptorChangedE2E(t *testing.T) {
 	}
 
 	rt.close()
+	waitDescriptorKeys(t, reg, 0)
+}
+
+// Two concurrent runtime connections claim the same key (a reconnect whose old
+// connection has not finished its async cleanup). The old connection's late
+// descriptor.changed is rejected by the bridge ownership fence, its detach does
+// not revoke the new connection's slot, and the new connection keeps updating.
+func TestRelayDriverDescriptorChangedSupersededE2E(t *testing.T) {
+	auth := NewAuthority()
+	reg := &agentexec.Registry{}
+	node := startE2ENode(t, auth, reg, nil)
+	_, ticket, sock := newE2ERelay(t, node)
+
+	rt1 := startE2ERuntime(t, sock, ticket, "traex")
+	att1 := node.waitAttach(t)
+	key := att1.key
+	waitDescriptorKeys(t, reg, 1)
+
+	// B reconnects to the same key while A is still open and not yet detached.
+	rt2 := startE2ERuntime(t, sock, ticket, "traex")
+	att2 := node.waitAttach(t)
+	if att2.key != key {
+		t.Fatalf("reconnect key = %v, want %v", att2.key, key)
+	}
+
+	// A's buffered/late event reaches the node after B owns the key.
+	rt1.notifyDescriptor(t, &proto.DriverDescriptorWire{
+		Version: 3, Family: proto.DriverFamilyTraex, Protocol: proto.DriverProtocolAppServer,
+		DisplayName: "A late stale v3",
+	})
+	if err := node.waitDescResult(t); !errors.Is(err, remotedriver.ErrPeerSuperseded) {
+		t.Fatalf("late A descriptor err = %v, want ErrPeerSuperseded", err)
+	}
+	if d, ok := reg.Descriptors.Lookup(key); !ok || d.Version != 1 {
+		t.Fatalf("stale A update overwrote B: ok=%v version=%d", ok, d.Version)
+	}
+
+	// A finishes its cleanup after the reconnect; B's slot must survive.
+	rt1.close()
+	node.waitCleanup(t, att1.peer)
+	waitDescriptorKeys(t, reg, 1)
+	if d, ok := reg.Descriptors.Lookup(key); !ok || d.Version != 1 {
+		t.Fatalf("A detach removed/changed B descriptor: ok=%v version=%d", ok, d.Version)
+	}
+
+	// B is the live owner and its update lands.
+	rt2.notifyDescriptor(t, &proto.DriverDescriptorWire{
+		Version: 4, Family: proto.DriverFamilyTraex, Protocol: proto.DriverProtocolAppServer,
+		DisplayName: "B live v4", Runtime: &proto.DriverRuntimeWire{ModelFamilies: []string{"b-model"}},
+	})
+	if err := node.waitDescResult(t); err != nil {
+		t.Fatalf("owner B update rejected: %v", err)
+	}
+	waitFor(t, "B descriptor version 4", func() bool {
+		d, ok := reg.Descriptors.Lookup(key)
+		return ok && d.Version == 4
+	})
+
+	rt2.close()
 	waitDescriptorKeys(t, reg, 0)
 }

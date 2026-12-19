@@ -735,19 +735,6 @@ func TestArtifactStateRateLimits(t *testing.T) {
 	if !seen {
 		t.Fatal("sign-in was not limited")
 	}
-	// The limiter spends from all buckets or none.
-	var l artifactStateLimiter
-	now := time.Now()
-	small := artifactRate{perMin: 60, burst: 1}
-	if _, ok := l.take(now, artifactRateKey{"a", small}, artifactRateKey{"b", small}); !ok {
-		t.Fatal("first take")
-	}
-	if _, ok := l.take(now, artifactRateKey{"c", small}, artifactRateKey{"b", small}); ok {
-		t.Fatal("b should be empty")
-	}
-	if _, ok := l.take(now, artifactRateKey{"c", small}); !ok {
-		t.Fatal("c was spent by a refused take")
-	}
 }
 
 func TestArtifactRuntimeInjection(t *testing.T) {

@@ -190,7 +190,7 @@ func (c *Component) launcherViewsFrom(ctx context.Context, zshrc []ZshrcLauncher
 			l, state = c.gatewayModelSnapshot(ctx, l, false, false)
 		}
 		v := c.gatewayLauncherView(l, state, bindings)
-		if l.Kind != "api" {
+		if l.Kind != "api" && l.Kind != proto.KindFallback {
 			switch l.Agent {
 			case "omp":
 				v.assistantMachines = []string{}
@@ -430,7 +430,7 @@ func (c *Component) MachineLaunchersFrom(ctx context.Context, machine string, re
 	agyGuestIsolation := hasAgy(func(l proto.LauncherEnvelope) bool { return l.Assistant && l.GuestIsolation })
 	agyEnforceReadonly := !res.HostRuntime && hasAgy(func(l proto.LauncherEnvelope) bool { return l.EnforceReadonly })
 	for _, m := range managed {
-		if m.Kind == "api" {
+		if m.Kind == "api" || m.Kind == proto.KindFallback {
 			continue
 		}
 		out = append(out, proto.Launcher{Name: m.Name, BaseURL: m.BaseURL, Model: m.Model, Source: "persona", Agent: m.Agent,

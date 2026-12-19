@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -214,7 +215,7 @@ func TestApprovalResultJournalRetainsUncertainOutcomeForDeletedConversation(t *t
 func TestDeletedUncertainResultRetriesFailedGrantRevocation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ft := newFleetTest(t)
-		st, fail := settingWriteFail(ft.st, detachedGrantSetting, "synthetic grant revocation write failure")
+		st, fail := settingWriteFail(ft.st, approvaldurable.DetachedGrantSetting, "synthetic grant revocation write failure")
 		ft.s.setStore(func() Store { return st })
 		entry := approvalJournalEntry{ID: "ix_deleted_revocation_retry", MachineID: "mac", SessionID: "deleted", Status: "failed",
 			Result: "Approval ix_deleted_revocation_retry left with an uncertain execution outcome and is no longer pending.", UpdatedAt: time.Now().UTC()}
@@ -237,8 +238,8 @@ func TestDeletedUncertainResultRetriesFailedGrantRevocation(t *testing.T) {
 
 		fail.Store(false)
 		elapse(time.Minute)
-		var grants map[string]detachedGrant
-		if _, err := st.Setting(context.Background(), detachedGrantSetting, &grants); err != nil || len(grants) != 0 {
+		var grants map[string]detachedGrantSeed
+		if _, err := st.Setting(context.Background(), approvaldurable.DetachedGrantSetting, &grants); err != nil || len(grants) != 0 {
 			t.Fatalf("durable grant survived the revocation retry: %+v, %v", grants, err)
 		}
 		if got := storedApprovalJournal(t, ft); len(got) != 1 || got[0].Status != "failed" {

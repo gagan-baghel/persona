@@ -9,16 +9,15 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/hub/artifactcsp"
 	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 )
 
 const (
 	artifactModePath = "path"
 
-	artifactNetOffline  = artifactcsp.Offline
-	artifactNetStandard = artifactcsp.Standard
-	artifactNetOpen     = artifactcsp.Open
+	artifactNetOffline  = artifactrules.CSPOffline
+	artifactNetStandard = artifactrules.CSPStandard
+	artifactNetOpen     = artifactrules.CSPOpen
 )
 
 // ArtifactsConfig configures public static web-page publishing on a dedicated,

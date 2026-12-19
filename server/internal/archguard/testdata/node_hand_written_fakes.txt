@@ -108,7 +108,6 @@ prompts_golden_test.go 1
 readonly_start_test.go 2
 routine_check_test.go 1
 runner_handover_gate_test.go 1
-screenx264_test.go 5
 secretenv_test.go 1
 secretrun_test.go 2
 selfprogram_test.go 1

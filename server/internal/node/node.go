@@ -615,21 +615,19 @@ type Node struct {
 
 	// dialogWait: first messages waiting for the dialog that kept them out to be answered (firstprompt.go).
 	dialogWait sync.WaitGroup
-	// screens: live-screen hardware video channel (#3954). Login binding per `pair` and the busy count (screen.go).
-	// screenStart starts the capture/encode helper (Persona Screen.app) for a stream: startScreenHelper on a Mac
-	// (screenhelper.go), nil elsewhere, where screen.dial returns video_unavailable and the screen stays RFB only.
+	// media: the screen-share module's per-node live-video / Phone Screen / RFB-login service (screenport). It is nil
+	// in a build without the module; screenMedia() additionally returns nil when the hub switched it off, so a live
+	// screen then runs as the plain relayed 5900 stream. The login registry, busy count and Phone Screen sessions now
+	// live in internal/modules/screen-share/nodescreen behind this port.
+	media screenport.Media
 	// links: the screen sessions (#6398, screenlink): a live screen whose phone asked for one has its RFB and video
 	// streams as channels of one session, so they can move between routes without losing a byte. nil: never.
-	screens     *screenLogins
-	screenStart func(ctx context.Context, id, pair string, keepAwake, link, x264 bool, done func()) (linked bool, err error)
-	links       screenport.Links
-	linksMu     sync.Mutex // serialize session admission with module shutdown
+	links   screenport.Links
+	linksMu sync.Mutex // serialize session admission with module shutdown
 	// inputs: pixel scrolling (#7775, inputhelper.go): on a Mac, each paired 5900 stream is read for the phone's scroll
-	// records, which go to Persona Input. nil elsewhere: the streams pass as they come.
-	inputs *screenInputs
-	// phones: Phone Screen (#9314, phonescreen.go): on a Mac, the one live screen whose phone shows a window on a virtual
-	// display, through Persona Input. nil elsewhere: screen.phone answers unavailable.
-	phones      *phoneScreens
+	// records, which go to Persona Input. The RFB record parser is the screen-share module's InputWrap; without it the
+	// streams pass as they come.
+	inputs      *screenInputs
 	methodsOnce sync.Once
 	rpcMethods  Methods
 }
@@ -729,7 +727,13 @@ func New(version string, bindings ...func(*Methods, string, string, *log.Logger)
 		hooks:               newHookTurns(),
 		codices:             newCodexRegistry(),
 		runtimes:            newRuntimeRegistry(),
-		screens:             newScreenLogins(),
+	}
+	// The screen-share module's per-node media service (live video, Phone Screen, RFB login). The host reads n's mux,
+	// logger, awake hold and screen sessions lazily (n.streams is built when the node starts serving), so it is safe to
+	// construct here. Nil in a build without the module; the switch is applied at each use via screenMedia().
+	n.media = screenport.NewMedia(&nodeScreenHost{n: n})
+	if runtime.GOOS == "darwin" && n.media != nil {
+		n.inputs = &screenInputs{logf: n.logger.Printf, signed: n.media.SignedIn} // Persona Input (#7775)
 	}
 	for _, bind := range bindings {
 		bind(n.methods(), home, dir, n.logger)
@@ -758,12 +762,8 @@ func New(version string, bindings ...func(*Methods, string, string, *log.Logger)
 	}
 	n.loadBlockedAgentDirs()     // before the first hook or replay: the hub tells them again once connected (agentdirs.go)
 	n.loadBlockedHerdrSessions() // before the first host scan or hook (herdrsessions.go)
-	if runtime.GOOS == "darwin" {
-		n.screenStart = n.startScreenHelper                                                                   // Persona Screen, the live screen's video helper (#3954)
-		n.inputs = &screenInputs{logf: n.logger.Printf, signed: n.screens.signedIn}                           // Persona Input (#7775)
-		n.phones = &phoneScreens{logf: n.logger.Printf, signed: n.screens.signedIn, attach: n.screens.attach} // Phone Screen (#9314)
-		go n.phones.restoreLeftovers(context.Background())                                                    // what a helper that died left (#9500)
-	}
+	// Persona Screen/Phone Screen wiring (the macOS video helper starter, Phone Screen cluster and leftover restore)
+	// happens inside the screen-share module's Service.New when this is macOS; the node core only supplies the host.
 	// Screen sessions (#6398), from the screen-share module (internal/node/screenport): with direct routes, a listener
 	// on this computer's LAN and Tailscale addresses, only while a session is live, and never when the macOS firewall
 	// would ask about it. Without the module a live screen is the plain relayed stream.

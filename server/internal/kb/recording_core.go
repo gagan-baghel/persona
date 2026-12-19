@@ -198,17 +198,8 @@ func (c recordingCore) PutMeta(r *Recording) error {
 func (c recordingCore) PutSummary(id recordingwire.ID, text string) error {
 	return c.e.Store.putSummary(KindRecording, string(id), text, false)
 }
-func (c recordingCore) BumpPhotosRev(id recordingwire.ID, start time.Time) error {
-	return c.e.Store.bumpPhotosRev(string(id), start)
-}
-func (c recordingCore) BumpArtifactsRev(id recordingwire.ID, start time.Time) error {
-	return c.e.Store.bumpArtifactsRev(string(id), start)
-}
 func (c recordingCore) PutPhotoBook(id recordingwire.ID, b *recordingwire.PhotoBook, start time.Time, zone *time.Location) error {
 	return c.e.Store.putPhotosLocked(string(id), b, start, zone)
-}
-func (c recordingCore) PutPhotoText(id recordingwire.ID, b *recordingwire.PhotoBook, start time.Time, zone *time.Location) (bool, error) {
-	return c.e.Store.putPhotosTextLocked(string(id), b, start, zone)
 }
 func (c recordingCore) PutArtifactBook(id recordingwire.ID, b *recordingwire.ArtifactBook, start time.Time, zone *time.Location) error {
 	return c.e.Store.putArtifactsLocked(string(id), b, start, zone)

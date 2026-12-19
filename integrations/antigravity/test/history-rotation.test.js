@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -253,4 +255,104 @@ test('whole-second shifted CLI timestamps on a branched session hand off with ze
   })
   const rewrittenReply = rewound.items.find((item) => item.text === 'Rewritten reply')
   assert.ok(rewrittenReply && rewrittenReply.id !== liveReply.id)
+})
+
+test('checkpoint-served pages and session.item preserve adopted handoff IDs from disk slice and cached baseSteps', async (t) => {
+  const { clearPagingBrain, getCheckpointIndex, hasCachedItems, hasCachedTranscript, readTranscriptAsync, releaseColdTranscriptCaches } = await import('../lib/map.js')
+  const f = await fixture(t)
+  const { directory, node, calls, update, rotations } = f
+  const agyDir = join(directory, 'config')
+  const brainDir = join(agyDir, 'brain', RAW)
+  const tFile = transcriptPath(directory)
+
+  // Seed 512 unbranched steps so the next live turn crosses CHECKPOINT_STEP_STRIDE (512) into block 1.
+  const baseMs = Date.parse('2026-01-01T00:00:00Z')
+  const priorSteps = Array.from({ length: 512 }, (_, i) => {
+    const iso = new Date(baseMs + i * 1000).toISOString()
+    return i % 2 === 0 ? userStep(i, `Seed prompt ${i}`, iso) : replyStep(i, `Seed reply ${i}`, iso)
+  })
+  writeTranscript(directory, priorSteps)
+  const seeded = await node.peer.call('session.items', { session_id: SESSION })
+  const seedRotations = rotations().length
+
+  // Run live turn at steps 512..513 and graduate with whole-second shifted CLI timestamps.
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Checkpoint prompt', client_msg_id: 'msg-cp-handoff' })
+  await until('prompt started', () => calls().some((r) => r.method === 'session/prompt'))
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checkpoint reply' } })
+  update({ end: true })
+  const live = await until('live reply visible', async () => {
+    const candidate = await node.peer.call('session.items', { session_id: SESSION })
+    return candidate.items.some((item) => item.text === 'Checkpoint reply') ? candidate : null
+  })
+  const liveUser = live.items.find((item) => item.text === 'Checkpoint prompt')
+  const liveReply = live.items.find((item) => item.text === 'Checkpoint reply')
+  assert.ok(liveUser && liveReply)
+
+  const shiftWholeSec = (iso, deltaSec = 0) => new Date((Math.floor(Date.parse(iso) / 1000) + deltaSec) * 1000).toISOString()
+  writeTranscript(directory, [
+    ...priorSteps,
+    userStep(512, 'Checkpoint prompt', shiftWholeSec(liveUser.ts, 1)),
+    replyStep(513, 'Checkpoint reply', shiftWholeSec(liveReply.ts, 2)),
+  ])
+  await until('handoff adopted live IDs', async () => {
+    const candidate = await node.peer.call('session.items', { session_id: SESSION })
+    return candidate.history === live.history && candidate.items.some((item) => item.id === liveReply.id) ? candidate : null
+  })
+  assert.deepEqual(rotations().slice(seedRotations), [])
+  await f.runtime.stop()
+  clearPagingBrain()
+  releaseColdTranscriptCaches(brainDir, 0)
+  await delay(1100)
+
+  // Seed conversation_summaries.db and clear in-memory caches so a fresh runtime seeds cpIndex on first load.
+  const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
+    .run(RAW, 'CASCADE_RUN_STATUS_IDLE', 514, 'Checkpoint Handoff', '[]', '2026-01-01T00:10:00Z')
+  t.after(() => db.close())
+
+  const node2 = await startFakeNode(t)
+  const runtime2 = createAgyRuntime({
+    agyBin: join(directory, 'missing-agy'),
+    agyDir,
+    home: directory,
+    socketPath: node2.path,
+    refreshMs: 0,
+    maxSessions: 0,
+    log: () => {},
+  })
+  t.after(() => runtime2.stop())
+  runtime2.start()
+  await node2.ready
+  await until('restarted session listed', () => node2.last('runtime.sessions')?.sessions.some((row) => row.session_id === SESSION))
+
+  const initial = await node2.peer.call('session.items', { session_id: SESSION, turns: 1 })
+  assert.equal(initial.history, live.history)
+  const cpIdx = getCheckpointIndex(tFile)
+  assert.ok(cpIdx && cpIdx.blocks.length >= 2, `expected >= 2 checkpoint blocks, got ${cpIdx?.blocks?.length}`)
+
+  // 1) Evict transcriptCache + itemsCache so checkpoint queries read raw JSONL slice from disk.
+  clearPagingBrain()
+  releaseColdTranscriptCaches(brainDir, 0)
+  assert.equal(hasCachedTranscript(tFile), false)
+
+  const checkCheckpointQueries = async (label) => {
+    const ranged = await node2.peer.call('session.items', { session_id: SESSION, from_seq: 450, through_seq: 514 })
+    assert.equal(ranged.history, live.history, `${label}: from_seq/through_seq history`)
+    assert.equal(ranged.items.find((item) => item.id === liveUser.id)?.text, 'Checkpoint prompt', `${label}: through_seq user ID`)
+    assert.equal(ranged.items.find((item) => item.id === liveReply.id)?.text, 'Checkpoint reply', `${label}: through_seq reply ID`)
+
+    const item = await node2.peer.call('session.item', { session_id: SESSION, item_id: liveReply.id })
+    assert.equal(item?.id, liveReply.id, `${label}: session.item adopted ID`)
+    assert.equal(item?.text, 'Checkpoint reply', `${label}: session.item text`)
+  }
+  await checkCheckpointQueries('cold disk slice')
+  assert.equal(hasCachedTranscript(tFile), false, 'cold disk slice checkpoint queries must not fall back to full loadItemsSnapshot')
+
+  // 2) Warm only transcriptCache (baseSteps without wake/handoff adoption) while fullCacheKey remains uncached.
+  await readTranscriptAsync(brainDir, true)
+  assert.equal(hasCachedTranscript(tFile), true)
+  await checkCheckpointQueries('cached baseSteps')
+  const fullCacheKey = `${brainDir}|0|1|${live.history}|m1`
+  assert.equal(hasCachedItems(fullCacheKey), false, 'cached baseSteps checkpoint queries must not fall back to loadItemsSnapshot')
 })

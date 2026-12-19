@@ -544,7 +544,7 @@ func (s *Service) setLimitFallbacks(ctx context.Context, raw json.RawMessage) (*
 			if proto.IsExternalLauncher(name) {
 				return nil, i18n.Err("external-adapter.purpose_unsupported")
 			}
-			if !slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Name == name }) {
+			if !slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Name == name }) && !s.models().FallbackHasLauncher(ctx, name, ls) {
 				return nil, fmt.Errorf("no launcher %q on the assistant's machine (get lists them): %w", name, i18n.Err("assistant-models.err_provider_unsupported"))
 			}
 		}

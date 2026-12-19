@@ -9,6 +9,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -1080,7 +1081,7 @@ func (s *Service) approvalAnswerTurnEnded(r SessionRef) {
 
 // approvalBook holds approval delivery and one-time continuation grants.
 type approvalBook struct {
-	detached      detachedGrantBook // approval_detached.go owns the grant lifecycle.
+	detached      approvaldurable.DetachedGrantBook // approval_detached.go adapts the grant lifecycle.
 	mu            sync.Mutex
 	loaded        bool
 	list          []approvalJournalEntry

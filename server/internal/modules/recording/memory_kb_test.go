@@ -438,20 +438,6 @@ func (e *memoryKB) PutPhotoBook(id rw.ID, b *rw.PhotoBook, _ time.Time, _ *time.
 	return e.put(id, "photos.json", b)
 }
 
-// Only the real store maintains a search index.
-func (e *memoryKB) PutPhotoText(rw.ID, *rw.PhotoBook, time.Time, *time.Location) (bool, error) {
-	return false, nil
-}
-
-func (e *memoryKB) BumpPhotosRev(id rw.ID, _ time.Time) error {
-	b, err := e.memPhotoBook(id)
-	if err != nil {
-		return err
-	}
-	b.Rev++
-	return e.put(id, "photos.json", b)
-}
-
 func (e *memoryKB) PhotoTexts(raw string) []rw.PhotoText {
 	b, _ := e.memPhotoBook(rw.ID(raw))
 	var out []rw.PhotoText

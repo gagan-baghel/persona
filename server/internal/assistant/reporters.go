@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/convinturn"
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -490,7 +490,7 @@ func (s *Service) takeQueued(conversation string, durable, reserve bool, drop fu
 		return nil
 	}
 	q := b.st.Queue[conversation]
-	taken, kept := convinturn.Select(q, b.draining[conversation], durable, drop)
+	taken, kept := relaypriority.SelectConvInTurn(q, b.draining[conversation], durable, drop)
 	if reserve || len(taken) == 0 {
 		return taken
 	}
