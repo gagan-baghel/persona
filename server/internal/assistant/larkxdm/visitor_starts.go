@@ -1,6 +1,7 @@
 package larkxdm
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -16,8 +17,9 @@ import (
 // A start a visitor's tree makes (a conversation, an Agent, a scheduled run, a child of any of them) runs under the
 // session id the hub gives it, kept in a book of its own as that visitor's before its computer is asked; a start that
 // cannot be kept so is not made (KeepStart), and one a node answers under another id is kept under that one too, or
-// stopped (KeepAnswer). The book keeps each id for good: an id the hub gives names no other session, so nothing is
-// guessed of the sessions a computer lists, and none of the owner's is ever read as a visitor's.
+// stopped, unless that id names a session the hub knows, when the start is refused with nothing kept (KeepAnswer).
+// The book keeps each id for good: an id the hub gives names no other session, so nothing is guessed of the sessions a
+// computer lists, and none of the owner's is ever read as a visitor's.
 
 const startsKey = "assistant.larkx_dm_visitor_starts"
 
@@ -50,7 +52,7 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	launcher, _ := p["launcher"].(string)
 	kind, _ := p["agent_type"].(string)
 	agent, engine, ownID := runs(ctx, machine, launcher)
-	if host, _ := p["host"].(string); method == assistantwire.DeviceSessionStart && proto.RuntimeEngine(cmp.Or(host, engine)) {
+	if host, _ := p["host"].(string); method != assistantwire.DeviceAssistantSend && proto.RuntimeEngine(cmp.Or(host, engine)) {
 		launcher, ownID = cmp.Or(host, engine), true
 	}
 	if kind = cmp.Or(kind, agent, launcher, "claude"); (kind != "claude" || ownID) && root == Unsure {
@@ -76,10 +78,15 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	return root, nil
 }
 
-// KeepAnswer keeps the session a start kept under root (KeepStart; "" none) answered (res) under another id than the
-// one p gave it as root's too, before the start's caller hears of it: a node should not answer so, and the session is
-// the visitor's whatever its id. When that cannot be saved the session is stopped and the start fails.
-func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, params any, res json.RawMessage) error {
+// KeepAnswer is res and err, the answer to a start kept under root (KeepStart; "" none), once a session it names under
+// another id than the one p gave it is kept as root's too, before the start's caller hears of it: a node should not
+// answer so, and the session is the visitor's whatever its id. That holds only for an id nothing knows: one the hub
+// knows (known: a conversation's origin, a session a computer lists, main, the background supervisor, a meeting's room,
+// an Agent's custody or to-do; else these books: a full session, a kept start) or cannot tell of is someone else's, so
+// the start is refused with nothing kept, nothing stopped and no answer (nil) for its caller to read an id from. One
+// that cannot be kept is stopped, and the start fails so too.
+func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, params any, res json.RawMessage, err error,
+	known func(ctx context.Context, machine, id string) bool) (json.RawMessage, error) {
 	p, _ := params.(map[string]any)
 	var a struct {
 		ID      string `json:"session_id"`
@@ -88,17 +95,39 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		} `json:"session"`
 	}
 	given, _ := p[map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]].(string)
-	if root == "" || json.Unmarshal(res, &a) != nil || cmp.Or(a.Session.ID, a.ID, given) == given {
-		return nil
+	if root == "" || err != nil || json.Unmarshal(res, &a) != nil || cmp.Or(a.Session.ID, a.ID, given) == given {
+		return res, err
 	}
 	id := cmp.Or(a.Session.ID, a.ID)
+	if kept, err := s.VisitorKept(ctx, id); err != nil || kept != "" || known(ctx, machine, id) {
+		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows or cannot tell of (%v); refused, nothing kept", root, id, machine, err)
+		return nil, refused("a visitor's start was answered under another session id than the one it was given, which names a " +
+			"session already known (or one that cannot be told of); nothing was kept as theirs or stopped")
+	}
 	if err := s.keepStart(ctx, root, id); err != nil {
 		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(ctx, machine, id) {
 			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be kept or stopped: %v", id, machine, err)
 		}
-		return refused("a visitor's start was answered under another session id than the one it was given, which could not be kept as theirs (%v); its computer was asked to stop it", err)
+		return nil, refused("a visitor's start was answered under another session id than the one it was given, which could not be kept as theirs (%v); its computer was asked to stop it", err)
 	}
-	return nil
+	return res, nil
+}
+
+// StartRequest is params as KeepStart reads them: a map as it is; when start (a call starting a session: session.start,
+// assistant.send) a typed request read as its node reads it, so that it says what it starts for as a map does (nil: one
+// that cannot be read).
+func (*Service) StartRequest(params any, start bool) map[string]any {
+	p, ok := params.(map[string]any)
+	if ok || !start || params == nil {
+		return p
+	}
+	raw, err := json.Marshal(params)
+	if err == nil {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber() // as sent: a number keeps its digits
+		err = d.Decode(&p)
+	}
+	return map[bool]map[string]any{true: p}[err == nil]
 }
 
 // refused is a start this book does not let be made: the request's fault, not its launcher's (startfailure counts a

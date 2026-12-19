@@ -1,6 +1,7 @@
 package archguard
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,9 +12,10 @@ import (
 // under the session id the hub gives it, or refuses it (larkxdm.Service.KeepStart). It reads whose tree the start is
 // in from the call's mark (requestrole.WithVisitor; a conversation's DMVisitor), the to-do the start is for
 // (placementTaskKey, or the call's todo_creation_id), or what started it (startResolved's startFromKey). The test finds
-// the start paths as TestEveryStartPathIsSupervisedOrOptedOut does: each start entry says the function that decides
-// whose tree it is, or why no visitor's tree makes a new session through it, so a new start path cannot skip the
-// decision silently.
+// the start paths as TestEveryStartPathIsSupervisedOrOptedOut does, in every package of the assistant and the modules:
+// each start entry says the function that decides whose tree it is, the function that refuses a start from a visitor's
+// tree (or from one whose tree cannot be told), or why no visitor's tree makes a new session through it, so a new start
+// path cannot skip the decision silently.
 
 // visitorStarts are the start entries a visitor's tree reaches, and the function that decides whose tree the start is
 // in: it must mention one of visitorDecisions.
@@ -38,7 +40,6 @@ var visitorOutOfReach = map[string]string{
 	"resumeAndSend":             "a resume makes no new session: the resumed one is whose it was",
 	"continueTimedOut":          "a resume makes no new session: the resumed one is whose it was",
 	"deliverSessionReview":      "a message to, or a resume of, the reviewed session: no new session",
-	"openAside":                 "the owner's own side chat, opened in the app",
 	"startBotRun":               "a Lark message or the owner's /read in a group: Lark /agent's conversation, not a DM visitor's",
 	"startChannelConversation":  "a plugin channel's message opens the owner's own conversation",
 	"request":                   "the hub bus's assistant.start: an app opening a conversation for the owner",
@@ -55,6 +56,18 @@ var visitorOutOfReach = map[string]string{
 	"startBackground":           "the background supervisor's own conversation",
 	"startReviewConversation":   "the weekly review meeting's call conversation the owner booked",
 	"deliverExternalWatchWake":  "an external watch rule's own wake conversation, the owner's",
+	"StartReplacement":          "the owner's direction handoff in the app: a direction's replacement conversation",
+	"followupSend":              "the owner's follow-up question on a meeting recording, asked in the app",
+	// Only the main conversation or an app asks for a progress run (Progress.mainCaller); else the owner coming back.
+	"assistant/ownerwords/progress.begin": "the owner's progress run's own conversation",
+}
+
+// visitorRefusals are the start entries of the owner's own features that start from a session the app names, the
+// function (package.function, under internal/assistant) that refuses one in a visitor's tree, or whose tree cannot be
+// told, and the Host method it asks that of: it must call it.
+var visitorRefusals = map[string][2]string{
+	"openAside": {"aside.asideEligible", "GuestOrVisitor"}, // a side chat of the conversation (and its promotion, aside_promote.go)
+	"Fork":      {"checkpointfork.Fork", "Forks"},          // a checkpoint fork's candidate of the session
 }
 
 // visitorDecisions are what a deciding function names.
@@ -65,14 +78,16 @@ func TestEveryStartPathSaysWhoseTreeItIsIn(t *testing.T) {
 	var missing []string
 	for _, name := range entries {
 		_, decided := visitorStarts[name]
-		if _, out := visitorOutOfReach[name]; !decided && !out {
+		_, refused := visitorRefusals[name]
+		if _, out := visitorOutOfReach[name]; !decided && !refused && !out {
 			missing = append(missing, name+" ("+funcs[name].file+")")
 		}
 	}
 	if len(missing) > 0 {
-		t.Errorf("these functions start an Agent or open a conversation but say neither how whose tree it is in is decided "+
-			"nor why no visitor's tree makes a new session through them: %s. Add each to visitorStarts with the function "+
-			"that decides it, or to visitorOutOfReach with the reason", strings.Join(missing, ", "))
+		t.Errorf("these functions start an Agent or open a conversation but say neither how whose tree it is in is decided, "+
+			"nor where a visitor's tree is refused, nor why no visitor's tree makes a new session through them: %s. Add each "+
+			"to visitorStarts with the function that decides it, to visitorRefusals with the one that refuses it, or to "+
+			"visitorOutOfReach with the reason", strings.Join(missing, ", "))
 	}
 	for name, via := range visitorStarts {
 		if !slices.Contains(entries, name) {
@@ -82,6 +97,15 @@ func TestEveryStartPathSaysWhoseTreeItIsIn(t *testing.T) {
 			t.Errorf("%s's visitor is said to be decided in %s, which does not exist", name, via)
 		} else if !slices.ContainsFunc(visitorDecisions, f.mentions) {
 			t.Errorf("%s's visitor is said to be decided in %s, which names none of %v", name, via, visitorDecisions)
+		}
+	}
+	for name, via := range visitorRefusals {
+		dir, fn, _ := strings.Cut(via[0], ".")
+		if !slices.Contains(entries, name) {
+			t.Errorf("visitorRefusals lists %s, which starts nothing any more: take it off", name)
+		}
+		if f, ok := parsePackageFuncs(t, filepath.Join("..", "assistant", dir))[fn]; !ok || !f.hostCalls[via[1]] {
+			t.Errorf("%s is said to refuse a visitor's tree in %s, which does not ask its Host's %s", name, via[0], via[1])
 		}
 	}
 	for name, why := range visitorOutOfReach {

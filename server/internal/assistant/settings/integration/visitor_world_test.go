@@ -30,7 +30,7 @@ import (
 
 // visitorHub is the owner's hub for the visitor tests: the fleet's computers (fleetTestHub) whose nodes start a new
 // conversation under the id asked for and an Agent under the id a Claude start asks for (else their own), list it
-// from then on and answer; the owner's notes and knowledge base in its hello; the apps' answers the tests give.
+// from then on (one under an id the test makes them pick: once it has answered) and answer; the owner's notes and knowledge base in its hello; the apps' answers the tests give.
 type visitorHub struct {
 	*fleetTestHub
 	vmu     sync.Mutex
@@ -47,6 +47,10 @@ type visitorHub struct {
 	pick   func(id string) string
 	// extra are launchers the hub's settings add to server's (Settings › Models).
 	extra []assistantwire.ConfiguredLauncher
+	// nodes answer the nodes' other methods the tests give; unlisted are sessions a start answered under an id of the
+	// node's own (pick), which it lists only once the start has answered (last, listed).
+	nodes    map[string]func(p map[string]any) (any, error)
+	unlisted []proto.Session
 }
 
 func newVisitorHub(at time.Time) *visitorHub {
@@ -85,6 +89,16 @@ func (h *visitorHub) app(app, method string, answer func(json.RawMessage) (any, 
 	h.vmu.Lock()
 	defer h.vmu.Unlock()
 	h.apps[[2]string{app, method}] = answer
+}
+
+// node answers the nodes' method with answer from now on.
+func (h *visitorHub) node(method string, answer func(p map[string]any) (any, error)) {
+	h.vmu.Lock()
+	defer h.vmu.Unlock()
+	if h.nodes == nil {
+		h.nodes = map[string]func(map[string]any) (any, error){}
+	}
+	h.nodes[method] = answer
 }
 
 // on sets what the nodes do while a start is under way, and how it answers (nil: as usual).
@@ -144,12 +158,23 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 		h.vmu.Unlock()
 		return json.RawMessage(`{}`), nil
 	default:
-		return h.fleetTestHub.DeviceCall(ctx, call)
+		h.vmu.Lock()
+		node := h.nodes[call.Method]
+		h.vmu.Unlock()
+		if node == nil {
+			return h.fleetTestHub.DeviceCall(ctx, call)
+		}
+		out, err := node(p)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
 	}
 	h.vmu.Lock()
 	h.n++
 	id := cmp.Or(asked, fmt.Sprint("s", h.n))
-	if h.pick != nil {
+	picked := h.pick != nil && h.pick(id) != id
+	if picked {
 		id = h.pick(id)
 	}
 	conversation, during, answer := call.Method == assistant.DeviceAssistantSend, h.during, h.answer
@@ -160,7 +185,13 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 	cwd, _ := p["cwd"].(string)
 	sess := proto.Session{SessionID: id, MachineID: call.Device, Cwd: cmp.Or(cwd, "/home/u/.persona/assistant"), Assistant: conversation,
 		Agent: map[bool]string{false: "claude"}[conversation], Launcher: map[bool]string{false: "claude"}[conversation], Status: proto.StatusIdle, UpdatedAt: h.at}
-	h.list(call.Device, sess)
+	if picked {
+		h.vmu.Lock()
+		h.unlisted = append(h.unlisted, sess)
+		h.vmu.Unlock()
+	} else {
+		h.list(call.Device, sess)
+	}
 	if during != nil {
 		during(call.Method, id)
 	}
@@ -182,18 +213,36 @@ func (h *visitorHub) agentStarts() []map[string]any {
 	return slices.Clone(h.starts)
 }
 
-// listed says whether the node on machine lists session.
+// listed says whether the node on machine lists session (once the starts under way have answered).
 func (h *visitorHub) listed(machine, session string) bool {
+	h.settle()
 	h.fleetTestHub.mu.Lock()
 	defer h.fleetTestHub.mu.Unlock()
 	return slices.ContainsFunc(h.sessions[machine], func(s proto.Session) bool { return s.SessionID == session })
 }
 
-// last is the session the node on machine listed last.
+// last is the session the node on machine listed last (once the starts under way have answered).
 func (h *visitorHub) last(machine string) string {
+	h.settle()
 	h.fleetTestHub.mu.Lock()
 	defer h.fleetTestHub.mu.Unlock()
 	return h.sessions[machine][len(h.sessions[machine])-1].SessionID
+}
+
+// settle lists the sessions starts answered under ids of the nodes' own, but for one the node lists already.
+func (h *visitorHub) settle() {
+	h.vmu.Lock()
+	unlisted := h.unlisted
+	h.unlisted = nil
+	h.vmu.Unlock()
+	for _, sess := range unlisted {
+		h.fleetTestHub.mu.Lock()
+		known := slices.ContainsFunc(h.sessions[sess.MachineID], func(s proto.Session) bool { return s.SessionID == sess.SessionID })
+		h.fleetTestHub.mu.Unlock()
+		if !known {
+			h.list(sess.MachineID, sess)
+		}
+	}
 }
 
 // visitorWorld is the owner's assistant over real Postgres with their private data seeded (platformtest): their main

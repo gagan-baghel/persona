@@ -122,7 +122,8 @@ func (s *Service) originSet(ctx context.Context, machine, id, origin, ref, ext s
 	s.noteOrigin(ctx, id, convOrigin{MachineID: machine, Origin: origin, Ref: ref, Ext: ext})
 }
 
-// noteOrigin is originSet of n, which keeps a visitor noted before; an error: not noted (the book unread or unsaved).
+// noteOrigin is originSet of n, which keeps a visitor noted before; an error: not noted (the book unread or unsaved, or
+// n a visitor's (DM) while a start noted id someone else's: never theirs).
 func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) error {
 	if id == "" {
 		return nil
@@ -130,9 +131,9 @@ func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) error
 	n.Origin = firstNonEmpty(n.Origin, OriginUser)
 	b := &s.origins
 	b.mu.Lock()
-	if !s.originsLocked(ctx) {
+	if !s.originsLocked(ctx) || n.DM != "" && b.m[id] != nil && b.m[id].By != originByBackfill && b.m[id].DM != n.DM {
 		b.mu.Unlock()
-		return errors.New("the conversations' origins could not be read")
+		return errors.New("the conversations' origins could not be read, or name it someone else's")
 	}
 	o := b.m[id]
 	n.Visitor, n.DM = n.Visitor || o != nil && o.Visitor, cmp.Or(cmp.Or(o, &convOrigin{}).DM, n.DM)

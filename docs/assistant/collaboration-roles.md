@@ -231,7 +231,9 @@ The manager component `server/internal/assistant/checkpointfork` records each ca
 source session and turn, candidate session, worktree path, branch, optional parent to-do and closed state (`active`,
 `adopted`, `discarded`), so candidates survive restarts. Each resolution atomically claims the candidate row before
 any side effect, so concurrent adopt and discard requests cannot stop or remove an adopted candidate's work. All
-routes require the `workspace_checkpoint_rewind` switch and a full-access device:
+routes require the `workspace_checkpoint_rewind` switch and a full-access device. A fork is the owner's own: a source
+session in a private-chat visitor's tree, or one whose tree cannot be told yet, is refused before anything is asked of
+its node (409 `visitor_session`, assistant.md "Guest conversations"):
 
 | Route | Meaning |
 | --- | --- |

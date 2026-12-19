@@ -961,12 +961,14 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		}
 	}
 	kept := "" // a visitor's start: kept as theirs under the id it is given first, and under the one it answers (larkxdm/visitor_starts.go)
-	if p, _ := params.(map[string]any); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil {
+	if p := larkxComponent(s).StartRequest(params, agentnaming.StartsSession(method) || method == DeviceAssistantSend); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil {
 		todo, _ := s.todoNow(cmp.Or(p["todo_creation_id"], p["creation_id"], ctx.Value(placementTaskKey{}), any("")).(string)) // the to-do it is for
 		from, _ := ctx.Value(startFromKey{}).(string)                                                                          // else what started it
 		root, err := larkxComponent(s).KeepStart(ctx, cmp.Or(requestrole.Visitor(ctx), s.visitor(ctx, "", cmp.Or(todo.Origin, from))), cmp.Or(todo.Origin, from), device, method, p, s.startRuns)
 		if kept = root; err != nil {
 			return beforeNodeWrite(method, rpc.NotSent(err)) // (outward_reader.go)
+		} else if root != "" {
+			params = p // a typed request too: as kept, under the id it is given
 		}
 	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
@@ -1241,7 +1243,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		attempted.Store(true)
 	}
 	res, err := s.callDevice(cctx, p)
-	err = cmp.Or(err, larkxComponent(s).KeepAnswer(ctx, kept, device, method, params, res)) // answered under another id: kept theirs too, or stopped
+	res, err = larkxComponent(s).KeepAnswer(ctx, kept, device, method, params, res, err, s.sessionKnown) // answered under another id: kept theirs too, stopped, or refused
 	if err != nil && sessionSend {
 		if sent, ok := params.(map[string]any); ok {
 			id, _ := sent["session_id"].(string)

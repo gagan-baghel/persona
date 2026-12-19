@@ -17,7 +17,8 @@ var errLost = errors.New("the answer was lost")
 // Claude, Claude's desktop app, a runtime engine's host, a node that does not take it), or whose book cannot be saved
 // is not made; the owner's starts, a resume and a guest's are not looked at. While its tree cannot be told, only a
 // Claude start that comes from somewhere is made, kept as come from there. An answer under another id is kept too,
-// or the session stopped. An unreadable book is no answer, and it is read again once it reads.
+// or the session stopped, unless that id is one the hub knows or cannot tell of: then the start is refused, nothing
+// kept or stopped. An unreadable book is no answer, and it is read again once it reads.
 func TestVisitorStartsAreKept(t *testing.T) {
 	ctx := context.Background()
 	h := &stopHost{testHost: &testHost{store: &testStore{}}, stopped: &[]string{}}
@@ -104,11 +105,33 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	}
 	from = ""
 
-	// A node that answered under another id than the one it was given: that one is the visitor's too, or stopped.
+	// A node that answered under another id than the one it was given: that one is the visitor's too, or stopped; one
+	// the hub knows (known), keeps for any visitor, or cannot tell of is refused with nothing kept or stopped, and no
+	// answer to read it from.
+	known := map[string]bool{"owner-main": true, "owner-agent": true}
 	answer := func(s *Service, root, method, given, answered string) error {
 		key := map[bool]string{true: "new_session_id", false: "session_id"}[method == "assistant.send"]
-		res := map[bool]string{true: `{"session_id":%q}`, false: `{"session":{"session_id":%q}}`}[method == "assistant.send"]
-		return s.KeepAnswer(ctx, root, "mac", method, map[string]any{key: given}, json.RawMessage(fmt.Sprintf(res, answered)))
+		res := json.RawMessage(fmt.Sprintf(map[bool]string{true: `{"session_id":%q}`, false: `{"session":{"session_id":%q}}`}[method == "assistant.send"], answered))
+		got, err := s.KeepAnswer(ctx, root, "mac", method, map[string]any{key: given}, res, nil, func(_ context.Context, machine, id string) bool {
+			return machine != "mac" || known[id]
+		})
+		if (err == nil) != (string(got) == string(res)) || err != nil && got != nil {
+			t.Errorf("KeepAnswer(%s, %s) answered %s with %v", root, answered, got, err)
+		}
+		return err
+	}
+	if got, err := s.KeepAnswer(ctx, "full", "mac", "session.start", map[string]any{"session_id": "given-2"}, nil, errLost, nil); got != nil || err != errLost {
+		t.Errorf("a failed start's answer: %s %v", got, err)
+	}
+	for _, id := range []string{"owner-main", "owner-agent", "asked", "given-1"} { // known; kept, for this visitor too
+		if err := answer(s, "full", "session.start", "given-2", id); err == nil || !strings.Contains(err.Error(), "already known") {
+			t.Errorf("an answer under %s, an id the hub knows: %v", id, err)
+		}
+	}
+	check(s, "owner-main", "")
+	check(s, "owner-agent", "")
+	if len(*h.stopped) != 0 {
+		t.Errorf("a session the hub knows was stopped: %v", *h.stopped)
 	}
 	if err := answer(s, "full", "session.start", "given-2", "node-picked"); err != nil {
 		t.Errorf("an answer under another id: %v", err)
@@ -134,12 +157,16 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	flaky := &flakyStore{testStore: h.store}
 	down := &Service{newID: h.allocSessionID}
 	down.Bind(storeHost{*h, flaky})
-	flaky.down = true
+	flaky.unsaved = true
 	if err := start(down, "full", "session.start", map[string]any{"launcher": "claude"}); err == nil {
 		t.Error("a start whose session could not be kept was made")
 	}
 	if err := answer(down, "full", "session.start", "asked", "lost-one"); err == nil || len(*h.stopped) != 1 || (*h.stopped)[0] != "mac/lost-one" {
 		t.Errorf("an answer under another id that could not be kept: %v, stopped %v", err, *h.stopped)
+	}
+	flaky.unsaved, flaky.down = false, true
+	if err := answer(down, "full", "session.start", "asked", "untold-one"); err == nil || len(*h.stopped) != 1 {
+		t.Errorf("an answer under an id that cannot be told of: %v, stopped %v", err, *h.stopped)
 	}
 	if _, err := down.VisitorKept(ctx, "owner-agent"); err == nil {
 		t.Error("an unreadable book is read as saying nothing")
@@ -159,6 +186,9 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	full := &record{Key: "ou_v/oc_v", SessionID: "full", FullSession: true, At: time.Now()}
 	s.larkxDMBook().records, s.larkxDMBook().loaded = map[string]*record{full.Key: full}, true
 	check(s, "full", "full")
+	if err := answer(s, "other", "session.start", "given-9", "full"); err == nil { // a visitor's full session
+		t.Errorf("an answer under a full session's id was kept: %v", err)
+	}
 }
 
 // storeHost is stopHost over another store.
@@ -181,10 +211,10 @@ func (h stopHost) StopGuestSession(_ context.Context, machine, session string) b
 	return true
 }
 
-// flakyStore is a store whose reads and writes fail while down.
+// flakyStore is a store whose reads and writes fail while down, and whose writes fail while unsaved.
 type flakyStore struct {
 	*testStore
-	down bool
+	down, unsaved bool
 }
 
 func (f *flakyStore) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -195,8 +225,31 @@ func (f *flakyStore) Setting(ctx context.Context, key string, out any) (bool, er
 }
 
 func (f *flakyStore) PutSetting(ctx context.Context, key string, v any) error {
-	if f.down {
+	if f.down || f.unsaved {
 		return errLost
 	}
 	return f.testStore.PutSetting(ctx, key, v)
+}
+
+// A typed start request is read as its node reads it, so that whose tree it is in is read from it as from a map; a
+// map is itself, and a call that starts nothing is not read.
+func TestStartRequestReadsATypedStart(t *testing.T) {
+	type typed struct {
+		Cwd      string `json:"cwd"`
+		Launcher string `json:"launcher,omitempty"`
+		TodoID   string `json:"todo_creation_id,omitempty"`
+		Epoch    int64  `json:"epoch"`
+	}
+	s := &Service{}
+	p := s.StartRequest(typed{Cwd: "/w", Launcher: "codex", TodoID: "todo_v", Epoch: 1<<62 + 1}, true)
+	if p["launcher"] != "codex" || p["todo_creation_id"] != "todo_v" || fmt.Sprint(p["epoch"]) != fmt.Sprint(int64(1<<62+1)) {
+		t.Errorf("a typed start read as %v", p)
+	}
+	m := map[string]any{"launcher": "claude"}
+	if got := s.StartRequest(m, true); got == nil || fmt.Sprintf("%p", got) != fmt.Sprintf("%p", m) {
+		t.Errorf("a map was read as %v", got)
+	}
+	if s.StartRequest(typed{Cwd: "/w"}, false) != nil || s.StartRequest(func() {}, true) != nil || s.StartRequest(nil, true) != nil {
+		t.Error("a call that starts nothing, or a request that cannot be read, was read")
+	}
 }

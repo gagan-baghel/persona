@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +102,11 @@ var startOptOuts = map[string]string{
 	"startBackground":           "the background supervisor's own conversation: it is the supervisor of the tasks no leader supervises (supervise_background.go)",
 	"startReviewConversation":   "the weekly review meeting's call conversation: the owner talks to it on the call they booked, and the call and the review's meeting record follow it (extensions.go)",
 	"deliverExternalWatchWake":  "an external watch rule's own wake conversation: hits are claimed by the watch store (OriginTask / watch ID) and its turns report through notify_user (inbox_external_watch.go)",
+	// Found once the start paths were scanned for in every package rather than four named ones.
+	"Fork":                                "a checkpoint fork's candidate: the owner forks a turn from the app or with workspace_fork in a Main or Direction conversation, and adopts or discards it (checkpointfork)",
+	"StartReplacement":                    "the owner's direction handoff in the app opens the direction's replacement conversation, which leads the direction from then on (convpins/handoff.go)",
+	"assistant/ownerwords/progress.begin": "the owner's progress run's own conversation: the run serves its tools and ends it, and its card shows what it found (ownerwords/progress)",
+	"followupSend":                        "a follow-up question the owner asks on a meeting recording: the user's own conversation (modules/recording)",
 }
 
 // supervisionCalls make or keep a ledger.
@@ -142,26 +149,44 @@ func TestEveryStartPathIsSupervisedOrOptedOut(t *testing.T) {
 	}
 }
 
-// startPaths are the functions of the root and of the components that start on their own: the models (internal/
-// assistant/models, which starts the launcher repair Agent on a node itself, #23574), the schedule (internal/
-// assistant/schedule, whose task runs open their conversations through its Host, #23799), the session review
-// (internal/assistant/sessionreview, whose reviewer starts through its Host and whose Send resumes a stopped source
-// session on its node, #7891) and the side chats (internal/assistant/aside, whose openAside starts a conversation
-// through its Host when the node makes no copy, #7891), and the start entries among them. A start entry of a component
-// must have a name the root has not, so each list names one function.
+// startPaths are the functions of the root and of every package under internal/assistant and internal/modules that
+// starts on its own (a component that calls session.start on a node itself, as the models' launcher repair Agent,
+// #23574, and the checkpoint fork's candidate do, or that starts through its Host, as the schedule's runs, #23799, the
+// session review's reviewer and the side chats do, #7891), and the start entries among them. The packages are found by
+// walking the tree, not named, so a start a new package adds is an entry too. A component's entry whose name the root
+// (or another component) has too is named with its package's path (assistant/ownerwords/progress.begin).
 func startPaths(t *testing.T) (map[string]pkgFunc, []string) {
 	t.Helper()
-	funcs := parsePackageFuncs(t, filepath.Join("..", "assistant"))
+	root := filepath.Join("..", "assistant")
+	funcs := parsePackageFuncs(t, root)
 	entries := startEntries(funcs)
-	for _, dir := range []string{"models", "schedule", "sessionreview", "aside"} {
-		component := parsePackageFuncs(t, filepath.Join("..", "assistant", dir))
-		for _, name := range startEntries(component) {
-			if f, ok := funcs[name]; ok {
-				t.Fatalf("%s starts an Agent in %s and the root has a function of that name (%s): rename one", name,
-					component[name].file, f.file)
+	for _, tree := range []string{root, filepath.Join("..", "modules")} {
+		err := filepath.WalkDir(tree, func(dir string, d fs.DirEntry, err error) error {
+			if err != nil || !d.IsDir() || dir == root {
+				return err
+			} else if d.Name() == "testdata" {
+				return filepath.SkipDir
 			}
-			funcs[name] = component[name]
-			entries = append(entries, name)
+			component := parsePackageFuncs(t, dir)
+			for name, f := range component { // its own start (k.start) is none: a component starts through its Host
+				f.calls = maps.Clone(f.hostCalls)
+				for c := range f.ownCalls {
+					f.calls[c] = f.calls[c] || startWrappers[c] != ""
+				}
+				component[name] = f
+			}
+			for _, name := range startEntries(component) {
+				key := name
+				if _, ok := funcs[name]; ok { // the root's, or another component's: named with its package's path
+					key = filepath.ToSlash(strings.TrimPrefix(dir, filepath.Join("..")+string(filepath.Separator))) + "." + name
+				}
+				funcs[key] = component[name]
+				entries = append(entries, key)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 	sort.Strings(entries)
@@ -173,6 +198,7 @@ func startPaths(t *testing.T) (map[string]pkgFunc, []string) {
 type pkgFunc struct {
 	file                   string
 	calls                  map[string]bool
+	ownCalls, hostCalls    map[string]bool // calls of the receiver's own methods, and of its Host's
 	idents                 map[string]bool
 	hasCall                bool
 	startOutsideComparison bool
@@ -212,7 +238,7 @@ func parsePackageFuncs(t *testing.T, dir string) map[string]pkgFunc {
 			}
 			f, ok := out[fd.Name.Name]
 			if !ok {
-				f = pkgFunc{file: path, calls: map[string]bool{}, idents: map[string]bool{}}
+				f = pkgFunc{file: path, calls: map[string]bool{}, ownCalls: map[string]bool{}, hostCalls: map[string]bool{}, idents: map[string]bool{}}
 			}
 			// A component's methods call each other on their own receiver (c.startScheduledConversation), not on s.
 			self := "s"
@@ -225,20 +251,33 @@ func parsePackageFuncs(t *testing.T, dir string) map[string]pkgFunc {
 					f.hasCall = true
 					switch fn := x.Fun.(type) {
 					case *ast.SelectorExpr: // the receiver's own methods only (s.start, not a timer's or a process's)
-						if recv, ok := fn.X.(*ast.Ident); ok && (recv.Name == "s" || recv.Name == self) {
-							f.calls[fn.Sel.Name] = true
+						// The root's adapter of a component's Host calls the Service's method on its own (h.s.start).
+						if sel, ok := fn.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "s" {
+							if _, ok := sel.X.(*ast.Ident); ok {
+								f.calls[fn.Sel.Name], f.ownCalls[fn.Sel.Name] = true, true
+							}
 						}
-						// A component starts through its Host (c.host.StartResolvedFrom): the Host method only
-						// forwards to the root function of that name, so the call counts as that one (#23574).
-						if sel, ok := fn.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "host" {
+						if recv, ok := fn.X.(*ast.Ident); ok && (recv.Name == "s" || recv.Name == self) {
+							f.calls[fn.Sel.Name], f.ownCalls[fn.Sel.Name] = true, true
+						}
+						// A component starts through its Host (c.host.StartResolvedFrom, s.h.StartSignedIn, host.X): the
+						// Host method only forwards to the root function of that name, so the call counts as that one
+						// (#23574).
+						if hostCall(fn.X) {
 							f.calls[fn.Sel.Name] = true
 							f.calls[strings.ToLower(fn.Sel.Name[:1])+fn.Sel.Name[1:]] = true
+							f.hostCalls[fn.Sel.Name] = true
+							f.hostCalls[strings.ToLower(fn.Sel.Name[:1])+fn.Sel.Name[1:]] = true
 						}
 					}
 				case *ast.Ident:
 					f.idents[x.Name] = true
 					if x.Name == "DeviceSessionStart" {
-						expr, comparison := parents[len(parents)-1].(*ast.BinaryExpr)
+						up := parents[len(parents)-1]
+						if sel, ok := up.(*ast.SelectorExpr); ok && sel.Sel == x && len(parents) > 1 { // assistantwire.DeviceSessionStart
+							up = parents[len(parents)-2]
+						}
+						expr, comparison := up.(*ast.BinaryExpr)
 						if !comparison || (expr.Op != token.EQL && expr.Op != token.NEQ) {
 							f.startOutsideComparison = true
 						}
@@ -252,6 +291,15 @@ func parsePackageFuncs(t *testing.T, dir string) map[string]pkgFunc {
 	return out
 }
 
+// hostCall says whether x is a component's Host, as a field or a variable (host, h).
+func hostCall(x ast.Expr) bool {
+	if sel, ok := x.(*ast.SelectorExpr); ok {
+		x = sel.Sel
+	}
+	id, ok := x.(*ast.Ident)
+	return ok && (id.Name == "host" || id.Name == "h")
+}
+
 // startEntries are the functions that start an Agent (a call with DeviceSessionStart) or call a start primitive, the
 // wrappers followed to their callers; the primitives themselves, and the wrappers, are not entries.
 func startEntries(funcs map[string]pkgFunc) []string {
@@ -261,8 +309,11 @@ func startEntries(funcs map[string]pkgFunc) []string {
 	}
 	seen := map[string]bool{}
 	for name, f := range funcs {
-		if slices.Contains(startPrimitives, name) || startWrappers[name] != "" {
-			continue // a primitive or a wrapper is no entry of its own: its callers are
+		// A primitive or a wrapper is no entry of its own: its callers are; nor is the root's adapter of a component's
+		// Host that only forwards to one (StartSignedIn: startSignedIn), whose component's callers are.
+		lower := strings.ToLower(name[:1]) + name[1:]
+		if slices.Contains(startPrimitives, name) || startWrappers[name] != "" || slices.Contains(startPrimitives, lower) || startWrappers[lower] != "" {
+			continue
 		}
 		// A pure method-name comparison (tracksNodeWrite) sends nothing. Keep a
 		// comparison followed by a dynamic call and every other use of the method.
@@ -278,22 +329,28 @@ func startEntries(funcs map[string]pkgFunc) []string {
 	return out
 }
 
-// A method-name classifier is not a start. Passing, forwarding, or checking a
-// method before invoking it must still expose that entry to the supervision guard.
+// A method-name classifier is not a start, a package's name for the method included (wire.DeviceSessionStart). Passing,
+// forwarding, or checking a method before invoking it must still expose that entry to the supervision guard, as must
+// the root's adapter of a component's Host that starts under a name of its own; one that only forwards to a start of its
+// name (StartSignedIn: startSignedIn) is no entry, its component's callers are.
 func TestStartPathsDistinguishMethodChecksFromWrites(t *testing.T) {
 	dir := t.TempDir()
 	const src = `package example
 func classifies(m string) bool { return m == DeviceSessionStart || m != DeviceSessionSend }
+func classifiesQualified(m string) bool { return m == wire.DeviceSessionStart }
+func callsQualified() { call(wire.DeviceSessionStart) }
 func direct() { call(DeviceSessionStart) }
 func forwarded() string { return DeviceSessionStart }
 func checked(m string) { if m == DeviceSessionStart { call(m) } }
 func countsAsAResume(s *Service) { s.start() }
+func (h fooHost) OpensSide() { h.s.startConversation() }
+func (h fooHost) StartSignedIn() { h.s.startSignedIn() }
 `
 	if err := os.WriteFile(filepath.Join(dir, "starts.go"), []byte(src), 0600); err != nil {
 		t.Fatal(err)
 	}
 	got := startEntries(parsePackageFuncs(t, dir))
-	if want := []string{"checked", "countsAsAResume", "direct", "forwarded"}; !slices.Equal(got, want) {
+	if want := []string{"OpensSide", "callsQualified", "checked", "countsAsAResume", "direct", "forwarded"}; !slices.Equal(got, want) {
 		t.Errorf("start entries = %v, want %v", got, want)
 	}
 }
