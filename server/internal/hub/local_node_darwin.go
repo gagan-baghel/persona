@@ -38,7 +38,7 @@ func syncLocalNodeMode(ctx context.Context, root string, services serviceFinder,
 	var first error
 	// Persona installs the resident in the current user's login session.
 	for _, label := range []string{"com.persona.node", compat.NodeLabel} {
-		job, ok := readLaunchdJob(filepath.Join(services.home, "Library", "LaunchAgents", label+".plist"))
+		job, ok := readLaunchdJob(filepath.Join(services.Home(), "Library", "LaunchAgents", label+".plist"))
 		if !ok || job.Disabled() || job.Label() != label || len(job.Args()) < 3 ||
 			job.Args()[1] != "node" || !slices.Contains(job.Args()[2:], "--attach") {
 			continue

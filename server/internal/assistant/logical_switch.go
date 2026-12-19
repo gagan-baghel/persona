@@ -356,11 +356,11 @@ func (s *Service) beginLogicalSwitchWithBinding(ctx context.Context, machine, id
 	if !known && !p.AllowOfflineSource || known && (!row.Assistant || row.PaneID != "") {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
-	if p.Carry.Valid() {
+	if p.Carry.Valid() { // settled offline/placeholder sources may rotate (#35614); unknown stays fail-closed
 		cfg := s.settings(ctx)
 		_, guest, guestErr := s.guestOf(ctx, machine, id)
-		if guestErr != nil || guest || id == cfg.Main || id == cfg.BackgroundSupervisor || row.Archived || row.IsDeleted() || row.LogicalPlaceholder ||
-			row.Status == proto.StatusUnknown || row.Status == proto.StatusOffline {
+		if guestErr != nil || guest || id == cfg.Main || id == cfg.BackgroundSupervisor || row.Archived || row.IsDeleted() ||
+			row.Status == proto.StatusUnknown {
 			return nil, logicalRefusal(ctx, "unavailable")
 		}
 	}
