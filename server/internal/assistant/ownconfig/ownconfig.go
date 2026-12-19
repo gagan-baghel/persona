@@ -238,6 +238,7 @@ func (c Config) Over(h assistantwire.Hello) assistantwire.Hello {
 	h.Assistant.InternalFleetAutonomy = c.Assistant != nil && c.Assistant.InternalFleetAutonomy
 	if a := c.Assistant; a != nil {
 		h.Assistant.MemoryDreaming = a.MemoryDreaming != nil && *a.MemoryDreaming
+		h.Assistant.MemoryDreamingSet = a.MemoryDreaming != nil
 		h.Assistant.OutboundVoiceGate = a.OutboundVoiceGate
 		h.Assistant.OutboundComposeMode = a.OutboundComposeMode
 		h.Assistant.OutboundDocBriefMode = a.OutboundDocBriefMode

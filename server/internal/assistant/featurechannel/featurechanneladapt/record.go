@@ -43,6 +43,13 @@ type Record struct {
 	// SidebarDerivedNav enables the 3-tab Assistant sidebar and derived work navigation across clients (#25221). nil
 	// is off (the default).
 	SidebarDerivedNav *bool `json:"sidebar_derived_nav,omitempty"`
+	// MemoryDreaming consolidates durable preferences and explicit corrections from the idle main chat into
+	// dreaming.md in Memory. Nil follows manager.json's assistant.memory_dreaming, then the channel.
+	MemoryDreaming *bool `json:"memory_dreaming,omitempty"`
+	// outside is what manager.json, the environment and settings kept elsewhere say for the features they still
+	// decide (WithLock, WithFileDefault, WithChoiceElsewhere); the caller adds it for each decision, and it is never
+	// stored.
+	outside outside
 }
 
 // fields is every choice r holds, by the field's JSON name.
@@ -59,6 +66,7 @@ func (r Record) fields() map[string]*bool {
 		"worktree_build_cache":        r.WorktreeBuildCache,
 		"health_strength_atlas":       r.HealthStrengthAtlas,
 		"sidebar_derived_nav":         r.SidebarDerivedNav,
+		"memory_dreaming":             r.MemoryDreaming,
 	}
 }
 

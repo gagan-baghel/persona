@@ -16,7 +16,8 @@ type managerField struct {
 }
 
 // FromSettings is what every registered feature is for a manager on channel c that runs modules, whose owner chose
-// the Labs choices in labs and the settings in r, and which keeps the previous behaviors r lists (an id this version
+// the Labs choices in labs and the settings in r, with what manager.json, the environment and settings kept elsewhere
+// say added to r (WithLock, WithFileDefault, WithChoiceElsewhere), and which keeps the previous behaviors r lists (an id this version
 // does not register is passed over). A field that stores no registered feature's choice, or a feature
 // managerFields lists that neither holds, is a defect: the manager's settings and spec/features.yaml disagree.
 func FromSettings(c featurechannel.Channel, labs assistantwire.UILabs, r Record,
@@ -44,7 +45,7 @@ func FromSettings(c featurechannel.Channel, labs assistantwire.UILabs, r Record,
 	for name := range all {
 		defect.Raise("featurechanneladapt.FromSettings", "a setting that stores no registered feature's choice: "+name)
 	}
-	return featurechannel.Decide(featurechannel.RegistryAll(), choices)
+	return featurechannel.Decide(featurechannel.RegistryAll(), r.outside.choose(choices))
 }
 
 // choicesByName is every choice labs and r hold, by the setting's name; a name both hold is a defect.

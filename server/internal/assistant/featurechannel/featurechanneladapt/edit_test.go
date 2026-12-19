@@ -31,8 +31,8 @@ func TestCheckRefusesWhatTheManagerCannotWrite(t *testing.T) {
 			assistantwire.FeatureEditRejection{Code: "feature_removed", Feature: "tasks_kernel", Removed: true}},
 		{"a device's feature", assistantwire.FeatureEdit{FeatureOverrides: map[string]*bool{"graph_narrow": choice(true)}},
 			assistantwire.FeatureEditRejection{Code: "feature_not_per_manager", Feature: "graph_narrow"}},
-		{"a feature manager.json decides", assistantwire.FeatureEdit{FeatureOverrides: map[string]*bool{"memory_dreaming": nil}},
-			assistantwire.FeatureEditRejection{Code: "feature_not_per_manager", Feature: "memory_dreaming"}},
+		{"a feature with a setting of its own", assistantwire.FeatureEdit{FeatureOverrides: map[string]*bool{"sota_tool_surface": nil}},
+			assistantwire.FeatureEditRejection{Code: "feature_not_per_manager", Feature: "sota_tool_surface"}},
 		{"the context menu", assistantwire.FeatureEdit{FeatureOverrides: map[string]*bool{"main_context_menu": choice(true)}},
 			assistantwire.FeatureEditRejection{Code: "feature_set_through_ui_labs", Feature: "main_context_menu"}},
 	} {

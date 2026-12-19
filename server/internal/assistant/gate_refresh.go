@@ -32,7 +32,7 @@ func (s *Service) sotaToolSurfaceOn(ctx context.Context) bool {
 
 func (s *Service) ToolSurfaceStatus(ctx context.Context) assistantwire.ToolSurfaceStatus {
 	v := s.settings(ctx)
-	return settings.ResolveToolSurface(v.ToolSurface, s.commandGate.Features().ToolSurfaceMode(), settings.BoolOn(v.LoadAllTools))
+	return settings.ResolveToolSurface(v.ToolSurface, s.commandGate.Features().ToolSurfaceMode(), settings.BoolOn(v.LoadAllTools), settings.ToolSurfaceChannelOn(v.UILabs, v.Record))
 }
 
 func (s *Service) UpdateToolSurface(ctx context.Context, update assistantwire.ToolSurfaceUpdate) (assistantwire.ToolSurfaceStatus, error) {

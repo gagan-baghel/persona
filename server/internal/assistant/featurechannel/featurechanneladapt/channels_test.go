@@ -8,6 +8,19 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
+// listedCount is how many features Channels lists for a manager running every module: those whose choice is a
+// manager setting, those scoped to a device and those the channel began to decide (channel_since).
+func listedCount() int {
+	seen := map[featurechannel.Feature]bool{}
+	for _, m := range managerFields() {
+		seen[m.feature] = true
+	}
+	for _, f := range append(deviceFeatures(), channelJoined()...) {
+		seen[f] = true
+	}
+	return len(seen)
+}
+
 // decision is the decision Channels lists for id, failing the test when it lists none.
 func decision(t *testing.T, view assistantwire.FeatureChannels, id string) assistantwire.FeatureDecision {
 	t.Helper()
@@ -27,7 +40,7 @@ func TestChannelsListsTheFeaturesTheManagerDecides(t *testing.T) {
 	if view.FeatureChannel != "stable" {
 		t.Fatalf("channel %q, want stable", view.FeatureChannel)
 	}
-	if got, want := len(view.Features), len(managerFields())+len(deviceFeatures()); got != want {
+	if got, want := len(view.Features), listedCount(); got != want {
 		t.Fatalf("%d features listed, want %d", got, want)
 	}
 	if first := view.Features[0]; first.Feature != "sidebar_keep_place" || first.Stage != "beta" || first.Effective ||
@@ -38,7 +51,7 @@ func TestChannelsListsTheFeaturesTheManagerDecides(t *testing.T) {
 		t.Fatalf("terminal_webgl %+v, want a stable feature that stable turns on", webgl)
 	}
 	for _, d := range view.Features {
-		if slices.Contains([]string{"tasks_kernel", "memory_dreaming", "sota_tool_surface", "attention_decay"}, d.Feature) {
+		if slices.Contains([]string{"tasks_kernel", "attention_decay", "memrecall_snr"}, d.Feature) {
 			t.Errorf("Channels lists %s", d.Feature)
 		}
 	}

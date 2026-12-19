@@ -10,9 +10,10 @@ import (
 
 // Channels is what GET /api/v1/assistant says about the feature channel of a manager whose owner chose labs and r,
 // health saying whether it runs the Health module. It lists the features the manager decides: those whose choice is a
-// manager setting, and those scoped to a device, up to the channel. Removed features, those still decided outside
-// featurechannel (by manager.json, the environment or their own settings key), and those needing a module the manager
-// does not run are not listed. Display windows are projected for the current UTC calendar day; tests and other
+// manager setting, those the channel began to decide alongside manager.json (channel_since, with what the caller added to
+// r), and those scoped to a device, up to the channel. Removed features, those manager.json or the environment still
+// decide alone, those still decided under their own settings key, and those needing a module the manager does not run
+// are not listed. Display windows are projected for the current UTC calendar day; tests and other
 // in-package callers that need a fixed day use channelsAt.
 func Channels(labs assistantwire.UILabs, r Record, health bool) assistantwire.FeatureChannels {
 	return channelsAt(time.Now().UTC(), labs, r, health)
@@ -76,7 +77,7 @@ func runs(f featurechannel.Feature, modules []featurechannel.Module) bool {
 
 // listed says whether Channels lists feature f.
 func listed(f featurechannel.Feature) bool {
-	if slices.Contains(deviceFeatures(), f) {
+	if slices.Contains(deviceFeatures(), f) || slices.Contains(channelJoined(), f) {
 		return true
 	}
 	return slices.ContainsFunc(managerFields(), func(m managerField) bool { return m.feature == f })

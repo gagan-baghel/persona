@@ -173,8 +173,12 @@ type Placement struct {
 	// WorkMachines is retired; kept only for wire compatibility with older hubs and ignored.
 	WorkMachines []string `json:"work_machines,omitempty"`
 	// Standby: this hub is a member of a mesh group, whose center runs the scheduled tasks (docs/server/mesh.md).
-	Standby              bool                        `json:"standby,omitempty"`
-	MemoryDreaming       bool                        `json:"memory_dreaming,omitempty"`
+	Standby        bool `json:"standby,omitempty"`
+	MemoryDreaming bool `json:"memory_dreaming,omitempty"`
+	// MemoryDreamingSet says that the manager's own manager.json names assistant.memory_dreaming, so MemoryDreaming is
+	// its value even when false (a default the feature channel does not override, #35758). Only the manager's own merge
+	// sets it; it never travels.
+	MemoryDreamingSet    bool                        `json:"-"`
 	OutboundVoiceGate    proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
 	OutboundComposeMode  string                      `json:"outbound_compose_mode,omitempty"`
 	OutboundDocBriefMode string                      `json:"outbound_doc_brief_mode,omitempty"`

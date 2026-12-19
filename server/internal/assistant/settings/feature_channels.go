@@ -115,3 +115,32 @@ func SeeFeatureStages(ctx context.Context, st SettingsStore, key string, changed
 	}
 	changed()
 }
+
+// FeatureRecord is r with what manager.json and the settings kept outside r say for the features the feature channel
+// decides beside them (#35758): manager.json's assistant.memory_dreaming as its default, where the manager's own file
+// names it (h), the saved tool surface as the owner's choice and manager.json's assistant.sota_tool_surface (file) as a
+// lock. An invalid mode says nothing.
+func FeatureRecord(r featurechanneladapt.Record, h assistantwire.Placement, saved, file assistantwire.ToolSurfaceMode) featurechanneladapt.Record {
+	if h.MemoryDreamingSet || h.MemoryDreaming {
+		r = r.WithFileDefault(featurechannel.FeatureMemoryDreaming(), h.MemoryDreaming)
+	}
+	if saved.Valid() {
+		r = r.WithChoiceElsewhere(featurechannel.FeatureSotaToolSurface(), saved == assistantwire.ToolSurfaceCompact)
+	}
+	if file.Valid() {
+		r = r.WithLock(featurechannel.FeatureSotaToolSurface(), file == assistantwire.ToolSurfaceCompact)
+	}
+	return r
+}
+
+// MemoryDreamingOn says whether memory dreaming is on for settings labs and r: the owner's saved choice, else
+// manager.json's default (h), else a kept previous behavior, else the feature channel (#35758).
+func MemoryDreamingOn(labs assistantwire.UILabs, r featurechanneladapt.Record, h assistantwire.Placement) bool {
+	return featurechanneladapt.FromSettings(r.Channel(), labs, FeatureRecord(r, h, "", "")).On(featurechannel.FeatureMemoryDreaming())
+}
+
+// ToolSurfaceChannelOn says whether a kept previous behavior or the feature channel turns sota_tool_surface on for
+// settings labs and r: the default ResolveToolSurface uses while nothing is saved and manager.json sets nothing.
+func ToolSurfaceChannelOn(labs assistantwire.UILabs, r featurechanneladapt.Record) bool {
+	return featurechanneladapt.FromSettings(r.Channel(), labs, r).On(featurechannel.FeatureSotaToolSurface())
+}

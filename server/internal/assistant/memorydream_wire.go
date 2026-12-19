@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -41,13 +42,10 @@ func (s *Service) memoryDreamLoop(ctx context.Context) { s.memoryDreams().Loop(c
 // memoryDreamRoutes serves the memory dreaming's review routes (profile.go).
 func (s *Service) memoryDreamRoutes() { s.memoryDreams().Routes() }
 
-// memoryDreamingOn says whether memory dreaming is on in settings v: a saved choice wins over the manager's default,
-// which is false unless configured.
+// memoryDreamingOn says whether memory dreaming is on in settings v: a saved choice, then the manager's default, then
+// the feature channel (settings.MemoryDreamingOn).
 func (s *Service) memoryDreamingOn(ctx context.Context, v Settings) bool {
-	if v.MemoryDreaming != nil {
-		return *v.MemoryDreaming
-	}
-	return s.hello(ctx).Assistant.MemoryDreaming
+	return settings.MemoryDreamingOn(v.UILabs, v.Record, s.hello(ctx).Assistant)
 }
 
 // memoryDreaming says whether memory dreaming is on now.

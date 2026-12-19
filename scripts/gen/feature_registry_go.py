@@ -80,10 +80,16 @@ def render(doc):
 
 
 def manager_fields(doc):
-    """(field, feature id) for every feature a manager setting stores the owner's choice for, in the yaml's order."""
+    """(field, feature id) for every feature a manager setting stores the owner's choice for, in the yaml's order: a
+    manager.json default does not stop it (the caller passes the default), a lock does."""
     return [(f["stored"]["field"], f["id"]) for f in doc["features"]
             if f["stage"] != "removed" and f.get("scope") == "manager" and "field" in f.get("stored", {})
-            and "lock" not in f and "file_default" not in f]
+            and "lock" not in f]
+
+
+def channel_joined(doc):
+    """The id of every live feature with channel_since, in the yaml's order."""
+    return [f["id"] for f in doc["features"] if f["stage"] != "removed" and "channel_since" in f]
 
 
 def labs_windows(doc):
@@ -141,6 +147,13 @@ def render_fields(doc):
             "func modelCallers() []featurechannel.Feature {"]
     callers = [f"\t\tfeaturechannel.Feature{camel(fid)}()," for fid in model_callers(doc)]
     out += ["\treturn []featurechannel.Feature{", *callers, "\t}"] if callers else ["\treturn []featurechannel.Feature{}"]
+    out += ["}", "",
+            comment("channelJoined is every feature the channel began to decide after it existed (channel_since): Channels "
+                    "lists it, and a manager already on a channel that turns one on keeps its previous behavior "
+                    "(SeeStages)."),
+            "func channelJoined() []featurechannel.Feature {"]
+    joined = [f"\t\tfeaturechannel.Feature{camel(fid)}()," for fid in channel_joined(doc)]
+    out += ["\treturn []featurechannel.Feature{", *joined, "\t}"] if joined else ["\treturn []featurechannel.Feature{}"]
     out += ["}", ""]
     return "\n".join(out)
 

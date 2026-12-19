@@ -297,7 +297,8 @@ class GeneratorTest(unittest.TestCase):
     def test_manager_fields_are_the_stored_labs_choices(self):
         doc = _doc(_beta("labs_one"), _beta("locked", lock={"env": "PERSONA_X"}), _stable(), _removed(),
                    _beta("defaulted", file_default={"manager_json": "assistant.defaulted"}))
-        self.assertEqual(generator.manager_fields(doc), [("labs_one", "labs_one")])
+        # A manager.json default leaves the stored choice to the channel's decision; a lock does not.
+        self.assertEqual(generator.manager_fields(doc), [("labs_one", "labs_one"), ("defaulted", "defaulted")])
         self.assertIn('{name: "labs_one", feature: featurechannel.FeatureLabsOne()},', generator.render_fields(doc))
 
     def test_model_callers_are_the_features_costing_model_calls(self):
@@ -334,6 +335,23 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("func labsWindows() []labsWindow {\n\treturn []labsWindow{\n\t}\n}", text)
         self.assertNotIn('"time"', text)
         self.assertIn('import "github.com/nwverse/persona/server/internal/assistant/featurechannel"', text)
+
+    def test_channel_since_lists_the_features_the_channel_joined(self):
+        doc = _doc(_beta("joined", channel_since=datetime.date(2026, 12, 20)), _beta("plain"),
+                   _removed("gone", channel_since=datetime.date(2026, 12, 20)))
+        self.assertEqual(generator.channel_joined(doc), ["joined"])
+        self.assertIn("func channelJoined() []featurechannel.Feature {\n\treturn []featurechannel.Feature{\n"
+                      "\t\tfeaturechannel.FeatureJoined(),\n\t}\n}", generator.render_fields(doc))
+        self.assertIn("func channelJoined() []featurechannel.Feature {\n\treturn []featurechannel.Feature{}\n}",
+                      generator.render_fields(_doc(_beta("plain"))))
+
+    def test_channel_since_is_a_date_on_a_manager_feature(self):
+        good = _doc(_beta("joined", channel_since=datetime.date(2026, 12, 20)))
+        self.assertEqual(registry.validate(good), [])
+        for bad, message in ((_beta("text", channel_since="soon"), "channel_since must be a date"),
+                             (_stable("on_device", channel_since=datetime.date(2026, 12, 20)), "a device feature")):
+            errors = registry.validate(_doc(bad))
+            self.assertTrue(any(message in e for e in errors), errors)
 
     def test_a_cycle_of_needs_is_refused(self):
         doc = _doc(_beta("one", requires={"features": ["two"]}), _beta("two", requires={"features": ["one"]}))

@@ -55,7 +55,8 @@ func Check(e assistantwire.FeatureEdit, modules ...featurechannel.Module) opt.Op
 }
 
 // Edit is labs and r with e applied: the channel, and each choice written to the setting that stores it, nil
-// returning the feature to following the channel. A feature e names, or one labs and r now hold a choice for, no
+// returning the feature to following the channel. Moving to a channel is a choice of the stages it adds, so a feature
+// at one of them no longer keeps its previous behavior. A feature e names, or one labs and r now hold a choice for, no
 // longer keeps its previous behavior (Unchosen). It fails, changing nothing, when an expected value does not match
 // what labs and r hold for a value e writes: the channel in effect, or the stored choice (nil being none). An edit
 // Check refuses is a defect.
@@ -77,7 +78,9 @@ func Edit(labs assistantwire.UILabs, r Record, e assistantwire.FeatureEdit) (ass
 		}
 	}
 	if e.FeatureChannel != nil {
+		from := r.Channel()
 		r.FeatureChannel = *e.FeatureChannel
+		r.FeatureKeptPrevious = keptAfterMove(r.FeatureKeptPrevious, from, r.Channel())
 	}
 	labsNames := labsByName(labs)
 	for id, choice := range e.FeatureOverrides {
@@ -113,4 +116,15 @@ func (r *removedFeatures) VisitFeature(f featurechannel.Feature, _ featurechanne
 	if from == featurechannel.SourceRemoved() {
 		r.features = append(r.features, f)
 	}
+}
+
+// keptAfterMove is kept without the features a move from channel from to channel to turns on by the channel: the
+// move chose them. Ids this version does not register stay.
+func keptAfterMove(kept []string, from, to featurechannel.Channel) []string {
+	before := featurechannel.Decide(featurechannel.RegistryAll(), featurechannel.NewChoices(from))
+	after := featurechannel.Decide(featurechannel.RegistryAll(), featurechannel.NewChoices(to))
+	return slices.DeleteFunc(slices.Clone(kept), func(id string) bool {
+		f, failed := outcome.Unpack(FeatureFromWire(id))
+		return failed == nil && after.On(f) && !before.On(f)
+	})
 }

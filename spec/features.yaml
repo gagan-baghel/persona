@@ -26,6 +26,9 @@
 #   data_when_off keep_readonly | no_data
 #   beta_since    date the feature reached beta (trials still in beta when this file began: the day they were added)
 #   stable_since  {date, release}: when it reached stable and the first stable release that carried it
+#   channel_since the day the channel began to decide a feature that existed before (its stored choice, lock or
+#                 file default decided it alone until then). A manager that recorded its stages before, is on a channel
+#                 that turns the feature on and has no choice for it keeps its previous behavior (#35758).
 #   labs_window   optional discovery display window for a Labs trial: {owner, labs_until, settings_target}. It only
 #                 decides where the entry is presented: in Labs before labs_until, then settled into the named advanced
 #                 settings target on and after labs_until. It is decoupled from the release stage and never changes
@@ -375,6 +378,7 @@ features:
     stored: {field: memory_dreaming}
     file_default: {manager_json: assistant.memory_dreaming}
     beta_since: 2026-12-17
+    channel_since: 2026-12-20
     refs: [18472, 18531]
   - id: sota_tool_surface
     summary: A compact tool list for the main chat.
@@ -385,6 +389,7 @@ features:
     stored: {field: sota_tool_surface}
     lock: {manager_json: assistant.sota_tool_surface}
     beta_since: 2026-12-17
+    channel_since: 2026-12-20
     refs: [28998]
   - id: attention_decay
     summary: Record how the Assistant's notifications end.

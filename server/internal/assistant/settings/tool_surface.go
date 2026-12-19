@@ -19,14 +19,19 @@ const ToolSurfaceKey = "assistant.sota_tool_surface"
 var ErrToolSurfaceChanged = errors.New("compact tool surface changed")
 var ErrToolSurfaceFile = errors.New("compact tool surface controlled by manager.json")
 
-// ResolveToolSurface projects the saved choice and the active setting. An explicit file value takes precedence.
-func ResolveToolSurface(saved, file assistantwire.ToolSurfaceMode, loadAll bool) assistantwire.ToolSurfaceStatus {
+// ResolveToolSurface projects the saved choice and the active setting. An explicit file value takes precedence;
+// channelOn says the feature channel turns sota_tool_surface on, which makes the unsaved default compact.
+func ResolveToolSurface(saved, file assistantwire.ToolSurfaceMode, loadAll, channelOn bool) assistantwire.ToolSurfaceStatus {
 	source := assistantwire.ToolSurfaceSettings
 	if !saved.Valid() {
 		saved, source = assistantwire.ToolSurfaceLegacy, assistantwire.ToolSurfaceDefault
 	}
 	out := assistantwire.ToolSurfaceStatus{
 		ConfiguredMode: saved, EffectiveMode: saved, Source: source, FileMode: file, IncludesDirections: true,
+	}
+	// Unsaved, the feature channel decides the default (sota_tool_surface, #35758): compact where it turns it on.
+	if source == assistantwire.ToolSurfaceDefault && channelOn {
+		out.EffectiveMode = assistantwire.ToolSurfaceCompact
 	}
 	if file.Valid() {
 		out.EffectiveMode, out.Source = file, assistantwire.ToolSurfaceFile
@@ -41,7 +46,7 @@ func CheckToolSurfaceUpdate(saved, file assistantwire.ToolSurfaceMode, update as
 	if !update.Valid() {
 		return i18n.Err("assistant-capabilities.tool_surface_invalid")
 	}
-	status := ResolveToolSurface(saved, file, false)
+	status := ResolveToolSurface(saved, file, false, false)
 	if status.FileMode.Valid() {
 		return ErrToolSurfaceFile
 	}

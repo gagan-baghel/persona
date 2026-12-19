@@ -10,7 +10,7 @@ import (
 // A manager that has recorded nothing only records: every feature it decides, at its stage, and nothing kept.
 func TestTheFirstRecordKeepsNothing(t *testing.T) {
 	r := SeeStages(assistantwire.UILabs{}, Record{})
-	if got, want := len(r.FeatureSeenStage), len(managerFields())+len(deviceFeatures()); got != want {
+	if got, want := len(r.FeatureSeenStage), listedCount(); got != want {
 		t.Fatalf("%d stages recorded, want %d", got, want)
 	}
 	if r.FeatureSeenStage["terminal_webgl"] != "stable" || r.FeatureSeenStage["review_report"] != "beta" {

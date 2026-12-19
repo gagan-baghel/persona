@@ -33,7 +33,7 @@ TOP_LEVEL_KEYS = frozenset({"schema_version", "features"})
 LIVE_REQUIRED = frozenset({"id", "summary", "stage", "audience", "scope", "clients", "refs"})
 LIVE_OPTIONAL = frozenset({
     "stored", "lock", "file_default", "requires", "kind", "cost", "data_when_off", "beta_since", "stable_since",
-    "labs_window",
+    "labs_window", "channel_since",
 })
 REMOVED_REQUIRED = frozenset({"id", "summary", "stage", "removed"})
 REMOVED_OPTIONAL = frozenset({"refs"})
@@ -203,6 +203,12 @@ def _check_live(where, entry, stage, errors):
                 errors.append(f"{where}.stable_since.release must be a stable release tag such as v1.2.3")
     if "labs_window" in entry:
         _check_labs_window(where, entry["labs_window"], beta, errors)
+    if "channel_since" in entry:
+        since = entry["channel_since"]
+        if not _is_date(since):
+            errors.append(f"{where}.channel_since must be a date (YYYY-MM-DD)")
+        elif scope != "manager":
+            errors.append(f"{where}: channel_since names when a manager's channel began to decide it; a {scope} feature")
 
 
 def _check_removed(where, entry, errors):

@@ -11,18 +11,24 @@ import (
 
 // SeeStages is r after a manager starts: the stage of each feature the manager decides recorded as seen, and each
 // replacing feature that reached stable since the last record kept on its previous behavior while the owner has not
-// chosen for it (featurechannel.Registry.Keeps). A manager that has recorded nothing, a fresh install or the first
-// start of a version that records, only records; so does a feature seen for the first time. Ids this version does
-// not register keep what a newer version wrote.
+// chosen for it (featurechannel.Registry.Keeps). A feature the channel began to decide after it existed
+// (channel_since) is kept the same way when the manager sees it for the first time on a channel that turns it on, so
+// the upgrade turns nothing on (#35758). A manager that has recorded nothing, a fresh install or the first start of a
+// version that records, only records; so does any other feature seen for the first time. Ids this version does not
+// register keep what a newer version wrote.
 func SeeStages(labs assistantwire.UILabs, r Record) Record {
 	seen := stagesSeen{now: map[string]string{}}
 	FromSettings(featurechannel.ChannelStable(), labs, r).Accept(&seen)
 	registry, recorded := featurechannel.RegistryAll(), len(r.FeatureSeenStage) > 0
 	kept := Unchosen(labs, r).FeatureKeptPrevious
+	byChannel := featurechannel.Decide(registry, featurechannel.NewChoices(r.Channel()))
 	for _, f := range seen.order {
-		before, failed := outcome.Unpack(featurechannel.ParseStage(r.FeatureSeenStage[f.Wire()]))
-		if recorded && failed == nil && registry.Keeps(f, before, r.Channel()) && !chosen(labs, r, f) &&
-			!slices.Contains(kept, f.Wire()) {
+		recordedStage, seenBefore := r.FeatureSeenStage[f.Wire()]
+		before, failed := outcome.Unpack(featurechannel.ParseStage(recordedStage))
+		replaced := failed == nil && registry.Keeps(f, before, r.Channel())
+		// A feature the channel began to decide (channel_since), seen for the first time on a channel that turns it on.
+		joined := !seenBefore && slices.Contains(channelJoined(), f) && byChannel.On(f) && !r.outside.decides(f)
+		if recorded && (replaced || joined) && !chosen(labs, r, f) && !slices.Contains(kept, f.Wire()) {
 			kept = append(kept, f.Wire())
 		}
 	}

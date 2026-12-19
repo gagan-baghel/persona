@@ -17,7 +17,8 @@ feature still exists and wins over the channel.
 | Keeping the previous behavior when a `replaces` feature reaches `stable` | In place |
 | Labs on the web | In place |
 | Labs on the iPhone, Persona's settings tool | Not yet |
-| Features decided by `manager.json` or the environment, those kept under their own settings key (`stored: {setting: …}`), and those stored only in a browser | Not yet. They behave as before |
+| `memory_dreaming` and `sota_tool_surface`, which `manager.json` still defaults or locks (#35758) | In place |
+| `attention_decay` and `memrecall_snr`, which `manager.json` or the environment decide alone, those kept under their own settings key (`stored: {setting: …}`), and those stored only in a browser | Not yet. They behave as before |
 
 A manager stays on `stable` until someone chooses another channel in Labs on the web or through the API. Each later
 change says which part of this page it puts in place.
@@ -81,7 +82,10 @@ The manager works it out for every feature, and the first rule that applies wins
 3. **Requirements**: off while a feature or module it `requires` is off, or the other side lacks the capability.
 4. **Explicit choice**: on or off, chosen for this feature.
 5. **`manager.json` default**: `file_default`, kept only so older keys behave as before.
-6. **Previous behavior kept**: a `replaces` feature, as above.
+6. **Previous behavior kept**: a `replaces` feature, as above, or a feature the channel began to decide after it existed
+   (`channel_since`): a manager whose stages were recorded before it, on a channel that turns it on, with no choice for
+   it, keeps it off and Labs offers the new version. Moving to a channel ends this for the features at the stages it
+   adds.
 7. **Channel**: on when its stage is one the channel turns on.
 
 No choice and an explicit choice are stored apart, as Labs fields are today (`null`, `true`, `false`). Clients show what
@@ -118,7 +122,7 @@ This window controls **where the entry is shown and nothing else**:
 | Field | Meaning |
 | --- | --- |
 | `feature_channel` | The channel in effect: `stable`, `beta` or `dev`. A stored channel this version does not know reads as `stable` |
-| `features` | Each feature the manager decides, in the registry's order: `id`, `stage`, `effective`, `source`, the rule that decided it (`lock`, `dependency`, `override`, `file_default`, `kept_previous` or `channel`), `cost`: `model` when turning it on makes model calls (`cost: model` in the registry), else `none`, and optionally `display_placement` (`labs` or `advanced`) and `settings_target` when the entry declares `labs_window`. A device feature stops at the channel. Removed features, those `manager.json`, the environment or their own settings key still decide, and those needing a module the manager does not run are not listed |
+| `features` | Each feature the manager decides, in the registry's order: `id`, `stage`, `effective`, `source`, the rule that decided it (`lock`, `dependency`, `override`, `file_default`, `kept_previous` or `channel`), `cost`: `model` when turning it on makes model calls (`cost: model` in the registry), else `none`, and optionally `display_placement` (`labs` or `advanced`) and `settings_target` when the entry declares `labs_window`. A device feature stops at the channel. Removed features, those `manager.json` or the environment still decide alone, those their own settings key decides, and those needing a module the manager does not run are not listed |
 | `feature_channel_changes` | For each other channel, `on` and `off`: the features moving there would turn on and off |
 
 A full-role `PUT /api/v1/assistant` that names its manager may send:

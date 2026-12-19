@@ -1,6 +1,7 @@
 package ownconfig
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,7 +37,7 @@ func TestOwnConfigOverTheHello(t *testing.T) {
 		Notify: assistantwire.NotifyTimings{LongTurnMS: 5}}
 	h := c.Over(hub)
 	if h.Owner != "Example" || h.OwnerNotes != "the hub's notes" || h.Assistant.MachineID != "laptop" || h.Assistant.Launcher != "codex" ||
-		!h.Assistant.MemoryDreaming || h.Assistant.OutboundVoiceGate != proto.OutboundVoiceGateModeAdvisory || h.Assistant.OutboundComposeMode != "shadow" || h.Assistant.OutboundDocBriefMode != "enforce" || !h.Assistant.CompleteAgentlessTodos || !h.Assistant.AutoApproveReversibleSettings || !h.Assistant.InternalFleetAutonomy || h.Assistant.SupervisionBatchMinutes == nil ||
+		!h.Assistant.MemoryDreaming || !h.Assistant.MemoryDreamingSet || h.Assistant.OutboundVoiceGate != proto.OutboundVoiceGateModeAdvisory || h.Assistant.OutboundComposeMode != "shadow" || h.Assistant.OutboundDocBriefMode != "enforce" || !h.Assistant.CompleteAgentlessTodos || !h.Assistant.AutoApproveReversibleSettings || !h.Assistant.InternalFleetAutonomy || h.Assistant.SupervisionBatchMinutes == nil ||
 		*h.Assistant.SupervisionBatchMinutes != 45 || h.Assistant.ClosedWorktreeTTLHours == nil || *h.Assistant.ClosedWorktreeTTLHours != 72 {
 		t.Fatalf("assistant %+v %q %q", h.Assistant, h.Owner, h.OwnerNotes)
 	}
@@ -239,5 +240,24 @@ func TestReadCommandGatePolicyMissingFile(t *testing.T) {
 	got, err := ReadCommandGatePolicy(filepath.Join(t.TempDir(), "manager.json"), maxBatch)
 	if err != nil || !got.IsZero() {
 		t.Fatalf("missing file: policy=%+v err=%v", got, err)
+	}
+}
+
+// A manager.json that names assistant.memory_dreaming false still says so, so the feature channel does not override
+// it; one that does not name it leaves it to the channel (#35758).
+func TestOwnConfigSaysWhenItNamesMemoryDreaming(t *testing.T) {
+	over := func(doc string) assistantwire.Placement {
+		t.Helper()
+		var c Config
+		if err := json.Unmarshal([]byte(doc), &c); err != nil {
+			t.Fatal(err)
+		}
+		return c.Over(assistantwire.Hello{}).Assistant
+	}
+	if off := over(`{"assistant":{"memory_dreaming":false}}`); off.MemoryDreaming || !off.MemoryDreamingSet {
+		t.Fatalf("named false: %+v", off)
+	}
+	if none := over(`{"assistant":{}}`); none.MemoryDreamingSet {
+		t.Fatalf("not named: %+v", none)
 	}
 }

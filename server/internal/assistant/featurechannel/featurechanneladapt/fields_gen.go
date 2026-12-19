@@ -31,6 +31,7 @@ func managerFields() []managerField {
 		{name: "sidebar_derived_nav", feature: featurechannel.FeatureSidebarDerivedNav()},
 		{name: "intelligent_ui_v1", feature: featurechannel.FeatureIntelligentUIV1()},
 		{name: "visual_answers_lane2b", feature: featurechannel.FeatureVisualAnswersLane2B()},
+		{name: "memory_dreaming", feature: featurechannel.FeatureMemoryDreaming()},
 	}
 }
 
@@ -79,5 +80,14 @@ func modelCallers() []featurechannel.Feature {
 		featurechannel.FeatureTimelineHighlights(),
 		featurechannel.FeatureCollaborationRoles(),
 		featurechannel.FeatureMemoryDreaming(),
+	}
+}
+
+// channelJoined is every feature the channel began to decide after it existed (channel_since): Channels lists it,
+// and a manager already on a channel that turns one on keeps its previous behavior (SeeStages).
+func channelJoined() []featurechannel.Feature {
+	return []featurechannel.Feature{
+		featurechannel.FeatureMemoryDreaming(),
+		featurechannel.FeatureSotaToolSurface(),
 	}
 }

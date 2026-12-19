@@ -114,3 +114,49 @@ func TestSeeFeatureStagesWritesOnlyItsRecord(t *testing.T) {
 		t.Fatalf("an unchanged record was written again: %d writes", st.writes)
 	}
 }
+
+// manager.json's assistant.memory_dreaming is a default the channel does not override, false included; without it,
+// the channel decides, and a saved choice wins over both (#35758).
+func TestMemoryDreamingFollowsTheFileThenTheChannel(t *testing.T) {
+	no := false
+	for _, tc := range []struct {
+		name    string
+		channel string
+		saved   *bool
+		h       assistantwire.Placement
+		want    bool
+	}{
+		{"stable, nothing", "stable", nil, assistantwire.Placement{}, false},
+		{"stable, the file on", "stable", nil, assistantwire.Placement{MemoryDreaming: true}, true},
+		{"beta, nothing", "beta", nil, assistantwire.Placement{}, true},
+		{"beta, the file off", "beta", nil, assistantwire.Placement{MemoryDreamingSet: true}, false},
+		{"beta, saved off", "beta", &no, assistantwire.Placement{MemoryDreaming: true}, false},
+	} {
+		r := featurechanneladapt.Record{FeatureChannel: tc.channel, MemoryDreaming: tc.saved}
+		if got := MemoryDreamingOn(assistantwire.UILabs{}, r, tc.h); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The tool surface's channel default follows the channel and a kept previous behavior, not the saved mode or the file,
+// which ResolveToolSurface applies.
+func TestToolSurfaceChannelDefault(t *testing.T) {
+	if ToolSurfaceChannelOn(assistantwire.UILabs{}, featurechanneladapt.Record{}) {
+		t.Error("on with stable")
+	}
+	if !ToolSurfaceChannelOn(assistantwire.UILabs{}, featurechanneladapt.Record{FeatureChannel: "beta"}) {
+		t.Error("off with beta")
+	}
+	kept := featurechanneladapt.Record{FeatureChannel: "beta", FeatureKeptPrevious: []string{"sota_tool_surface"}}
+	if ToolSurfaceChannelOn(assistantwire.UILabs{}, kept) {
+		t.Error("on with beta while kept on its previous behavior")
+	}
+	view := featurechanneladapt.Channels(assistantwire.UILabs{}, FeatureRecord(featurechanneladapt.Record{FeatureChannel: "beta"},
+		assistantwire.Placement{}, assistantwire.ToolSurfaceLegacy, assistantwire.ToolSurfaceCompact), true)
+	for _, d := range view.Features {
+		if d.Feature == "sota_tool_surface" && (!d.Effective || d.Source != "lock") {
+			t.Errorf("with the file compact over a saved legacy: %+v", d)
+		}
+	}
+}
