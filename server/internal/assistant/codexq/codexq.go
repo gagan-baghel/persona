@@ -45,7 +45,7 @@ func StripNodeOwnedFields(ix proto.Interaction) proto.Interaction {
 
 // StripCardFields discards policy and display metadata before a card is routed.
 func StripCardFields(ix proto.Interaction) proto.Interaction {
-	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = false, false, false
 	ix.MirrorOf, ix.MirrorMain = "", false
 	ix.TodoID = ""
 	ix.Delegating, ix.Delegate, ix.PushLevel = false, nil, ""

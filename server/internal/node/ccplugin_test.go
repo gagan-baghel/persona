@@ -190,10 +190,10 @@ func (p *fakePlugin) messages() []map[string]any {
 func waitPolling(t *testing.T, n *Node, session string) {
 	t.Helper()
 	waitFor(t, "the plugin's poll", func() bool {
-		n.ccPlugins.mu.Lock()
-		defer n.ccPlugins.mu.Unlock()
-		s := n.ccPlugins.sessions[session]
-		return s != nil && s.poll != nil
+		n.ccPlugins.Mu.Lock()
+		defer n.ccPlugins.Mu.Unlock()
+		s := n.ccPlugins.Sessions[session]
+		return s != nil && s.Poll != nil
 	})
 }
 
@@ -415,9 +415,9 @@ func TestCCPluginDesktopEffortReadback(t *testing.T) {
 	n.mu.Lock()
 	delete(n.agents, sidA)
 	n.mu.Unlock()
-	n.ccPlugins.mu.Lock()
-	n.ccPlugins.sessions[sidA].effortSeen = now.Add(-ccPluginStale - time.Second)
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Lock()
+	n.ccPlugins.Sessions[sidA].EffortSeen = now.Add(-ccPluginStale - time.Second)
+	n.ccPlugins.Mu.Unlock()
 	check(sidA, "")
 
 	// Repeating a poll must not turn old evidence into a new step after an explicit pick.

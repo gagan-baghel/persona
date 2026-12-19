@@ -70,6 +70,12 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 		j.CursorChangedAt = &now
 	}
 	j.ObservedState = s.State
+	if s.State == w.StateUnavailable && s.ResumeAt == nil {
+		// An extension probe failure carries no schedule of its own. Keep the
+		// last known rest window so an outage before an expected resume stays
+		// healthy until that window and its step grace have actually elapsed.
+		s.ResumeAt = j.ResumeAt
+	}
 	j.ResumeAt = s.ResumeAt
 	j.Summary = model.ParseText(s.Summary).Wire()
 	j.ActionHint = model.ParseText(s.ActionHint).Wire()
@@ -93,12 +99,16 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 	case s.State == w.StateRunning || s.State == w.StateResting || s.State == w.StateCompleted:
 		j.StoppedAt = nil
 	case s.State == w.StateUnavailable:
-		// Arm the timer only for a line that was actually running. A resting
-		// line's old timestamps are not evidence of a broken running chain.
-		if previousObserved == w.StateRunning {
-			// A fresh transition from running starts a new outage interval;
-			// never carry a stale stopped_at left by an older manager.
+		// Arm the timer for a line that was running or legitimately resting.
+		// A resting line's expected resume bounds the healthy part of the
+		// outage in unavailableStalled below.
+		if previousObserved == w.StateRunning || previousObserved == w.StateResting {
 			since := now
+			if previousObserved == w.StateResting && j.ResumeAt != nil {
+				// Count only the interval after the advertised rest window;
+				// healthy scheduled rest must not become "stopped for" time.
+				since = *j.ResumeAt
+			}
 			j.StoppedAt = &since
 		}
 	case s.Since != nil && !s.Since.After(now):
@@ -112,7 +122,7 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 		// an incident.
 		alert = "healthy"
 		s.ReasonCode = "intentional_stop"
-	} else if s.State == w.StateUnavailable && (!inGrace || j.AlertState == "stalled") && unavailableStalled(j, now) {
+	} else if s.State == w.StateUnavailable && (!inGrace || stallEpisode(j.AlertState)) && unavailableStalled(j, now) {
 		// A runtime that disappeared after the line was running is not the
 		// same as a disabled provider. Latch the incident until a real sample
 		// returns; the persisted stop interval survives a manager restart.
@@ -122,9 +132,11 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 		j.NextPollAt = now.Add(min(max(5*time.Minute, seconds(j.PollIntervalSec)), s.ResumeAt.Sub(now)))
 	}
 	reason := model.ParseText(s.ReasonCode).Wire()
-	if j.AlertState == "stalled" && alert == "stalled" {
-		// Keep the same notification episode across a running→unavailable
-		// transition instead of resetting its escalation clock.
+	latest := reason
+	if stallEpisode(j.AlertState) && stallEpisode(alert) {
+		// Keep the same notification episode across running/unavailable and
+		// resting-overdue transitions instead of resetting its escalation
+		// clock. The newest classification is retained separately.
 		reason = j.ReasonCode
 	} else if alert == "stalled" || alert == "resting_overdue" {
 		if s.State != w.StateUnavailable {
@@ -133,7 +145,12 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 			reason = "unavailable"
 		}
 	}
-	episode := model.ParseEpisode(j.AlertState, alert, j.ReasonCode, reason)
+	episodePrior := j.AlertState
+	if stallEpisode(episodePrior) && stallEpisode(alert) {
+		// overdue and unavailable are diagnostic phases of one stalled chain.
+		episodePrior = alert
+	}
+	episode := model.ParseEpisode(episodePrior, alert, j.ReasonCode, reason)
 	if episode.Changed() {
 		if j.IncidentOpenedAt != nil && episode.Recovers() {
 			j.CursorChangedAt = &now
@@ -150,18 +167,40 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 			j.IncidentKey = model.ParseIncident(string(j.ID), alert, reason, j.IncidentSeq).Wire()
 		}
 	}
-	j.AlertState, j.ReasonCode = alert, reason
+	if latest == "" {
+		if episode.Changed() {
+			// Recovery and a new incident generation must not inherit the
+			// previous episode's diagnostic classification.
+			latest = reason
+		} else {
+			latest = j.LatestReasonCode
+			if latest == "" {
+				latest = reason
+			}
+		}
+	}
+	j.AlertState, j.ReasonCode, j.LatestReasonCode = alert, reason, latest
 	return j
 }
 
+func stallEpisode(state string) bool {
+	return state == "stalled" || state == "resting_overdue"
+}
+
 func unavailableStalled(j w.Job, now time.Time) bool {
-	if j.AlertState == "stalled" {
+	if stallEpisode(j.AlertState) {
 		return true
 	}
 	if j.StoppedAt == nil {
 		return false
 	}
-	return now.Sub(*j.StoppedAt) >= time.Duration(j.StepTimeoutSec)*time.Second
+	step := time.Duration(j.StepTimeoutSec) * time.Second
+	if j.ResumeAt != nil && now.Before(j.ResumeAt.Add(step)) {
+		// An unavailable observation before the advertised resume is not a
+		// broken chain yet; a late resume still gets the normal step grace.
+		return false
+	}
+	return now.Sub(*j.StoppedAt) >= step
 }
 
 func Plan(j w.Job, main, parent string, private bool) Record {

@@ -676,7 +676,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
 	ix.LintReport, ix.DraftSHA256 = nil, ""
 	ix.GatedCommand, ix.ReadOnlyCommand, ix.MessagePreview = nil, false, nil
-	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = false, false, false
 	ix.ContextView = nil
 	ix = ix.WithoutQuestionBodies()
 	if isAsstSession {

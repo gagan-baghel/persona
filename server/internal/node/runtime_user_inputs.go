@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -164,6 +165,9 @@ func (g *runtimeUserInputsFlightGroup) do(ctx context.Context, key runtimeUserIn
 }
 
 func (n *Node) callRuntimeUserInputs(ctx context.Context, h *runtimeConn, label string, p runtimeCallParams) (proto.UserInputIndex, error) {
+	if h.quarantined() {
+		return proto.UserInputIndex{}, runtimeextras.ErrRuntimeQuarantined(label)
+	}
 	read := func(callCtx context.Context, req any) (json.RawMessage, error) {
 		cctx, cancel := context.WithTimeout(callCtx, runtimeCallTimeout)
 		defer cancel()

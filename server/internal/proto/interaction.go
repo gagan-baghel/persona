@@ -294,6 +294,9 @@ type Interaction struct {
 	// WorkspaceWriteVerified is set only by the executing node for a native
 	// permission request in a writable mode. Older nodes leave it false.
 	WorkspaceWriteVerified bool `json:"workspace_write_verified,omitempty"`
+	// ReadPathsVerified is set only by the executing node when every path a Bash
+	// inspection names stays in its workspace once links resolve. Older nodes leave it false.
+	ReadPathsVerified bool `json:"read_paths_verified,omitempty"`
 	// ReadOnlyCommand is the manager's proof that the shell command a permission card asks to run only reads
 	// (shellread): clients title it as an inspection and allow it in one step. Only the manager sets it, on a node's
 	// or Codex's permission card; values from nodes, runtimes and extensions are discarded.

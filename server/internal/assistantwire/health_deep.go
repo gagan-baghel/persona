@@ -15,6 +15,13 @@ const MethodHealthDeep = "assistant.health_deep"
 // HealthDeepMethod is the typed bus descriptor for MethodHealthDeep.
 var HealthDeepMethod = buswire.Method[buswire.None, HealthDeepReport]{Name: MethodHealthDeep}
 
+// MethodDebugGoroutineDump captures a bounded goroutine stack dump on the target manager over
+// the bus control lane so hub threshold-3 diagnostics attribute stalls to the stuck manager.
+const MethodDebugGoroutineDump = "assistant.debug.goroutine_dump"
+
+// DebugGoroutineDumpMethod is the typed bus descriptor for MethodDebugGoroutineDump.
+var DebugGoroutineDumpMethod = buswire.Method[buswire.None, GoroutineDumpResult]{Name: MethodDebugGoroutineDump}
+
 // PoolRole is which of a database's connection pools a PoolStatView describes (#18578).
 type PoolRole string
 
@@ -106,4 +113,12 @@ type HealthDeepReport struct {
 	DBLockNotAvailableTotal       int64          `json:"db_lock_not_available_total"`
 	ExtensionLeaseRenewAgeSeconds float64        `json:"extension_lease_renew_age_seconds"`
 	Timestamp                     time.Time      `json:"timestamp"`
+}
+
+// GoroutineDumpResult is returned by assistant.debug.goroutine_dump on the bus control lane.
+type GoroutineDumpResult struct {
+	Stack      string    `json:"stack"`
+	Goroutines int       `json:"goroutines"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	CapturedAt time.Time `json:"captured_at"`
 }

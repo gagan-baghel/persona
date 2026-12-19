@@ -161,6 +161,8 @@ go server/internal/agentexec/t3code/status core
 go server/internal/agentexec/t3code/visit core
 go server/internal/agentexec/t3code/visit/t3codevisittest core
 go server/internal/agentexec/usagequota core
+go server/internal/agentexec/usagequota/orchestrator core
+go server/internal/agentexec/usageledger core
 go server/internal/agentjson core
 go server/internal/agentprompt core
 go server/internal/agentref core
@@ -576,6 +578,7 @@ go server/internal/assistant/supervisors/supervisionstore core
 go server/internal/assistant/supervisors/supervisorsadapt core
 go server/internal/assistant/swarmboard core
 go server/internal/assistant/task core
+go server/internal/assistant/task/afterwake core
 go server/internal/assistant/task/events core
 go server/internal/assistant/task/events/eventsadapt core
 go server/internal/assistant/task/gates core
@@ -813,6 +816,7 @@ go server/internal/hub/upgradetest core
 go server/internal/hubcli core
 go server/internal/hubclient core
 go server/internal/hubedge core
+go server/internal/hubhealth core
 go server/internal/i18n core
 go server/internal/identity core
 go server/internal/imageorient core
@@ -935,6 +939,7 @@ go server/internal/node/turnresume core
 go server/internal/node/usagezst core
 go server/internal/node/usagezst/zsttest core
 go server/internal/node/workspace core
+go server/internal/node/workspace/deliveryrepo core
 go server/internal/nodeclient core
 go server/internal/nodecmd core
 go server/internal/nodecmd/commandport core
@@ -1022,6 +1027,7 @@ go server/internal/streams core
 go server/internal/subscriptions core
 go server/internal/subscriptionsui core
 go server/internal/supervise core
+go server/internal/supervise/liveness core
 go server/internal/sysmon core
 go server/internal/taskworkspace core
 go server/internal/taskworkspace/local core

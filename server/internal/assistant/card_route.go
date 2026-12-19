@@ -58,14 +58,14 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (p
 		return proto.Resolution{}, false, nil
 	}
 	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
-	loop, write := dispatchcap.NativeClaims(ix)
+	loop, write, read := dispatchcap.NativeClaims(ix)
 	bound := ok && !persona && sess.Cwd != "" && sess.Cwd == ix.Cwd
 	safe := false
 	if ix.Kind == proto.IxPermission && !persona && tool == "Bash" {
-		if s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || bashCommand(ix.ToolInput) == "" {
+		var ask bool // an inspection its computer did not prove goes to a person at every level, never a denial
+		if safe, ask = dispatchcap.BashInspection(ix, bound && loop, read); ask || s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) {
 			return proto.Resolution{}, false, nil
 		}
-		safe = !ix.OutwardWrite && ix.GatedCommand == nil && readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, bound && loop)
 	}
 	verified := bound && write && sess.PermissionMode != proto.ModePlan && !s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) && readonlycmd.WorkspaceShape(tool, ix.ToolInput, ix.Cwd)
 	delegated := false
@@ -930,17 +930,6 @@ func internalAskEscalateResult(message string) (string, error) {
 		return "", err
 	}
 	return string(body), nil
-}
-
-// bashCommand is a Bash permission's command text, trimmed; empty when it has none.
-func bashCommand(raw json.RawMessage) string {
-	var in struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(raw, &in) != nil {
-		return ""
-	}
-	return strings.TrimSpace(in.Command)
 }
 
 // reportHasSupervisor says whether the to-do of the agent that raised ix has a supervisor its report reaches.

@@ -977,7 +977,7 @@ func TestJobsStatusCallerDeadlineDoesNotStrike(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.mu.Lock()
-		n := p.strikes
+		n := p.strikes.Count()
 		p.mu.Unlock()
 		if n != 0 {
 			t.Fatal(n)

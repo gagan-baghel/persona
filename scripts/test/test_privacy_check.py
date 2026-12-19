@@ -771,6 +771,8 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.git("config", "core.autocrlf", "false")
         (self.repo / "scripts").mkdir()
         shutil.copy2(SCRIPTS / "privacy_check.py", self.repo / "scripts/privacy_check.py")
+        (self.repo / "scripts/ci").mkdir()
+        shutil.copy2(SCRIPTS / "ci/web_privacy_check.py", self.repo / "scripts/ci/web_privacy_check.py")
         shutil.copytree(SCRIPTS / "hooks", self.repo / "scripts/hooks")
         (self.repo / "config.example.json").write_text("{}\n", encoding="utf-8")
         self.git("add", "scripts", "config.example.json")
@@ -1190,6 +1192,96 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.assert_blocked(result)
 
 
+@unittest.skipUnless(shutil.which("npm"), "npm unavailable")
+class WebPrebuildScopeTests(unittest.TestCase):
+    WORD = "sample-prebuild-marker"
+    run_command = PrivacyCheckIntegrationTests.run_command
+    git = PrivacyCheckIntegrationTests.git
+    scan = PrivacyCheckIntegrationTests.scan
+
+    def setUp(self):
+        PrivacyCheckIntegrationTests.setUp(self)
+        words = self.home / ".config/persona/private-words.txt"
+        words.parent.mkdir(parents=True)
+        words.write_text(self.WORD + "\n", encoding="utf-8")
+        web = self.repo / "web"
+        (web / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPTS.parent / "web/package.json", web / "package.json")
+        # The real PAKE generator is irrelevant here: reaching this stub proves the privacy step let prebuild through.
+        (web / "scripts/build-pake.mjs").write_text(
+            "import { writeFileSync } from 'node:fs';\n"
+            "writeFileSync(new URL('../pake-ran', import.meta.url), 'ran');\n", encoding="utf-8")
+        (self.repo / "old.md").write_text("historical " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "old.md")
+        self.git("commit", "-q", "--no-verify", "-m", "base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-b", "topic")
+        (self.repo / "new.md").write_text("clean current line\n", encoding="utf-8")
+        self.git("add", "new.md")
+        self.git("commit", "-q", "--no-verify", "-m", "clean change")
+
+    def prebuild(self, **env_updates):
+        env = dict(self.env)
+        for name in ("PRIVACY_CHECK_RANGE", "PRIVACY_GATE_RANGE", "PRIVACY_GATE", "CI_BASE_SHA"):
+            env.pop(name, None)
+        env.update(env_updates)
+        marker = self.repo / "web/pake-ran"
+        if marker.exists():
+            marker.unlink()
+        result = self.run_command("npm", "--prefix", "web", "run", "prebuild", env=env)
+        return result, marker.exists()
+
+    def assert_clean_and_reached_pake(self, result, reached):
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertTrue(reached, output)
+        self.assertNotIn("old.md", output)
+        self.assertNotIn(self.WORD, output)
+
+    def assert_blocked_before_pake(self, result, reached):
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("new.md:1: private value", result.stdout)
+        self.assertNotIn("old.md", output)
+        self.assertNotIn(self.WORD, output)
+        self.assertFalse(reached, output)
+
+    def test_clean_range_base_and_gate_ignore_unrelated_history(self):
+        result, reached = self.prebuild()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("old.md:1: private value", result.stdout)
+        self.assertFalse(reached)
+
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_clean_and_reached_pake(result, reached)
+
+        result, reached = self.prebuild(PRIVACY_GATE="pass")
+        self.assert_clean_and_reached_pake(result, reached)
+
+        base = self.git("rev-parse", "origin/main").stdout.strip()
+        result, reached = self.prebuild(CI_BASE_SHA=base)
+        self.assert_clean_and_reached_pake(result, reached)
+
+    def test_committed_hit_in_the_range_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("committed " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "new.md")
+        self.git("commit", "-q", "--no-verify", "-m", "private sample")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
+
+    def test_staged_hit_with_a_clean_worktree_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("staged " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "new.md")
+        (self.repo / "new.md").write_text("clean current line\n", encoding="utf-8")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
+
+    def test_unstaged_hit_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("unstaged " + self.WORD + "\n", encoding="utf-8")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
+
+
 class PublicAdministratorTests(unittest.TestCase):
     # Synthetic public login; no private configuration values belong in fixtures.
     LOGIN = "public-admin"
@@ -1494,6 +1586,20 @@ class RangeAndPushTests(unittest.TestCase):
         self.commit("new.md", "runs on secretbox\n")
         (self.repo / "new.md").write_text("fixed locally, not committed\n", encoding="utf-8")
         self.assertNotEqual(self.scan("--range", "origin/master..HEAD").returncode, 0)
+
+    def test_unstaged_and_staged_cover_separate_parts_of_the_worktree(self):
+        with (self.repo / "old.md").open("a", encoding="utf-8") as source:
+            source.write("another secretbox line\n")
+        result = self.scan("--unstaged")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("old.md:2: private value", result.stdout)
+        self.assertNotIn("old.md:1:", result.stdout)
+        self.git("add", "old.md")
+        self.assertEqual(self.scan("--unstaged").returncode, 0)
+        staged = self.scan("--staged")
+        self.assertNotEqual(staged.returncode, 0)
+        self.assertIn("old.md:2: private value", staged.stdout)
+        self.assertNotIn("old.md:1:", staged.stdout)
 
     def test_range_scans_commit_messages(self):
         self.commit("clean.md", "nothing private here\n", message="tested on secretbox")

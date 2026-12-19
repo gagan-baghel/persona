@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -775,7 +776,7 @@ func (n *Node) updateModesWithInput(ctx context.Context, id, mode, effort string
 				cctx, cancel := context.WithTimeout(ctx, runtimeSendCallTimeout(h))
 				err := h.peer.Call(cctx, "session.modes", params, &res)
 				cancel()
-				if err != nil && !isInbox && !isGuest && mode == "auto" && h.agent() == agyAgent && isAgyAutoModeUnavailableErr(err) {
+				if err != nil && !isInbox && !isGuest && mode == "auto" && h.agent() == agyAgent && runtimeextras.IsAgyAutoModeUnavailableErr(err) {
 					params["permission_mode"] = proto.ModeBypass
 					rctx, rcancel := context.WithTimeout(ctx, runtimeSendCallTimeout(h))
 					err = h.peer.Call(rctx, "session.modes", params, &res)

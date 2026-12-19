@@ -240,8 +240,12 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 	}
 	for kind, ids := range out.Items {
 		for _, id := range ids {
-			if err := removeForgottenFile(e.Store.entityPath(kind, id)); err != nil {
+			path := e.Store.entityPath(kind, id)
+			if err := removeForgottenFile(path); err != nil {
 				return out, err
+			}
+			if kind == KindDoc || kind == KindMeeting || kind == KindEvent {
+				e.Store.itemMeta.drop(path)
 			}
 		}
 	}

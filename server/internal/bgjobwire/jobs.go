@@ -151,6 +151,9 @@ type Job struct {
 	// OwnerBinding is an explicit eligible supervisor override. It takes
 	// precedence over the managed default and survives ownership reconciliation.
 	OwnerBinding string `json:"owner_binding,omitempty"`
+	// LatestReasonCode is the newest authoritative diagnostic while ReasonCode
+	// stays stable for a latched notification episode.
+	LatestReasonCode string `json:"latest_reason_code,omitempty"`
 }
 
 // Caller carries the verified conversation and trust verdicts for one tool call.

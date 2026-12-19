@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"golang.org/x/sync/semaphore"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -126,9 +125,12 @@ type busState struct {
 	// idents keeps the identities instead of h.store (tests without Postgres).
 	idents busStore
 	// A failed lookup backs off new dials until storeDown (UnixNano).
-	storeErrLog everyMinute
-	storeDown   atomic.Int64
-	voidErrLog  everyMinute
+	storeErrLog     everyMinute
+	storeDown       atomic.Int64
+	voidErrLog      everyMinute
+	broadcastGapLog everyMinute
+	// onBroadcastDeliver is an optional test hook invoked in drainBroadcasts before each delivery.
+	onBroadcastDeliver func()
 	// saidOld: the managers already said to be from before manager.json (no config.own), once each while the hub runs.
 	saidOld map[string]bool
 	// rosterGen numbers the roster changes (busRosterChanged): an older list never goes out after a newer one.
@@ -150,19 +152,20 @@ type busSeenEntry struct {
 
 // busConn is one service connection.
 type busConn struct {
-	ctx             context.Context // canceled before disconnect persistence starts
-	broadcasts      chan managerBroadcast
-	broadcastBudget *semaphore.Weighted
-	ident           db.BusIdentity
-	ws              *websocket.Conn
-	peer            *rpc.Peer
-	helloed         chan struct{} // closed once a handshake went through
-	once            sync.Once
-	closing         sync.Once
-	tokenRevoked    atomic.Bool // the identity was removed while the socket may still be closing
+	ctx          context.Context // canceled before disconnect persistence starts
+	broadcasts   *bus.BroadcastQueue
+	ident        db.BusIdentity
+	ws           *websocket.Conn
+	peer         *rpc.Peer
+	helloed      chan struct{} // closed once a handshake went through
+	once         sync.Once
+	closing      sync.Once
+	tokenRevoked atomic.Bool // the identity was removed while the socket may still be closing
 
 	lanesAllowed   atomic.Bool          // the accepted hello offered lanes
 	fleetListEpoch atomic.Pointer[byte] // a distinct token for each accepted hello, with no reference to the connection
+	// healthDeepUnsupported caches CodeUnknownMethod on assistant.health_deep for this connection (carrier/N-1).
+	healthDeepUnsupported atomic.Bool
 
 	// mutesSettled: its first word after the handshake was heard, and the mutes went once more (fleet_link.go).
 	mutesSettled atomic.Bool
@@ -356,10 +359,13 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.busEnded(c)
+	const (
+		busBroadcastQueueMax = 64
+		busBroadcastMaxBytes = 8 << 20
+	)
 	var workers sync.WaitGroup
-	defer func() { cancel(); close(c.broadcasts); workers.Wait() }()
-	c.broadcasts = make(chan managerBroadcast, 64)
-	c.broadcastBudget = semaphore.NewWeighted(int64(limit))
+	c.broadcasts = bus.NewBroadcastQueue(busBroadcastQueueMax, min(int64(limit), busBroadcastMaxBytes))
+	defer func() { cancel(); c.broadcasts.Close(); workers.Wait() }()
 	workers.Go(func() { h.drainBroadcasts(c) })
 	workers.Go(func() {
 		err := conn.Keepalive(ctx, c.peer, durationOr(h.bus.pingEvery, bus.PingEvery), durationOr(h.bus.pingTimeout, bus.PingTimeout))
@@ -677,6 +683,9 @@ func (h *Hub) busEnded(c *busConn) {
 	delete(h.bus.live, c)
 	c.ended = true
 	current := h.bus.current[c.ident.ID] == c
+	if current && c.ident.Role != bus.RoleComponent {
+		h.extLost.lost(c.ident.ID, time.Now()) // as it goes off the bus: its extensions may still call (extensions_proof.go)
+	}
 	if current {
 		delete(h.bus.current, c.ident.ID)
 	}
@@ -699,8 +708,7 @@ func (h *Hub) busEnded(c *busConn) {
 			h.busSeen(ctx, c.ident.ID, nil)
 			return
 		}
-		h.extLost.lost(c.ident.ID, time.Now()) // its extensions may still call for a while (extensions_proof.go)
-		h.countsViewEnded(c)                   // the apps hear that its view stopped (counts_view.go); they keep the one they have
+		h.countsViewEnded(c) // the apps hear that its view stopped (counts_view.go); they keep the one they have
 		if c.ident.Role == bus.RoleManager {
 			go h.devicesGone(c.ident.ID) // its machines (devices_reports.go)
 		}
@@ -900,8 +908,10 @@ func (h *Hub) busHangUp(id string, code websocket.StatusCode, reason string) {
 	var cut []*busConn
 	for c := range h.bus.live {
 		if c.ident.ID == id {
-			c.replaced = true
-			cut = append(cut, c)
+			c.replaced, cut = true, append(cut, c)
+			if h.bus.current[id] == c && c.ident.Role != bus.RoleComponent {
+				h.extLost.lost(id, time.Now()) // off the bus from now on (busConnOf), not once it has ended (busEnded)
+			}
 		}
 	}
 	h.bus.mu.Unlock()

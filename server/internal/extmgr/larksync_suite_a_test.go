@@ -480,7 +480,10 @@ func TestLarkSyncSuiteA(t *testing.T) {
 			}
 			t.Fatalf("documents %v, want the gateway's one", got)
 		}
-		d := docs[0]
+		d, ok := st.Item(kb.KindDoc, docs[0].ID)
+		if !ok {
+			t.Fatalf("the listed document %s cannot be read in full", docs[0].ID)
+		}
 		if d.ID != "gw_plan" || d.Source != "lark" || d.Content != suiteABody(2) || d.Revision != 2 || d.BodyHash != hash2 || d.CanonicalKey != docKey {
 			t.Fatalf("the gateway's document: %+v", d)
 		}

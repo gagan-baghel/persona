@@ -1535,7 +1535,11 @@ every way the Agent was started (the unified dispatch and supervision design, se
    the distinct workspace-plus-initial-plan posture: `ExitPlanMode` may be submitted and approval continues at
    workspace authority, while a legacy `permission_mode=plan` without that capability remains the readonly spelling.
    A report, a read, a web read and a strictly read-only command (`server/internal/readonlycmd`) run without
-   a card; at `readonly` a write or leaving plan mode is refused with the reason. The resolved readonly capability is
+   a card. A read-only command also needs the computer it runs on to confirm, by each path's real location, that
+   everything it reads is in its workspace: Claude Code's permission hook does (`read_paths_verified`, set only by
+   the Node); Codex, runtime and Claude plugin cards carry no such check. Without it the command asks a person at
+   every level and is never refused for that alone. At `readonly` a write or leaving plan mode is refused with the
+   reason. The resolved readonly capability is
    also carried to the Node independently of the permission mode, and Claude's `PreToolUse` hook refuses unsafe Bash
    and mutating built-ins before execution even when the CLI would raise no permission request. Runtimes without a
    proven pre-execution or sandbox enforcement mechanism fail closed for a dispatch readonly start. Neither becomes a

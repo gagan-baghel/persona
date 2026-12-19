@@ -261,6 +261,10 @@ type Item struct {
 	Writer              *kbwire.DocWriter  `json:"writer,omitempty"`
 	Sources             []kbwire.SourceRef `json:"sources,omitempty"`
 	Tagging
+	// contentOmitted marks a value produced by the list metadata cache: Content is empty there because the body was
+	// skipped, not because the stored body is empty. Writes preserve the on-disk content while this is set.
+	contentOmitted bool
+	contentSum     uint64 // FNV-1a of the decoded Content bytes, for change detection without retaining it
 }
 
 // Store reads and writes the data dir. Writes of one entity are serialized; files are replaced atomically.
@@ -268,7 +272,8 @@ type Store struct {
 	prompt   atomic.Pointer[promptSnapshot]
 	readOnly bool
 	Dir      string
-	meta     metaCache // decoded chats' and projects' meta.json (meta_cache.go)
+	meta     metaCache     // decoded chats' and projects' meta.json (meta_cache.go)
+	itemMeta itemMetaCache // item JSON metadata without Content (items_meta_cache.go)
 	mu       sync.Mutex
 	metaMu   sync.Mutex // acquire before mu when both are needed (projectInput reads Log under metaMu)
 	applyMu  sync.Mutex
@@ -285,6 +290,7 @@ type Store struct {
 	recordings        atomic.Pointer[recordingwire.Provider]
 	recordingWrite    func(string, []byte) error // per-store candidate fault injection
 	recordingReadWait func()                     // per-store read-entry observation for concurrency tests
+	itemMetaReadDone  func()                     // per-store metadata-miss observation for cancellation tests
 	recordingRemove   func(string) error         // per-store commit fault injection
 
 	dedupeMu sync.Mutex // projects/.dedupe.json's read-modify-write (dedupe.go)
@@ -342,6 +348,7 @@ func NewStore(dir string) (*Store, error) {
 		}
 	}
 	s := &Store{Dir: dir}
+	s.itemMeta.configureFromEnv()
 	if err := s.recoverRecordings(); err != nil {
 		return nil, err
 	}
@@ -626,6 +633,7 @@ func (s *Store) Item(kind, id string) (*Item, bool) {
 	}
 	it.normalizeBody()
 	it.Persisted = true
+	it.contentSum = contentFingerprint(it.Content)
 	return &it, true
 }
 
@@ -642,11 +650,17 @@ func (s *Store) ItemStrict(kind, id string) (*Item, bool, error) {
 	}
 	it.normalizeBody()
 	it.Persisted = true
+	it.contentSum = contentFingerprint(it.Content)
 	return &it, true, nil
 }
 
 func (s *Store) PutItem(it *Item) error {
-	it.normalizeBody()
+	if it.Content != "" {
+		it.contentOmitted = false
+	}
+	if !it.contentOmitted {
+		it.normalizeBody()
+	}
 	return s.putEntity(it.Kind, it.ID, it, &it.Tagging, false)
 }
 
@@ -674,45 +688,7 @@ func (s *Store) entityIDs(kind string) ([]string, error) {
 	return out, nil
 }
 
-func (s *Store) Chats() []*Chat {
-	var out []*Chat
-	for _, id := range s.IDs(KindChat) {
-		if c, ok := s.Chat(id); ok {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func (s *Store) People() []*Person {
-	var out []*Person
-	for _, id := range s.IDs(KindPerson) {
-		if p, ok := s.Person(id); ok {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func (s *Store) Projects() []*Project {
-	var out []*Project
-	for _, id := range s.IDs(KindProject) {
-		if p, ok := s.Project(id); ok {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func (s *Store) Items(kind string) []*Item {
-	var out []*Item
-	for _, id := range s.IDs(kind) {
-		if it, ok := s.Item(kind, id); ok {
-			out = append(out, it)
-		}
-	}
-	return out
-}
+// Chats, People, Projects and Items live in items_meta_cache.go, which also carries their context-aware variants.
 
 // --- text files ---
 

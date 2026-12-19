@@ -218,27 +218,21 @@ func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListPara
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
+	all, err := e.ListByBodyStateContext(ctx, list.Kind.String(), "", list.IncludeUntitled, list.BodyState)
+	if err != nil {
+		return nil, kbRPCError(err)
+	}
 	hider := &grantHider{e: e, grant: c.kbRPCReaderGrant(ctx)}
-	all := kb.FilterVisibleSensitive(e.ListByBodyState(list.Kind.String(), "", list.IncludeUntitled, list.BodyState), hider.entryHidden)
+	all = kb.FilterVisibleSensitive(all, hider.entryHidden)
 	items := kb.Tagged(all, list.Tag)
 	if list.Since != "" {
 		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool { return en.Updated.Before(since) })
 	}
-	if items == nil {
-		items = []kb.Entry{}
-	}
+	items = append([]kb.Entry{}, items...)
 	total := len(items)
-	start := min(list.Offset, total)
-	end := start + min(total-start, list.Limit)
+	start, end, next := kb.Page(total, list.Offset, list.Limit)
 	page := kb.ScrubEntryEvidence(items[start:end], hider.hidden)
-	var next *int
-	if end < total {
-		next = &end
-	}
-	tags := kb.KindTags(all, 30)
-	if tags == nil {
-		tags = []string{}
-	}
+	tags := append([]string{}, kb.KindTags(all, 30)...)
 	return &assistantwire.KBListResult{Items: page, Tags: tags, Total: total, NextOffset: next}, nil
 }
 
@@ -323,7 +317,11 @@ func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRece
 	hider := &grantHider{e: e, grant: s.kbRPCReaderGrant(ctx)}
 	items := []kb.Entry{}
 	for _, k := range slices.Compact(slices.Sorted(slices.Values(recent.Kinds))) {
-		for _, en := range kb.FilterVisibleSensitive(e.List(k, ""), hider.entryHidden) {
+		entries, listErr := e.ListContext(ctx, k, "")
+		if listErr != nil {
+			return nil, kbRPCError(listErr)
+		}
+		for _, en := range kb.FilterVisibleSensitive(entries, hider.entryHidden) {
 			ts := entryTime(en, recent.ByModified)
 			if !ts.Before(since) && (until.IsZero() || ts.Before(until)) {
 				items = append(items, en)
@@ -337,14 +335,8 @@ func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRece
 		return b.Updated.Compare(a.Updated)
 	})
 	total := len(items)
-	start := min(recent.Offset, total)
-	end := start + min(total-start, recent.Limit)
-	var next *int
-	if end < total {
-		next = &end
-	}
-	page := kb.ScrubEntryEvidence(items[start:end], hider.hidden)
-	return &assistantwire.KBRecentResult{Items: page, Total: total, NextOffset: next}, nil
+	start, end, next := kb.Page(total, recent.Offset, recent.Limit)
+	return &assistantwire.KBRecentResult{Items: kb.ScrubEntryEvidence(items[start:end], hider.hidden), Total: total, NextOffset: next}, nil
 }
 
 func (c *Component) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams) (*assistantwire.KBGetResult, error) {

@@ -1,6 +1,6 @@
 //go:build unix
 
-package node
+package orchestrator
 
 import (
 	"context"
@@ -40,7 +40,7 @@ func readLocalUsageFiles(ctx context.Context, stateDir string, now time.Time) ma
 	if _, ok := statLocalUsageFile(dir, os.ModeDir|0o700); !ok || ctx.Err() != nil {
 		return nil
 	}
-	entries, err := dir.ReadDir(localUsageFileMaxEntries)
+	entries, err := dir.ReadDir(LocalFileMaxEntries)
 	if err != nil && err != io.EOF {
 		return nil
 	}
@@ -48,17 +48,17 @@ func readLocalUsageFiles(ctx context.Context, stateDir string, now time.Time) ma
 	out := make(map[string]proto.UsageNodeAccount)
 	read := 0
 	for _, entry := range entries {
-		if read == localUsageFileMaxSources || ctx.Err() != nil {
+		if read == LocalFileMaxSources || ctx.Err() != nil {
 			break
 		}
 		name := entry.Name()
 		id, ok := strings.CutSuffix(name, ".json")
-		if !ok || !localUsageSlug.MatchString(id) || !entry.Type().IsRegular() {
+		if !ok || !LocalSlug.MatchString(id) || !entry.Type().IsRegular() {
 			continue
 		}
 		read++
 		if account, ok := readRegisteredUsageSnapshot(sources, name, now); ok {
-			key := localUsageFileKey(name)
+			key := LocalFileKey(name)
 			out[key] = proto.UsageNodeAccount{UsageAccount: account, SourceKey: key}
 		}
 	}
@@ -73,14 +73,14 @@ func readRegisteredUsageSnapshot(dir int, name string, now time.Time) (proto.Usa
 	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	info, ok := statLocalUsageFile(f, 0o600)
-	if !ok || info.Size() > localUsageFileMaxBytes {
+	if !ok || info.Size() > LocalFileMaxBytes {
 		return proto.UsageAccount{}, false
 	}
-	data, err := io.ReadAll(io.LimitReader(f, localUsageFileMaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, LocalFileMaxBytes+1))
 	if err != nil {
 		return proto.UsageAccount{}, false
 	}
-	return parseLocalUsageFile(data, now)
+	return ParseLocalUsageFile(data, now)
 }
 
 func statLocalUsageFile(f *os.File, mode os.FileMode) (os.FileInfo, bool) {

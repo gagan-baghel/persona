@@ -2138,7 +2138,7 @@ items:
     clients:
       server:
         status: shipped
-        note: "First-share enrollment (`AutoEnrollFirstShareDevice`), the sharing site setting (`server/internal/hub/sharing_site.go`) and `show_tools` for Persona conversation shares (#26515)."
+        note: "First-share enrollment (`AutoEnrollFirstShareDevice`), the sharing site setting (`server/internal/hub/publicshare/sharing_site.go`) and `show_tools` for Persona conversation shares (#26515)."
       web:
         status: shipped
         note: "`web/src/sharing/SharingDialog.tsx`, `web/src/sharing/model.ts`, the menu layout (`web/src/views/agent-menu-layout.ts`), and Settings › Hub › Sharing links (#26515). Share defaults to the `⋯` menu (including old-hub/fallback headers, #30772) unless explicitly pinned in Interface Layout."
@@ -2155,7 +2155,7 @@ items:
     evidence:
       issues: [26515, 26554, 26555, 26838, 30772, 31232]
       paths:
-        - server/internal/hub/sharing_site.go
+        - server/internal/hub/publicshare/sharing_site.go
         - server/internal/db/owner_subjects.go
         - web/src/sharing/SharingDialog.tsx
         - web/src/views/settings/SharingSiteSettings.tsx
@@ -2198,8 +2198,8 @@ items:
     evidence:
       issues: [26752, 26768, 26769, 26838]
       paths:
-        - server/internal/hub/sharing_site.go
-        - server/internal/hub/sharing_http.go
+        - server/internal/hub/publicshare/sharing_site.go
+        - server/internal/hub/publicshare/sharing_http.go
         - web/src/sharing/model.ts
         - web/src/sharing/SharingDialog.tsx
         - web/src/views/settings/SharingSiteSettings.tsx

@@ -2,10 +2,8 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -17,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 )
@@ -141,17 +140,7 @@ func (rh *RuntimeHost) setAgyDesktopBridge(on bool) {
 }
 
 func agyDesktopDataDirs() []string {
-	if dir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); dir != "" {
-		return []string{dir}
-	}
-	home := userHome()
-	if home == "" {
-		return nil
-	}
-	return []string{
-		filepath.Join(home, ".gemini", "antigravity"),
-		filepath.Join(home, ".gemini", "antigravity-ide"),
-	}
+	return panebind.DesktopDataDirs(os.Getenv("ANTIGRAVITY_APP_DATA_DIR"), userHome())
 }
 
 // agyDesktopHubAlive verifies that the PID recorded in hub_<port>.json is a live process owned by the current user
@@ -182,23 +171,7 @@ var findAgyDesktopHub = func() (agyDesktopHub, bool) {
 }
 
 func readAgyDesktopHubFile(path string, linfo os.FileInfo) ([]byte, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	finfo, err := f.Stat()
-	if err != nil || !os.SameFile(linfo, finfo) || !finfo.Mode().IsRegular() || finfo.Size() <= 0 || finfo.Size() > 16384 {
-		return nil, false
-	}
-	if !agyDesktopFileOwnedByCurrentUser(finfo) {
-		return nil, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 16385))
-	if err != nil || len(raw) == 0 || len(raw) > 16384 {
-		return nil, false
-	}
-	return raw, true
+	return panebind.ReadHubFileBytes(path, linfo, os.SameFile, agyDesktopFileOwnedByCurrentUser)
 }
 
 // readLiveAgyDesktopHub reads <dir>/daemon/hub_<port>.json using the same ownership, permission, size, and filename
@@ -216,7 +189,7 @@ func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
 	var modified time.Time
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, "hub_") || !strings.HasSuffix(name, ".json") {
+		if !panebind.HubFileName(name) {
 			continue
 		}
 		path := filepath.Join(daemonDir, name)
@@ -231,28 +204,15 @@ func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
 		if !ok {
 			continue
 		}
-		var hub struct {
-			PID       int    `json:"pid"`
-			HTTPPort  int    `json:"httpPort"`
-			CSRFToken string `json:"csrfToken"`
-		}
-		if json.Unmarshal(raw, &hub) != nil {
-			continue
-		}
-		if hub.PID <= 1 || hub.HTTPPort < 1 || hub.HTTPPort > 65535 || strings.TrimSpace(hub.CSRFToken) == "" {
-			continue
-		}
-		if name != fmt.Sprintf("hub_%d.json", hub.HTTPPort) {
-			continue
-		}
-		if !agyDesktopHubAlive(hub.PID, hub.HTTPPort) {
+		live, ok := panebind.ParseHubDescriptor(raw, name, agyDesktopHubAlive)
+		if !ok {
 			continue
 		}
 		mtime := linfo.ModTime()
-		if selected.HTTPPort == 0 || mtime.After(modified) || (mtime.Equal(modified) && hub.HTTPPort > selected.HTTPPort) {
-			selected = agyDesktopHub{Dir: dir, PID: hub.PID, HTTPPort: hub.HTTPPort}
-			modified = mtime
-		}
+		chosen, at := panebind.SelectHub(
+			panebind.DesktopHub{PID: selected.PID, HTTPPort: selected.HTTPPort}, modified,
+			panebind.DesktopHub{PID: live.PID, HTTPPort: live.HTTPPort}, mtime)
+		selected, modified = agyDesktopHub{Dir: dir, PID: chosen.PID, HTTPPort: chosen.HTTPPort}, at
 	}
 	return selected, selected.HTTPPort != 0
 }

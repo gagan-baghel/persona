@@ -341,7 +341,7 @@ func (fx *agyInputFixture) expireScans() {
 	fx.n.cx.input.mu.Lock()
 	defer fx.n.cx.input.mu.Unlock()
 	for k, sc := range fx.n.cx.input.scans {
-		sc.at = sc.at.Add(-agyInputScanKeep)
+		sc.SetAt(sc.At().Add(-agyInputScanKeep))
 		fx.n.cx.input.scans[k] = sc
 	}
 }

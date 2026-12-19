@@ -146,6 +146,21 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool, repla
 		entity.CommunicationStyle = SanitizeCommunicationStyle(entity.CommunicationStyle)
 	}
 	incoming := protectedEntity(v, t, current, manual)
+	if item, ok := v.(*Item); ok && item.contentOmitted {
+		// A list copy has no Content by design. Preserve the body and every field that identifies its revision from the
+		// current file, not just Content: a body update may have landed after the list read, and pairing the new body
+		// with a stale hash/state/revision would be inconsistent. Metadata-only writers never own those fields.
+		for _, key := range []string{
+			"content", "body_hash", "body_bytes", "body_state", "body_fetched_at", "body_source_updated_at",
+			"revision", "modified_at",
+		} {
+			if raw, exists := current[key]; exists {
+				incoming[key] = raw
+			} else {
+				delete(incoming, key)
+			}
+		}
+	}
 	if kind == KindProject && exists {
 		// Only a digest commit or a summary write can change the field records.
 		// Other project writers may have read their copy while a digest was running.
@@ -200,6 +215,9 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool, repla
 		err = writeJSON(path, incoming)
 	}
 	if err == nil {
+		if _, ok := v.(*Item); ok {
+			s.itemMeta.drop(path)
+		}
 		restoreWrittenEntity(after, v)
 		switch entity := v.(type) {
 		case *Chat:

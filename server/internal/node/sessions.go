@@ -946,7 +946,7 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	}
 	var pc time.Time
 	if c, ok := n.ccPlugins.compaction(s.SessionID); ok {
-		pc = c.started
+		pc = c.Started
 	}
 	n.hooks.ApplyIdleCompaction(s, pc, func() bool { return n.claudeTranscriptOpen(s.SessionID, "", pass) }, processAlive, time.Now())
 	n.decorateModelRecovery(s)

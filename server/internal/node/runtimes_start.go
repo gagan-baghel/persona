@@ -86,27 +86,15 @@ func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.S
 
 const runtimeStartBudget = nodeproto.SessionStartSeconds * time.Second
 
-// runtimeStartTimeoutMS returns the remaining context deadline in milliseconds (>= 1)
-// so a runtime can bound pre-spawn waits and abort in-flight session creation before
-// the caller gives up.
-func runtimeStartTimeoutMS(ctx context.Context) int64 {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return 0
-	}
-	ms := time.Until(deadline).Milliseconds()
-	if ms < 1 {
-		return 1
-	}
-	return ms
-}
-
 // runtimeStartOn starts a session in runtime h (session.start): the directory, the first message, the launcher picked
 // and what the form chose with it (model, permission mode, effort), the kind of agent a launcher it does not have
 // starts (agent_type, caps.same_kind), the session to continue. Fields are sent only when set: a runtime that knows
 // none of them still starts its own way. Its answer is the session and what it was asked for and does not run with
 // (instead: a runtime that runs only its own launchers says it), nil when it runs as asked.
 func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStartParams) (*proto.Session, *proto.StartInstead, error) {
+	if h.quarantined() {
+		return nil, nil, runtimeextras.ErrRuntimeQuarantined(h.label())
+	}
 	if p.Resume != "" || p.SessionID != "" {
 		if err := n.awaitStateLoaded(ctx); err != nil {
 			return nil, nil, err
@@ -237,7 +225,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if p.SessionID != "" && p.Prompt != "" {
 		n.ttft.arm(p.SessionID, sentAt, "")
 	}
-	if ms := runtimeStartTimeoutMS(ctx); ms > 0 {
+	if ms := runtimeextras.RuntimeStartTimeoutMS(ctx); ms > 0 {
 		params["timeout_ms"] = ms
 	}
 	// A workspace retry relies on the durable launch receipt. Keep its lock

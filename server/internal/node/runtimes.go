@@ -275,6 +275,40 @@ type runtimeConn struct {
 	keepLastSeq      uint64   // last keepSeq delivered to this runtime (hello reply or runtime.keep)
 	keepTargetSeq    uint64   // highest keepSeq queued for this connection
 	keepTarget       []string // kept session list for keepTargetSeq
+	liveness         *runtimeextras.RuntimeProbeRunner
+}
+
+func (h *runtimeConn) quarantined() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	r := h.liveness
+	h.mu.Unlock()
+	return r != nil && r.Quarantined()
+}
+
+func (h *runtimeConn) startLiveness(ctx context.Context, runner *runtimeextras.RuntimeProbeRunner) {
+	h.mu.Lock()
+	prev := h.liveness
+	if h.hubClosed {
+		h.liveness = nil
+		h.mu.Unlock()
+		prev.Stop()
+		return
+	}
+	h.liveness = runner
+	h.mu.Unlock()
+	prev.Stop()
+	runner.Start(ctx)
+}
+
+func (h *runtimeConn) stopLiveness() {
+	h.mu.Lock()
+	r := h.liveness
+	h.liveness = nil
+	h.mu.Unlock()
+	r.Stop()
 }
 
 // isDaemon: the node dialed it (a daemon in daemons.json), it did not connect to the socket.

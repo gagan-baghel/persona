@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -279,16 +281,21 @@ func (c *Client) session(ctx context.Context) (helloed bool, err error) {
 		enableManagerReplies(p)
 		// The manager is the sole initiator of an upgrade, after reading the hub's hello.
 		p.AcceptLanes = func() bool { return false }
-		answer := p.OnRequest
-		p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-			if method == MethodPing {
+	}
+	answer := p.OnRequest
+	p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		switch method {
+		case MethodPing:
+			if c.ManagerLanes {
 				return struct{}{}, nil
 			}
-			if answer == nil {
-				return nil, fmt.Errorf("no handler for %s", method)
-			}
-			return answer(ctx, method, params)
+		case assistantwire.MethodDebugGoroutineDump:
+			return captureGoroutineDump(), nil
 		}
+		if answer == nil {
+			return nil, fmt.Errorf("no handler for %s", method)
+		}
+		return answer(ctx, method, params)
 	}
 	onHello := c.OnHello
 	if c.OnConnecting != nil {
@@ -470,4 +477,19 @@ func CredentialRevoked(ctx context.Context, call func(context.Context, string, a
 	var status CredentialStatus
 	err := call(ctx, MethodCredentialRevoked, DeviceCredential{ID: id}, &status)
 	return status.Revoked, err
+}
+
+// maxGoroutineDumpBytes bounds assistant.debug.goroutine_dump replies so control-lane dumps
+// stay within bus message limits and avoid unbounded allocations during goroutine leaks.
+const maxGoroutineDumpBytes = 128 << 10
+
+func captureGoroutineDump() assistantwire.GoroutineDumpResult {
+	buf := make([]byte, maxGoroutineDumpBytes)
+	n := runtime.Stack(buf, true)
+	return assistantwire.GoroutineDumpResult{
+		Stack:      string(buf[:n]),
+		Goroutines: runtime.NumGoroutine(),
+		Truncated:  n == len(buf),
+		CapturedAt: time.Now().UTC(),
+	}
 }

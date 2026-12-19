@@ -75,9 +75,9 @@ func TestOutsideAskPluginPermissionsOwnQuestionUntilInactive(t *testing.T) {
 				t.Fatalf("plugin permission authorization: %d %v", status, out)
 			}
 			assertFallback(false) // native ix_ owns the ask even before its permission request arrives
-			n.ccPlugins.mu.Lock()
-			n.ccPlugins.sessions[sidA].seen = time.Now().Add(-ccPluginStale - time.Second)
-			n.ccPlugins.mu.Unlock()
+			n.ccPlugins.Mu.Lock()
+			n.ccPlugins.Sessions[sidA].Seen = time.Now().Add(-ccPluginStale - time.Second)
+			n.ccPlugins.Mu.Unlock()
 			assertFallback(true)
 		})
 	}

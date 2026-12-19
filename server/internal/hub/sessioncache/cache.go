@@ -1353,18 +1353,58 @@ func serveStaleLocked(e *entry, q Query) (Page, bool) {
 	if p, ok := serveLocked(e, q); ok {
 		return p, true
 	}
-	if q.after || q.foldWork || e.folded || !q.lazyImages && e.imagesLazy {
+	if q.after || e.folded || !q.lazyImages && e.imagesLazy {
 		return Page{}, false
 	}
-	items := cloneItems(e.items)
-	if q.beforeSeq > 0 {
-		items = filterBefore(items, q.beforeSeq)
+	if q.foldWork {
+		if q.beforeSeq > 0 {
+			return Page{}, false
+		}
+		// Never refold raw cached rows on the hub: serve the bounded unfolded tail;
+		// outer stale() marks it stale=true, fallback=true, partial=true.
+		qWithoutFold := q
+		qWithoutFold.foldWork = false
+		if p, ok := servePageLocked(e, qWithoutFold); ok {
+			return p, true
+		}
+		items, truncated := sliceTailItems(e.items, qWithoutFold)
+		return entryPage(e, items, truncated || e.older || e.coveredFrom > 0, e.coveredTo), true
 	}
+	all := e.items
 	to := e.coveredTo
 	if q.beforeSeq > 0 {
+		all = filterBefore(all, q.beforeSeq)
 		to = q.beforeSeq - 1
 	}
-	return entryPage(e, items, e.older || e.coveredFrom > 0, to), true
+	items, truncated := sliceTailItems(all, q)
+	return entryPage(e, items, truncated || e.older || e.coveredFrom > 0, to), true
+}
+
+// sliceTailItems returns the bounded latest tail of all matching q.turns
+// (capped by maxTurns/maxTurnsItems) or limitOf(q), keeping complete Seq groups.
+func sliceTailItems(all []proto.Item, q Query) ([]proto.Item, bool) {
+	end := len(all)
+	if end == 0 {
+		return cloneItems(all), false
+	}
+	var start int
+	if q.turns > 0 {
+		turns := min(q.turns, maxTurns)
+		start = end
+		seen := 0
+		for start > 0 && seen < turns && end-start < maxTurnsItems {
+			start--
+			if transcript.IsPagePrompt(all[start]) {
+				seen++
+			}
+		}
+	} else {
+		start = max(end-limitOf(q), 0)
+	}
+	for start > 0 && start < end && all[start].Seq == all[start-1].Seq {
+		start--
+	}
+	return cloneItems(all[start:end]), start > 0
 }
 
 func filterBefore(items []proto.Item, before int) []proto.Item {

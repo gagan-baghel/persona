@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // assistantCompaction is what a conversation's launcher declares about compaction (#3066). Persona sets no target of
@@ -82,45 +83,39 @@ func (c assistantCompaction) idle() int {
 
 // idleThreshold: an idle conversation is compacted at 75% of its window, below where the agent compacts on its own
 // (Claude Code about 33K short of the window) and early enough to be worth it while the cache is warm.
-func idleThreshold(window int) int { return window / 4 * 3 }
+func idleThreshold(window int) int { return assistant.IdleThreshold(window) }
 
-func smallerCapacity(a, b int) int { return compaction.SmallerCapacity(a, b) }
-func contextLimit(s string) int    { return compaction.ContextLimit(s) }
+func smallerCapacity(a, b int) int { return assistant.SmallerCapacity(a, b) }
+func contextLimit(s string) int    { return assistant.ContextLimit(s) }
 
 func providerCapacity(l proto.ManagedLauncher, model string) int {
-	if model == "" {
-		model = l.Model
-	}
-	pm, _ := providerModel(l, model)
-	capacity := smallerCapacity(pm.ContextWindow, l.MaxContext)
-	for _, kv := range launcherEnvVars(l.Env) {
-		if kv[0] == "CLAUDE_CODE_MAX_CONTEXT_TOKENS" {
-			capacity = smallerCapacity(capacity, contextLimit(kv[1]))
-		}
-	}
-	return smallerCapacity(capacity, compaction.CodexCapacity(l.Args))
+	return assistant.ProviderCapacity(l, model)
 }
 
 // settingsCompaction is what a Claude settings file's env declares: the auto-compact window and the context window.
 func settingsCompaction(arg, cwd, home string) (window, capacity int) {
-	if arg == "" {
-		return 0, 0
-	}
+	return assistant.SettingsCompaction(arg, cwd, home, nodeSettingsEnvReader)
+}
+
+// nodeSettingsEnvReader stringifies a settings file's env object for the
+// node-free policy core, keeping the typed map at the JSON boundary. Numeric
+// env values keep the historical truncating coercion.
+func nodeSettingsEnvReader(arg, cwd, home string) (map[string]string, error) {
 	s, err := readLauncherSettings(arg, cwd, home)
 	if err != nil {
-		return 0, 0
+		return nil, err
 	}
 	env, _ := s["env"].(map[string]any)
-	value := func(k string) int {
-		switch v := env[k].(type) {
-		case string:
-			return contextLimit(v)
+	out := map[string]string{}
+	for k, v := range env {
+		switch n := v.(type) {
 		case float64:
-			return max(int(v), 0)
+			out[k] = strconv.Itoa(max(int(n), 0))
+		default:
+			out[k] = fmt.Sprint(v)
 		}
-		return 0
 	}
-	return value("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), value("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+	return out, nil
 }
 
 // assistantCompactionPolicy is what launcher declares about compaction for a conversation in cwd (settings: Persona's
@@ -296,13 +291,7 @@ func claudeEnvLayers(p Probe, own, configDir, cwd, home string) ([]map[string]st
 // shell functions/aliases, PATH wrapper scripts). Unmanaged Codex, TRAE, runtimes and external adapters keep their
 // own compaction behaviour.
 func canCapMainCompactWindow(managed bool, launcher, agent string, agentErr error) bool {
-	if managed {
-		return true
-	}
-	if proto.IsExternalLauncher(launcher) {
-		return false
-	}
-	return agentErr == nil && agent == "claude"
+	return assistant.CanCapMainCompactWindow(managed, launcher, agent, agentErr)
 }
 
 // capWindow holds an eligible conversation (a managed launcher or an unmanaged native Claude launcher) to the window
@@ -312,8 +301,9 @@ func canCapMainCompactWindow(managed bool, launcher, agent string, agentErr erro
 // manager window of 0 leaves the launcher's policy in effect.
 func (c *assistantCompaction) capWindow(execution modelExecution, eligible bool) {
 	declared := c.declared()
-	if limit := execution.MainCompactWindow; eligible && limit > 0 && (declared == 0 || declared > limit) {
-		c.window = limit
+	window, pinWindow := assistant.CapWindow(declared, execution.MainCompactWindow, eligible)
+	if pinWindow {
+		c.window = window
 		c.pinWindow = true
 	}
 }
@@ -343,29 +333,14 @@ func (n *Node) mainWindowOn(launcher string, window int) int {
 }
 
 // claudeModelUsage is one model's entry in a stream-json result's modelUsage: what this process read with it and the
-// context window Claude Code holds it to.
-type claudeModelUsage struct {
-	Input         int `json:"inputTokens"`
-	CacheRead     int `json:"cacheReadInputTokens"`
-	CacheCreate   int `json:"cacheCreationInputTokens"`
-	ContextWindow int `json:"contextWindow"`
-}
+// context window Claude Code holds it to. The node-free shape and window rule live in sessionexec/assistant.
+type claudeModelUsage = assistant.ModelUsage
 
 // reportedWindow is the context window Claude Code holds the conversation's model to, 0 when it reports none: the
 // entry of model (the model of the conversation's last reply), else the entry that read the most context (a subagent
 // or a helper model reads less than the conversation).
 func reportedWindow(usage map[string]claudeModelUsage, model string) int {
-	if u, ok := usage[model]; ok && model != "" {
-		return u.ContextWindow
-	}
-	most, window := -1, 0
-	for _, u := range usage {
-		read := u.Input + u.CacheRead + u.CacheCreate
-		if read > most || (read == most && u.ContextWindow < window) {
-			most, window = read, u.ContextWindow
-		}
-	}
-	return window
+	return assistant.ReportedWindow(usage, model)
 }
 
 // followWindow sets the idle threshold from the window the agent reports for the conversation's model: 75% of it, or of
