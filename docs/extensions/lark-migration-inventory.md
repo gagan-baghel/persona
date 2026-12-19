@@ -148,10 +148,10 @@ the node's confirmation path for suspected outbound writes.
 | A-L02 | extensions/lark/larkgate/outbound.go | Classifier.IsOutboundEmit | Cover comments, reactions, edits and other outbound shortcuts. |
 | A-L02 | extensions/lark/larkgate/rules.go | Classifier.CLIRead, Classifier.ClassifyAction, Classifier.CLIBotActor | Classify routes, actor hints and risk for the host. |
 | A-L02 | extensions/lark/larkgate/rules.go | Classifier.ActorLabel, Classifier.CLISummary, Classifier.DefaultTitle | Describe the proposed action on the approval card. |
-| A-L03 | larkcli/runner.go | New, NewRunner, Runner.Profile, Runner.Run, Runner.RunJSON, Runner.RunAs, Runner.CheckVersion | Use the configured executable, profile, identity and output bounds. |
+| A-L03 | larkcli/runner.go | New, NewRunner, Runner.Profile, Runner.Run, Runner.RunAs, Runner.CheckVersion | Use the configured executable, profile, identity and output bounds. |
 | A-L04 | larkcli/runner.go | Runner.BotOpenID, Runner.ConfigShow, Runner.InitProfile, Runner.RemoveProfile, Runner.AuthLogout, Runner.StartLogin, Runner.Profiles, LoginProcess.Info, LoginProcess.Poll, LoginProcess.Cancel | Bind login to the selected app and cancel the old process on replacement. |
 | B-L01 | larkcli/runner.go | Runner.ThreadRoot, Runner.ListChats, Runner.ListChatsAtMe, ChatListFromMessages, Runner.ListMessages, Runner.GetChat, Runner.GetChatAs, ValidOpenID, Runner.ListChatMembersAs, Runner.MessageChatIDAs, Runner.MessageAs, Runner.ListDirectChats, Runner.ListMessagesSince, Runner.SearchMessages | Read the selected chat, topic and message history. |
-| B-L02 | larkcli/runner.go | Runner.OwnedDocuments, Runner.DocumentOwner, Runner.InspectDocument, Runner.ListComments, Runner.ListReplies, Runner.ListDocumentComments, Runner.ListWikiSpaces, Runner.ListWikiNodes | Read watched documents and comment pages. |
+| B-L02 | larkcli/runner.go | Runner.OwnedDocuments, Runner.DocumentOwner, Runner.InspectDocument, Runner.ListComments, Runner.ListReplies, Runner.ListWikiSpaces, Runner.ListWikiNodes | Read watched documents and comment pages. |
 | B-L01 | larkcli/runner.go | Runner.Search, Runner.SearchLimit | Bound the search to the current profile. |
 | B-L02 | larkcli/runner.go | Runner.SendText, Runner.SendTextAs, Runner.ReplyText, Runner.ReplyTextAs, ValidChatID, ValidMessageID, SentMessageID | Bind the outgoing payload to a chat or parent and return the sent ID. |
 | B-L01 | larkcli/runner.go | Runner.DeleteMessageAs | Use the authorized sender for recall. |
