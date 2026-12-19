@@ -30,7 +30,7 @@ var visitorStarts = map[string]string{
 	"startRoleWorker":         "startResolved",       // a role stage's or verification seat's to-do
 	"runAutoReview":           "runAutoReview",       // the reviewed to-do
 	"startSessionReview":      "startResolved",       // started from the reviewed session
-	"a2aLaunch":               "startResolved",       // started from the session that sent the task
+	"A2ALaunch":               "startResolved",       // started from the session that sent the task (a2ahop, its Host's StartResolved)
 	"runTaskOnce":             "taskStartParams",     // a scheduled run: its task's DMVisitor
 	"StartGuest":              "StartGuest",          // the visitor's own full session: its DMVisitor
 }
