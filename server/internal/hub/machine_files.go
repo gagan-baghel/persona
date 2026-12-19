@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -204,27 +205,79 @@ func (h *Hub) machineFileDownload(w http.ResponseWriter, r *http.Request, m *Mac
 }
 
 type machineFileStreamReader struct {
-	chunkedFileReader
 	fetch   func(proto.MachineFileChunkRequest) (*proto.MachineFileChunkResponse, error)
 	back    func(pause time.Duration, until time.Time) bool
 	request proto.MachineFileChunkRequest
 	size    int64
+	pos     int64
+	buf     []byte
+	failed  atomic.Pointer[readFailure]
 }
 
 func (f *machineFileStreamReader) Read(p []byte) (int, error) {
-	return f.read(p, f.size, proto.MachineFileDownloadChunkBytes, f.request.Revision, f.back, func(offset int64, length int) (fileChunkPayload, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if f.pos >= f.size {
+		return 0, io.EOF
+	}
+	if len(f.buf) == 0 {
 		q := f.request
-		q.Offset, q.Length = offset, length
-		c, err := f.fetch(q)
-		if err != nil {
-			return fileChunkPayload{}, err
+		q.Offset = f.pos
+		q.Length = int(min(int64(proto.MachineFileDownloadChunkBytes), f.size-f.pos))
+		chunk, err := f.readChunk(q)
+		if err == nil && (chunk.Offset != q.Offset || chunk.Size != f.size || chunk.Revision != q.Revision || len(chunk.Data) != q.Length) {
+			err = errors.New("file chunk does not match the download")
 		}
-		return fileChunkPayload{Offset: c.Offset, Size: c.Size, Revision: c.Revision, Data: c.Data}, nil
-	})
+		if err != nil {
+			f.failed.Store(&readFailure{at: q.Offset, err: err})
+			return 0, err
+		}
+		f.buf = chunk.Data
+	}
+	n := copy(p, f.buf)
+	f.buf = f.buf[n:]
+	f.pos += int64(n)
+	return n, nil
+}
+
+func (f *machineFileStreamReader) readChunk(q proto.MachineFileChunkRequest) (*proto.MachineFileChunkResponse, error) {
+	var until time.Time
+	pause := downloadRetryPoll
+	for {
+		c, err := f.fetch(q)
+		if err == nil || f.back == nil || !nodeAway(err) {
+			return c, err
+		}
+		if until.IsZero() {
+			until = time.Now().Add(downloadRetryWindow)
+		}
+		if !f.back(pause, until) {
+			return nil, err
+		}
+		pause = min(2*pause, downloadRetryMax)
+	}
 }
 
 func (f *machineFileStreamReader) Seek(offset int64, whence int) (int64, error) {
-	return f.seek(offset, whence, f.size)
+	var target int64
+	switch whence {
+	case io.SeekStart:
+		target = offset
+	case io.SeekCurrent:
+		target = f.pos + offset
+	case io.SeekEnd:
+		target = f.size + offset
+	default:
+		return 0, errors.New("invalid seek origin")
+	}
+	if target < 0 || target > f.size {
+		return 0, errors.New("seek outside the file")
+	}
+	if target != f.pos {
+		f.pos, f.buf = target, nil
+	}
+	return f.pos, nil
 }
 
 const maxMachineFileJSONWriteBody = proto.MachineFileEditMaxBytes*2 + (64 << 10)

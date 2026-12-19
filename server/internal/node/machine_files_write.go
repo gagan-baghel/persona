@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/machineops/local/machinefile"
@@ -655,12 +656,17 @@ func (n *Node) machineFileDelete(req proto.MachineFileDeleteRequest) (*proto.Mac
 // --- Streaming file upload (bounded chunks, same-dir temp file, abort/idle/disconnect cleanup) ---
 
 type machineFileUploads struct {
-	uploadPool[proto.MachineFileUploadID, *machineFileUpload]
+	mu   sync.Mutex
+	open map[proto.MachineFileUploadID]*machineFileUpload
 }
 
 type machineFileUpload struct {
-	uploadLease
-	closed bool
+	mu      sync.Mutex
+	busy    bool
+	retired bool
+	closed  bool
+	epoch   uint64
+	idle    *time.Timer
 
 	f             *os.File
 	tmpPath       string
@@ -695,8 +701,96 @@ func (up *machineFileUpload) discard() {
 	}
 }
 
+func (up *machineFileUpload) stopIdleLocked() {
+	up.epoch++
+	if up.idle != nil {
+		up.idle.Stop()
+		up.idle = nil
+	}
+}
+
 func (u *machineFileUploads) armLocked(id proto.MachineFileUploadID, up *machineFileUpload) {
-	u.uploadPool.armLocked(id, up, machineFileUploadIdle)
+	up.stopIdleLocked()
+	epoch := up.epoch
+	up.idle = time.AfterFunc(machineFileUploadIdle, func() { u.expire(id, up, epoch) })
+}
+
+func (u *machineFileUploads) retireLocked(id proto.MachineFileUploadID, up *machineFileUpload) {
+	up.retired = true
+	up.stopIdleLocked()
+	u.mu.Lock()
+	if u.open[id] == up {
+		delete(u.open, id)
+	}
+	u.mu.Unlock()
+}
+
+func (u *machineFileUploads) lookup(id proto.MachineFileUploadID) *machineFileUpload {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.open[id]
+}
+
+func (u *machineFileUploads) start(id proto.MachineFileUploadID) (*machineFileUpload, error) {
+	up := u.lookup(id)
+	if up == nil {
+		return nil, errUploadRetired
+	}
+	up.mu.Lock()
+	defer up.mu.Unlock()
+	if up.retired {
+		return nil, errUploadRetired
+	}
+	if up.busy {
+		return nil, fmt.Errorf("upload is busy")
+	}
+	up.busy = true
+	up.stopIdleLocked()
+	return up, nil
+}
+
+func (u *machineFileUploads) expire(id proto.MachineFileUploadID, up *machineFileUpload, epoch uint64) {
+	up.mu.Lock()
+	if up.retired || up.epoch != epoch {
+		up.mu.Unlock()
+		return
+	}
+	u.retireLocked(id, up)
+	cleanup := !up.busy
+	up.mu.Unlock()
+	if cleanup {
+		up.discard()
+	}
+}
+
+func (u *machineFileUploads) abort(id proto.MachineFileUploadID) {
+	up := u.lookup(id)
+	if up == nil {
+		return
+	}
+	up.mu.Lock()
+	if up.retired {
+		up.mu.Unlock()
+		return
+	}
+	u.retireLocked(id, up)
+	cleanup := !up.busy
+	up.mu.Unlock()
+	if cleanup {
+		up.discard()
+	}
+}
+
+func (u *machineFileUploads) abortAll() {
+	u.mu.Lock()
+	ids := make([]proto.MachineFileUploadID, 0, len(u.open))
+	for id := range u.open {
+		ids = append(ids, id)
+	}
+	u.mu.Unlock()
+	for _, id := range ids {
+		u.abort(id)
+	}
 }
 
 func (n *Node) machineUploadLimit() int64 {
@@ -780,7 +874,15 @@ func (n *Node) machineFileUploadBegin(req proto.MachineFileUploadBeginRequest) (
 		hasher:        sha256.New(),
 	}
 
-	n.mfUps.insert(id, up, machineFileUploadIdle)
+	up.mu.Lock()
+	n.mfUps.mu.Lock()
+	if n.mfUps.open == nil {
+		n.mfUps.open = map[proto.MachineFileUploadID]*machineFileUpload{}
+	}
+	n.mfUps.open[id] = up
+	n.mfUps.mu.Unlock()
+	n.mfUps.armLocked(id, up)
+	up.mu.Unlock()
 
 	return &proto.MachineFileUploadBeginResponse{
 		UploadID:   id,

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -35,7 +36,8 @@ import (
 const uploadIdle = 2 * time.Minute
 
 type uploads struct {
-	uploadPool[string, *upload]
+	mu   sync.Mutex
+	open map[string]*upload
 }
 
 // uploadFile is the part file owned by one upload operation at a time.
@@ -46,13 +48,19 @@ type uploadFile interface {
 }
 
 type upload struct {
-	uploadLease
-	closed bool // only the file owner closes it
+	// mu protects lifecycle state; busy grants one caller exclusive file ownership.
+	// Lock it before uploads.mu; the registry lock never covers disk I/O.
+	mu      sync.Mutex
+	busy    bool
+	retired bool
+	epoch   uint64
+	closed  bool // only the file owner closes it
 
 	name    string // as the phone sent it
 	size    int64
 	written int64
 	f       uploadFile
+	idle    *time.Timer
 	random  bool // the final name starts with a random prefix instead of ending in a timestamp (terminal pastes)
 	// into: a folder the app is browsing (dest=dir): the file keeps its own name there, shown is that folder as the
 	// app knows it, conflict what a taken name does (proto.UploadConflict*).
@@ -91,14 +99,24 @@ func (u *uploads) beginIn(dir, name string, size, limit int64, random bool) (str
 	}
 	id := randHex(8)
 	up := &upload{name: name, size: size, f: f, random: random}
-	u.insert(id, up, uploadIdle)
+	up.mu.Lock()
+	u.mu.Lock()
+	if u.open == nil {
+		u.open = map[string]*upload{}
+	}
+	u.open[id] = up
+	u.mu.Unlock()
+	u.armLocked(id, up)
+	up.mu.Unlock()
 	return id, nil
 }
 
 var errUploadRetired = errors.New("no such upload (it timed out or was cancelled)")
 
-func (u *uploads) armLocked(id string, up *upload) {
-	u.uploadPool.armLocked(id, up, uploadIdle)
+func (u *uploads) lookup(id string) *upload {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.open[id]
 }
 
 // expect has upload id check that its bytes hash to want (hex SHA-256) before it is given its name.
@@ -118,6 +136,66 @@ func (u *uploads) expect(id, want string) error {
 	}
 	up.want, up.hash = want, sha256.New()
 	return nil
+}
+
+// start keeps the entry discoverable while granting exclusive file ownership.
+// Concurrent chunks/end fail as before, without retiring the active operation.
+func (u *uploads) start(id string) (*upload, error) {
+	up := u.lookup(id)
+	if up == nil {
+		return nil, errUploadRetired
+	}
+	up.mu.Lock()
+	defer up.mu.Unlock()
+	if up.retired {
+		return nil, errUploadRetired
+	}
+	if up.busy {
+		return nil, fmt.Errorf("upload is busy")
+	}
+	up.busy = true
+	up.stopIdleLocked()
+	return up, nil
+}
+
+func (up *upload) stopIdleLocked() {
+	up.epoch++ // an already-running callback belongs to the previous idle period
+	if up.idle != nil {
+		up.idle.Stop()
+		up.idle = nil
+	}
+}
+
+func (u *uploads) armLocked(id string, up *upload) {
+	up.stopIdleLocked()
+	epoch := up.epoch
+	up.idle = time.AfterFunc(uploadIdle, func() { u.expire(id, up, epoch) })
+}
+
+// retireLocked never restores an entry. The busy file owner performs cleanup
+// after its I/O settles; otherwise cancellation owns cleanup itself.
+func (u *uploads) retireLocked(id string, up *upload) {
+	up.retired = true
+	up.stopIdleLocked()
+	u.mu.Lock()
+	if u.open[id] == up {
+		delete(u.open, id)
+	}
+	u.mu.Unlock()
+}
+
+func (u *uploads) expire(id string, up *upload, epoch uint64) {
+	up.mu.Lock()
+	if up.retired || up.epoch != epoch {
+		up.mu.Unlock()
+		return
+	}
+	u.retireLocked(id, up)
+	cleanup := !up.busy
+	up.mu.Unlock()
+	if cleanup {
+		up.discard()
+	}
 }
 
 func (u *uploads) chunk(id string, offset int64, data []byte) (got int64, err error) {
@@ -609,6 +687,24 @@ func (u *uploads) publish(id string, up *upload, path string) error {
 	}
 	u.retireLocked(id, up)
 	return nil
+}
+
+func (u *uploads) abort(id string) {
+	up := u.lookup(id)
+	if up == nil {
+		return
+	}
+	up.mu.Lock()
+	if up.retired {
+		up.mu.Unlock()
+		return
+	}
+	u.retireLocked(id, up)
+	cleanup := !up.busy
+	up.mu.Unlock()
+	if cleanup {
+		up.discard()
+	}
 }
 
 func (up *upload) close() error {

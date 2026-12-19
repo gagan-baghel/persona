@@ -417,7 +417,9 @@ internal/exportfile legacy
 internal/extension legacy
 internal/extmgr legacy
 internal/extwire legacy
+internal/filehash refactor-split SHA-256 file hashing extracted from internal/devices and internal/nodeupdate
 internal/filemime legacy
+internal/fslock refactor-split file and directory locking extracted from internal/managerconf, internal/nodeupdate, internal/claudeplugin and internal/update
 internal/githubwire legacy
 internal/guestworkspace legacy
 internal/healthhost legacy
@@ -555,6 +557,7 @@ internal/proxyproto legacy
 internal/publicpage legacy
 internal/pushcrypto legacy
 internal/pushrefuse refactor-split push and channel refusal classification extracted from the assistant root recording host
+internal/qrtext refactor-split QR row rendering extracted from internal/hub and internal/extmgr
 internal/quota legacy
 internal/quotacli legacy
 internal/readonlycmd legacy

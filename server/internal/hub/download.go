@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -233,28 +235,90 @@ func (h *Hub) fileThumb(w http.ResponseWriter, r *http.Request, m *Machine) {
 }
 
 type remoteFileReader struct {
-	chunkedFileReader
 	get func(proto.FileChunkRequest) (*proto.FileChunk, error)
 	// back waits, at least pause, for the machine to be reachable again, until at most; nil: a failed read is final.
 	back    func(pause time.Duration, until time.Time) bool
 	request proto.FileChunkRequest
 	size    int64
+	pos     int64
+	buf     []byte
+	// failed is the read that failed, for downloadFile to abort the response. Atomic: for several ranges ServeContent
+	// reads in a goroutine of its own, which may still run when it returns after a failed write.
+	failed atomic.Pointer[readFailure]
+}
+
+// readFailure is where a download's read failed (the offset in the file) and why.
+type readFailure struct {
+	at  int64
+	err error
 }
 
 func (f *remoteFileReader) Read(p []byte) (int, error) {
-	return f.read(p, f.size, proto.FileDownloadChunkBytes, f.request.Revision, f.back, func(offset int64, length int) (fileChunkPayload, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if f.pos >= f.size {
+		return 0, io.EOF
+	}
+	if len(f.buf) == 0 {
 		q := f.request
-		q.Offset, q.Length = offset, length
-		c, err := f.get(q)
-		if err != nil {
-			return fileChunkPayload{}, err
+		q.Offset, q.Length = f.pos, int(min(int64(proto.FileDownloadChunkBytes), f.size-f.pos))
+		chunk, err := f.chunk(q)
+		if err == nil && (chunk.Offset != q.Offset || chunk.Size != f.size || chunk.Revision != q.Revision || len(chunk.Data) != q.Length) {
+			err = errors.New("file chunk does not match the download")
 		}
-		return fileChunkPayload{Offset: c.Offset, Size: c.Size, Revision: c.Revision, Data: c.Data}, nil
-	})
+		if err != nil {
+			f.failed.Store(&readFailure{at: q.Offset, err: err})
+			return 0, err
+		}
+		f.buf = chunk.Data
+	}
+	n := copy(p, f.buf)
+	f.buf = f.buf[n:]
+	f.pos += int64(n)
+	return n, nil
+}
+
+// chunk reads q, again at the same offset while the machine's node is away (nodeAway) and comes back within
+// downloadRetryWindow of the first failure, pausing longer each time up to downloadRetryMax. A reconnect does not
+// change what is read: the request still names the revision the download started with.
+func (f *remoteFileReader) chunk(q proto.FileChunkRequest) (*proto.FileChunk, error) {
+	var until time.Time
+	pause := downloadRetryPoll
+	for {
+		c, err := f.get(q)
+		if err == nil || f.back == nil || !nodeAway(err) {
+			return c, err
+		}
+		if until.IsZero() {
+			until = time.Now().Add(downloadRetryWindow)
+		}
+		if !f.back(pause, until) {
+			return nil, err
+		}
+		pause = min(2*pause, downloadRetryMax)
+	}
 }
 
 func (f *remoteFileReader) Seek(offset int64, whence int) (int64, error) {
-	return f.seek(offset, whence, f.size)
+	var target int64
+	switch whence {
+	case io.SeekStart:
+		target = offset
+	case io.SeekCurrent:
+		target = f.pos + offset
+	case io.SeekEnd:
+		target = f.size + offset
+	default:
+		return 0, errors.New("invalid seek origin")
+	}
+	if target < 0 || target > f.size {
+		return 0, errors.New("seek outside the file")
+	}
+	if target != f.pos {
+		f.pos, f.buf = target, nil
+	}
+	return f.pos, nil
 }
 
 // fileConvert asks the machine's LibreOffice for a PDF of a document (node file.convert): 404 no_converter when it
