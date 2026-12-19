@@ -32,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
@@ -91,7 +92,7 @@ func (h *Hub) routes() http.Handler {
 	shared := h.artifactsDispatcher(h.sharingDispatcher(local))
 	root := h.previewDispatcher(h.outerLayers(h.privateNetworkOnly(shared)))
 	tunnelBase := idleBodies(root)
-	h.tunnel.handler.Store(&tunnelBase)
+	h.setTunnelBaseHandler(tunnelBase)
 	return root
 }
 
@@ -717,7 +718,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
 		params["after_seq"] = atoi(q.Get("after_seq"))
 	}
-	for _, key := range [...]string{"lazy_images", "fold_work"} {
+	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background"} {
 		if q.Get(key) == "1" {
 			params[key] = true
 		}
@@ -1798,6 +1799,7 @@ type client struct {
 	uiRoute            chan uiStreamRequest // one dispatcher per app reader
 	uiManagers         map[string]bool
 	extTerm            *extterminal.Conn // the extension terminals it opened (hub/extterminal)
+	extSocket          extsocket.State   // the extension socket projection state (hub/extterminal/extsocket)
 	// pushDevice links the app registration to its paired credential.
 	pushDevice string
 	// delta clients retain the per-machine rows they last saw.
@@ -2375,9 +2377,11 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &client{cancel: cancel, done: ctx.Done(), hub: h, conn: conn, subs: map[[2]string]bool{}, since: time.Now(),
 		device: who.ID, role: who.Role, kind: who.Kind, scopes: slices.Clone(who.Scopes), expiresAt: who.ExpiresAt,
-		delta:    who.Role != roleScoped && who.Role != roleReadOnly && wantsFeature(r, featureSessionsDelta),
-		listMode: who.Role != roleScoped && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
+		delta:    who.Role != roleScoped && who.Role != roleReadOnly && who.Role != roleExtension && wantsFeature(r, featureSessionsDelta),
+		listMode: who.Role != roleScoped && who.Role != roleExtension && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
 		urlFeatures: urlFeatures(r), acceptLang: i18n.FromRequest(r), meta: requestClientOf(r.Context()).socketMeta(ctx.Done())}
+	c.extSocket = extsocket.New(who.Manager, c.scopes, who.Role == roleExtension && h.spacesHidden(r), h.machineOwner,
+		h.extensionSessionSpace, c.socketSubscribed)
 	c.devicePrefs.target.Name = clip(who.Name, 80)
 	appCtx := ctx
 	if c.role == roleReadOnly {
@@ -2587,7 +2591,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 	if json.Unmarshal(data, &msg) != nil {
 		return
 	}
-	if c.role == roleScoped && !scopedSocketCommand(msg.Type) {
+	if c.role == roleScoped && !scopedSocketCommand(msg.Type) || c.role == roleExtension && !extsocket.Command(msg.Type) {
 		return
 	}
 	if c.role == roleReadOnly && (h.rejectDisabledReadOnly(c) || !readOnlySocketCommand(msg.Type)) {
@@ -2658,7 +2662,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		if m == nil {
 			return
 		}
-		if (c.role == roleScoped || c.role == roleReadOnly) && !h.scopedPublicSession(m.cfg.ID, msg.SessionID) {
+		if (c.role == roleScoped || c.role == roleReadOnly) && !h.scopedPublicSession(m.cfg.ID, msg.SessionID) || c.role == roleExtension && !c.extSocket.SessionVisible(m.cfg.ID, msg.SessionID) {
 			return
 		}
 		// A deletion either clears this watch or is visible before it is added.

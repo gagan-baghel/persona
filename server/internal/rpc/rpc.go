@@ -127,12 +127,10 @@ func WriteDelayRemaining(err error) (time.Duration, bool) {
 	return 0, false
 }
 
-// Limits sets optional transport budgets before Serve. Zero preserves legacy behavior.
-type Limits struct{ FrameBytes, ConcurrentRequests, PendingCalls int }
-
 type Peer struct {
 	outgoing     [laneCount + 1]writeGroup
 	Limits       Limits
+	limitState   limitTracker
 	ReadLimit    int  // optional inbound message budget, in bytes; Limits.FrameBytes takes precedence
 	WriteLimit   int  // optional outbound message budget, in bytes; Limits.FrameBytes takes precedence
 	TrackReplies bool // enable AfterReply hooks for a resident's drain boundary
@@ -193,7 +191,11 @@ type Peer struct {
 	resume *resumeState
 	OnLost func(err error)
 
-	running map[string]*incomingRequest // the most recently admitted request for each wire ID
+	running                                                  map[string]*incomingRequest // the most recently admitted request for each wire ID
+	runningData, runningControl, pendingData, pendingControl int
+	rejectQueue                                              []rejectReply
+	rejectWake                                               chan struct{}
+	rejectRunning                                            bool
 	// Only bounded peers couple accepted work to closure; legacy peers retain their cancellation semantics.
 	runtimeCancel context.CancelFunc
 }
@@ -240,7 +242,7 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 	if p.isClosed() {
 		return cmp.Or(p.Err(), ErrClosed)
 	}
-	if p.Limits.ConcurrentRequests > 0 {
+	if p.Limits.Mode == LimitsClose && p.Limits.ConcurrentRequests > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
@@ -251,13 +253,7 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 		}
 		p.mu.Unlock()
 	}
-	maximum := p.ReadLimit
-	if p.Limits.FrameBytes > 0 {
-		maximum = p.Limits.FrameBytes
-	}
-	if maximum <= 0 {
-		maximum = 64 << 20
-	}
+	maximum := cmp.Or(p.effectiveFrameLimit(p.ReadLimit), 64<<20)
 	act := &readActivity{r: r}
 	lr := newLineReader(act, maximum)
 	var lastReply, middleAt int64
@@ -276,6 +272,7 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 			p.pingActivity.Store(lastReply)
 			continue
 		}
+		p.observeFrameIn(m, len(sc.Bytes()))
 		if observe := p.ObserveFrame; observe != nil {
 			p.observeInput(observe, m, len(sc.Bytes()))
 		}
@@ -348,6 +345,7 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 		}
 	}
 	err := sc.Err()
+	p.observeReadError(err, maximum)
 	if err == nil {
 		err = io.EOF
 	}
@@ -357,28 +355,44 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 
 type incomingRequest struct {
 	context.Context
-	cancel context.CancelFunc
+	cancel           context.CancelFunc
+	control, counted bool
 }
 
 // The reader registers an accepted ID before a following cancel can reach it.
 func (p *Peer) startRequest(connection context.Context, m message) error {
+	control := p.isControlMethod(m.Method)
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	id := string(m.ID)
-	limit := p.Limits.ConcurrentRequests
-	switch {
-	case p.isClosed():
-		return cmp.Or(p.Err(), ErrClosed)
-	case limit > 0 && (id == "" || len(p.running) >= limit || p.running[id] != nil):
-		return errors.New("rpc: runtime request budget exceeded")
+	if p.isClosed() {
+		err := cmp.Or(p.Err(), ErrClosed)
+		p.mu.Unlock()
+		return err
+	}
+	rejected, err, ev := p.checkInboundLocked(m, control)
+	if err != nil || rejected {
+		p.mu.Unlock()
+		if ev != nil {
+			p.emitLimit(*ev)
+		}
+		return err
 	}
 	if p.running == nil {
 		p.running = make(map[string]*incomingRequest)
 	}
 	ctx, cancel := context.WithCancel(connection)
-	req := &incomingRequest{ctx, cancel}
-	p.running[id] = req
+	req := &incomingRequest{Context: ctx, cancel: cancel, control: control, counted: true}
+	if control {
+		p.runningControl++
+	} else {
+		p.runningData++
+	}
+	observeMax(&p.limitState.maxConcurrent, int64(p.runningData+p.runningControl))
+	p.running[string(m.ID)] = req
 	go p.handle(req, m)
+	p.mu.Unlock()
+	if ev != nil {
+		p.emitLimit(*ev)
+	}
 	return nil
 }
 
@@ -386,6 +400,14 @@ func (p *Peer) finishRequest(id string, req *incomingRequest) {
 	p.mu.Lock()
 	if p.running[id] == req {
 		delete(p.running, id)
+	}
+	if req.counted {
+		req.counted = false
+		if req.control {
+			p.runningControl--
+		} else {
+			p.runningData--
+		}
 	}
 	p.mu.Unlock()
 	req.cancel()
@@ -436,24 +458,29 @@ func (p *Peer) handle(ctx context.Context, m message) {
 		return encodeLine(reply)
 	})
 	if errors.Is(writeErr, errFrameBudget) || errors.Is(writeErr, ErrMessageTooLarge) {
-		if err := send(func() ([]byte, error) { return encodeLine(message{ID: m.ID, Error: &Error{Message: writeErr.Error()}}) }); err != nil {
+		errReply := &Error{Message: writeErr.Error()}
+		var wle writeLimitError
+		if p.Limits.Mode == LimitsEnforce && p.Limits.FrameBytes > 0 && errors.As(writeErr, &wle) && wle.size > p.Limits.FrameBytes {
+			errReply.Code = CodeLimitExceeded
+		}
+		if err := send(func() ([]byte, error) { return encodeLine(message{ID: m.ID, Error: errReply}) }); err != nil {
 			p.Close(err)
 		}
 	}
 }
 
-func (p *Peer) writeLimit() int {
-	if p.Limits.FrameBytes > 0 {
-		return p.Limits.FrameBytes
-	}
-	return p.WriteLimit
-}
+func (p *Peer) writeLimit() int { return p.effectiveFrameLimit(p.WriteLimit) }
 
 func (p *Peer) writeTooLarge(kind FrameKind, op string, size, limit int) error {
+	observeMax(&p.limitState.maxFrameOut, int64(size))
+	if p.Limits.FrameBytes > 0 && size > p.Limits.FrameBytes {
+		p.limitState.frameOutExceeded.Add(1)
+		p.emitLimit(LimitEvent{Metric: LimitFrameOut, Mode: p.Limits.Mode, Method: op, Observed: size, Limit: p.Limits.FrameBytes, Control: p.isControlMethod(op), Enforced: true})
+	}
 	if p.OnWriteRejected != nil {
 		p.OnWriteRejected(string(kind), op, size, limit)
 	}
-	if p.Limits.FrameBytes > 0 {
+	if p.Limits.FrameBytes > 0 && p.Limits.Mode == LimitsClose {
 		return errFrameBudget
 	}
 	return writeLimitError{kind: kind, op: op, size: size, limit: limit}
@@ -508,6 +535,7 @@ func (p *Peer) sendPrepared(ctx context.Context, r route, label frameLabel, deta
 	if err != nil {
 		return admission, err
 	}
+	p.observeFrameOut(label.rejectedOp(), len(b))
 	if err := group.charge(ctx, p, &admission, len(b)); err != nil {
 		return admission, NotSent(err)
 	}
@@ -880,7 +908,8 @@ func runLineWritten(ctx context.Context, hook func([]byte), b []byte) {
 
 func retryableRefusal(err error) bool {
 	return errors.Is(err, ErrNotSent) && !errors.Is(err, ErrClosed) && !errors.Is(err, net.ErrClosed) &&
-		!errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, io.EOF) && !errors.Is(err, ErrMessageTooLarge) && !errors.Is(err, errFrameBudget)
+		!errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, io.EOF) && !errors.Is(err, ErrMessageTooLarge) &&
+		!errors.Is(err, errFrameBudget) && !errors.Is(err, ErrLimitExceeded)
 }
 
 func (p *Peer) waitCancel(done <-chan error, sent <-chan time.Time, replies <-chan message, grace time.Duration) (message, error) {
@@ -1119,30 +1148,50 @@ func (p *Peer) WaitPending(ctx context.Context) error {
 }
 
 type pendingCall struct {
-	reply  chan message
-	method string
-	detail string
+	reply   chan message
+	method  string
+	detail  string
+	control bool
 }
 
 func (p *Peer) nextCallID() string { return p.prefix + strconv.FormatInt(p.nextID.Add(1), 10) }
 
 func (p *Peer) register(method, detail string, upgrade bool) (string, chan message, error) {
+	control := upgrade || p.isControlMethod(method)
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	switch {
 	case p.suspended:
+		p.mu.Unlock()
 		return "", nil, ErrSuspended
 	case p.isClosed():
+		p.mu.Unlock()
 		return "", nil, NotSent(ErrClosed)
-	case p.Limits.PendingCalls > 0 && len(p.pending) >= p.Limits.PendingCalls:
-		return "", nil, errors.New("rpc: runtime pending-call budget exceeded")
 	case upgrade && !p.unnegotiatedLocked():
+		p.mu.Unlock()
 		return "", nil, errors.New("rpc: lanes already negotiated")
 	}
+	err, ev := p.checkOutboundLocked(method, control)
+	if err != nil {
+		p.mu.Unlock()
+		if ev != nil {
+			p.emitLimit(*ev)
+		}
+		return "", nil, err
+	}
 	id, ch := p.nextCallID(), make(chan message, 1)
-	p.pending[id] = pendingCall{reply: ch, method: method, detail: detail}
+	p.pending[id] = pendingCall{reply: ch, method: method, detail: detail, control: control}
+	if control {
+		p.pendingControl++
+	} else {
+		p.pendingData++
+	}
+	observeMax(&p.limitState.maxPending, int64(len(p.pending)))
 	if upgrade {
 		p.lanesCall = id
+	}
+	p.mu.Unlock()
+	if ev != nil {
+		p.emitLimit(*ev)
 	}
 	return id, ch, nil
 }
@@ -1173,7 +1222,16 @@ func (p *Peer) retire(id string, err error) {
 }
 
 func (p *Peer) retireLocked(id string) {
-	delete(p.pending, id)
+	if call, ok := p.pending[id]; ok {
+		delete(p.pending, id)
+		if call.control {
+			if p.pendingControl > 0 {
+				p.pendingControl--
+			}
+		} else if p.pendingData > 0 {
+			p.pendingData--
+		}
+	}
 	if stop := p.canceling[id]; stop != nil {
 		stop()
 		delete(p.canceling, id)

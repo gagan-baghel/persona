@@ -23,6 +23,23 @@
     <string name="spacepro_connection_hub_too_old">需要更新服务端</string>
     <string name="spacepro_connection_app_too_old_guidance">当前 Persona 应用版本过旧，已停止自动重连。请从 GitHub Releases 或头显应用分发渠道安装最新版 Persona SpacePro（或通过 ADB 安装新版本 APK），完成后重新连接。</string>
     <string name="spacepro_connection_hub_too_old_guidance">当前 Persona 服务端版本过旧，已停止自动重连。请更新 Persona 服务端后再重新连接。</string>
+    <string name="spacepro_connection_updating_badge">更新中</string>
+    <string name="spacepro_connection_updating_status">正在更新连接…</string>
+    <string name="spacepro_connection_waiting_network_badge">无网络</string>
+    <string name="spacepro_connection_waiting_network_status">等待网络</string>
+    <string name="spacepro_connection_waiting_network_guidance">当前没有可用的网络连接。请检查 Wi-Fi 设置，网络恢复后 Persona 将自动重新连接。</string>
+    <string name="spacepro_connection_local_network_badge">本地网络</string>
+    <string name="spacepro_connection_local_network_status">需要本地网络权限</string>
+    <string name="spacepro_connection_local_network_guidance">请在应用设置中允许本地网络访问，以便 Persona 通过 Wi-Fi 连接你的 Persona 服务器。</string>
+    <string name="spacepro_connection_cert_mismatch_badge">证书已变更</string>
+    <string name="spacepro_connection_cert_mismatch_status">服务器证书已变更</string>
+    <string name="spacepro_connection_cert_mismatch_guidance">Persona 服务器的安全证书已变更，已暂停自动重连。请重新配对以再次信任该 Persona 服务器。</string>
+    <string name="spacepro_connection_revoked_badge">配对已失效</string>
+    <string name="spacepro_connection_revoked_status">配对已失效</string>
+    <string name="spacepro_connection_revoked_guidance">当前设备与 Persona 服务器的配对已失效，请重新配对以恢复连接。</string>
+    <string name="spacepro_connection_action_wifi_settings">Wi-Fi 设置</string>
+    <string name="spacepro_connection_action_app_settings">应用设置</string>
+    <string name="spacepro_connection_action_repair">重新配对</string>
 
     <string name="spacepro_composer_placeholder">给助手发消息…</string>
     <string name="spacepro_agent_composer_placeholder">给这个 Agent 发消息…</string>
@@ -254,7 +271,6 @@
     <string name="spacepro_collapse">收起</string>
     <string name="spacepro_expand">展开</string>
     <string name="spacepro_no_sessions_yet">这台电脑还没有会话。</string>
-    <string name="spacepro_sessions_offline">与电脑的连接已断开。</string>
     <string name="spacepro_choose_launcher">在 %1$s 上新建会话</string>
     <string name="spacepro_retry_launchers">重新加载 Agent</string>
     <string name="spacepro_loading_launchers">正在读取可用的 Agent…</string>

@@ -731,6 +731,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	defer stop()
 	defer c.Close()
 	peer := rpc.New("r", c)
+	runtimeextras.ApplyRuntimeLimits(peer, "runtime", rh.logger.Printf)
 	peer.TrackReplies = true
 	peer.Cancels = map[string]bool{"session.start": true, "session.items": true, "session.item": true, "session.image": true}
 	pid := 0
@@ -751,12 +752,8 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	}
 	h := rh.reg.add(peer)
 	h.mu.Lock()
-	h.drop = cancel
-	h.daemon = daemon
-	h.relayExt = relayExt
-	h.pid = pid
-	h.procID = procID
-	h.sameUser = sameUser
+	h.drop, h.daemon, h.relayExt = cancel, daemon, relayExt
+	h.pid, h.procID, h.sameUser = pid, procID, sameUser
 	h.mu.Unlock()
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return rh.request(ctx, h, method, params)

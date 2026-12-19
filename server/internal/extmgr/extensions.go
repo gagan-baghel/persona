@@ -1962,6 +1962,7 @@ func (ps *extensions) remoteManifest(ctx context.Context, r extension.Remote) (*
 	}
 	defer conn.Close()
 	peer := rpc.New("h", conn)
+	peer.Limits = host.DefaultRPCLimits("manifest", ps.logf)
 	go func() { _ = peer.Serve(ctx, bufio.NewReader(conn)) }()
 	ictx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

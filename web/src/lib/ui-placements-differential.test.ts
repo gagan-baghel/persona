@@ -75,7 +75,7 @@ function goAvailable(bin: string): boolean {
 // Builds the go test child environment. The package's TestMain
 // (uiplacementsadapt/activation_db_test.go) routes through dbtest.Main, which connects to
 // PERSONA_TEST_DATABASE_URL even when -run filters to the exporter. The exporter only
-// computes pure projections, so drop the database URL (and its legacy JARVIS alias that
+// computes pure projections, so drop the database URL (and its legacy alias that
 // identity.Getenv also consults); with it absent dbtest.Main runs the tests directly and
 // the DB-backed cases skip themselves. The export therefore needs no external database.
 function exporterEnv(outFile: string): NodeJS.ProcessEnv {

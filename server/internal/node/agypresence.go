@@ -188,13 +188,12 @@ var agyIsACP = func(pid int) bool {
 // agyArgvIsACP reports whether argv starts an `agy acp` process after skipping known leading global flags.
 func agyArgvIsACP(argv []string) bool { return panebind.ArgvIsACP(argv) }
 
-// procUnder: pid descends from ancestor in procs.
+// procUnder: pid descends from ancestor in procs, via a copy-free parent lookup.
 func procUnder(procs map[int]proc, pid, ancestor int) bool {
-	leaf := make(map[int]panebind.Proc, len(procs))
-	for k, p := range procs {
-		leaf[k] = panebind.Proc{PPID: p.ppid, Cmd: p.cmd}
-	}
-	return panebind.ProcUnder(leaf, pid, ancestor)
+	return panebind.ProcUnderParent(func(pid int) (int, bool) {
+		p, ok := procs[pid]
+		return p.ppid, ok
+	}, pid, ancestor)
 }
 
 // agyBrainConversations are the conversations whose brain/<uuid> directory (or a file in it) is among files.

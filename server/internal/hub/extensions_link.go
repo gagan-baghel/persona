@@ -236,7 +236,7 @@ func desktopEqual(a, b *proto.Desktop) bool {
 	return a.VNC == b.VNC &&
 		a.Port == b.Port &&
 		a.Version == b.Version &&
-		slices.Equal(a.SecurityTypes, b.SecurityTypes) &&
+		slices.Equal(a.SecurityTypes, b.SecurityTypes) && a.ScreenVideo.Equal(b.ScreenVideo) &&
 		a.Checked.Equal(b.Checked)
 }
 
@@ -310,6 +310,7 @@ func (h *Hub) features() []string {
 	out = append(out, h.todoListNotesFeatures()...)
 	out = append(out, h.todoRelatedConversationFeatures()...)
 	out = append(out, h.todoDecisionLaterFeatures()...)
+	out = append(out, h.allManagersFeature(assistantwire.CapabilityPlanPermissionPreview)...)
 	out = append(out, h.todoAsksFeatures()...)
 	out = append(out, h.todoTimelineFeatures()...)
 	out = append(out, h.todoImageFeatures()...)

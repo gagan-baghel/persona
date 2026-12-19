@@ -164,6 +164,12 @@ export interface JsonObject {
   readonly [key: string]: JsonValue | undefined;
 }
 
+/** One category count inside a server background fold (proto.FoldCategoryCount). */
+export interface TranscriptFoldCategoryCount {
+  readonly kind: string;
+  readonly count: number;
+}
+
 export interface TranscriptFold extends JsonObject {
   readonly through_seq: number;
   readonly through_id: string;
@@ -173,6 +179,12 @@ export interface TranscriptFold extends JsonObject {
   readonly errors?: number;
   readonly tool_names?: readonly string[];
   readonly supervision_user?: boolean;
+  /** Server fold scope: "work" (default for older hubs) or "background" (#35466). */
+  readonly scope?: string;
+  /** Logical background rounds represented by a scope="background" fold. */
+  readonly rounds?: number;
+  /** Category breakdown for a scope="background" fold; unknown kinds are tolerated. */
+  readonly categories?: readonly TranscriptFoldCategoryCount[];
 }
 
 export interface TranscriptItem extends JsonObject {

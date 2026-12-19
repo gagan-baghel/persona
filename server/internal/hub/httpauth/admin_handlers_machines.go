@@ -1,6 +1,7 @@
 package httpauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -117,6 +118,9 @@ func (a *Admin) HandleCreateMachine(w http.ResponseWriter, r *http.Request) {
 	if !ReadAdminJSON(w, r, &in) {
 		return
 	}
+	// RawMessage keeps an explicit "null" as the bytes null; the old typed *MachineConfig decoded it to nil, identical
+	// to an omitted config. Normalize it before the presence checks below.
+	in.Config = normalizeConfigRaw(in.Config)
 	mc := MachineConfigView{ID: strings.TrimSpace(in.ID), Name: strings.TrimSpace(in.Name), Kind: in.Kind, Icon: in.Icon}
 	if mc.Kind != KindSSH && !AdminMachineID.MatchString(mc.ID) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_id", i18n.Err("hub-admin_machines.invalid_id"))
@@ -164,11 +168,19 @@ func (a *Admin) HandleCreateMachine(w http.ResponseWriter, r *http.Request) {
 	} else if in.Manager != "" || len(in.Config) > 0 {
 		addErr = d.RefuseAdd(http.StatusBadRequest, "invalid_config", errors.New("manager and config are only supported for local machines"))
 	} else if mc.Kind == KindSSH {
-		addErr = d.AddSSHMachine(r.Context(), &mc, "admin")
+		var id string
+		id, addErr = d.AddSSHMachine(r.Context(), &mc, "admin")
+		mc.ID = id
 	} else {
 		addErr = d.AddMachine(r.Context(), &mc, "admin")
 	}
 	if err := addErr; err != nil {
+		// The nested local config is decoded against the root MachineConfig inside the seam. A decode failure is a
+		// malformed request body (the pre-RawMessage outer decode rejected it with 400), not an internal failure.
+		if isConfigJSONDecodeError(err) {
+			writeErrCode(w, http.StatusBadRequest, "bad_request", errors.New("bad JSON: "+err.Error()))
+			return
+		}
 		d.WriteAddErr(w, err)
 		return
 	}
@@ -179,6 +191,24 @@ func (a *Admin) HandleCreateMachine(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{"machine": added, "restart": d.PendingRestart(d.RequestLang(r))})
+}
+
+// normalizeConfigRaw makes an explicit JSON null (or blank/whitespace-only) config equivalent to an omitted one:
+// the field used to decode into *MachineConfig, where null and absent both left the pointer nil.
+func normalizeConfigRaw(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return raw
+}
+
+// isConfigJSONDecodeError reports a JSON decoding failure for the nested local config object (wrong shape or field
+// type). The seam decodes it against the root MachineConfig; these are request-body errors, unlike add/storage errors.
+func isConfigJSONDecodeError(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
 }
 
 // HandleRenameMachine is PUT /api/v1/admin/machines/{id}.

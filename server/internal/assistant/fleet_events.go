@@ -183,7 +183,7 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 	if live != nil {
 		ix := live.ix
 		prepared := live.prepared != nil
-		released := prepared && ix.Detachable && live.prepared.waiting
+		released := prepared && ix.Detachable && live.prepared.Waiting
 		s.fleet.mu.Unlock()
 		if released {
 			return // never wait for a clarification send on the node's event reader
@@ -198,8 +198,8 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 			}
 			// Once the hook has released its turn, transport cancellation and
 			// terminal dismissal cannot take the decision away from the owner.
-			s.endPreparedIfBy(live, status, "", preparedText, func(a *preparedApproval) bool {
-				return !ix.Detachable || !a.waiting
+			s.endPreparedIfBy(live, status, "", preparedText, func(a *approvaldurable.Prepared) bool {
+				return !ix.Detachable || !a.Waiting
 			}, by)
 			return
 		}

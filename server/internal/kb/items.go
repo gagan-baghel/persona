@@ -71,7 +71,15 @@ func (e *Engine) IngestItems(ctx context.Context, source string, items []kbwire.
 				if err != nil {
 					return res, err
 				}
-				if merged != old { // mergeCanonical wrote the merged item when something changed
+				changed := merged != old
+				merged, removed, err := e.convergeCanonicalNeighbors(merged, append([]string{it.ID}, it.Aliases...))
+				if err != nil {
+					return res, err
+				}
+				if removed > 0 {
+					changed = true
+				}
+				if changed { // mergeCanonical wrote the merged item when something changed
 					res.Updated++
 				} else {
 					res.Skipped++
@@ -105,6 +113,25 @@ func (e *Engine) IngestItems(ctx context.Context, source string, items []kbwire.
 				res.Skipped++
 				continue
 			}
+			if itemIsHollow(old) && itemIsHollow(&it) {
+				// A canonical record may already list this stub's ID as an alias (the reverse arrival order).
+				// Merge into that survivor instead of updating the hollow file, then deleting it.
+				if canonical, found := aligned.findCanonical(e.Store, &it); found && canonical.ID != old.ID {
+					merged, removed, err := e.convergeHollowPair(it.Kind, canonical.ID, old.ID, &it)
+					if err != nil {
+						return res, err
+					}
+					if merged != nil {
+						if removed {
+							aligned.repoint(it.Kind, old.ID, canonical.ID)
+							e.finishItemMerges([]itemRedirect{{kind: it.Kind, from: old.ID, to: canonical.ID, survivor: merged}})
+						}
+						aligned.add(merged)
+						res.Updated++
+						continue
+					}
+				}
+			}
 			if !it.bodyChanged(old) && old.Revision == it.Revision && old.Source == it.Source && old.Title == it.Title && old.At.Equal(it.At) {
 				if !slices.Equal(kbwire.CanonicalSignals(old.Signals), it.Signals) { // canonical: a reordering is no change
 					// Only why it concerns the owner moved: keep them as the source says now, without tagging it again.
@@ -132,6 +159,25 @@ func (e *Engine) IngestItems(ctx context.Context, source string, items []kbwire.
 				// Past its days already (an old document a source still lists): not written, as Prune would delete it.
 				if days, ok := sel.DocDays(DocFacts{Source: source, ID: it.ID, Signals: it.Signals}); ok && docExpired(&it, now, days) {
 					res.Skipped++
+					continue
+				}
+			}
+		}
+		if itemIsHollow(&it) && !ok {
+			// The canonical item was stored first and already knows this alias: never create the hollow file
+			// beside it. An unsaved sighting may add only the canonical fields another source may contribute.
+			if canonical, found := aligned.findCanonical(e.Store, &it); found {
+				if !e.restrictedSightingChanges(canonical, &it) {
+					res.Skipped++
+					continue
+				}
+				merged, _, err := e.convergeHollowPair(it.Kind, canonical.ID, "", &it)
+				if err != nil {
+					return res, err
+				}
+				if merged != nil {
+					aligned.add(merged)
+					res.Updated++
 					continue
 				}
 			}

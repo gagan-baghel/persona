@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
@@ -477,8 +478,10 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 	ctx := context.Background()
 	cfg := s.settings(ctx)
 	leads := s.queueLeads(ctx)
+	pendingIx := s.pendingInteractions()
 	placeholders := make([]bool, len(list))
 	undeliveredWaiting := make([]bool, len(list))
+	views := make([]reconcile.ExecutionView, len(list))
 	for i := range list {
 		if list[i].LogicalPlaceholder {
 			placeholders[i] = true
@@ -486,6 +489,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			placeholders[i] = s.logicalHistory().IsLogicalOfflineRow(list[i])
 		}
 		undeliveredWaiting[i] = s.keptMessages().HasWaiting(list[i].SessionID) || s.logicalHistory().DirectionClearInProgress(ctx, machine, list[i].SessionID) || s.isShadowedAssistant(cfg, machine, list[i].SessionID)
+		views[i] = s.conversationExecutionViewWith(ctx, machine, list[i].SessionID, list[i], false, pendingIx, false)
 	}
 	b.mu.Lock()
 	if !s.relayLocked(context.Background()) || len(b.st.Queue) == 0 {
@@ -543,6 +547,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			if ready && !s.a2aInTurn.Busy(id) {
 				pending = append(pending, id)
 			}
+			continue
+		}
+		if views[i].SuppressDirectSend() {
 			continue
 		}
 		if s.a2aInTurn.Busy(id) {

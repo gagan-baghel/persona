@@ -315,5 +315,6 @@ func (h *Hub) resumeDevelopmentWriters() {
 	h.resumeLooksGone()
 	h.resumeFSWatchEpoch()
 	h.resumeBusSeen()
+	h.resumeBusEpochs()
 	h.assistantProc.start()
 }

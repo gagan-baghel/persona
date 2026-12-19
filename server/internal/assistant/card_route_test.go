@@ -132,7 +132,7 @@ func TestChainCardsReachABusyRungInItsTurn(t *testing.T) {
 		msg := routedCardRelay(ix, cardAgentPermission, held, prompts.RoutedCard{})
 		msg.CardRouted = true
 		cards, queue = append(cards, p), append(queue, msg)
-		s.a2aInTurn.Hold("research", "card:"+id, time.Now(), inTurnNote{card: id, at: msg.At, text: "card " + id, relayed: true})
+		s.a2aInTurn.Hold("research", "card:"+id, time.Now(), inTurnNote{Card: id, At: msg.At, Text: "card " + id, Relayed: true})
 	}
 	s.relays.mu.Lock()
 	s.relayLocked(context.Background())

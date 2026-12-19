@@ -382,6 +382,16 @@ function cachedPage(mid: string, sid: string, cache?: TranscriptCache): FeedCach
   return page?.machineID === mid && page.sessionID === sid && (page.manager ?? "") === (cache.manager ?? "") ? page : null;
 }
 
+const isBackgroundFoldItem = (item: Item) => item.kind === "fold" && item.fold?.scope === "background";
+
+/** A server-folded cache page (`scope: "background"`) is incompatible with callers that need raw rounds
+ *  (e.g. BackgroundActivity drawer or Main Chat with detached background mode enabled, #24004). */
+function compatibleFoldCache(page: FeedCache | null, foldBackground?: boolean): FeedCache | null {
+  if (!page) return null;
+  if (!foldBackground && page.items.some(isBackgroundFoldItem)) return null;
+  return page;
+}
+
 /** The sidebar store's live row for this session: rev, updated_at and any clear boundary known to the client. */
 function liveSessionMeta(mid: string, sid: string, opts: { rev?: number; updatedAt?: string; clearFloorSeq?: number }): FeedCacheLive {
   const row = getState().sessions[mid]?.find((session) => session.session_id === sid) as { rev?: number; updated_at?: string; clear_floor_seq?: number } | undefined;
@@ -415,7 +425,7 @@ export function useTranscript(mid: string, sid: string, opts: {
   isFollowing?: () => boolean;
 } = {}): Transcript {
   const [initialState] = useState(() => {
-    const raw = cachedPage(mid, sid, opts.cache);
+    const raw = compatibleFoldCache(cachedPage(mid, sid, opts.cache), opts.foldBackground);
     const page = raw ? feedCacheAfterClear(raw, liveSessionMeta(mid, sid, opts).clearFloorSeq) : null;
     return { page, raw: page ? raw : null };
   });
@@ -746,14 +756,17 @@ export function useTranscript(mid: string, sid: string, opts: {
       snapshot.current = null;
     };
     const kept = snapshot.current;
-    const rawCached = cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
+    const rawCachedAny = cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
       ? kept.page : cachedPage(mid, sid, opts.cache);
+    const rawCached = compatibleFoldCache(rawCachedAny, foldBackgroundRef.current);
     const cached = rawCached ? feedCacheAfterClear(rawCached, live.clearFloorSeq) : null;
-    if (rawCached && !cached) dropCachedPage();
+    if (rawCached && !cached && !readOnly && !skipCacheSaveRef.current) dropCachedPage();
     hydratedRaw.current = cached ? rawCached : null;
     const sessionKey = `${cacheScope ?? memoryScope ?? feedCacheScope() ?? ""}\0${cacheManager}\0${mid}\0${sid}`;
-    const sameSession = activeSessionKey.current === sessionKey && preservedSameSession.current?.key === sessionKey
+    const sameSessionRaw = activeSessionKey.current === sessionKey && preservedSameSession.current?.key === sessionKey
       ? preservedSameSession.current : null;
+    const sameSession = sameSessionRaw && (foldBackgroundRef.current || !sameSessionRaw.items.some(isBackgroundFoldItem))
+      ? sameSessionRaw : null;
     activeSessionKey.current = sessionKey;
     preservedSameSession.current = null;
     const preserved = sameSession ? {
@@ -1348,7 +1361,14 @@ export function useTranscript(mid: string, sid: string, opts: {
     };
     const keepExpanded = (batch: Item[]) => batch.filter(i => {
       const open = expanded.current.get(i.id);
-      return !open || !i.fold || open.through_seq !== i.fold.through_seq || open.through_id !== i.fold.through_id;
+      if (!open || !i.fold) return true;
+      const changed = open.through_seq !== i.fold.through_seq || open.through_id !== i.fold.through_id ||
+        Boolean(open.supervision_user) !== Boolean(i.fold.supervision_user) ||
+        (open.owner_alert ?? "") !== (i.fold.owner_alert ?? "") ||
+        (open.errors ?? 0) !== (i.fold.errors ?? 0) ||
+        (open.unrecovered_error ?? "") !== (i.fold.unrecovered_error ?? "");
+      if (changed) expanded.current.delete(i.id);
+      return changed;
     });
 
     // The safety net (lib/stale-page.ts): the list says the transcript grew past what we hold and no push came. Not while
@@ -1830,7 +1850,13 @@ export function useTranscript(mid: string, sid: string, opts: {
           setItems(() => reconciled.items);
           if (p.tail_branches !== undefined) applyTailBranches(p.tail_branches);
           else applyTailBranches(NO_TAIL_BRANCHES);
-          latest = mergeItems(batch, withoutFolded(tailPushes, batch));
+          const latestProtected = reconciled.items.filter(
+            (item) => item.seq >= reconciled.pageFirstSeq && Boolean(item.supervisionUser || item.ownerAlertAttempt || item.unrecoveredError || item.protectedSpan),
+          );
+          latest = mergeItems(
+            mergeItems(withoutFolded(latestProtected, batch), batch),
+            withoutFolded(tailPushes, batch),
+          );
           latestMore = Boolean(p.has_more);
           updateHasMore(reconciled.nextHasMore);
           const nextHistory = p.history || pendingHistory || history.current;
@@ -2267,8 +2293,9 @@ export function useTranscript(mid: string, sid: string, opts: {
       void (feedCacheRunner.run!(5, idbScope, mid, sid, cacheManager ?? "") as Promise<FeedCache | null>).then((page) => {
         if (dead) return;
         const resolvedLive = liveSessionMeta(mid, sid, { rev: rev.current, updatedAt: updatedAt.current, clearFloorSeq: opts.clearFloorSeq });
-        const livePage = page ? feedCacheAfterClear(page, resolvedLive.clearFloorSeq) : null;
-        if (page && !livePage) dropCachedPage();
+        const afterClear = page ? feedCacheAfterClear(page, resolvedLive.clearFloorSeq) : null;
+        if (page && !afterClear && !readOnly && !skipCacheSaveRef.current) dropCachedPage();
+        const livePage = compatibleFoldCache(afterClear, foldBackgroundRef.current);
         if (page && livePage) {
           seedPage = livePage; seedItems = latest = livePage.items ?? []; latestMore = livePage.hasMore ?? false;
           setItems(seedItems); setLoading(false); updateHasMore(latestMore);
@@ -2285,7 +2312,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         void (feedCacheRunner.run!(5, idbScope, mid, sid, cacheManager ?? "") as Promise<FeedCache | null>).then((page) => {
           if (dead || !page || replacing.current) return;
           const resolvedLive = liveSessionMeta(mid, sid, { rev: rev.current, updatedAt: updatedAt.current, clearFloorSeq: opts.clearFloorSeq });
-          const livePage = feedCacheAfterClear(page, resolvedLive.clearFloorSeq);
+          const livePage = compatibleFoldCache(feedCacheAfterClear(page, resolvedLive.clearFloorSeq), foldBackgroundRef.current);
           if (!livePage || !livePage.items.length) return;
           if (history.current && livePage.history && livePage.history !== history.current) return;
           const currentFirst = latest[0]?.seq ?? itemsRef.current[0]?.seq;

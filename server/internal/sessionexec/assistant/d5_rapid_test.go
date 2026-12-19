@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"pgregory.net/rapid"
 )
 
@@ -80,7 +81,7 @@ func TestRapidGuestPathContainmentSymmetry(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		root := rapid.SampledFrom([]string{
 			"/home/u/.persona/guest-meeting",
-			"/home/u/.jarvis/guest",
+			"/home/u/" + compat.StateDir + "/guest",
 			"/data/state/guest-meeting",
 		}).Draw(t, "root")
 		segments := rapid.SliceOfN(rapid.StringMatching(`[a-z0-9-]{1,12}`), 0, 4).Draw(t, "segments")

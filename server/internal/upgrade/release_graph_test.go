@@ -3,6 +3,8 @@ package upgrade
 import (
 	"encoding/json"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +12,32 @@ import (
 
 	"pgregory.net/rapid"
 )
+
+// stableTagPattern matches only released stable versions (vX.Y.Z), excluding
+// prereleases such as v0.10.1-beta.1 which never carry a stable policy snapshot.
+var stableTagPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
+// gitStableTags enumerates the strict vX.Y.Z stable tags present in this
+// checkout. A shallow CI clone may carry no tags at all; the caller skips in
+// that case, because an empty tag list is not evidence of full coverage.
+func gitStableTags(t *testing.T) []string {
+	t.Helper()
+	out, err := exec.Command("git", "tag", "--list").Output()
+	if err != nil {
+		t.Skipf("git tag enumeration unavailable: %v", err)
+	}
+	var tags []string
+	for _, tag := range strings.Fields(string(out)) {
+		if stableTagPattern.MatchString(tag) {
+			tags = append(tags, tag)
+		}
+	}
+	if len(tags) == 0 {
+		t.Skip("checkout carries no strict stable tags; tag coverage cannot be verified")
+	}
+	slices.Sort(tags)
+	return tags
+}
 
 // The embedded ledger is self-validating (canonical snapshot SHA-256), but the
 // evidence it records must also match the actual tagged commits. When the test
@@ -78,6 +106,30 @@ func TestReleaseLedgerCoverageIsExactlyTheStableTags(t *testing.T) {
 		if wantMissing[tag] {
 			t.Errorf("%s must not be both verified and missing", tag)
 		}
+	}
+	// Enumerate the actual stable tags in Git and require the ledger's verified
+	// plus missing-evidence union to cover exactly them. Hard-coded counts alone
+	// would let a newly tagged stable release be omitted from both arrays.
+	gitTags := gitStableTags(t)
+	ledgerTags := map[string]bool{}
+	for _, n := range l.Verified {
+		ledgerTags[n.Tag] = true
+	}
+	for tag := range wantMissing {
+		ledgerTags[tag] = true
+	}
+	for _, tag := range gitTags {
+		if !ledgerTags[tag] {
+			t.Errorf("stable tag %s is absent from both verified and missing_evidence", tag)
+		}
+	}
+	for tag := range ledgerTags {
+		if !slices.Contains(gitTags, tag) {
+			t.Errorf("ledger records %s but this checkout has no such strict stable tag", tag)
+		}
+	}
+	if len(gitTags) != len(ledgerTags) {
+		t.Errorf("tag coverage count: git=%d ledger=%d", len(gitTags), len(ledgerTags))
 	}
 }
 

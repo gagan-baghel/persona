@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistant/todo/radar"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -104,7 +104,7 @@ func (s *Service) staleScheduledTodoIDs(ctx context.Context, now time.Time) (map
 	if err != nil {
 		return nil, err
 	}
-	return schedule.OwnedTodoIDs(tasks, runs, now, s.location(ctx)), nil
+	return livesnapshot.OwnedTodoIDs(tasks, runs, now, s.location(ctx)), nil
 }
 
 // staleQueuedTodoIDs returns plan tasks with a live queue record. A queued start already has a concrete next attempt

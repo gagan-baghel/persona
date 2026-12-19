@@ -337,7 +337,7 @@ func (s *Service) recordCardTodoDecisions(ctx context.Context, ix proto.Interact
 			Question: q, Choice: c, Source: db.DecisionCard, SourceMachine: ix.MachineID, SourceSession: ix.SessionID,
 			SourceMessage: ix.ID, CreatedAt: at}
 		// A selected grants_execute option gets the strict-gate round provenance; plain options keep ix.ID. The
-		// component derives the deterministic stamp the two answer paths share; validContinuationDecision still gates.
+		// component derives the deterministic stamp the two answer paths share; continuationDecision still gates.
 		if _, ok := ownerwait.GrantOption(ix, a.Question, a.Answer); ok {
 			row.GrantsExecute = true
 			row.SourceMessage = ownerwait.DecisionSourceMessage(ix.CreatedAt, at)

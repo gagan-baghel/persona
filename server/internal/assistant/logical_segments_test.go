@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -1313,8 +1315,17 @@ func TestLogicalProviderScopeUsesTheActualExecutionMachine(t *testing.T) {
 	if _, err := s.logicalTarget(ctx, "server", "target-only"); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("target scope: %v", err)
 	}
-	if _, err := s.logicalPhysical(leasedPhysicalForTest(ctx, 1), "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
+	if _, err := s.logicalPhysical(leasedPhysical(logicalhistorytest.HeldLease(t, ctx, 1)), "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("release scope: %v", err)
+	}
+}
+
+// The zero basis and any basis past the three named ones are no basis: refused before a node is asked.
+func TestLogicalPhysicalCallRefusesAnUnknownBasis(t *testing.T) {
+	for _, basis := range []logicalhistory.PhysicalBasis{0, logicalhistory.PhysicalLeased + 1, 255} {
+		if _, err := (logicalHistoryHost{s: &Service{}}).PhysicalCall(t.Context(), basis, 0, nil, "server", DeviceSessionItems, nil); !errors.Is(err, errNoPhysicalBasis) {
+			t.Fatalf("basis %d: %v, want refused", basis, err)
+		}
 	}
 }
 

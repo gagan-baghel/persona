@@ -1,4 +1,5 @@
 {
+  "review_permissions": "Review permissions before starting these tasks.",
   "result_waiting": "Result ready. Waiting because you recently messaged the Agent.",
   "result_owner_only": "Only the owner can send a task result.",
   "result_id_required": "Choose a current result to send.",

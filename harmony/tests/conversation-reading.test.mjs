@@ -118,6 +118,9 @@ function fixture() {
   Object.assign(v, { lineIndexCache: new TimelinePositionIndex(), linesPosVersion: 0, takeReturnAnchor:()=>undefined, active: true, hiddenProcessAnchors: new Map(), readingKey: '', readingEpoch: 0,
     readingGuard: new DirectionReadingCoordinator(new DirectionReadingMemory()),
     readingMotion: 0, inspectionRevision: 0, followEpoch: -1, lines: [], feed: { error: '', nextCursor: '' },
+    // The real component owns a bounded auto-fill budget; these extracted-method harnesses exercise
+    // reading/paging behaviour, so keep the gate permissive here (the cap is tested in its own suite).
+    autoEarlierBudget: { reset() {}, allowAutoFill: () => true },
     model: { selected: { kind: 'session', data: () => ({}) }, profile: { manager: '' }, scope: () => 'owner', target: () => 'chat', hasMoreMessages: false, transcriptHistory: () => v.lines,
       connected: true, captureView: key => { readKeys.push(key); return {read: async () => '', valid: () => true}; } },
     scroller: { scrollEdge: () => scrolls.push('bottom'), scrollBy: () => {} },
@@ -593,7 +596,8 @@ test('the next page is read once near the top, again after a failed read, and on
    ['readingPrefix','approachHistory','pullHistory','reachedEarliest','pageHistory'].map(method).join('\n')+'}'))(3000);
  const v=new Pager(),reads=[];
  Object.assign(v,{model:{selected:{kind:'session'},oldestTranscriptSeq:90,hasMoreMessages:true},feed:{},userScrolling:true,atEnd:false,
-   readingLoading:false,autoPageCursor:-1,earlierFailed:false,earlierFailedAt:0,firstVisibleIndex:6,loadEarlier:manual=>reads.push(manual)});
+   readingLoading:false,autoPageCursor:-1,earlierFailed:false,earlierFailedAt:0,firstVisibleIndex:6,
+   autoEarlierBudget:{allowAutoFill:()=>true},loadEarlier:manual=>reads.push(manual)});
  v.approachHistory(9);assert.deepEqual(reads,[],'moving toward the latest');
  v.approachHistory(5);assert.deepEqual(reads,[false]);
  v.firstVisibleIndex=5;v.approachHistory(4);assert.equal(reads.length,1,'one read per page');

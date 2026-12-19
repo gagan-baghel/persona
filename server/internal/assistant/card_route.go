@@ -637,7 +637,7 @@ func (s *Service) relayChainCard(ctx context.Context, ix proto.Interaction, to, 
 		return
 	}
 	// A rung on a turn sees it in its next tool call (a2aAttachInTurn), rather than once the turn ends.
-	s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: msg.At, text: msg.Text, relayed: true})
+	s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{Card: ix.ID, At: msg.At, Text: msg.Text, Relayed: true})
 	s.signalInTurn(ctx, machine, to)
 	s.drainAfter(machine, to, 0)
 	s.publish(ctx)
@@ -697,7 +697,7 @@ func (s *Service) chainCardToAgent(ctx context.Context, ix proto.Interaction, ta
 // card, which then goes to the agent as any reply.
 func (s *Service) answerChainCardOnA2A(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, c a2aCaller, id, msgID, text string) (any, bool, error) {
 	t, err := s.a2aGet(ctx, st, cfg, c, id)
-	if err != nil || t.source() != c.Ref || t.State != a2aInput || len(t.Events) == 0 {
+	if err != nil || t.Source() != c.Ref || t.State != a2aInput || len(t.Events) == 0 {
 		return nil, false, nil
 	}
 	card, ok := strings.CutPrefix(t.Events[len(t.Events)-1].ID, "card-")

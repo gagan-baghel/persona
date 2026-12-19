@@ -17,8 +17,8 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/lockhealth"
 	"github.com/nwverse/persona/server/internal/hubhealth"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // EnvSelfHealAutoRestart controls whether threshold 4 actively restarts a saturated child manager.
@@ -53,14 +53,8 @@ func (h *Hub) managerCircuit(id string) *hubhealth.Circuit {
 		if id == assistantwire.AssistantID {
 			onRestart = func() bool { return h.assistantProc.restartIfRunning() }
 		}
-		return hubhealth.NewCircuit(
-			id,
-			hubhealth.DefaultConfig(),
-			selfHealAutoRestartEnabled,
-			func() hubhealth.DumpResult { return h.requestManagerGoroutineDump(id) },
-			onRestart,
-			h.logf,
-		)
+		return hubhealth.NewCircuit(id, hubhealth.DefaultConfig(), selfHealAutoRestartEnabled,
+			func() hubhealth.DumpResult { return h.requestManagerGoroutineDump(id) }, onRestart, h.logf)
 	})
 }
 
@@ -88,6 +82,7 @@ type hubDeepSection struct {
 	DBPoolReentrantAcquireTotal int64                         `json:"db_pool_reentrant_acquire_total"`
 	DBPoolSaturatedTotal        int64                         `json:"db_pool_saturated_total"`
 	DBLockWaiting               int                           `json:"db_lock_waiting"`
+	DBLockWaitRows              []assistantwire.LockWaitView  `json:"db_lock_wait_rows,omitempty"`
 	DBLockNotAvailableTotal     int64                         `json:"db_lock_not_available_total"`
 }
 
@@ -114,6 +109,7 @@ type healthDeepResponse struct {
 	DBLockNotAvailableTotal       int64                           `json:"db_lock_not_available_total"`
 	ExtensionLeaseRenewAgeSeconds float64                         `json:"extension_lease_renew_age_seconds"`
 	Circuit                       hubhealth.State                 `json:"circuit"`
+	Breakers                      []assistantwire.BreakerSnapshot `json:"breakers,omitempty"`
 	Timestamp                     time.Time                       `json:"timestamp"`
 	readyStage                    string
 }
@@ -139,14 +135,8 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	for _, p := range stats.Pools {
 		sat := p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0
 		sec.Pools = append(sec.Pools, assistantwire.PoolStatView{
-			Role:        assistantwire.PoolRole(p.Role),
-			Application: p.Application,
-			MaxConns:    p.MaxConns,
-			Total:       p.Total,
-			Acquired:    p.Acquired,
-			Idle:        p.Idle,
-			Waiting:     p.Waiting,
-			Saturated:   sat,
+			Role: assistantwire.PoolRole(p.Role), Application: p.Application,
+			MaxConns: p.MaxConns, Total: p.Total, Acquired: p.Acquired, Idle: p.Idle, Waiting: p.Waiting, Saturated: sat,
 		})
 	}
 	pctx, cancel := context.WithTimeout(db.Control(ctx), 1500*time.Millisecond)
@@ -166,20 +156,9 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	}
 	if waits, err := hdb.LockWaits(pctx, 0); err == nil {
 		sec.DBLockWaiting = len(waits)
+		sec.DBLockWaitRows = lockhealth.LockWaitViews(waits)
 	}
 	return sec
-}
-
-func isUnknownMethodErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	var coded *rpc.Error
-	if errors.As(err, &coded) && coded.Code == bus.CodeUnknownMethod {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unknown method") || strings.Contains(msg, "no handler for")
 }
 
 // requestManagerGoroutineDump asks the target manager for its goroutine stacks over the bus
@@ -196,7 +175,7 @@ func (h *Hub) requestManagerGoroutineDump(id string) hubhealth.DumpResult {
 	res, err := buswire.Call(dctx, h.managerCaller(id), assistantwire.DebugGoroutineDumpMethod, buswire.None{})
 	if err != nil {
 		switch {
-		case isUnknownMethodErr(err):
+		case buswire.IsUnknownMethodErr(err):
 			return hubhealth.DumpFailed("unsupported_legacy_manager")
 		case errors.Is(err, context.DeadlineExceeded):
 			return hubhealth.DumpFailed("timeout")
@@ -223,11 +202,11 @@ type managerProbeOutcome struct {
 func (h *Hub) probeOneManager(ctx context.Context, id string) managerProbeOutcome {
 	if h.healthMon.probeManagerByID != nil {
 		rep, conn, err := h.healthMon.probeManagerByID(ctx, id)
-		return managerProbeOutcome{id: id, connected: conn, unsupported: isUnknownMethodErr(err), report: rep, err: err}
+		return managerProbeOutcome{id: id, connected: conn, unsupported: buswire.IsUnknownMethodErr(err), report: rep, err: err}
 	}
 	if id == assistantwire.AssistantID && h.healthMon.probeManager != nil {
 		rep, conn, err := h.healthMon.probeManager(ctx)
-		return managerProbeOutcome{id: id, connected: conn, unsupported: isUnknownMethodErr(err), report: rep, err: err}
+		return managerProbeOutcome{id: id, connected: conn, unsupported: buswire.IsUnknownMethodErr(err), report: rep, err: err}
 	}
 	conn := h.busConnOf(id)
 	if conn == nil {
@@ -240,7 +219,7 @@ func (h *Hub) probeOneManager(ctx context.Context, id string) managerProbeOutcom
 	defer cancel()
 	rep, err := buswire.Call(mctx, conn, assistantwire.HealthDeepMethod, buswire.None{})
 	if err != nil {
-		unsupported := isUnknownMethodErr(err)
+		unsupported := buswire.IsUnknownMethodErr(err)
 		if unsupported {
 			conn.healthDeepUnsupported.Store(true)
 		}
@@ -304,6 +283,7 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 	}
 	var assistantState hubhealth.State
 	var sawAssistant bool
+	mgrBreakers := map[string][]assistantwire.BreakerSnapshot{}
 	for _, o := range outcomes {
 		if o.id != assistantwire.AssistantID && !o.connected {
 			continue
@@ -313,7 +293,7 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 		sec := managerDeepSection{Connected: o.connected, Unsupported: o.unsupported, Circuit: st, LastStackDumpFailure: st.LastDumpFailure()}
 		if o.connected && o.err != nil {
 			sec.ProbeFailure = o.err.Error()
-		} else if o.connected {
+		} else if o.connected && !o.unsupported {
 			repCopy := o.report
 			sec.Report = &repCopy
 			resp.AgedIdleInTx += o.report.AgedIdleInTx
@@ -321,6 +301,9 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 			resp.DBLockWaiting += o.report.DBLockWaiting
 			resp.DBLockNotAvailableTotal += o.report.DBLockNotAvailableTotal
 			resp.ExtensionLeaseRenewAgeSeconds = max(resp.ExtensionLeaseRenewAgeSeconds, o.report.ExtensionLeaseRenewAgeSeconds)
+			if len(o.report.Breakers) > 0 {
+				mgrBreakers[o.id] = o.report.Breakers
+			}
 		}
 		resp.Managers[o.id] = sec
 		if o.id == assistantwire.AssistantID {
@@ -361,7 +344,16 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 			}
 		}
 	}
+	reason := lockhealth.HubReason(hubSec.DBLockWaiting, hubSec.DBLockWaitRows)
+	if lockState := h.healthMon.registry.EvaluateHubLocks(now, hubSec.DBReachable, advanceCircuit, reason); !lockState.Ready() {
+		resp.Ready = false
+		resp.readyStage = hubhealth.WorstStage(resp.readyStage, lockState.Stage())
+		if resp.Reason == "" {
+			resp.Reason = lockState.Reason()
+		}
+	}
 	resp.Circuit = assistantState
+	resp.Breakers = hubhealth.CollectDeepBreakers(&h.healthMon.registry, h.healthMon.circuit, hubSec.DBReachable, h.bus.storeDown.Load(), mgrBreakers, now)
 	return resp, resp.Ready, nil
 }
 
@@ -394,7 +386,7 @@ func (h *Hub) ready(w http.ResponseWriter, r *http.Request) {
 // healthz answers GET /healthz with GET /api/v1/ready's answer, plus 503 center_unreachable on a disconnected member (#28863).
 func (h *Hub) healthz(w http.ResponseWriter, r *http.Request) {
 	if h.isMember() {
-		if l := h.nextLink(h.centerID()); l == nil || l.proxy == nil {
+		if l := h.nextLink(h.centerID()); l == nil || l.Proxy == nil { // as forwardToCenter finds no way there
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)

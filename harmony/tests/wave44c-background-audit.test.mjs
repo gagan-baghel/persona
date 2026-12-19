@@ -230,3 +230,57 @@ test('background review outcomes and their read-only disclosures come from each 
   }
   assert.equal(c.calls.length, readCount, 'opening a historical review makes no request');
 });
+
+// --- Phase 4C (#35466 / #28869): heterogeneous unified summary + lazy background fold ---
+
+function phase4cTranscript() {
+  return [
+    { id: 'u1', seq: 1, ts: at(1), kind: 'text', role: 'user', text: 'run the patrol' },
+    { id: 'bg1', seq: 2, ts: at(2), kind: 'text', role: 'user', source: { kind: 'patrol', title: 'Patrol' }, injected: {} },
+    { id: 'tu1', seq: 3, ts: at(3), kind: 'tool_use', role: 'assistant', tool_name: 'mcp__persona__schedule_run_quiet', tool_use_id: 'tu1', tool_input: {} },
+    { id: 'r1', seq: 4, ts: at(4), kind: 'tool_result', role: 'tool', tool_use_id: 'tu1', is_error: false, text: JSON.stringify({ quiet: true }) },
+    { id: 'bf1', seq: 5, ts: at(5), kind: 'fold', role: 'assistant', fold: { id: 'bf1', kind: 'fold', scope: 'background', rounds: 2, categories: [{ kind: 'notice', count: 2 }] } },
+    { id: 'u2', seq: 6, ts: at(6), kind: 'text', role: 'user', text: 'thanks' }
+  ];
+}
+
+test('Phase 4C: the audit sheet projects heterogeneous rounds into one unified summary', async () => {
+  const c = client(() => ({ items: [] }), undefined, phase4cTranscript());
+  const page = auditPage(c.model, c.row);
+  await page.load();
+  assert.ok(page.unifiedSummary, 'unified summary is projected from the loaded tail');
+  assert.equal(page.unifiedSummary.total, 3, 'patrol round (1) + server background rounds (2)');
+  assert.equal(page.unifiedSummary.groupCount, 1);
+  assert.deepEqual(page.unifiedSummary.categories.map(x => x.kind), ['patrol', 'notice']);
+  assert.equal(page.unifiedSummary.categories.find(x => x.kind === 'patrol').count, 1);
+  assert.equal(page.unifiedSummary.categories.find(x => x.kind === 'notice').count, 2);
+  assert.match(page.unifiedSummaryLabel(), /3 background activities/);
+  assert.equal(strings.get('bg_cat_patrol'), 'Patrol check');
+  assert.equal(strings.get('bg_unified_summary'), '{count} background activities');
+});
+
+test('Phase 4C: a server background fold clicks through the session-cached lazy loader', async () => {
+  const fold = phase4cTranscript().find(i => i.id === 'bf1');
+  const c = client(() => ({ items: [] }), undefined, [fold]);
+  const page = auditPage(c.model, c.row);
+  await page.load();
+  let calls = 0;
+  page.transcript = {
+    expandBackgroundFold: async (id) => { calls++; assert.equal(id, 'bf1'); return { items: [{ id: 'detail1', seq: 7, kind: 'text', role: 'assistant', text: 'expanded detail' }], more: false }; }
+  };
+  await page.expandBackgroundFold(fold);
+  assert.equal(calls, 1);
+  assert.equal(page.backgroundExpansionItems('bf1').length, 1);
+  assert.equal(page.backgroundExpansionItems('bf1')[0].id, 'detail1');
+  // changeFold routes a background fold to the new loader (not the legacy unfold path).
+  let unfolded = 0;
+  page.transcript = { expandBackgroundFold: async () => ({ items: [], more: false }), unfold: async () => { unfolded++; } };
+  page.changeFold(fold);
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(unfolded, 0, 'background folds must not use the legacy unfold range path');
+  // Ordinary work folds keep the legacy unfold path.
+  const work = { id: 'wf1', seq: 9, kind: 'fold', role: 'assistant', fold: { id: 'wf1', kind: 'fold' } };
+  page.changeFold(work);
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(unfolded, 1);
+});

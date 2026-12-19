@@ -141,6 +141,9 @@ func TestReleaseBridgeRoles(t *testing.T) {
 		func(p *releasePolicy) { p.Hub.From = 1 },
 		func(p *releasePolicy) { p.Manager.From = 1 },
 		func(p *releasePolicy) { p.Hub.Read[0] = 2 },
+		// Shrinking a maximum generation window drops support the anchor must keep.
+		func(p *releasePolicy) { p.Hub.Read[1] = 1 },
+		func(p *releasePolicy) { p.Hub.Write[1] = 1 },
 	} {
 		p := base
 		change(&p)
@@ -149,6 +152,27 @@ func TestReleaseBridgeRoles(t *testing.T) {
 		if _, err := ValidateReleaseTransition(&base, p, plan); err == nil {
 			t.Errorf("accepted unsafe bridge %+v", p)
 		}
+	}
+	// Retaining an active cutover that the source already carried is still an
+	// unsafe self-bridge: the anchor itself must have both cutovers off.
+	retainedCutover := base
+	retainedCutover.Hub.From = 1
+	selfPlan := ordinary
+	selfPlan.Bridge = "self"
+	if _, err := ValidateReleaseTransition(&retainedCutover, retainedCutover, selfPlan); err == nil {
+		t.Fatal("accepted a self-bridge retaining an active cutover")
+	}
+	// The generalized relation must still admit the future 2 -> 3 bridge: the
+	// source stable already sits at client floor 2, the bridge keeps that floor
+	// and only widens the database maxima with cutovers off.
+	futureSource := compiledReleasePolicy(t)
+	futureBridge := futureSource
+	futureBridge.Hub.Read[1], futureBridge.Hub.Write[1] = 3, 3
+	futureBridge.Manager.Read[1], futureBridge.Manager.Write[1] = 2, 2
+	if intent, err := ValidateReleaseTransition(&futureSource, futureBridge, selfPlan); err != nil {
+		t.Fatalf("floor-2 multi-generation bridge rejected: %v", err)
+	} else if intent.bridgeTag != "v0.10.0" {
+		t.Fatalf("future bridge tag = %q, want v0.10.0", intent.bridgeTag)
 	}
 	for _, change := range []func(*releasePolicy){
 		func(p *releasePolicy) { p.Manager.Write[1]++ },

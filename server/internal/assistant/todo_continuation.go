@@ -114,7 +114,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 	if err := models.StartModesRefused(launcher, targetAgent, req.Permission, req.Effort); err != nil {
 		return ownerTodoHandoffPlan{}, http.StatusBadRequest, "unsupported_launch_modes", err
 	}
-	if r, bad := s.models().LauncherUnusableNow(ctx, m.ID, launcher); bad {
+	if r, bad := s.models().LauncherUnusableNowFor(ctx, m.ID, launcher, req.Model); bad {
 		return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_unhealthy", i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{
 			"machine": m.ID, "launcher": launcher, "reason": r.Error,
 		})

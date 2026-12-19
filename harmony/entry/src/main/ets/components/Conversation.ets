@@ -163,7 +163,7 @@ import { ButtonStyles } from '../design/Controls';
 import { nativeSheetInset } from '../platform/NativeInsets';
 import { ContextPicker } from './ContextPicker';
 import type { ClientViewLease } from '../models/ClientModel';
-import { DirectionReadingCoordinator, DirectionReadingMemory, measuredReadingBoundary, readingAnchorIndex, readingSizeClassChanges } from '../core/ConversationReading';
+import { AutoEarlierFillBudget, DirectionReadingCoordinator, DirectionReadingMemory, measuredReadingBoundary, readingAnchorIndex, readingSizeClassChanges } from '../core/ConversationReading';
 import type { ReadingAnchor, ReadingBoundary, RelatedReadingPosition } from '../core/ConversationReading';
 import { workingTurnLabel } from '../core/PhoneDate';
 import { Motion } from '../design/Motion';
@@ -743,6 +743,7 @@ export struct Conversation {
   private resumeHistory?: () => void;
   private timelinePending: boolean = false;
   private autoPageCursor: number = -1;
+  private autoEarlierBudget: AutoEarlierFillBudget = new AutoEarlierFillBudget();
   private revealOlder: boolean = false;
   @Local earlierFailed: boolean = false;
   private earlierFailedAt: number = 0;
@@ -812,7 +813,7 @@ export struct Conversation {
     this.expanded = position?.expandedTools || [];
     this.closedSoloGroups = position?.closedSoloGroups || [];
     this.hiddenProcessAnchors.clear();
-    this.autoPageCursor = -1; this.earlierFailed = false; this.readingLoading = false; this.revealOlder = false;
+    this.autoPageCursor = -1; this.autoEarlierBudget.reset(); this.earlierFailed = false; this.readingLoading = false; this.revealOlder = false;
     this.retirePhoto();
     this.timeMessageId = '';
     this.branchPickerOpen = false;
@@ -956,7 +957,7 @@ export struct Conversation {
     return undefined;
   }
   private async loadEarlier(manual: boolean = true): Promise<void> {
-    if (!this.active || !this.model.connected) return;
+    if (!this.active || !this.model.connected) return; if (manual) this.autoEarlierBudget.reset();
     if (this.readingLoading) { if (manual) this.revealOlder = true; return; }
     const anchor = this.visibleReadingAnchor(), known = new Set(this.lines.map(line => line.readingId));
     const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), target = owner.target();
@@ -1340,7 +1341,7 @@ export struct Conversation {
     const retry = this.earlierFailed && Date.now() - this.earlierFailedAt >= historyRetryMs;
     if (this.model.selected.kind !== 'session' || !this.userScrolling || this.atEnd ||
       this.readingLoading || !this.model.hasMoreMessages || cursor <= 0 || (this.autoPageCursor === cursor && !retry) ||
-      start > this.readingPrefix() + 5) return;
+      start > this.readingPrefix() + 5 || !this.autoEarlierBudget.allowAutoFill()) return;
     this.autoPageCursor = cursor;
     void this.loadEarlier(false);
   }

@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -304,4 +307,408 @@ func TestDoctorClockSkewCheckAndMachineMetricsSkewField(t *testing.T) {
 	if err := json.Unmarshal(out, &rep); err != nil || len(rep.Checks) != 2 || rep.Checks[1].Status != devicewire.DoctorStatusOK {
 		t.Fatalf("rounded +5.0s should be OK (not '+5.0s exceeds 5s'), got %+v err=%v", rep, err)
 	}
+}
+
+func TestMachineReplacementCarriesConnEpochForward(t *testing.T) {
+	t.Run("hub-entry-replacement", func(t *testing.T) {
+		d := newTestDevices(t)
+		var clockMu sync.Mutex
+		mgrNow := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+		getNow := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return mgrNow
+		}
+		setNow := func(at time.Time) {
+			clockMu.Lock()
+			mgrNow = at
+			clockMu.Unlock()
+		}
+		d.metrics.nowFn = getNow
+
+		oldNode, newNode := &testNode{}, &testNode{}
+		var useOld atomic.Bool
+		useOld.Store(true)
+		d.opts.DialNode = func(string) func(context.Context) (net.Conn, error) {
+			return func(ctx context.Context) (net.Conn, error) {
+				if useOld.Load() {
+					return oldNode.dial(ctx)
+				}
+				return newNode.dial(ctx)
+			}
+		}
+
+		entry := func(trust string) json.RawMessage {
+			b, _ := json.Marshal(MachineConfig{ID: "box", Name: "Box", Kind: "ssh", Trust: trust})
+			return b
+		}
+		d.Configure(devicewire.Config{HubID: "hub-test", HubVersion: "test", Machines: []json.RawMessage{entry("")}})
+		old := d.cfgMachine("box")
+		eventually(t, 5*time.Second, "old connection", func() bool {
+			return old.reachable() && len(oldNode.seen("sessions.list")) > 0
+		})
+
+		// Simulate the original Machine reaching connEpoch = 5 and delivering metrics on epoch 5.
+		old.connEpoch.Store(5)
+		d.metrics.onConnect("box", 5)
+		oldCPU := 15.0
+		oldRaw, err := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: getNow().Add(2 * time.Second).Unix(), CPU: &oldCPU, MemTotal: 2048},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(5),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.onMetricsForEpoch("box", 5, oldRaw)
+		if got := d.metrics.now("box", getNow()); got == nil || got.CPU == nil || *got.CPU != 15 {
+			t.Fatalf("pre-replacement sample missing: %+v", got)
+		}
+
+		// Replace the same-ID Machine with a changed config entry.
+		useOld.Store(false)
+		d.Configure(devicewire.Config{HubID: "hub-test", HubVersion: "test", Machines: []json.RawMessage{entry("work")}})
+		replacement := d.cfgMachine("box")
+		if replacement == nil || replacement == old {
+			t.Fatalf("entry change did not replace Machine: old=%p replacement=%p", old, replacement)
+		}
+		t.Cleanup(func() {
+			replacement.stop()
+			d.workers.Wait()
+		})
+
+		// The replacement Machine's very first stable connection must advance strictly past epoch 5.
+		eventually(t, 5*time.Second, "replacement connection", func() bool {
+			return replacement.reachable() && len(newNode.seen("sessions.list")) > 0
+		})
+		gotEpoch := replacement.connEpoch.Load()
+		if gotEpoch <= 5 {
+			t.Fatalf("replacement first connEpoch = %d, want > 5", gotEpoch)
+		}
+		if active := d.metrics.activeEpochOf("box"); active != gotEpoch {
+			t.Fatalf("metrics activeEpoch = %d, want %d", active, gotEpoch)
+		}
+
+		// Late stale onConnect and metric frames from the replaced Machine (epoch 5) must be ignored.
+		d.metrics.onConnect("box", 5)
+		if active := d.metrics.activeEpochOf("box"); active != gotEpoch {
+			t.Fatalf("stale onConnect(5) regressed activeEpoch to %d, want %d", active, gotEpoch)
+		}
+		staleCPU := 99.0
+		staleRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: getNow().Add(-90 * time.Second).Unix(), CPU: &staleCPU, MemTotal: 2048},
+			"seq":        uint64(99),
+			"conn_epoch": uint64(5),
+		})
+		d.onMetricsForEpoch("box", 5, staleRaw)
+		if got := d.metrics.now("box", getNow()); got != nil {
+			t.Fatalf("late frame from replaced Machine became live on new epoch: %+v", got)
+		}
+
+		// First metric sample delivered over the replacement's real RPC peer must be accepted immediately.
+		freshAt := getNow().Add(10 * time.Second)
+		setNow(freshAt)
+		newCPU := 42.0
+		newNode.mu.Lock()
+		newPeer := newNode.peer
+		newNode.mu.Unlock()
+		if newPeer == nil {
+			t.Fatal("replacement node peer is nil")
+		}
+		if err := newPeer.Notify("metrics", map[string]any{
+			"sample":     proto.MetricSample{T: freshAt.Add(12 * time.Second).Unix(), CPU: &newCPU, MemTotal: 4096},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(1),
+		}); err != nil {
+			t.Fatalf("newPeer.Notify(metrics): %v", err)
+		}
+
+		eventually(t, 5*time.Second, "replacement first-connection metrics accepted", func() bool {
+			got := d.metrics.now("box", freshAt)
+			return got != nil && got.CPU != nil && *got.CPU == 42
+		})
+
+		// Verify admission/resource visibility (MachineResources) and clock_skew_seconds (machineMetrics).
+		mach, resSample, _ := d.MachineResources("box")
+		if mach == nil || resSample == nil || resSample.CPU == nil || *resSample.CPU != 42 || !resSample.ObservedAt().Equal(freshAt) {
+			t.Fatalf("MachineResources after replacement = (mach=%+v, sample=%+v), want CPU=42 ObservedAt=%v", mach, resSample, freshAt)
+		}
+		list, err := d.machineMetrics(context.Background(), []string{"box"}, time.Hour, 60, freshAt)
+		if err != nil || len(list) != 1 || list[0].Latest == nil || list[0].Latest.CPU == nil || *list[0].Latest.CPU != 42 ||
+			list[0].ClockSkewSeconds == nil || math.Abs(*list[0].ClockSkewSeconds-12.0) > 0.2 {
+			t.Fatalf("machineMetrics after replacement = (%+v, err=%v), want CPU=42 ClockSkewSeconds=~12.0", list, err)
+		}
+
+		// Another late frame from the replaced Machine (epoch 5) still cannot overwrite the replacement's fresh state.
+		d.onMetricsForEpoch("box", 5, staleRaw)
+		if got := d.metrics.now("box", freshAt); got == nil || got.CPU == nil || *got.CPU != 42 {
+			t.Fatalf("late epoch-5 frame overwrote replacement metrics: %+v", got)
+		}
+		if sk, _, ok := d.metrics.clockSkewAt("box", freshAt); !ok || math.Abs(sk.Seconds()-12.0) > 0.2 {
+			t.Fatalf("late epoch-5 frame corrupted clockSkew: skew=%v ok=%v", sk, ok)
+		}
+	})
+
+	t.Run("derived-to-config-takeover", func(t *testing.T) {
+		d := newCancelledOnCleanup(t)
+		mgrNow := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
+		d.metrics.nowFn = func() time.Time { return mgrNow }
+
+		base := d.config()
+		cfg := base
+		cfg.Mesh = memberMesh("hub-member", "pc")
+		d.Configure(cfg)
+		derived := d.machineByID("pc")
+		if derived == nil || !derived.derived {
+			t.Fatalf("member computer not derived: %v", derived)
+		}
+		derived.connEpoch.Store(5)
+		d.metrics.onConnect("pc", 5)
+
+		entry, _ := json.Marshal(MachineConfig{ID: "pc", Name: "pc", Kind: kindLink})
+		cfg = base
+		cfg.Mesh = &devicewire.Mesh{}
+		cfg.Machines = []json.RawMessage{entry}
+		d.Configure(cfg)
+		taken := d.machineByID("pc")
+		if taken == nil || taken.derived {
+			t.Fatalf("hub.json entry did not take over derived id: %v", taken)
+		}
+		if got := taken.connEpoch.Load(); got < 5 {
+			t.Fatalf("replacement Machine after derived takeover connEpoch = %d, want >= 5", got)
+		}
+		nextEpoch := taken.connEpoch.Add(1)
+		d.metrics.onConnect("pc", nextEpoch)
+		cpu := 37.0
+		raw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &cpu},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(1),
+		})
+		d.onMetricsForEpoch("pc", nextEpoch, raw)
+		if got := d.metrics.now("pc", mgrNow); got == nil || got.CPU == nil || *got.CPU != 37 {
+			t.Fatalf("first connection metrics after derived takeover rejected: %+v", got)
+		}
+	})
+
+	t.Run("config-to-derived-handover", func(t *testing.T) {
+		d := newCancelledOnCleanup(t)
+		mgrNow := time.Date(2026, 12, 19, 17, 15, 0, 0, time.UTC)
+		d.metrics.nowFn = func() time.Time { return mgrNow }
+
+		entry, _ := json.Marshal(MachineConfig{ID: "pc", Name: "pc", Kind: kindLink})
+		base := d.config()
+		cfg := base
+		cfg.Machines = []json.RawMessage{entry}
+		cfg.Mesh = &devicewire.Mesh{}
+		d.Configure(cfg)
+		old := d.cfgMachine("pc")
+		if old == nil || old.derived {
+			t.Fatalf("initial configured machine missing: %v", old)
+		}
+		// Simulate 5 connected epochs + an in-flight/failed epoch 7 on old before handover.
+		d.metrics.onConnect("pc", 5)
+		oldCPU := 11.0
+		oldRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &oldCPU},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(5),
+		})
+		d.onMetricsForEpoch("pc", 5, oldRaw)
+		old.connEpoch.Store(7)
+
+		// Remove from hub.json while member hub exposes the same ID -> config-to-derived handover.
+		cfg = base
+		cfg.Machines = nil
+		cfg.Mesh = memberMesh("hub-member", "pc")
+		d.Configure(cfg)
+		derived := d.machineByID("pc")
+		if derived == nil || !derived.derived || derived == old {
+			t.Fatalf("config-to-derived handover did not produce derived machine: %v", derived)
+		}
+		if got := derived.connEpoch.Load(); got < 7 {
+			t.Fatalf("derived machine after config handover connEpoch = %d, want >= 7", got)
+		}
+		if active := d.metrics.activeEpochOf("pc"); active < 7 {
+			t.Fatalf("activeEpoch after config-to-derived handover = %d, want >= 7", active)
+		}
+
+		nextEpoch := derived.connEpoch.Add(1)
+		d.metrics.onConnect("pc", nextEpoch)
+		newCPU := 44.0
+		newRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &newCPU},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(1),
+		})
+		d.onMetricsForEpoch("pc", nextEpoch, newRaw)
+		if got := d.metrics.now("pc", mgrNow); got == nil || got.CPU == nil || *got.CPU != 44 {
+			t.Fatalf("first connection metrics after config-to-derived handover rejected: %+v", got)
+		}
+
+		// Late stale onConnect / metrics from stopping config machine must be rejected.
+		d.metrics.onConnect("pc", 7)
+		staleCPU := 99.0
+		staleRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &staleCPU},
+			"seq":        uint64(9),
+			"conn_epoch": uint64(7),
+		})
+		d.onMetricsForEpoch("pc", 7, staleRaw)
+		if got := d.metrics.now("pc", mgrNow); got == nil || got.CPU == nil || *got.CPU != 44 {
+			t.Fatalf("stale config machine frame overwrote derived handover metrics: %+v", got)
+		}
+	})
+
+	t.Run("remove-then-readd", func(t *testing.T) {
+		d := newCancelledOnCleanup(t)
+		mgrNow := time.Date(2026, 12, 19, 17, 30, 0, 0, time.UTC)
+		d.metrics.nowFn = func() time.Time { return mgrNow }
+
+		entry, _ := json.Marshal(MachineConfig{ID: "box", Name: "box", Kind: kindLink})
+		base := d.config()
+		cfg := base
+		cfg.Machines = []json.RawMessage{entry}
+		d.Configure(cfg)
+		old := d.cfgMachine("box")
+		if old == nil {
+			t.Fatal("initial machine missing")
+		}
+		d.metrics.onConnect("box", 5)
+		oldCPU := 18.0
+		oldRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &oldCPU},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(5),
+		})
+		d.onMetricsForEpoch("box", 5, oldRaw)
+		old.connEpoch.Store(6)
+
+		// Remove the machine completely: live sample and skew must vanish, while epoch floor stays >= 6.
+		cfg = base
+		cfg.Machines = nil
+		d.Configure(cfg)
+		if d.machineByID("box") != nil {
+			t.Fatal("removed machine still present")
+		}
+		if got := d.metrics.now("box", mgrNow); got != nil {
+			t.Fatalf("removed machine leaked live metrics: %+v", got)
+		}
+		if _, _, ok := d.metrics.clockSkewAt("box", mgrNow); ok {
+			t.Fatal("removed machine leaked clockSkew")
+		}
+		if active := d.metrics.activeEpochOf("box"); active < 6 {
+			t.Fatalf("activeEpoch floor dropped after removal: got %d, want >= 6", active)
+		}
+
+		// Re-add the same ID: new Machine must start strictly ahead of epoch 6.
+		cfg = base
+		cfg.Machines = []json.RawMessage{entry}
+		d.Configure(cfg)
+		readded := d.cfgMachine("box")
+		if readded == nil || readded == old {
+			t.Fatalf("re-added machine missing: old=%p readded=%p", old, readded)
+		}
+		if got := readded.connEpoch.Load(); got < 6 {
+			t.Fatalf("re-added machine connEpoch = %d, want >= 6", got)
+		}
+		nextEpoch := readded.connEpoch.Add(1)
+		d.metrics.onConnect("box", nextEpoch)
+		newCPU := 52.0
+		newRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &newCPU},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(1),
+		})
+		d.onMetricsForEpoch("box", nextEpoch, newRaw)
+		if got := d.metrics.now("box", mgrNow); got == nil || got.CPU == nil || *got.CPU != 52 {
+			t.Fatalf("first connection metrics after remove-then-readd rejected: %+v", got)
+		}
+
+		// Late stale onConnect / metrics from removed machine (epoch 6) must be rejected.
+		d.metrics.onConnect("box", 6)
+		staleCPU := 98.0
+		staleRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &staleCPU},
+			"seq":        uint64(8),
+			"conn_epoch": uint64(6),
+		})
+		d.onMetricsForEpoch("box", 6, staleRaw)
+		if got := d.metrics.now("box", mgrNow); got == nil || got.CPU == nil || *got.CPU != 52 {
+			t.Fatalf("stale removed-machine frame overwrote re-added machine metrics: %+v", got)
+		}
+	})
+
+	t.Run("derived-to-derived", func(t *testing.T) {
+		d := newCancelledOnCleanup(t)
+		mgrNow := time.Date(2026, 12, 19, 17, 45, 0, 0, time.UTC)
+		d.metrics.nowFn = func() time.Time { return mgrNow }
+
+		base := d.config()
+		cfg := base
+		cfg.Mesh = memberMesh("hub-a", "pc")
+		d.Configure(cfg)
+		m1 := d.machineByID("pc")
+		if m1 == nil || !m1.derived {
+			t.Fatalf("initial derived machine missing: %v", m1)
+		}
+
+		// Bind both hub-a/pc and hub-b/pc to the same UID so hub-b/pc reuses the derived ID "pc"
+		// via f.ids["u:uid-shared"] when hub-a disappears (creating a fresh derived *Machine).
+		d.fleet.mu.Lock()
+		d.fleet.init()
+		d.fleet.uids["hub:hub-a/pc"] = "uid-shared"
+		d.fleet.uids["hub:hub-b/pc"] = "uid-shared"
+		d.fleet.mu.Unlock()
+		d.fleetRegroup()
+		m1 = d.machineByID("pc")
+		if m1 == nil || !m1.derived {
+			t.Fatalf("derived machine missing after UID binding: %v", m1)
+		}
+		d.metrics.onConnect("pc", 5)
+		m1.connEpoch.Store(8)
+
+		cfg = base
+		cfg.Mesh = memberMesh("hub-b", "pc")
+		d.Configure(cfg)
+		m2 := d.machineByID("pc")
+		if m2 == nil || !m2.derived || m2 == m1 {
+			t.Fatalf("derived-to-derived replacement did not create a new derived machine: m1=%p m2=%p", m1, m2)
+		}
+		if !m1.stopped() {
+			t.Fatal("replaced derived machine m1 was not cancelled")
+		}
+		if got := m2.connEpoch.Load(); got < 8 {
+			t.Fatalf("replacement derived machine connEpoch = %d, want >= 8", got)
+		}
+		if active := d.metrics.activeEpochOf("pc"); active < 8 {
+			t.Fatalf("activeEpoch after derived-to-derived replacement = %d, want >= 8", active)
+		}
+
+		nextEpoch := m2.connEpoch.Add(1)
+		d.metrics.onConnect("pc", nextEpoch)
+		newCPU := 63.0
+		newRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &newCPU},
+			"seq":        uint64(1),
+			"conn_epoch": uint64(1),
+		})
+		d.onMetricsForEpoch("pc", nextEpoch, newRaw)
+		if got := d.metrics.now("pc", mgrNow); got == nil || got.CPU == nil || *got.CPU != 63 {
+			t.Fatalf("first connection metrics after derived-to-derived replacement rejected: %+v", got)
+		}
+
+		// Late stale onConnect / metrics from replaced derived machine m1 (epoch 8) must be rejected.
+		d.metrics.onConnect("pc", 8)
+		staleCPU := 97.0
+		staleRaw, _ := json.Marshal(map[string]any{
+			"sample":     proto.MetricSample{T: mgrNow.Unix(), CPU: &staleCPU},
+			"seq":        uint64(12),
+			"conn_epoch": uint64(8),
+		})
+		d.onMetricsForEpoch("pc", 8, staleRaw)
+		if got := d.metrics.now("pc", mgrNow); got == nil || got.CPU == nil || *got.CPU != 63 {
+			t.Fatalf("stale derived machine frame overwrote replacement metrics: %+v", got)
+		}
+	})
 }

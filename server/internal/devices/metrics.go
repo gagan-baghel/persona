@@ -108,13 +108,39 @@ func (b *metricsBook) clockNow() time.Time {
 	return time.Now()
 }
 
+func (b *metricsBook) activeEpochOf(machine string) uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.activeEpoch[machine]
+}
+
+// raiseEpochFloor records a process-lifetime monotonic epoch floor for machine without
+// disturbing its live entry or clock-skew window until the next connection calls onConnect.
+func (b *metricsBook) raiseEpochFloor(machine string, epoch uint64) {
+	if machine == "" || epoch == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.activeEpoch == nil {
+		b.activeEpoch = map[string]uint64{}
+	}
+	if epoch > b.activeEpoch[machine] {
+		b.activeEpoch[machine] = epoch
+	}
+}
+
 func (b *metricsBook) onConnect(machine string, mgrEpoch uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.activeEpoch == nil {
 		b.activeEpoch = map[string]uint64{}
 	}
-	advanced := mgrEpoch > b.activeEpoch[machine]
+	active := b.activeEpoch[machine]
+	if mgrEpoch > 0 && mgrEpoch < active {
+		return
+	}
+	advanced := mgrEpoch > active
 	if advanced {
 		b.activeEpoch[machine] = mgrEpoch
 	}
@@ -343,13 +369,14 @@ func (d *Devices) MachineResources(id string) (*proto.Machine, *proto.MetricSamp
 	return &machine, &sample, outdated
 }
 
-// forget drops a machine's latest sample (it is no longer one of the machines). What it is (systems) stays: it is
-// kept in Postgres as well and is only shown for a machine the apps list.
+// forget drops a machine's latest sample (it is no longer one of the machines) while retaining
+// activeEpoch as a process-lifetime monotonic floor so a removed-and-readded machine or handover
+// cannot reuse an older connection epoch and race with late frames from the stopping instance.
+// What it is (systems) stays: it is kept in Postgres as well and is only shown for a machine the apps list.
 func (b *metricsBook) forget(machine string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.entries, machine)
-	delete(b.activeEpoch, machine)
 }
 
 // forgetMachine drops what is kept in memory of a machine that went away (no longer in hub.json, or a member's

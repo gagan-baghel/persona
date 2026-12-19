@@ -8,7 +8,6 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,8 +37,8 @@ func (qs *questions) recordTerminalLocked(ix proto.Interaction, status, reason s
 	qs.terminal[ix.ID] = endedAskQuestion{ix.MachineID, ix.SessionID, status, reason}
 }
 
-func isOwnerEngagedLocked(a *preparedApproval) bool {
-	return a.attempt != nil || a.paused || a.turnActive || a.questionSeq > a.answeredSeq || a.acceptedSeq > a.answeredSeq || len(a.channelRuns) > 0
+func isOwnerEngagedLocked(a *approvaldurable.Prepared) bool {
+	return a.Attempt != nil || a.Paused || a.TurnActive || a.QuestionSeq > a.AnsweredSeq || a.AcceptedSeq > a.AnsweredSeq || len(a.ChannelRuns) > 0
 }
 
 func physicalCallerOf(ctx context.Context, machine, session string) (string, string) {
@@ -56,7 +55,7 @@ func (s *Service) hasActiveClarificationReplacement(id, replacement string) bool
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[id]
-	return p != nil && p.prepared != nil && p.prepared.clarified && p.prepared.questionSeq > 0 && !p.claimed && !p.prepared.terminal && p.prepared.op.Replacement == replacement
+	return p != nil && p.prepared != nil && p.prepared.Clarified && p.prepared.QuestionSeq > 0 && !p.claimed && !p.prepared.Terminal && p.prepared.Op.Replacement == replacement
 }
 
 func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
@@ -189,55 +188,54 @@ func (s *Service) withdrawMessageSend(ctx context.Context, machine, self, id, re
 			return "none", proto.Interaction{}, false, nil, nil, nil
 		}
 		a := p.prepared
-		if a.terminal || p.claimed {
+		if a.Terminal || p.claimed {
 			done := p.resolved
 			s.fleet.mu.Unlock()
-			return "settled", p.ix, a.durable != nil, done, nil, nil
+			return "settled", p.ix, a.Durable != nil, done, nil, nil
 		}
-		if a.attempt != nil && a.attempt.clientMsgID == "" && a.attempt.text == "" {
-			wait := a.attempt.done
+		if a.Attempt != nil && a.Attempt.ClientMsgID == "" && a.Attempt.Text == "" {
+			wait := a.Attempt.Done
 			s.fleet.mu.Unlock()
-			return "wait", p.ix, a.durable != nil, wait, nil, nil
+			return "wait", p.ix, a.Durable != nil, wait, nil, nil
 		}
 		if isOwnerEngagedLocked(a) {
 			s.fleet.mu.Unlock()
-			return "owner_engaged", p.ix, a.durable != nil, nil, nil, nil
+			return "owner_engaged", p.ix, a.Durable != nil, nil, nil, nil
 		}
-		fence := &clarifyAttempt{done: make(chan struct{})}
-		a.attempt = fence
-		ix, hasDurable := p.ix, a.durable != nil
+		fence := &approvaldurable.ClarifyAttempt{Done: make(chan struct{})}
+		a.Attempt = fence
+		ix, hasDurable := p.ix, a.Durable != nil
 		s.fleet.mu.Unlock()
 		return "fenced", ix, hasDurable, nil,
 			func() { s.commitWithdrawnPrepared(p, fence, reason) },
 			func() {
 				s.fleet.mu.Lock()
-				if a.attempt == fence {
-					a.attempt = nil
+				if a.Attempt == fence {
+					a.Attempt = nil
 				}
-				close(fence.done)
+				close(fence.Done)
 				s.fleet.mu.Unlock()
 			}
 	}, s.approvalJournalAborted, func(ix proto.Interaction, r proto.Resolution) { s.notifyInteractionEnded(ix, r, "cancelled") })
 }
 
-func (s *Service) commitWithdrawnPrepared(p *pending, fence *clarifyAttempt, reason string) {
+func (s *Service) commitWithdrawnPrepared(p *pending, fence *approvaldurable.ClarifyAttempt, reason string) {
 	s.fleet.mu.Lock()
 	a := p.prepared
-	if a.attempt == fence {
-		a.attempt = nil
+	if a.Attempt == fence {
+		a.Attempt = nil
 	}
 	r := proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
-	kept := redacted(p.ix, r)
-	a.terminal, p.claimed = true, true
-	a.finalStatus, a.reportStatus, p.endedBy = "cancelled", "cancelled", db.EndedByWithdrawn
-	p.resolution, a.result = &r, r
-	a.outcome = approvalops.Outcome{Text: approvaldurable.WithdrawnPreparedOutcomeText(p.ix.ID, reason)}
-	a.terminalErr = &answeredJustNow{id: p.ix.ID, status: "cancelled", code: "approval_cancelled", reason: proto.DismissedWithdrawn, msg: i18n.Err("assistant-feishu_cards.card_withdrawn"), kept: kept}
+	a.Terminal, p.claimed = true, true
+	a.FinalStatus, a.ReportStatus, p.endedBy = "cancelled", "cancelled", db.EndedByWithdrawn
+	p.resolution, a.Result = &r, r
+	a.Outcome = approvalops.Outcome{Text: approvaldurable.WithdrawnPreparedOutcomeText(p.ix.ID, reason)}
+	a.TerminalErr = approvaldurable.TerminalNoticeFor(p.ix, "cancelled", r, nil)
 	stopPreparedTimersLocked(a)
 	if p.resolved == nil {
 		p.resolved = make(chan struct{})
 	}
-	close(fence.done)
+	close(fence.Done)
 	s.fleet.mu.Unlock()
 	_ = s.finishPrepared(p, "cancelled")
 }

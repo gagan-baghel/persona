@@ -118,11 +118,7 @@ func (f *DesktopModelsFlow) QueryGatewayModels(ctx context.Context, cfg AppConfi
 		f.port.Logf("launcher %s: desktop gateway model list answered %d", DesktopLauncherName, resp.StatusCode)
 		return nil
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil
-	}
-	return MapGatewayModels(body, cfg)
+	return MapGatewayModels(io.LimitReader(resp.Body, 16<<20), cfg)
 }
 
 // ListCLIModels asks the desktop CLI (or PATH claude) for its model list via a

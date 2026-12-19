@@ -41,7 +41,9 @@ const ExportSettleWindow = 15 * time.Second
 // ProbeTimeout bounds one presence probe.
 const ProbeTimeout = 2 * time.Second
 
-var presenceUUIDRe = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+// presenceUUIDRe is a whole conversation id: lower-case hex in the 8-4-4-4-12 shape with nothing around it. Every
+// caller matches a whole id or file name with it, and ConversationID hands what matched on as a path component.
+var presenceUUIDRe = lazyre.New(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // PresenceFile distinguishes a missing file from a failed read.
 func PresenceFile(path string) (os.FileInfo, LockState) {
@@ -106,15 +108,26 @@ func ArgvIsACP(argv []string) bool {
 // ProcUnder reports whether pid descends from ancestor in procs. The 64-step
 // bound matches the node process-tree walk.
 func ProcUnder(procs map[int]Proc, pid, ancestor int) bool {
-	for range 64 {
+	return ProcUnderParent(func(pid int) (int, bool) {
 		p, ok := procs[pid]
-		if !ok || p.PPID <= 1 {
+		return p.PPID, ok
+	}, pid, ancestor)
+}
+
+// ProcUnderParent is ProcUnder with the parent lookup supplied as a closure over
+// the caller's table. It walks the parent chain without copying the table, so a
+// scan that checks many candidate processes converts its rows once (or not at
+// all) instead of rebuilding the whole map per candidate.
+func ProcUnderParent(parent func(pid int) (int, bool), pid, ancestor int) bool {
+	for range 64 {
+		ppid, ok := parent(pid)
+		if !ok || ppid <= 1 {
 			return false
 		}
-		if p.PPID == ancestor {
+		if ppid == ancestor {
 			return true
 		}
-		pid = p.PPID
+		pid = ppid
 	}
 	return false
 }

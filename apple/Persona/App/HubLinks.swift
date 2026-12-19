@@ -293,11 +293,15 @@ extension AppModel {
     #endif
 
     /// Sends the error reports kept on disk to `group`'s hub (the caller passes the hub-level one), or deletes them when its last hello has no
-    /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"). The watch and visionOS do not report yet.
+    /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"); starts or stops the Sentry SDK as the hello's
+    /// `telemetry_sdk` says (#35649). The watch and visionOS do not report yet.
     func flushErrorReports(_ group: String) {
         #if os(iOS)
         guard let link = link(group), !link.isDemo else { return }
         let features = link.features, api = link.api
+        #if canImport(Sentry)
+        SDKTelemetry.hubSaid(features: features, api: api) // the Sentry SDK runs while the hub offers it (#35649)
+        #endif
         Task.detached(priority: .utility) { _ = await ErrorReportSender.shared.flush(features: features, api: api) }
         #endif
     }

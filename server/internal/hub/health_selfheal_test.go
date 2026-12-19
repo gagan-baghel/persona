@@ -62,8 +62,8 @@ func TestHealthEndpointsMultiManagerAndRemoteDumpAttribution(t *testing.T) {
 		})
 	}
 	resp, ok, err := h.probeDeepHealth(t.Context(), true)
-	_, ok2, err2 := h.probeDeepHealth(t.Context(), true)
-	requireThat(t, err == nil && err2 == nil && ok && ok2 && resp.Managers["m-carrier"].Unsupported && resp.Managers["m-carrier"].Circuit.Ready() && carrierProbes.Load() == 1, "carrier: ok=%t/%t probes=%d", ok, ok2, carrierProbes.Load())
+	resp2, ok2, err2 := h.probeDeepHealth(t.Context(), true)
+	requireThat(t, err == nil && err2 == nil && ok && ok2 && resp.Managers["m-carrier"].Unsupported && resp.Managers["m-carrier"].Circuit.Ready() && resp2.Managers["m-carrier"].Report == nil && carrierProbes.Load() == 1, "carrier: ok=%t/%t probes=%d", ok, ok2, carrierProbes.Load())
 	get := func(addr, path string, fn http.HandlerFunc, want int) []byte {
 		req, rec := httptest.NewRequest(http.MethodGet, path, nil), httptest.NewRecorder()
 		req.RemoteAddr = addr
@@ -93,7 +93,7 @@ func TestHealthEndpointsMultiManagerAndRemoteDumpAttribution(t *testing.T) {
 	deepRaw := get("127.0.0.1:12345", "/api/v1/health/deep", h.healthDeep, http.StatusServiceUnavailable)
 	var deep healthDeepResponse
 	requireNoError(t, json.Unmarshal(deepRaw, &deep))
-	requireThat(t, !strings.Contains(string(deepRaw), "externalManagerUniqueMarker") && !deep.Ready && deep.Reason == "m-ext:manager_fg_pool_saturated" && deep.Manager != nil && len(deep.Manager.Pools) == 3 && deep.LastStackDumpFailure == "unsupported_legacy_manager" && deep.Managers["m-legacy"].LastStackDumpFailure == "unsupported_legacy_manager", "deep=%+v", deep)
+	requireThat(t, !strings.Contains(string(deepRaw), "externalManagerUniqueMarker") && !deep.Ready && deep.Reason == "m-ext:manager_fg_pool_saturated" && deep.Manager != nil && len(deep.Manager.Pools) == 3 && len(deep.Breakers) >= 2 && deep.LastStackDumpFailure == "unsupported_legacy_manager" && deep.Managers["m-legacy"].LastStackDumpFailure == "unsupported_legacy_manager", "deep=%+v", deep)
 	var wg sync.WaitGroup
 	wg.Go(func() { _, _, _ = h.probeDeepHealth(t.Context(), true) })
 	wg.Go(func() { get("127.0.0.1:12345", "/api/v1/ready", h.ready, http.StatusServiceUnavailable) })

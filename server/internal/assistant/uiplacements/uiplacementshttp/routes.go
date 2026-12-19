@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -190,8 +189,12 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 	case result.Rejection != nil:
 		reject(w, *result.Rejection)
 	default:
+		scopes := result.Scopes
+		if len(scopes) == 0 {
+			scopes = changedScopes(req.Operations)
+		}
 		notify(r.Context(), h.publish, assistantwire.UIPlacementInvalidation{
-			Owner: owner, Revision: result.Receipt.Layout.Revision, Scopes: changedScopes(req.Operations),
+			Owner: owner, Revision: result.Receipt.Layout.Revision, Scopes: scopes,
 		})
 		apierr.WriteJSON(w, result.Receipt)
 	}
@@ -215,22 +218,9 @@ func validBatchSize(operations []assistantwire.UIPlacementOp) bool {
 }
 
 func changedScopes(operations []assistantwire.UIPlacementOp) []assistantwire.UIPlacementScope {
-	var scopes []assistantwire.UIPlacementScope
-	add := func(scope assistantwire.UIPlacementScope) {
-		if !slices.Contains(scopes, scope) {
-			scopes = append(scopes, scope)
-		}
-	}
-	for _, op := range operations {
-		if op.Op == assistantwire.UIPlacementOpAdoptRecommendation {
-			for _, confirmed := range op.Confirmed {
-				add(confirmed.Target.Scope)
-			}
-		} else {
-			add(op.Target.Scope)
-		}
-	}
-	return scopes
+	// The adapter owns the same scope derivation for persisted markers; delegate so the HTTP broadcast and the
+	// stored undo scopes never diverge. Target-less ops (protected undo) contribute no scope here.
+	return uiplacementsadapt.OperationScopes(operations)
 }
 
 func newRevision() assistantwire.UIPlacementRevision {

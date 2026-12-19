@@ -775,7 +775,7 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 			continue
 		}
 		next := report.Items[idx].Next
-		for _, id := range d.followUpIDs() {
+		for _, id := range []string{d.FollowUp} { // never a split's: each receiver must name the action itself (#17981)
 			target, ok := s.todoNow(id)
 			if !ok {
 				continue

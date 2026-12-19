@@ -513,10 +513,10 @@ type MachineExtras struct {
 	Computer json.RawMessage `json:"computer,omitempty"`
 	Browser  json.RawMessage `json:"browser,omitempty"`
 	IPhone   json.RawMessage `json:"iphone,omitempty"`
-	// Desktop: a Linux computer's VNC (#18142), while the screen-share module is on.
+	// Desktop: a Linux or Windows computer's VNC, while the screen-share module is on.
 	Desktop *proto.Desktop `json:"desktop,omitempty"`
-	// ScreenPort: the computer's screen may be opened (the plugin cua or ego is on for it, or it is a Linux computer
-	// whose loopback VNC answered while the screen-share module is on).
+	// ScreenPort: the computer's screen may be opened (the plugin cua or ego is on for it, or it is a Linux or Windows
+	// computer whose loopback VNC answered while the screen-share module is on).
 	ScreenPort bool `json:"screen_port,omitempty"`
 }
 

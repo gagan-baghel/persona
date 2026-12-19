@@ -43,7 +43,7 @@ func (s *Service) dispatchTasks(ctx context.Context, ref a2aRef) ([]dispatchTask
 		if task.Launch == nil {
 			continue
 		}
-		if task.target() == ref {
+		if task.Target() == ref {
 			child = true
 		}
 		if task.Owner == caller.Owner && s.a2aTaskVisible(ctx, cfg, caller, task) {
@@ -73,7 +73,7 @@ func (s *Service) admitDispatchA2A(ctx context.Context, from a2aRef, target, req
 			row, err := decodeA2A(st.A2ARequest(ctx, caller.Owner, requestID))
 			if row != nil || err != nil {
 				cfg := s.a2aConfig(ctx)
-				if !s.a2aToolAllowed(ctx, cfg, from) || row != nil && !s.a2aTaskEndpointAllowed(ctx, cfg, row.target(), row) {
+				if !s.a2aToolAllowed(ctx, cfg, from) || row != nil && !s.a2aTaskEndpointAllowed(ctx, cfg, row.Target(), row) {
 					return nil, false, errA2AUnavailable
 				}
 				launch.Dispatch, launch.Subagent = true, true
@@ -160,10 +160,10 @@ func (s *Service) prepareDispatchA2A(ctx context.Context, from a2aRef, target, r
 	task := &a2aTask{
 		A2ARow: db.A2ARow{ID: randomHex(16), Owner: caller.Owner, Request: requestID, Context: randomHex(16),
 			TargetMachine: to.Machine, TargetSession: to.Session, SourceMachine: from.Machine, SourceSession: from.Session},
-		a2aBody: a2aBody{Wake: true, Launch: &launch},
+		TaskBody: a2aBody{Wake: true, Launch: &launch},
 	}
-	task.append(a2aEvent{ID: requestID, Kind: "message", Text: relaypriority.CleanText(prompt), State: a2aSubmitted, Delivery: a2aSending, Attempted: now})
-	task.Body, err = json.Marshal(task.a2aBody)
+	task.Append(a2aEvent{ID: requestID, Kind: "message", Text: relaypriority.CleanText(prompt), State: a2aSubmitted, Delivery: a2aSending, Attempted: now})
+	task.Body, err = json.Marshal(task.TaskBody)
 	if err != nil {
 		return nil, false, err
 	}

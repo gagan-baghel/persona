@@ -483,7 +483,12 @@ func (d *Devices) PendingMachineIDs(context.Context) ([]string, error) {
 // startMachines makes a machine for every hub.json entry it has none for and starts its run loop; an entry no
 // longer there stops.
 func (d *Devices) startMachines(ctx context.Context) {
+	type replacedPair struct {
+		old  *Machine
+		next *Machine
+	}
 	var started, replaced, renamed []*Machine
+	var replacements []replacedPair
 	d.mu.Lock()
 	cfg := d.cfg // read with the machines it is laid over: an edit meanwhile is never undone by an older list
 	seen := map[string]bool{}
@@ -510,7 +515,9 @@ func (d *Devices) startMachines(ctx context.Context) {
 		m := newMachine(d, mc)
 		m.raw = raw
 		if old != nil {
+			m.advanceConnEpoch(old.connEpoch.Load())
 			replaced = append(replaced, old)
+			replacements = append(replacements, replacedPair{old: old, next: m})
 			old.mu.Lock()
 			for id := range old.watched { // what the hub watches is watched again on the new connection
 				m.watched[id], m.lastSeq[id] = true, old.lastSeq[id]
@@ -552,7 +559,7 @@ func (d *Devices) startMachines(ctx context.Context) {
 		d.logf("[%s] no longer in the list: let go", m.cfg.ID)
 		m.stop()
 		m.closeLink("no longer in the list") // acceptLink refuses it when it comes back
-		d.forgetMachine(m.cfg.ID)
+		d.metrics.raiseEpochFloor(m.cfg.ID, m.connEpoch.Load())
 	}
 	for _, m := range renamed {
 		d.logf("[%s] renamed", m.cfg.ID)
@@ -561,11 +568,19 @@ func (d *Devices) startMachines(ctx context.Context) {
 		d.logf("[%s] its entry changed: connected again with it", m.cfg.ID)
 		m.stop()
 		m.closeLink("its entry changed") // Persona Link comes back to the new machine
+		d.metrics.raiseEpochFloor(m.cfg.ID, m.connEpoch.Load())
 	}
 	if len(started) > 0 || len(gone) > 0 {
 		d.fleetRegroup()
 	}
+	for _, m := range gone {
+		d.forgetMachine(m.cfg.ID)
+	}
+	for _, pair := range replacements {
+		pair.next.advanceConnEpoch(max(pair.old.connEpoch.Load(), d.metrics.activeEpochOf(pair.next.cfg.ID)))
+	}
 	for _, m := range started {
+		m.advanceConnEpoch(d.metrics.activeEpochOf(m.cfg.ID))
 		d.workers.Add(1)
 		go func() {
 			defer d.workers.Done()

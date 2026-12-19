@@ -509,24 +509,97 @@ esac
         self.assertEqual((self.state / "web/.assets-own").read_text(encoding="utf-8").splitlines(), ["assets/app-v1.js"])
 
     def test_allow_client_incompat_flag_is_forwarded_to_upgrade_check(self):
+        env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS="unknown:local-hub")
         result = subprocess.run(
             [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
-             "--allow-client-incompat", "local-hub"],
-            env=self.env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
-        log_lines = self.calls.read_text(encoding="utf-8").splitlines()
-        self.assertIn("bin:personad upgrade check --allow-client-incompat", log_lines)
-
-    def test_allow_client_incompat_env_is_forwarded_to_upgrade_check(self):
-        env = dict(self.env, PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="1")
-        result = subprocess.run(
-            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan", "local-hub"],
+             "--platforms=darwin-arm64", "--skip-web", "--allow-client-incompat", "local-hub"],
             env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
         )
         self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
         log_lines = self.calls.read_text(encoding="utf-8").splitlines()
         self.assertIn("bin:personad upgrade check --allow-client-incompat", log_lines)
+
+        # Second deploy with unchanged units triggers blue-green hub switch and forwards the flag through hub-systemd.sh.
+        self.calls.write_text("", encoding="utf-8")
+        second = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "--allow-client-incompat", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + "\n" + second.stderr)
+        second_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", second_lines)
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and line.endswith(" --allow-client-incompat") for line in second_lines),
+            second_lines,
+        )
+
+    def test_allow_client_incompat_env_is_forwarded_to_upgrade_check(self):
+        base_env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS="unknown:local-hub")
+        env = dict(base_env, PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="1")
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        log_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", log_lines)
+
+        # Second deploy with unchanged units forwards the env override to hub switch; clearing it omits the flag.
+        self.calls.write_text("", encoding="utf-8")
+        second = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + "\n" + second.stderr)
+        second_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and line.endswith(" --allow-client-incompat") for line in second_lines),
+            second_lines,
+        )
+
+        self.calls.write_text("", encoding="utf-8")
+        third = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=base_env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(third.returncode, 0, third.stdout + "\n" + third.stderr)
+        third_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and "--allow-client-incompat" not in line for line in third_lines),
+            third_lines,
+        )
+
+    def test_remote_hub_ssh_forwards_allow_client_incompat_env(self):
+        # Verify the remote SSH hub-systemd.sh branch explicitly forwards PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1/0.
+        source = (ROOT / "scripts/deploy/deploy.sh").read_text(encoding="utf-8")
+        hop = source.split('      hub_admin_access\n', 1)[1].split('\n      hub_state', 1)[0]
+        for allow_val in ("0", "1"):
+            with self.subTest(allow_val=allow_val), tempfile.TemporaryDirectory() as tmp:
+                trace = Path(tmp) / "ssh.log"
+                script = (
+                    "set -euo pipefail\n"
+                    "t=remote-hub\n"
+                    "PERSONA_HUB_SSH=mock-host\n"
+                    f"allow_client_incompat={allow_val}\n"
+                    "is_here() { return 1; }\n"
+                    f"ssh() {{ cat >/dev/null; printf '%s\\n' \"$*\" >> {shlex.quote(str(trace))}; }}\n"
+                    + hop + "\n"
+                )
+                res = subprocess.run(
+                    [BASH, "-c", script],
+                    cwd=ROOT / "server",
+                    env=dict(os.environ, PERSONA_HOME=tmp),
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(
+                    trace.read_text(encoding="utf-8").splitlines(),
+                    [f"mock-host env PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT={allow_val} bash -s"],
+                )
 
     def test_invalid_allow_client_incompat_env_is_rejected(self):
         env = dict(self.env, PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="yes")

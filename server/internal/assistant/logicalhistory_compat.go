@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -34,13 +33,5 @@ const (
 )
 
 func logicalDeliveryState(row proto.Session) string { return logicalhistory.LogicalDeliveryState(row) }
-
-func physicalSessionUnlisted(physical Devices, machine, session string) bool {
-	return logicalhistory.PhysicalSessionUnlisted(physical, machine, session)
-}
-
-func clearIntent(op *db.ConversationSwitch) *logicalhistory.DirectionClearIntent {
-	return logicalhistory.ClearIntent(op)
-}
 
 func (s *Service) logicalChanged() { s.logicalHistory().LogicalChanged() }

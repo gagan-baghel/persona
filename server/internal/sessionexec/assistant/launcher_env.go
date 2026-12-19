@@ -41,7 +41,7 @@ func EnvLine(line string) (k, v string, ok bool) {
 			v = v[:i]
 		}
 	}
-	return k, v, true
+	return k, strings.TrimSpace(v), true
 }
 
 // LauncherEnvVars splits a launcher's raw ENV block into ordered key/value

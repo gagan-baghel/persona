@@ -106,6 +106,19 @@ type MomentRef struct {
 	Note     string    `json:"note,omitempty"` // how it bears on the project
 }
 
+// ReactionMessageID is the source's stable identifier for an archived message marked by an owner reaction.
+type ReactionMessageID string
+
+// ReactionRef records one archived message in a chat that the owner marked with an emoji reaction.
+// Stored alongside chat metadata rather than creating a separate KB entity kind.
+type ReactionRef struct {
+	MessageID ReactionMessageID `json:"message_id"`
+	At        time.Time         `json:"at"`
+	Sender    string            `json:"sender,omitempty"`
+	Snippet   string            `json:"snippet,omitempty"`
+	Reactions []string          `json:"reactions,omitempty"`
+}
+
 // Update is a change by hand (the app) or by the assistant. Set fields only; tagging set here is locked.
 type Update struct {
 	Pinned         *string  `json:"pinned,omitempty"`

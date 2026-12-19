@@ -951,13 +951,14 @@ describe("Assistant Needs you / In progress trays", () => {
     Object.assign(getState() as unknown as Record<string, unknown>, { features: ["todo_seen"] });
     const answer = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
-      if (!String(url).includes("/todos/f-new/seen")) return answer(url, init);
+      // W2-S5a: the seen write now targets /tasks first; match either prefix.
+      if (!String(url).includes("/f-new/seen")) return answer(url, init);
       writes.push(`${init?.method} ${String(url)}`);
       return new Response(JSON.stringify({ todo: { ...moreTodos[1], seen_at: now.toISOString() } }), { headers: { "Content-Type": "application/json" } });
     });
     await act(async () => rows()[0].click());
     expect(getPanel()).toEqual({ kind: "task", todo: "f-new" });
-    expect(writes.filter((path) => path.includes("/seen"))).toEqual([expect.stringMatching(/^PUT .*\/todos\/f-new\/seen$/)]);
+    expect(writes.filter((path) => path.includes("/seen"))).toEqual([expect.stringMatching(/^PUT .*\/tasks\/f-new\/seen$/)]);
     expect(rows().map((row) => row.dataset.taskSlot)).toEqual(["task:f-new", "task:f-seen"]);
     expect(rows().map((row) => row.querySelector("[data-task-status]")!.getAttribute("data-task-status"))).toEqual(["done", "done"]);
     expect(entry("finished").textContent).toBe(label.finished);
@@ -1293,7 +1294,8 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(host.querySelector('[data-brief-row="accept"]')).toBeNull();
     expect(host.textContent).toContain(t("assistant-tasks.tray_empty_pending"));
     expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatch(/\/todos\/tray-task$/);
+    // W2-S5a: the finish PATCH targets the canonical /tasks twin first.
+    expect(writes[0]).toMatch(/\/tasks\/tray-task$/);
     const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PATCH")!;
     expect(JSON.parse(String(request[1]?.body))).toEqual({ done: true });
     expect(writes.filter((path) => /accept|message|resume/.test(path))).toEqual([]);
@@ -2001,7 +2003,8 @@ describe("Assistant Needs you / In progress trays", () => {
       expect(close.hasAttribute("data-close-armed")).toBe(true);
       expect(writes).toHaveLength(0);
       await act(async () => close.click());
-      expect(writes).toEqual(["/api/v1/todos/held-elsewhere"]);
+      // W2-S5a: the owner-close PATCH is sent to the canonical /tasks item twin.
+      expect(writes).toEqual(["/api/v1/tasks/held-elsewhere"]);
       expect(JSON.parse(String(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PATCH")![1]?.body))).toEqual({ done: true });
       // the row leaves Needs you at once and the badge drops with it
       expect(host.querySelector('[data-needs-row="task:held-elsewhere"]')).toBeNull();

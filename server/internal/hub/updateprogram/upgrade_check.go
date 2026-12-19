@@ -46,11 +46,13 @@ type upgradeInspection struct {
 
 // CheckUpgrade reports whether this executable can start against the installation's current databases. It reads the
 // journal, configuration and ledgers without using any startup or installer entry point. allowClientIncompat is the
-// explicit operator override for the client-version warning; the device list is still printed.
-func CheckUpgrade(ctx context.Context, out io.Writer, allowClientIncompat bool) (bool, error) {
+// explicit operator override for the client-version warning; the device list is still printed. checkConfig decodes
+// hub.json as the hub's own start does (the package sees only the fields it needs): a hub.json that start refuses is
+// unknown.
+func CheckUpgrade(ctx context.Context, out io.Writer, allowClientIncompat bool, checkConfig func([]byte) error) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, UpgradeCheckLimit)
 	defer cancel()
-	inspection := inspectUpgradeDetail(ctx, identity.HomeDir(), installupgrade.PublishedHubPolicy, db.CurrentCompatibility)
+	inspection := inspectUpgradeDetail(ctx, identity.HomeDir(), installupgrade.PublishedHubPolicy, db.CurrentCompatibility, checkConfig)
 	lang := i18n.Terminal()
 	if inspection.Clients.Blocking() {
 		if allowClientIncompat {
@@ -72,28 +74,28 @@ func CheckUpgrade(ctx context.Context, out io.Writer, allowClientIncompat bool) 
 
 // InspectUpgrade runs the readiness inspection with the published policy declaration and compatibility window.
 func InspectUpgrade(ctx context.Context, home string, declaration func() (json.RawMessage, error),
-	compatibility func(db.MigrationTrack) db.CompatibilityPolicy) (Verdict, error) {
-	result := inspectUpgradeDetail(ctx, home, declaration, compatibility)
+	compatibility func(db.MigrationTrack) db.CompatibilityPolicy, checkConfig func([]byte) error) (Verdict, error) {
+	result := inspectUpgradeDetail(ctx, home, declaration, compatibility, checkConfig)
 	return result.Verdict, result.Reason
 }
 
 // InspectUpgradeWithContract runs the readiness inspection with an injected migration-contract check.
 func InspectUpgradeWithContract(ctx context.Context, home string, declaration func() (json.RawMessage, error),
 	compatibility func(db.MigrationTrack) db.CompatibilityPolicy,
-	contractCheck func(db.Sets) ([]db.MigrationContractViolation, error)) (Verdict, error) {
-	result := inspectUpgradeWithContractDetail(ctx, home, declaration, compatibility, contractCheck)
+	contractCheck func(db.Sets) ([]db.MigrationContractViolation, error), checkConfig func([]byte) error) (Verdict, error) {
+	result := inspectUpgradeWithContractDetail(ctx, home, declaration, compatibility, contractCheck, checkConfig)
 	return result.Verdict, result.Reason
 }
 
 // inspectUpgradeDetail runs the readiness inspection and retains the client inventory for the CLI renderer.
 func inspectUpgradeDetail(ctx context.Context, home string, declaration func() (json.RawMessage, error),
-	compatibility func(db.MigrationTrack) db.CompatibilityPolicy) upgradeInspection {
-	return inspectUpgradeWithContractDetail(ctx, home, declaration, compatibility, db.CheckEmbeddedMigrations)
+	compatibility func(db.MigrationTrack) db.CompatibilityPolicy, checkConfig func([]byte) error) upgradeInspection {
+	return inspectUpgradeWithContractDetail(ctx, home, declaration, compatibility, db.CheckEmbeddedMigrations, checkConfig)
 }
 
 func inspectUpgradeWithContractDetail(ctx context.Context, home string, declaration func() (json.RawMessage, error),
 	compatibility func(db.MigrationTrack) db.CompatibilityPolicy,
-	contractCheck func(db.Sets) ([]db.MigrationContractViolation, error)) upgradeInspection {
+	contractCheck func(db.Sets) ([]db.MigrationContractViolation, error), checkConfig func([]byte) error) upgradeInspection {
 	fail := func(v Verdict, err error) upgradeInspection { return upgradeInspection{Verdict: v, Reason: err} }
 	if path := UnfinishedInstall(filepath.Join(home, "update")); path != "" {
 		return fail(BlockedRecovery, i18n.Err("upgrade-recovery.check_journal", i18n.Args{"path": path}))
@@ -113,7 +115,7 @@ func inspectUpgradeWithContractDetail(ctx context.Context, home string, declarat
 	}
 	var cfg ConfigFile
 	raw, err := managerconf.ReadFile(filepath.Join(home, "hub.json"))
-	if err != nil || raw != nil && json.Unmarshal(raw, &cfg) != nil {
+	if err != nil || raw != nil && (json.Unmarshal(raw, &cfg) != nil || checkConfig != nil && checkConfig(raw) != nil) {
 		return fail(UnknownStart, i18n.Err("upgrade-recovery.check_config"))
 	}
 	cfg.dir = home

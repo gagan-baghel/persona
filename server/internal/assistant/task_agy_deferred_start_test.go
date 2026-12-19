@@ -179,9 +179,9 @@ func TestAgyDeferredStartAdoptedAfterLostAnswerStillActivates(t *testing.T) {
 	}
 }
 
-type deferredStartLinkFailStore struct{}
+type deferredStartLinkFailStore struct{} // fails a planned task's Agent link: the attempt-checked write since #35162
 
-func (s *deferredStartLinkFailStore) LinkTodoAgentWithSource(context.Context, string, string, string, string, string, string, string, string, string, time.Time, ...*db.TodoRun) ([]string, error) {
+func (s *deferredStartLinkFailStore) LinkTodoAgentForPlanTask(context.Context, string, string, string, string, string, string, string, string, string, bool, time.Time, string, int, string, ...*db.TodoRun) ([]string, error) {
 	return nil, errors.New("injected deferred-start link failure")
 }
 

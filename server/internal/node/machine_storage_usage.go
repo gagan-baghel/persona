@@ -42,9 +42,7 @@ func (h usageMapHost) RestoreOne(files, info string, t machineops.TrashID) error
 func (h usageMapHost) VerifyTrashDirs() error { return h.n.verifyTrashDirs() }
 
 func (n *Node) usageService() *machineops.UsageService {
-	if n.usageSvc == nil {
-		n.usageSvc = machineops.NewUsageService(usageMapHost{n: n})
-	}
+	n.usageSvcOnce.Do(func() { n.usageSvc = machineops.NewUsageService(usageMapHost{n: n}) })
 	return n.usageSvc
 }
 

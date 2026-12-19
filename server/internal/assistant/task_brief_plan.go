@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -151,15 +152,21 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 	why := ""
 	if t.Continues != "" {
 		why = t.ContinuesWhy
-	}
-	if !readonly {
-		return nil
-	}
-	if why != "" && why != "continuation" && cmp.Or(t.Permission, "default") == "default" {
-		if pred, ok := s.todoPredecessor(ctx, todo); ok && s.continuationExecuteApproved(ctx, todo, pred) {
+		pred, _ := s.todoPredecessor(ctx, todo)
+		grant, approved := s.continuationExecution(ctx, todo, pred)
+		if t.ExecutionDecisionID != "" && (!approved || grant.ID != t.ExecutionDecisionID) {
+			return permconfirm.ErrExecutionPermissionChanged
+		}
+		if approved && grant.ExecutionMode != "" {
+			return s.bindExecutionGrant(t, grant)
+		}
+		if approved && why != "" && why != "continuation" && cmp.Or(t.Permission, "default") == "default" {
 			t.ReadonlyOwnerApproved = true
 			return nil
 		}
+	}
+	if !readonly {
+		return nil
 	}
 	if t.ReadonlyScopeChange, err = taskapp.CheckReadonlyReuse(id, why, t.CallerPermission, t.Capability); err == nil && t.ReadonlyScopeChange {
 		t.ReadonlyOwnerApproved = ownerStarts(ctx)

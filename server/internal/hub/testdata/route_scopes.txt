@@ -81,7 +81,7 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    DELETE /api/v1/assistant/external-source-bindings/{id}
 -                    DELETE /api/v1/assistant/followups/{id}
 -                    DELETE /api/v1/assistant/health/intake/{id}
--                    DELETE /api/v1/assistant/live-calls/{id}
+agents.control       DELETE /api/v1/assistant/live-calls/{id}
 -                    DELETE /api/v1/assistant/memory/{name}
 -                    DELETE /api/v1/assistant/places/{id}
 -                    DELETE /api/v1/assistant/repositories/{id}
@@ -746,7 +746,7 @@ agents.read          GET /api/v1/workspace-board/activity
 agents.read          GET /api/v1/workspace-board/activity/{revision}
 -                    GET /api/v1/workspace-board/settings
 agents.read          GET /api/v1/workspaces
--                    GET /api/v1/ws
+agents.read          GET /api/v1/ws
 -                    GET /healthz
 -                    GET /i/{code}
 -                    GET /i/{code}/docker
@@ -904,6 +904,7 @@ leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/memory/dreams/proposals/{id}/approve
 -                    POST /api/v1/assistant/memory/dreams/proposals/{id}/reject
 -                    POST /api/v1/assistant/memory/dreams/{id}/undo
+-                    POST /api/v1/assistant/notifications/seen
 -                    POST /api/v1/assistant/notifications/{id}/ack
 -                    POST /api/v1/assistant/onboard-presets/apply
 -                    POST /api/v1/assistant/onboard-presets/preview
@@ -1262,6 +1263,8 @@ agents.control       POST /api/v1/sessions/{mid}/{sid}/unread-promote
 -                    POST /api/v1/subscriptions/{id}/run
 -                    POST /api/v1/tabs/autoname
 -                    POST /api/v1/task-plans/{id}/dismiss
+-                    POST /api/v1/task-plans/{id}/permission-preview
+-                    POST /api/v1/task-plans/{id}/permission-start
 -                    POST /api/v1/task-plans/{id}/start
 -                    POST /api/v1/task-plans/{id}/workspace-preview
 todos.write          POST /api/v1/tasks
@@ -1408,7 +1411,7 @@ assistant.dispatch_policy PUT /api/v1/assistant/dispatch-policy
 -                    PUT /api/v1/assistant/health/archive/settings
 -                    PUT /api/v1/assistant/health/items
 -                    PUT /api/v1/assistant/history
--                    PUT /api/v1/assistant/live-calls/{id}
+agents.control       PUT /api/v1/assistant/live-calls/{id}
 -                    PUT /api/v1/assistant/memory/settings
 -                    PUT /api/v1/assistant/memory/{name}
 -                    PUT /api/v1/assistant/modules

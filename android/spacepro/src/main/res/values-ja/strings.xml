@@ -23,6 +23,23 @@
     <string name="spacepro_connection_hub_too_old">サーバーの更新が必要</string>
     <string name="spacepro_connection_app_too_old_guidance">この Persona アプリのバージョンが古いため、自動再接続を停止しました。GitHub Releases またはヘッドセットの配布元から最新の Persona SpacePro をインストール（または ADB で新バージョンの APK をインストール）してから再接続してください。</string>
     <string name="spacepro_connection_hub_too_old_guidance">Persona サーバーのバージョンが古いため、自動再接続を停止しました。Persona サーバーを更新してから再接続してください。</string>
+    <string name="spacepro_connection_updating_badge">更新中</string>
+    <string name="spacepro_connection_updating_status">接続を更新中…</string>
+    <string name="spacepro_connection_waiting_network_badge">ネットワークなし</string>
+    <string name="spacepro_connection_waiting_network_status">ネットワーク待機中</string>
+    <string name="spacepro_connection_waiting_network_guidance">利用可能なネットワーク接続がありません。Wi-Fi 設定を確認してください。接続が戻ると Persona は自動的に再接続します。</string>
+    <string name="spacepro_connection_local_network_badge">ローカルネットワーク</string>
+    <string name="spacepro_connection_local_network_status">ローカルネットワークの許可が必要です</string>
+    <string name="spacepro_connection_local_network_guidance">Wi-Fi 上の Persona サーバーに接続できるよう、アプリ設定でローカルネットワークアクセスを許可してください。</string>
+    <string name="spacepro_connection_cert_mismatch_badge">証明書が変更されました</string>
+    <string name="spacepro_connection_cert_mismatch_status">サーバー証明書が変更されました</string>
+    <string name="spacepro_connection_cert_mismatch_guidance">Persona サーバーのセキュリティ証明書が変更されたため、自動再接続を一時停止しました。再ペアリングしてこの Persona サーバーをもう一度信頼してください。</string>
+    <string name="spacepro_connection_revoked_badge">ペアリング無効</string>
+    <string name="spacepro_connection_revoked_status">ペアリングが無効になりました</string>
+    <string name="spacepro_connection_revoked_guidance">このヘッドセットと Persona サーバーのペアリングは無効になりました。再ペアリングして接続してください。</string>
+    <string name="spacepro_connection_action_wifi_settings">Wi-Fi 設定</string>
+    <string name="spacepro_connection_action_app_settings">アプリ設定</string>
+    <string name="spacepro_connection_action_repair">再ペアリング</string>
 
     <string name="spacepro_composer_placeholder">アシスタントにメッセージ…</string>
     <string name="spacepro_agent_composer_placeholder">このエージェントにメッセージ…</string>
@@ -254,7 +271,6 @@
     <string name="spacepro_collapse">閉じる</string>
     <string name="spacepro_expand">開く</string>
     <string name="spacepro_no_sessions_yet">このパソコンにはまだセッションがありません。</string>
-    <string name="spacepro_sessions_offline">パソコンとの接続が切れました。</string>
     <string name="spacepro_choose_launcher">%1$s でセッションを開始</string>
     <string name="spacepro_retry_launchers">エージェントを再読み込み</string>
     <string name="spacepro_loading_launchers">利用可能なエージェントを読み込み中…</string>

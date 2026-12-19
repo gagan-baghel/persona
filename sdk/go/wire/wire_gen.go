@@ -7738,9 +7738,11 @@ type ConnectorReactionOperator struct {
 
 // ConnectorMessageReaction: one emoji reaction type and its operators on an archived message.
 type ConnectorMessageReaction struct {
-	Key       string                      `json:"key"`
-	Label     string                      `json:"label,omitempty"`
-	Count     int                         `json:"count,omitempty"`
+	Key   string `json:"key"`
+	Label string `json:"label,omitempty"`
+	Count int    `json:"count,omitempty"`
+	// Whether the owner placed this reaction, even when operator details are omitted or truncated.
+	Mine      bool                        `json:"mine,omitempty"`
 	Operators []ConnectorReactionOperator `json:"operators,omitempty"`
 }
 
@@ -7932,14 +7934,16 @@ type ConnectorKBItem struct {
 	// The store's: who owns a controlled document (kb.put_doc). A connector's is ignored.
 	Writer *ConnectorKBDocWriter `json:"writer,omitempty"`
 	// Every place the content was read from.
-	Sources      []ConnectorKBSourceRef `json:"sources,omitempty"`
-	Importance   string                 `json:"importance,omitempty"`
-	Relevance    int                    `json:"relevance,omitempty"`
-	Tags         []string               `json:"tags,omitempty"`
-	Locked       bool                   `json:"locked,omitempty"`
-	TaggedAt     time.Time              `json:"tagged_at,omitzero"`
-	Pinned       string                 `json:"pinned,omitempty"`
-	LockedFields []string               `json:"locked_fields,omitempty"`
+	Sources    []ConnectorKBSourceRef `json:"sources,omitempty"`
+	Importance string                 `json:"importance,omitempty"`
+	Relevance  int                    `json:"relevance,omitempty"`
+	Tags       []string               `json:"tags,omitempty"`
+	// Add-only sensitive-information categories attached by policy inspection, kept apart from tags.
+	SensitiveCategories []string  `json:"sensitive_categories,omitempty"`
+	Locked              bool      `json:"locked,omitempty"`
+	TaggedAt            time.Time `json:"tagged_at,omitzero"`
+	Pinned              string    `json:"pinned,omitempty"`
+	LockedFields        []string  `json:"locked_fields,omitempty"`
 	// The store's: which extension holds a locked field. A connector's is ignored.
 	Provenance map[string]ConnectorKBProvenance `json:"provenance,omitempty"`
 	// The store's: the links the user removed, by list. A connector's is ignored.

@@ -257,8 +257,8 @@ func (h logicalHistoryHost) ForgetSearchRefusals() {
 	}
 }
 
-// PhysicalCall is the single raw boundary to a physical segment. It rebuilds the root's PhysicalCtx security basis
-// from the port descriptor and the lease the component holds, then goes through the root's admit allow-list.
+// PhysicalCall is the single raw boundary to a physical segment. It rebuilds the root's PhysicalCtx basis from the port
+// descriptor and the lease the component holds (any other descriptor leaves it zero, which admit refuses).
 func (h logicalHistoryHost) PhysicalCall(ctx context.Context, basis logicalhistory.PhysicalBasis, epoch int64, lease *logicalhistory.HeldLease, machine, method string, params any) (json.RawMessage, error) {
 	var pc PhysicalCtx
 	switch basis {
@@ -266,7 +266,7 @@ func (h logicalHistoryHost) PhysicalCall(ctx context.Context, basis logicalhisto
 		pc = switchProtocolPhysical(ctx, epoch)
 	case logicalhistory.PhysicalLeased:
 		pc = leasedPhysical(lease)
-	default:
+	case logicalhistory.PhysicalReadOnly:
 		pc = readOnlyPhysical(ctx)
 	}
 	return h.s.logicalPhysical(pc, machine, method, params)

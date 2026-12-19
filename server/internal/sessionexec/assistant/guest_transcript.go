@@ -11,8 +11,9 @@ import (
 
 var nonAlnum = lazyre.New(`[^A-Za-z0-9]`)
 
-// FormerProjectPrefix is the project-name prefix used by the former state
-// directory spelling ("--jarvis" for compat.StateDir ".jarvis").
+// FormerProjectPrefix is the project-name prefix of the former state
+// directory: compat.StateDir with every non-alphanumeric byte as "-", after
+// the "-" that joins it to the parent path.
 var FormerProjectPrefix = func() string {
 	return "-" + nonAlnum.ReplaceAllString(compat.StateDir, "-")
 }()

@@ -1,12 +1,14 @@
 package models
 
 import (
+	"cmp"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/breakerreg"
 )
 
 // Terminal model-unavailable cooldown (#31977).
@@ -74,10 +76,7 @@ func (b *terminalCooldownBook) clock() time.Time {
 }
 
 func (b *terminalCooldownBook) term() time.Duration {
-	if b.Cooldown > 0 {
-		return b.Cooldown
-	}
-	return ModelTerminalCooldownDefault
+	return cmp.Or(max(0, b.Cooldown), ModelTerminalCooldownDefault)
 }
 
 // SetCooldown updates the active term under the book lock (config refresh).
@@ -92,8 +91,7 @@ func (b *terminalCooldownBook) SetCooldown(d time.Duration) {
 // empty book.
 func (b *terminalCooldownBook) Configure(d time.Duration, enabled bool) {
 	b.mu.Lock()
-	b.Cooldown = d
-	b.disabled = !enabled
+	b.Cooldown, b.disabled = d, !enabled
 	if !enabled {
 		b.entries = nil
 	}
@@ -119,10 +117,7 @@ func (b *terminalCooldownBook) Enabled() bool {
 }
 
 func (b *terminalCooldownBook) probeLimit() time.Duration {
-	if b.ProbeTimeout > 0 {
-		return b.ProbeTimeout
-	}
-	return purposeCircuitProbeTimeout
+	return cmp.Or(max(0, b.ProbeTimeout), purposeCircuitProbeTimeout)
 }
 
 func (b *terminalCooldownBook) entryLocked(key terminalCooldownKey) *terminalCooldownEntry {
@@ -155,15 +150,12 @@ func (b *terminalCooldownBook) Acquire(key terminalCooldownKey) (int, uint64) {
 		if now.Before(e.openUntil) {
 			return purposeRouteFallback, 0
 		}
-		e.state = assistantwire.PurposeCircuitHalfOpen
-		e.probing = true
-		e.probeStarted = now
+		e.state, e.probing, e.probeStarted = assistantwire.PurposeCircuitHalfOpen, true, now
 		e.probeSeq++
 		return PurposeRouteProbe, e.probeSeq
 	case assistantwire.PurposeCircuitHalfOpen:
 		if !e.probing || (!e.probeStarted.IsZero() && now.Sub(e.probeStarted) >= b.probeLimit()) {
-			e.probing = true
-			e.probeStarted = now
+			e.probing, e.probeStarted = true, now
 			e.probeSeq++
 			return PurposeRouteProbe, e.probeSeq
 		}
@@ -190,12 +182,8 @@ func (b *terminalCooldownBook) Trip(key terminalCooldownKey) bool {
 	now := b.clock()
 	newPeriod := e.state != assistantwire.PurposeCircuitOpen
 	e.failures++
-	e.lastFailedAt = now
-	e.state = assistantwire.PurposeCircuitOpen
-	e.openedAt = now
-	e.openUntil = now.Add(b.term())
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.lastFailedAt, e.state, e.openedAt, e.openUntil = now, assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
+	e.probing, e.probeStarted = false, time.Time{}
 	return newPeriod
 }
 
@@ -209,17 +197,12 @@ func (b *terminalCooldownBook) RecordProbe(key terminalCooldownKey, token uint64
 		return
 	}
 	now := b.clock()
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.probing, e.probeStarted = false, time.Time{}
 	if success {
-		e.state = assistantwire.PurposeCircuitClosed
-		e.openUntil = time.Time{}
-		e.failures = 0
+		e.state, e.openUntil, e.failures = assistantwire.PurposeCircuitClosed, time.Time{}, 0
 		return
 	}
-	e.state = assistantwire.PurposeCircuitOpen
-	e.openedAt = now
-	e.openUntil = now.Add(b.term())
+	e.state, e.openedAt, e.openUntil = assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
 }
 
 // ReleaseProbe clears an in-flight probe that never reached the upstream (local pause, cancellation, panic), so the
@@ -231,8 +214,7 @@ func (b *terminalCooldownBook) ReleaseProbe(key terminalCooldownKey, token uint6
 	if e == nil || !e.probing || (token != 0 && e.probeSeq != token) {
 		return
 	}
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.probing, e.probeStarted = false, time.Time{}
 	if e.state == assistantwire.PurposeCircuitHalfOpen {
 		e.state = assistantwire.PurposeCircuitOpen
 	}
@@ -248,8 +230,7 @@ func (b *terminalCooldownBook) DeferProbeUntil(key terminalCooldownKey, token ui
 		return
 	}
 	now := b.clock()
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.probing, e.probeStarted = false, time.Time{}
 	e.state = assistantwire.PurposeCircuitOpen
 	next := until.UTC()
 	if next.IsZero() || !next.After(now) {
@@ -296,43 +277,48 @@ func (b *terminalCooldownBook) ActiveKeys() []terminalCooldownKey {
 	return out
 }
 
-// parseTerminalCooldown parses a Go duration with sane bounds. Empty/invalid values fall back to the default; an
-// operator override is clamped to [min, max] so a typo cannot disable the protection or freeze it for a day.
-func parseTerminalCooldown(text string) time.Duration {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ModelTerminalCooldownDefault
-	}
-	d, err := time.ParseDuration(text)
-	if err != nil {
-		return ModelTerminalCooldownDefault
-	}
-	if d < modelTerminalCooldownMin {
-		return modelTerminalCooldownMin
-	}
-	if d > modelTerminalCooldownMax {
-		return modelTerminalCooldownMax
-	}
-	return d
+func clampTerminalCooldown(d time.Duration) time.Duration {
+	return min(max(d, modelTerminalCooldownMin), modelTerminalCooldownMax)
 }
 
-// terminalCooldownFromEnv reads the operator override; zero when unset, so the stored setting/default wins. An
-// invalid value is ignored (the parse helper otherwise falls back to the default, which must not masquerade as an
-// explicit override).
+func parseTerminalCooldown(text string) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(text)); err == nil {
+		return clampTerminalCooldown(d)
+	}
+	return ModelTerminalCooldownDefault
+}
+
 func terminalCooldownFromEnv() time.Duration {
-	raw := strings.TrimSpace(os.Getenv(modelTerminalCooldownEnv))
-	if raw == "" {
-		return 0
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(modelTerminalCooldownEnv))); err == nil {
+		return clampTerminalCooldown(d)
 	}
-	d, err := time.ParseDuration(raw)
-	if err != nil {
-		return 0
+	return 0
+}
+
+// TerminalCooldownSnapshots returns read-only breaker snapshots for cooling (provider, model) pairs.
+func (c *Component) TerminalCooldownSnapshots(now time.Time) []breakerreg.Snapshot {
+	if c == nil {
+		return nil
 	}
-	if d < modelTerminalCooldownMin {
-		d = modelTerminalCooldownMin
+	b := &c.terminalCooldown
+	b.mu.Lock()
+	var active []breakerreg.Snapshot
+	if !b.disabled {
+		if now.IsZero() {
+			now = b.clock()
+		}
+		for k, e := range b.entries {
+			scope := k.Provider + ":" + k.Model
+			switch {
+			case e.state == assistantwire.PurposeCircuitOpen && now.Before(e.openUntil):
+				active = append(active, breakerreg.NewSnapshot("models.terminal_cooldown", scope, breakerreg.StateOpen, e.openedAt, "model_unavailable"))
+			case e.state == assistantwire.PurposeCircuitOpen:
+				active = append(active, breakerreg.NewSnapshot("models.terminal_cooldown", scope, breakerreg.StateHalfOpen, e.openedAt, "probe_due"))
+			case e.state == assistantwire.PurposeCircuitHalfOpen:
+				active = append(active, breakerreg.NewSnapshot("models.terminal_cooldown", scope, breakerreg.StateHalfOpen, cmp.Or(e.probeStarted, e.openedAt), "probing"))
+			}
+		}
 	}
-	if d > modelTerminalCooldownMax {
-		d = modelTerminalCooldownMax
-	}
-	return d
+	b.mu.Unlock()
+	return breakerreg.SummarizeClosed("models.terminal_cooldown", active, breakerreg.DefaultMaxActive)
 }

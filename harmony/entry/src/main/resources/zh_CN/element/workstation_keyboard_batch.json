@@ -94,6 +94,8 @@
     { "name": "workstation_shortcuts_cat_panes", "value": "分栏与焦点" },
     { "name": "workstation_shortcuts_cat_workbench", "value": "代码与工作台" },
     { "name": "workstation_shortcuts_subtitle", "value": "外接键盘与多栏工作站快捷键" },
+    { "name": "workstation_shortcuts_filter_placeholder", "value": "筛选快捷键" },
+    { "name": "workstation_shortcuts_filter_empty", "value": "没有匹配的快捷键" },
     { "name": "workstation_shortcuts_title", "value": "键盘快捷键" },
     { "name": "workstation_splitter_label", "value": "拖动调整工作台宽度" }
   ]

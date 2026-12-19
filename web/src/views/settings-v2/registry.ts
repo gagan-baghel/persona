@@ -238,10 +238,14 @@ export function detectModifiedCategories(
     // ignore storage failures
   }
   const sidebarDecision = decisions?.find((d) => d.id === "sidebar_keep_place");
+  const sidebarHubValue = assistant?.sidebar_keep_place;
+  // An upgraded hub can return the field as null while this browser still keeps a pre-upgrade local choice.
+  // ui-lab-source resolves `raw ?? local ?? channel`, so that local choice stays the effective value until the
+  // hub stores one; it must count as modified even when the decision projection is present (#35626 review).
+  const sidebarLocalWins = typeof sidebarHubValue !== "boolean" && sidebarLocalChoice !== null;
   const sidebarKeepPlaceModified = sidebarDecision
-    ? sidebarDecision.source === "override" || typeof assistant?.sidebar_keep_place === "boolean"
-    : typeof assistant?.sidebar_keep_place === "boolean"
-      || (assistant?.sidebar_keep_place === undefined && sidebarLocalChoice !== null);
+    ? sidebarDecision.source === "override" || typeof sidebarHubValue === "boolean" || sidebarLocalWins
+    : typeof sidebarHubValue === "boolean" || sidebarLocalWins;
   if (sidebarKeepPlaceModified) {
     const placed = resolveFeaturePlacement("sidebar_keep_place", decisions);
     modified.add(placed.placement === "advanced" ? placed.target.category : "labs");

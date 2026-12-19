@@ -1038,9 +1038,9 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	member.mesh.running = true
 	member.mesh.group = meshGroup{Center: "center-hub", Term: 1}
 	setAdmin(member, AdminConfig{Access: accessAny})
-	link := &peerLink{h: member, hubID: "center-hub", ctx: ctx}
+	link := &peerLink{H: member, HubID: "center-hub", Ctx: ctx}
 	member.setupPeerHTTP(link)
-	link.proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
+	link.Proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
 		rw := httptest.NewRecorder()
 		center.servePeerHTTP(rw, req)
 		return rw.Result(), nil

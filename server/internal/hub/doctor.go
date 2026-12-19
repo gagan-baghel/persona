@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/managerconf"
@@ -40,6 +41,9 @@ func runDoctor(ctx context.Context, dir string, l i18n.Lang) *doctorReport {
 	var endpoints []Endpoint
 	if cfg != nil {
 		endpoints = d.running(ctx, cfg)
+		if port, err := doctorPort(cfg.Listen); d.reachable && err == nil && strings.TrimSpace(cfg.Token) != "" {
+			hubhealth.ReportDoctorBreakers(ctx, doctorLoopback(cfg, port), d.l, d.ok, d.problem, d.info, d.note)
+		}
 	}
 	d.credentials(dir)
 	addrs := d.ipv6()
@@ -86,9 +90,10 @@ type doctorItem struct {
 
 // doctorReport is a self-check's findings, worded in l.
 type doctorReport struct {
-	l     i18n.Lang
-	items []doctorItem
-	next  []string
+	l         i18n.Lang
+	reachable bool
+	items     []doctorItem
+	next      []string
 	// problems are the "Problem" lines, as "item: action" (`personad hub setup` prints only these).
 	problems []string
 }
@@ -379,6 +384,7 @@ func (d *doctorReport) running(ctx context.Context, cfg *Config) []Endpoint {
 			continue
 		}
 		if path == "/api/v1/health" {
+			d.reachable = true
 			d.ok(item, i18n.T(l, "hub-doctor.running_ok"))
 			continue
 		}

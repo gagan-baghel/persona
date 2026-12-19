@@ -75,6 +75,8 @@ type DB struct {
 	modelUsageWriteFn  func(context.Context, []ModelUsageDelta) error // tests: inject write failures without a pool
 	// reconcileDecisionDial is nil in production; db tests wrap a real session to prove close-without-unlock behavior.
 	reconcileDecisionDial reconcileDecisionDialFunc
+	// nowFn overrides Go's time.Now() for clock-skew tests (nil in production).
+	nowFn func() time.Time
 }
 
 // QueryRow runs one ordinary read on the existing pool. It carries no manager-owned types.

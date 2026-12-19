@@ -103,6 +103,10 @@ func RunHook(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 		ReportHook(ctx, input, HookPane(os.Getenv))
 		return
 	}
+	if blockedPersonadRPCBash(input) {
+		_, _ = stdout.Write(append(personadRPCDenyOutput(ctx), '\n'))
+		return
+	}
 	if err := persistAssistantShellPATH(input, os.Getenv); err != nil {
 		out, _ := json.Marshal(map[string]any{
 			"continue":   false,

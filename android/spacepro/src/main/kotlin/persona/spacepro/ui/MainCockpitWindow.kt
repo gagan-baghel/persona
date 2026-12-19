@@ -407,16 +407,16 @@ private fun CockpitContent(
                     }
                 }
 
-                val liveCompat = (state.workspaceMode as? WorkspaceMode.Live)
+                val liveRecovery = (state.workspaceMode as? WorkspaceMode.Live)
                     ?.connectionState
                     ?.spatialPresentation()
-                    ?.takeIf { it.isCompatibilityBlocked }
-                if (liveCompat != null &&
+                    ?.takeIf { it.showsRecoveryBanner }
+                if (liveRecovery != null &&
                     activeSlot != MainContentSlot.Settings &&
                     activeSlot != MainContentSlot.Agents
                 ) {
                     SpatialConnectionWarningBanner(
-                        presentation = liveCompat,
+                        presentation = liveRecovery,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                     )
                 }

@@ -80,7 +80,7 @@
   "section_context_compaction": "上下文压缩",
   "section_conversation_flow": "对话与后台跟进",
   "section_supervision": "督办与编排策略",
-  "section_protection_routing": "保护与审批路由",
+  "section_protection_routing": "只读保护与审批显示",
   "translate_auto_hint": "在当前浏览器自动翻译非目标语言内容，可随时切回原文",
   "translate_model_hint": "在「模型」中指定用于翻译的模型",
   "translate_target_hint": "仅保存在当前浏览器；手机端保留各自的翻译语言设置",

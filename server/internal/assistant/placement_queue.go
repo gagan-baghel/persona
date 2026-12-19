@@ -277,7 +277,7 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 	// The same on-the-spot probe assignPendingPlacement runs: a stale failing record clears here too instead
 	// of requeuing a task a healthy computer could start. A transient launcher failure leaves the computer
 	// structurally eligible so online non-hub workers still protect the hub from unintended fallback.
-	if h, bad := s.models().LauncherUnusableNow(checkCtx, d.ID, resolved); bad {
+	if h, bad := s.models().LauncherUnusableNowFor(checkCtx, d.ID, resolved, pt.Model); bad {
 		pl.hit(d.ID, "launcher_unhealthy", i18n.Args{"launcher": resolved, "kind": cmp.Or(h.Kind, "unhealthy")})
 		return false, true
 	}
@@ -593,27 +593,10 @@ func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine
 	return s.models().TaskStartCompatibility(ctx, s.planTaskLaunchReq(ctx, &pt), machine)
 }
 
-func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
-	s.placementSched.mu.Lock()
-	if s.placementSched.inFlight == nil {
-		s.placementSched.inFlight = map[string]bool{}
-	}
-	if s.placementSched.inFlight[pt.TodoID] {
-		s.placementSched.mu.Unlock()
-		return
-	}
-	s.placementSched.inFlight[pt.TodoID] = true
-	s.placementSched.mu.Unlock()
-	defer func() {
-		s.placementSched.mu.Lock()
-		delete(s.placementSched.inFlight, pt.TodoID)
-		s.placementSched.mu.Unlock()
-	}()
-
-	pl := newPlacement("auto", "enforce")
-	pl.TaskID = pt.TodoID
+// recommendPlanMachine is the read-only portion of placement. An owner
+// reviewing permissions and a queued task use the same constraints and ranking.
+func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *placement) (Device, bool, bool) {
 	pctx := context.WithValue(ctx, placementKey{}, pl)
-
 	nonHubEligible := false
 	// Candidate filtering must match what assignPendingPlacement enforces. checkPresence is only relaxed on a second
 	// pass for tasks without any launcher or tier: fitLauncher swaps a default launcher a computer lacks instead of
@@ -667,6 +650,31 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 		}
 	}
 
+	return alt, ok, hubFallback
+}
+
+func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
+	s.placementSched.mu.Lock()
+	if s.placementSched.inFlight == nil {
+		s.placementSched.inFlight = map[string]bool{}
+	}
+	if s.placementSched.inFlight[pt.TodoID] {
+		s.placementSched.mu.Unlock()
+		return
+	}
+	s.placementSched.inFlight[pt.TodoID] = true
+	s.placementSched.mu.Unlock()
+	defer func() {
+		s.placementSched.mu.Lock()
+		delete(s.placementSched.inFlight, pt.TodoID)
+		s.placementSched.mu.Unlock()
+	}()
+
+	pl := newPlacement("auto", "enforce")
+	pl.TaskID = pt.TodoID
+	pctx := context.WithValue(ctx, placementKey{}, pl)
+
+	alt, ok, hubFallback := s.recommendPlanMachine(pctx, pt, pl)
 	var failReason string
 	var assignErr error
 	if ok {
@@ -923,7 +931,7 @@ func (s *Service) assignPendingPlacementWith(
 			}
 		}
 	}
-	r, bad := s.models().LauncherUnusableNow(ctx, m.ID, checkedLauncher)
+	r, bad := s.models().LauncherUnusableNowFor(ctx, m.ID, checkedLauncher, candidate.Model)
 	if timeout := placementAssignRPCError(ctx, m.ID, budget, nil); timeout != nil {
 		return nil, timeout
 	}

@@ -23,7 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
-	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -50,7 +49,7 @@ type pending struct {
 	nativeCodex *nativeCodexCard // authenticated node request, available before the session inventory catches up
 	// prepared is the authoritative process-local operation behind an assistant-owned approvalops.
 	// Clarification releases only its original caller; the card and this operation stay pending.
-	prepared *preparedApproval
+	prepared *approvaldurable.Prepared
 	// resolved broadcasts a claimed answer to every overlapping resumable waiter.
 	resolved        chan struct{}
 	resolution      *proto.Resolution
@@ -325,7 +324,7 @@ func (s *Service) firePendingReminder(id string, p *pending) {
 		s.fleet.mu.Unlock()
 		return
 	}
-	if a := p.prepared; a != nil && (a.terminal || a.paused) {
+	if a := p.prepared; a != nil && (a.Terminal || a.Paused) {
 		p.remindTimer = nil
 		s.fleet.mu.Unlock()
 		return
@@ -570,14 +569,14 @@ func (s *Service) waitInteraction(ctx context.Context, ix proto.Interaction) (pr
 	return s.waitInteractionPrepared(ctx, ix, nil)
 }
 
-func (s *Service) waitInteractionPrepared(ctx context.Context, ix proto.Interaction, prepared *preparedApproval) (proto.Resolution, error) {
+func (s *Service) waitInteractionPrepared(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared) (proto.Resolution, error) {
 	return s.waitInteractionReady(ctx, ix, prepared, nil)
 }
 
 // waitInteractionReady is waitInteractionPrepared with an optional registration
 // notification for server-owned proposal groups. The notification is closed
 // after the pending entry and its announcement exist, before this waiter blocks.
-func (s *Service) waitInteractionReady(ctx context.Context, ix proto.Interaction, prepared *preparedApproval, ready chan<- struct{}) (proto.Resolution, error) {
+func (s *Service) waitInteractionReady(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared, ready chan<- struct{}) (proto.Resolution, error) {
 	var registered func(*pending)
 	if ready != nil {
 		registered = func(*pending) { close(ready) }
@@ -587,7 +586,7 @@ func (s *Service) waitInteractionReady(ctx context.Context, ix proto.Interaction
 
 // waitInteractionReadyResult also reports registration failures to callers that
 // must release a separate tool wait without waiting for the proposal's decision.
-func (s *Service) waitInteractionReadyResult(ctx context.Context, ix proto.Interaction, prepared *preparedApproval, ready chan<- error) (result proto.Resolution, resultErr error) {
+func (s *Service) waitInteractionReadyResult(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared, ready chan<- error) (result proto.Resolution, resultErr error) {
 	readySent := false
 	notifyReady := func(err error) {
 		if ready != nil && !readySent {
@@ -605,7 +604,7 @@ func (s *Service) waitInteractionReadyResult(ctx context.Context, ix proto.Inter
 	return s.waitRegisteredInteraction(ctx, ix, prepared, func(*pending) { notifyReady(nil) })
 }
 
-func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Interaction, prepared *preparedApproval, registered func(*pending)) (proto.Resolution, error) {
+func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared, registered func(*pending)) (proto.Resolution, error) {
 	// The node may send its first request while FleetUp is still restoring the last manager's cards.
 	// Do not let that recovery cancel a card this process is about to persist.
 	if s.fleetOn() {
@@ -721,14 +720,14 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 				// The reconnecting hook is now the caller whose lifetime governs the
 				// initial wait. The disconnected context must not expire a card its
 				// resumable request has already reclaimed.
-				p.prepared.caller = ctx
+				p.prepared.Caller = ctx
 			} else if prepared != nil && !p.claimed {
 				// A card restored from Postgres after a manager restart has p.prepared == nil
 				// until its still-running hook reconnects with the prepared coordinator (#12918).
 				p.prepared = prepared
 				p.ix.CanClarify = true
-				if p.prepared.decisionDeadline.IsZero() {
-					p.prepared.decisionDeadline = p.ix.ExpiresAt
+				if p.prepared.DecisionDeadline.IsZero() {
+					p.prepared.DecisionDeadline = p.ix.ExpiresAt
 				}
 			}
 			if p.graceEnded {
@@ -745,11 +744,11 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 				p.orphaned.Stop() // fired but not decided yet: it finds p.orphaned nil and leaves the card to the hook
 				p.orphaned = nil
 			}
-			if a := p.prepared; ix.Resumable && a != nil && !a.clarified && !a.terminal {
+			if a := p.prepared; ix.Resumable && a != nil && !a.Clarified && !a.Terminal {
 				// The initial timer may have fired while the card was orphaned and
 				// deliberately done nothing. Reclaiming starts a fresh initial wait.
-				if a.decisionTimer != nil {
-					a.decisionTimer.Stop()
+				if a.DecisionTimer != nil {
+					a.DecisionTimer.Stop()
 				}
 				restartPrepared = true
 			}
@@ -798,7 +797,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			if res, ok := burst.FailClosedResolution(ix); ok {
 				s.noteCardBurstTripped(ix, burst)
 				if prepared != nil {
-					prepared.result, prepared.outcome = res, approvalops.Outcome{Text: res.Message}
+					prepared.Result, prepared.Outcome = res, approvalops.Outcome{Text: res.Message}
 				}
 				releaseAdmission()
 				return res, nil
@@ -807,9 +806,9 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			ix.Reason = strings.TrimSpace(ix.Reason + " " + note)
 		}
 	}
-	if !again && prepared != nil && prepared.op.Durable != nil {
-		if durable, ok := s.approvalDurable().PersistTracked(ctx, ix, prepared.op, s.physicalAliases); ok {
-			prepared.durable = durable
+	if !again && prepared != nil && prepared.Op.Durable != nil {
+		if durable, ok := s.approvalDurable().PersistTracked(ctx, ix, prepared.Op, s.physicalAliases); ok {
+			prepared.Durable = durable
 			ix.Resumable = true
 		}
 	}
@@ -834,13 +833,13 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		// one. An in-flight question finishes first; a final answer already
 		// claimed on the old card wins instead.
 		replaced = nil
-		var attempt *clarifyAttempt
+		var attempt *approvaldurable.ClarifyAttempt
 		if prepared != nil {
-			replaced, attempt = s.replaceClarifiedProposalLocked(ix, prepared.op.Replacement)
+			replaced, attempt = s.replaceClarifiedProposalLocked(ix, prepared.Op.Replacement)
 		}
 		if attempt != nil {
 			s.fleet.mu.Unlock()
-			<-attempt.done
+			<-attempt.Done
 			continue
 		}
 		dropped = nil
@@ -1238,7 +1237,8 @@ var errInteractionIDReused = askround.ErrInteractionIDReused
 func endedByOf(status string, r *proto.Resolution) string { return cardanswer.EndedBy(status, r) }
 
 // errNotPending: the interaction was answered, withdrawn or expired already.
-var errNotPending = errors.New("no longer pending")
+// It is the durable resolve flow's sentinel aliased here so errors.Is keeps identity.
+var errNotPending = approvaldurable.ErrNotPending
 
 // answeredJustNow is errNotPending for a card another answer claimed or that ended unapplied (#1230).
 type answeredJustNow struct {
@@ -1257,16 +1257,24 @@ func endStatus(r proto.Resolution) string { return cardanswer.EndStatus(r) }
 
 var errInvalidElicitation = errors.New("elicitation requires action accept, decline or cancel")
 
-var errMissingInteractionField = errors.New("a required interaction field is missing")
+var errMissingInteractionField = approvaldurable.ErrMissingInteractionField
 
-var errInvalidEditedAnswer = cardanswer.ErrInvalidEditedAnswer
-var errInvalidSenderSelection = cardanswer.ErrInvalidSenderSelection
+var errInvalidEditedAnswer = approvaldurable.ErrInvalidEditedAnswer
+var errInvalidSenderSelection = approvaldurable.ErrInvalidSenderSelection
 
+// editedAnswerAllowed rejects an edit before its card or channel owner action is consumed. The node still has to
+// prove that the rewritten command has the same tool, gate, method, path and query; this checks only the answer envelope.
+// The rule moved to approvaldurable (#34788); this is the root forwarder.
 func editedAnswerAllowed(ix proto.Interaction, r proto.Resolution) bool {
-	return cardanswer.EditedAnswerAllowed(ix, r, outboundtext.MaxMessageBytes)
+	return approvaldurable.EditedAnswerAllowed(ix, r)
 }
+
+// validateSenderSelection enforces the strict SenderOptions whitelist before a
+// card or channel owner action is consumed. Invalid or disabled selections
+// return errInvalidSenderSelection (HTTP 400) while leaving the card pending.
+// The rule moved to approvaldurable (#34788); this is the root forwarder.
 func validateSenderSelection(ix proto.Interaction, r proto.Resolution) error {
-	return cardanswer.ValidateSenderSelection(ix, r)
+	return approvaldurable.ValidateSenderSelection(ix, r)
 }
 
 // resolve answers an interaction. A screen card acts right away and its error comes back (the dialog changed:
@@ -1681,21 +1689,9 @@ func redacted(ix proto.Interaction, r proto.Resolution) proto.Resolution {
 }
 
 // declaredValues are the values of the fields ix declares; any other key is dropped as the answer comes in: nothing
-// reads one, and the history and everyone told of the answer would get it as typed.
+// reads one, and the history and everyone told of the answer would get it as typed. The rule moved to approvaldurable.
 func declaredValues(ix proto.Interaction, values map[string]string) map[string]string {
-	if len(values) == 0 {
-		return values
-	}
-	var out map[string]string
-	for _, f := range ix.Fields {
-		if v, ok := values[f.Key]; ok {
-			if out == nil {
-				out = map[string]string{}
-			}
-			out[f.Key] = v
-		}
-	}
-	return out
+	return approvaldurable.DeclaredValues(ix, values)
 }
 
 // hasSecretField: ix asks for something the history redacts (a password).
@@ -2143,11 +2139,10 @@ var errReservedCard = errors.New("the tool names " + proto.SecretRunTool + ", " 
 	proto.CommandInputTool + ", and approval display IDs, are reserved for manager-owned cards")
 
 // reservedCard: ix calls itself the password card, the hand-off card, a command-input card, or an
-// authoritative operation inside the display-copy ID namespace.
+// authoritative operation inside the display-copy ID namespace. The universal rule lives in the durable
+// approval package; the host-specific settings/tone/appointment card prefixes are composed here.
 func reservedCard(ix proto.Interaction) bool {
-	return ix.ToolName == proto.SecretRunTool || ix.ToolName == proto.SecretHandoffTool || ix.ToolName == proto.CommandInputTool ||
-		strings.HasPrefix(ix.ID, proto.ApprovalMirrorIDPrefix) ||
-		ownerSettingsCardID(ix.ID)
+	return approvaldurable.ReservedCard(ix) || ownerSettingsCardID(ix.ID)
 }
 
 // askHub is fleet.ask: a card one of the hub's own features asks (a mail send, Cua's apps, persona_settings),
@@ -2799,7 +2794,7 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 	}
 }
 
-var errCardHandedToOwner = errors.New("this interaction was handed to the user")
+var errCardHandedToOwner = approvaldurable.ErrCardHandedToOwner
 
 // restoreRoute puts card ix, restored after a restart, back on its way to the supervisor of the task it belongs to:
 // the route lived on the pending card only, and the apps got the card back without it. The ladder is derived now, as

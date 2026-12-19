@@ -33,6 +33,23 @@
     <string name="spacepro_connection_hub_too_old">Persona server update required</string>
     <string name="spacepro_connection_app_too_old_guidance">This Persona app is too old for the Persona server, so automatic reconnect paused. Install the latest Persona SpacePro build from GitHub Releases or your headset\'s app distribution channel (or sideload via ADB), then reconnect.</string>
     <string name="spacepro_connection_hub_too_old_guidance">The Persona server is too old for this app, so automatic reconnect paused. Update the Persona server, then reconnect.</string>
+    <string name="spacepro_connection_updating_badge">Updating</string>
+    <string name="spacepro_connection_updating_status">Updating connection…</string>
+    <string name="spacepro_connection_waiting_network_badge">No network</string>
+    <string name="spacepro_connection_waiting_network_status">Waiting for network</string>
+    <string name="spacepro_connection_waiting_network_guidance">No network connection is available. Check Wi-Fi settings, and Persona will reconnect automatically.</string>
+    <string name="spacepro_connection_local_network_badge">Local network</string>
+    <string name="spacepro_connection_local_network_status">Local network permission required</string>
+    <string name="spacepro_connection_local_network_guidance">Allow local network access in App settings so Persona can reach your Persona server on Wi-Fi.</string>
+    <string name="spacepro_connection_cert_mismatch_badge">Certificate changed</string>
+    <string name="spacepro_connection_cert_mismatch_status">Server certificate changed</string>
+    <string name="spacepro_connection_cert_mismatch_guidance">The Persona server security certificate changed, so automatic reconnect paused. Re-pair to trust this Persona server again.</string>
+    <string name="spacepro_connection_revoked_badge">Pairing expired</string>
+    <string name="spacepro_connection_revoked_status">Pairing is no longer valid</string>
+    <string name="spacepro_connection_revoked_guidance">This headset is no longer paired with the Persona server. Re-pair to reconnect.</string>
+    <string name="spacepro_connection_action_wifi_settings">Wi-Fi settings</string>
+    <string name="spacepro_connection_action_app_settings">App settings</string>
+    <string name="spacepro_connection_action_repair">Re-pair server</string>
 
     <string name="spacepro_composer_placeholder">Ask your assistant…</string>
     <string name="spacepro_agent_composer_placeholder">Send a message to this agent…</string>
@@ -272,7 +289,6 @@
     <string name="spacepro_collapse">Hide</string>
     <string name="spacepro_expand">Show</string>
     <string name="spacepro_no_sessions_yet">No sessions from this computer yet.</string>
-    <string name="spacepro_sessions_offline">Disconnected from your computer.</string>
     <string name="spacepro_choose_launcher">Start a session on %1$s</string>
     <string name="spacepro_retry_launchers">Try loading agents again</string>
     <string name="spacepro_loading_launchers">Loading available agents…</string>

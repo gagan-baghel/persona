@@ -22,10 +22,11 @@ import (
 // wire primitive so the application package declares no new named primitive type.
 type PhysicalBasis = uint8
 
+// The zero value is no basis: the root refuses a call that carries it, or any value not named here.
 const (
-	PhysicalReadOnly PhysicalBasis = iota // a call that changes nothing a lease guards
-	PhysicalSwitch                        // a durable switch-protocol step, fenced by switch row and epoch
-	PhysicalLeased                        // a call under a held execution lease; its context and validity carry it
+	PhysicalReadOnly PhysicalBasis = iota + 1 // a call that changes nothing a lease guards
+	PhysicalSwitch                            // a durable switch-protocol step, fenced by switch row and epoch
+	PhysicalLeased                            // a call under a held execution lease; its context and validity carry it
 )
 
 // WritePort is the write core's dependency surface beyond the frozen read Host. It is deliberately not named Host:

@@ -10,8 +10,9 @@
 # --skip-web (or PERSONA_DEPLOY_SKIP_WEB=1) skips building and uploading the web client during a hub deploy.
 # --go-jobs N or --go-jobs=N (or PERSONA_DEPLOY_GO_JOBS) sets concurrent go build jobs (default: 5; 1 for serial).
 # --allow-client-incompat (or PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1) passes --allow-client-incompat to the Hub's
-# staged `personad upgrade check`: deploy proceeds even when registered phones/apps are older than this build. The
-# affected devices are still listed. Prefer updating those apps; use this only when you accept the old clients.
+# staged `personad upgrade check` and blue-green `hub switch`: deploy proceeds even when registered phones/apps are
+# older than this build. The affected devices are still listed. Prefer updating those apps; use this only when you
+# accept the old clients.
 # --platforms LIST or --platforms=LIST overrides PERSONA_DEPLOY_PLATFORMS. Use comma-separated names
 # (linux-amd64,darwin-arm64), host, or auto for reachable targets. Default: build all six platforms.
 # A filtered hub deploy keeps only the selected platforms in the local Redeploy cache.
@@ -987,9 +988,9 @@ for t in "${TARGETS[@]}"; do
       ensure_bwrap "$t"
       hub_admin_access
       if is_here "$t"; then
-        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | bash -s
+        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="$allow_client_incompat" bash -s
       else
-        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | ssh "$PERSONA_HUB_SSH" 'bash -s'
+        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | ssh "$PERSONA_HUB_SSH" "env PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=$allow_client_incompat bash -s"
       fi
       hub_state '"$PERSONA_HOME/bin/personad" hub sync-local-node' ||
         echo "hub: could not request an idle restart of its resident node" >&2

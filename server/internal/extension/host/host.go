@@ -100,7 +100,7 @@ type Spec struct {
 	OOMScoreAdj int
 
 	// RPC: it speaks the plugin protocol, on stdin / stdout when the hub runs it, else on RPCSocket.
-	RPCBounds rpc.Limits // source-runtime budgets; zero preserves legacy process peers
+	RPCBounds rpc.Limits // optional transport budgets; zero uses DefaultRPCLimits
 	RPC       bool
 	RPCSocket string
 	// HTTP: it serves HTTP on Socket (the hub's path for a program it runs: removed before each start and after each run).
@@ -287,6 +287,13 @@ type Proc struct {
 	linkWhy   string
 	linkKind  string
 	said      string
+}
+
+// DefaultRPCLimits returns observe-first RPC budgets for non-source extensions (Deno sets its own RPCBounds).
+func DefaultRPCLimits(id string, logf func(string, ...any)) rpc.Limits {
+	return rpc.Limits{FrameBytes: 32 << 20, ConcurrentRequests: 32, PendingCalls: 64, ControlReserve: 8,
+		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{extension.MPing, extension.MInitialize, extension.MManifest},
+		OnLimit: rpc.LogLimit("ext:"+id, logf)}
 }
 
 // Start runs spec until Stop or ctx ends. Nothing starts before something needs it, unless spec.Startup.
@@ -1092,7 +1099,11 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 	if p.spec.RPC {
 		peer := rpc.New("h", writerOf(ch))
 		peer.Cancels = cancelableMethods(false)
-		peer.Limits = p.spec.RPCBounds
+		if p.spec.RPCBounds.IsZero() {
+			peer.Limits = DefaultRPCLimits(p.spec.ID, p.spec.Logf)
+		} else {
+			peer.Limits = p.spec.RPCBounds
+		}
 		if p.spec.Handle != nil {
 			peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 				call, cancel := context.WithCancel(context.WithValue(ctx, invocationRunKey{}, InvocationRun(runCtx)))

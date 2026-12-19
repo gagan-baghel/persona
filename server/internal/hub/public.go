@@ -316,7 +316,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		h.shutdown = newShutdownBudget(h.cfg)
 		defer h.shutdown.close()
 	}
-	h.tunnel.graceful.Store(true)
+	h.tunnel.Graceful.Store(true)
 	var servers []*http.Server
 	var listeners []net.Listener
 	if h.public.listener != nil {

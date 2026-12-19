@@ -32,7 +32,7 @@ import { connPhase } from "../lib/connection";
 import { useStarredCount } from "../lib/starred-summary";
 import { useArtifactsEnabled } from "../lib/artifacts-availability";
 import { useReviewsUnread } from "../sharing/review-unread";
-import { useWorkspaceBoardSetting } from "../lib/workspace-board-setting";
+import { useWorkspaceBoardSetting } from "../lib/workspace-board-read";
 import type { Session } from "../lib/types";
 import { EASE, type MenuItem } from "../ui/atoms";
 import { agentsFoldAction, setAgentsFolded, sidebarScrollHeld, type SidebarLocateRequest } from "../lib/sidebar-api";

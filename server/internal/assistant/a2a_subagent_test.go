@@ -131,7 +131,7 @@ func TestA2ADefaultSubagentFlowWithoutPostgres(t *testing.T) {
 	st.rows[tk.ID] = oldRow
 	st.mu.Unlock()
 	restarted := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
-	subRef := tk.target()
+	subRef := tk.Target()
 	boxRows := []proto.Session{
 		{MachineID: peer.Machine, SessionID: peer.Session, Status: proto.StatusIdle, Agent: "pi",
 			SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}},
@@ -800,12 +800,12 @@ func TestInterruptConvergesWaitingA2ATask(t *testing.T) {
 	s, h, st, parent, peer := memA2AFixture(t)
 	ctx := t.Context()
 	task := &a2aTask{
-		A2ARow:  db.A2ARow{ID: randomHex(16), Owner: parent.Owner, Request: "req-interrupt-converge", Context: randomHex(16), TargetMachine: peer.Machine, TargetSession: peer.Session, SourceMachine: parent.Ref.Machine, SourceSession: parent.Ref.Session},
-		a2aBody: a2aBody{Wake: true, Launch: &a2aLaunch{CWD: "/code/app", Subagent: true, Pending: false}},
+		A2ARow:   db.A2ARow{ID: randomHex(16), Owner: parent.Owner, Request: "req-interrupt-converge", Context: randomHex(16), TargetMachine: peer.Machine, TargetSession: peer.Session, SourceMachine: parent.Ref.Machine, SourceSession: parent.Ref.Session},
+		TaskBody: a2aBody{Wake: true, Launch: &a2aLaunch{CWD: "/code/app", Subagent: true, Pending: false}},
 	}
-	task.append(a2aEvent{ID: "m1", Kind: "message", Text: "do the work", State: a2aSubmitted, Delivery: a2aDelivered})
-	task.append(a2aEvent{ID: "auth1", Kind: "status", State: a2aAuth, Text: "waiting for an interaction in Persona", Delivery: a2aQueued})
-	body, err := json.Marshal(task.a2aBody)
+	task.Append(a2aEvent{ID: "m1", Kind: "message", Text: "do the work", State: a2aSubmitted, Delivery: a2aDelivered})
+	task.Append(a2aEvent{ID: "auth1", Kind: "status", State: a2aAuth, Text: "waiting for an interaction in Persona", Delivery: a2aQueued})
+	body, err := json.Marshal(task.TaskBody)
 	if err != nil {
 		t.Fatal(err)
 	}

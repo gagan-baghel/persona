@@ -2,6 +2,16 @@ import { secondaryAction, secondaryActionKey, secondaryActions, secondaryPlaceme
 import type { SecondaryAction } from '../core/SecondaryPlacements';
 import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SecondaryMore } from './SecondaryPlacementActions';
+import {
+  askHasExecutionOffer,
+  ExecutionPermissionChoice,
+  parseExecutionPermission,
+  permissionBlockedReasonKey,
+  permissionDescriptionKey,
+  permissionModeKey,
+  permissionSourceKey,
+  resolveExecutionChoice
+} from '../core/ExecutionPermission';
 import { LengthMetrics } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
@@ -1155,11 +1165,47 @@ export struct CoreTasksView {
     await this.runTaskMutation(req.path, req.method, req.body || {}, req.headers, t.id, t.manager);
   }
 
-  private async acceptRecommendation(detail: TasksKernelDetailResponse, option?: string): Promise<void> {
+  @Local private execOverrides: Record<string, string> = {};
+  @Local private execAdjusting: Record<string, boolean> = {};
+
+  private execChoice(opt: TasksKernelAskOption): ExecutionPermissionChoice | null {
+    const offer = parseExecutionPermission(opt.execution_permission);
+    if (!offer) return null;
+    const override = this.execOverrides[offer.revision] || '';
+    return resolveExecutionChoice(offer, offer.machine, override);
+  }
+
+  private setExecOverride(revision: string, mode: string): void {
+    const next: Record<string, string> = {};
+    for (const k of Object.keys(this.execOverrides)) {
+      if (k !== revision) next[k] = this.execOverrides[k];
+    }
+    if (mode) next[revision] = mode;
+    this.execOverrides = next;
+  }
+
+  private toggleExecAdjust(revision: string): void {
+    const next: Record<string, boolean> = {};
+    for (const k of Object.keys(this.execAdjusting)) next[k] = this.execAdjusting[k];
+    next[revision] = !next[revision];
+    this.execAdjusting = next;
+  }
+
+  private async acceptRecommendation(
+    detail: TasksKernelDetailResponse,
+    option?: string,
+    executionMode?: string,
+    executionRevision?: string
+  ): Promise<void> {
     const t = detail.task;
     const ask = t.ask;
     if (!ask || !ask.asked_at || this.actionBusy || (!this.model.connected && !this.model.demo)) return;
-    const req = buildCoreTaskAcceptRequest(t.id, { asked_at: ask.asked_at, option }, t.manager);
+    const req = buildCoreTaskAcceptRequest(t.id, {
+      asked_at: ask.asked_at,
+      option,
+      execution_mode: executionMode,
+      execution_revision: executionRevision
+    }, t.manager);
     await this.runTaskMutation(req.path, req.method, req.body || {}, req.headers, t.id, t.manager);
   }
 
@@ -1939,36 +1985,119 @@ export struct CoreTasksView {
             if (d.task.ask.options && d.task.ask.options.length > 0) {
               Column({ space: Tokens.spaceXs }) {
                 ForEach(d.task.ask.options, (opt: TasksKernelAskOption) => {
-                  Button({ type: ButtonType.Normal }) {
-                    Column({ space: Tokens.spaceXxs }) {
-                      Text(opt.label)
-                        .fontSize(Tokens.typeSize('secondary', this.isCompact))
-                        .minFontScale(Tokens.typeMinScale('secondary'))
-                        .maxFontScale(Tokens.typeMaxScale('secondary'))
-                        .fontWeight(opt.label === d.task.ask?.recommend ? FontWeight.Bold : FontWeight.Medium)
-                        .fontColor(Colors.ink)
-                        .width('100%')
-                        .textAlign(TextAlign.Start)
-                      if (opt.leads_to) {
-                        Text(opt.leads_to)
+                  Column({ space: Tokens.spaceXs }) {
+                    Button({ type: ButtonType.Normal }) {
+                      Column({ space: Tokens.spaceXxs }) {
+                        Text(opt.label)
+                          .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('secondary'))
+                          .maxFontScale(Tokens.typeMaxScale('secondary'))
+                          .fontWeight(opt.label === d.task.ask?.recommend ? FontWeight.Bold : FontWeight.Medium)
+                          .fontColor(Colors.ink)
+                          .width('100%')
+                          .textAlign(TextAlign.Start)
+                        if (opt.leads_to && !this.execChoice(opt)) {
+                          Text(opt.leads_to)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary)
+                            .width('100%')
+                            .textAlign(TextAlign.Start)
+                        }
+                      }
+                      .width('100%')
+                      .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceS, bottom: Tokens.spaceS })
+                    }
+                    .width('100%')
+                    .constraintSize({ minHeight: Tokens.controlBar })
+                    .backgroundColor(opt.label === d.task.ask?.recommend ? Colors.selection : Colors.surface)
+                    .borderRadius(Tokens.radiusControl)
+                    .enabled(!this.actionBusy && this.canWriteTasks(d.task.manager) && !(this.execChoice(opt)?.isBlocked))
+                    .onClick(() => {
+                      const exec = this.execChoice(opt);
+                      void this.acceptRecommendation(d, opt.label, exec?.selectedMode, exec?.revision);
+                    })
+                    .id('core_tasks.detail.ask_option.' + opt.label)
+                    if (this.execChoice(opt)) {
+                      Column({ space: Tokens.spaceXxs }) {
+                        if (this.execChoice(opt)!.roleLabel) {
+                          Text(tr('perm_role_label') + ' · ' + this.execChoice(opt)!.roleLabel)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        if (this.execChoice(opt)!.runtimeLine) {
+                          Text(tr('perm_runtime_label') + ' · ' + this.execChoice(opt)!.runtimeLine)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        if (this.execChoice(opt)!.workspace) {
+                          Text(tr('perm_workspace_label') + ' · ' + this.execChoice(opt)!.workspace)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        Row({ space: Tokens.spaceS }) {
+                          Text(tr('perm_tool_permission') + ' ' + (permissionModeKey(this.execChoice(opt)!.selectedMode) ? tr(permissionModeKey(this.execChoice(opt)!.selectedMode)) : this.execChoice(opt)!.selectedMode))
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(this.execChoice(opt)!.isBlocked ? Colors.danger : Colors.ink)
+                            .layoutWeight(1)
+                          if (this.execChoice(opt)!.canAdjust) {
+                            Button(tr(this.execAdjusting[this.execChoice(opt)!.revision] ? 'perm_adjust_done' : 'perm_adjust_once'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                              .fontSize(Tokens.typeSize('caption', this.isCompact))
+                              .minFontScale(Tokens.typeMinScale('caption'))
+                              .maxFontScale(Tokens.typeMaxScale('caption'))
+                              .fontColor(Colors.link)
+                              .onClick(() => this.toggleExecAdjust(this.execChoice(opt)!.revision))
+                          }
+                        }.width('100%')
+                        Text(this.execChoice(opt)!.isAdjusted ? tr('perm_adjusted_once') : (permissionDescriptionKey(this.execChoice(opt)!.selectedMode) ? tr(permissionDescriptionKey(this.execChoice(opt)!.selectedMode)) : ''))
                           .fontSize(Tokens.typeSize('caption', this.isCompact))
                           .minFontScale(Tokens.typeMinScale('caption'))
                           .maxFontScale(Tokens.typeMaxScale('caption'))
-                          .fontColor(Colors.secondary)
-                          .width('100%')
-                          .textAlign(TextAlign.Start)
-                      }
+                          .fontColor(Colors.secondary).width('100%')
+                        if (permissionSourceKey(this.execChoice(opt)!.source) && !this.execChoice(opt)!.isAdjusted) {
+                          Text(tr(permissionSourceKey(this.execChoice(opt)!.source)))
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        if (this.execAdjusting[this.execChoice(opt)!.revision] && this.execChoice(opt)!.canAdjust) {
+                          Row({ space: Tokens.spaceXs }) {
+                            ForEach(this.execChoice(opt)!.allowedModes, (m: string) => {
+                              Button(permissionModeKey(m) ? tr(permissionModeKey(m)) : m, { type: ButtonType.Capsule, buttonStyle: this.execChoice(opt)!.selectedMode === m ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL })
+                                .fontSize(Tokens.typeSize('caption', this.isCompact))
+                                .minFontScale(Tokens.typeMinScale('caption'))
+                                .maxFontScale(Tokens.typeMaxScale('caption'))
+                                .onClick(() => this.setExecOverride(this.execChoice(opt)!.revision, m === this.execChoice(opt)!.effectiveMode ? '' : m))
+                            }, (m: string) => m)
+                          }.width('100%')
+                        }
+                        if (this.execChoice(opt)!.isBlocked && permissionBlockedReasonKey(this.execChoice(opt)!.reason)) {
+                          Text(tr(permissionBlockedReasonKey(this.execChoice(opt)!.reason)))
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.danger).width('100%')
+                        }
+                        if (this.execChoice(opt)!.isBlocked && this.execChoice(opt)!.canFallbackToDefault) {
+                          Button(tr('perm_use_default_once'), { type: ButtonType.Capsule })
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .onClick(() => this.setExecOverride(this.execChoice(opt)!.revision, 'default'))
+                        }
+                      }.width('100%').padding(Tokens.spaceS).backgroundColor(Colors.surface).borderRadius(Tokens.radiusControl)
                     }
-                    .width('100%')
-                    .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceS, bottom: Tokens.spaceS })
-                  }
-                  .width('100%')
-                  .constraintSize({ minHeight: Tokens.controlBar })
-                  .backgroundColor(opt.label === d.task.ask?.recommend ? Colors.selection : Colors.surface)
-                  .borderRadius(Tokens.radiusControl)
-                  .enabled(!this.actionBusy && this.canWriteTasks(d.task.manager))
-                  .onClick(() => { void this.acceptRecommendation(d, opt.label); })
-                  .id('core_tasks.detail.ask_option.' + opt.label)
+                  }.width('100%')
                 }, (opt: TasksKernelAskOption) => opt.label + '|' + opt.leads_to)
               }
               .width('100%')
@@ -1992,7 +2121,7 @@ export struct CoreTasksView {
                 alignContent: FlexAlign.Center,
                 space: { main: LengthMetrics.vp(Tokens.spaceS), cross: LengthMetrics.vp(Tokens.spaceS) }
               }) {
-                if (d.task.ask.recommend) {
+                if (d.task.ask.recommend && !askHasExecutionOffer(d.task.ask as Object)) {
                   Button(tr('core_tasks_accept_recommend'), { type: ButtonType.Capsule })
                     .constraintSize({ minHeight: Tokens.controlBar })
                     .padding({ left: Tokens.spaceM, right: Tokens.spaceM })

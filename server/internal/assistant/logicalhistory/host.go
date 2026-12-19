@@ -89,15 +89,36 @@ type Host interface {
 	UnwrittenSegmentReadable(ctx context.Context, c *db.LogicalConversation, seg logwire.Segment) bool
 }
 
+// PendingInteractionsFunc enumerates the live fleet interactions for one session. The root supplies it from its
+// in-memory fleet mirror so the background fold's O(1) active-card boundary needs no extra database scan. A nil
+// function means the component folds with transcript-intrinsic boundaries only (unpaired calls and terminal signals).
+type PendingInteractionsFunc func(machine, sid string) []proto.Interaction
+
+// Option configures a Component at construction.
+type Option func(*Component)
+
+// WithPendingInteractions supplies the live fleet interactions used to keep active approval/decision/plan rounds
+// visible during background folding.
+func WithPendingInteractions(f PendingInteractionsFunc) Option {
+	return func(c *Component) { c.pendingInteractions = f }
+}
+
 // Component is logical history and the logical write core, with the branches' book: the edit groups a send names for a
 // while, the branches kept in memory when the assistant runs without a database, and the logical device state (the
 // cached index, running switches, watches and follow handoffs) this component alone writes.
 type Component struct {
-	host     Host
-	w        WritePort
-	branches branchBook
-	logical  LogicalDeviceState
+	host                Host
+	w                   WritePort
+	branches            branchBook
+	logical             LogicalDeviceState
+	pendingInteractions PendingInteractionsFunc
 }
 
 // New is logical history on h and the write port w, with empty books. A history-only test may pass a nil w.
-func New(h Host, w WritePort) *Component { return &Component{host: h, w: w} }
+func New(h Host, w WritePort, opts ...Option) *Component {
+	c := &Component{host: h, w: w}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
+}

@@ -469,6 +469,7 @@ func (s *Store) itemMetadata(ctx context.Context, kind, id string) (*Item, bool,
 	}
 	it := wire.Item
 	it.contentOmitted = true
+	it.contentNonBlank = wire.Content.nonBlank
 	it.contentSum = wire.Content.sum
 	it.normalizeBodyLen(wire.Content.length > 0, wire.Content.length)
 	it.Persisted = true

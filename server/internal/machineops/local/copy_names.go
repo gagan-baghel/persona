@@ -2,14 +2,15 @@ package local
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // copyPlainExt matches a short plain extension (same rule as the node upload
 // name splitter it was extracted from).
-var copyPlainExt = regexp.MustCompile(`^\.[\p{L}\p{N}]{1,12}$`)
+var copyPlainExt = lazyre.New(`^\.[\p{L}\p{N}]{1,12}$`)
 
 var copyCompoundExts = []string{".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"}
 

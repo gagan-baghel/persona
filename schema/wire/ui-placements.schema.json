@@ -224,7 +224,8 @@
         {"$ref": "#/$defs/UIPlacementSetEntryVariant"},
         {"$ref": "#/$defs/UIPlacementSetIndent"},
         {"$ref": "#/$defs/UIPlacementClearOverride"},
-        {"$ref": "#/$defs/UIPlacementAdoptRecommendation"}
+        {"$ref": "#/$defs/UIPlacementAdoptRecommendation"},
+        {"$ref": "#/$defs/UIPlacementUndoGroupedAdoption"}
       ],
       "x-discriminator": "op",
       "x-enum": "closed",
@@ -317,6 +318,15 @@
         "confirmed": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UIPlacementConfirmation"}}
       }
     },
+    "UIPlacementUndoGroupedAdoption": {
+      "type": "object",
+      "description": "Restore the exact pre-image of the latest explicit grouped adoption. The server accepts it only while the supplied revision equals both the current layout revision and the adoption commit revision; any concurrent edit fails with revision_conflict and reread.",
+      "required": ["op", "revision"],
+      "properties": {
+        "op": {"const": "undo_grouped_adoption"},
+        "revision": {"$ref": "#/$defs/UIPlacementRevision"}
+      }
+    },
     "UIPlacementPatch": {
       "type": "object",
       "required": ["owner", "revision", "operations"],
@@ -326,12 +336,22 @@
         "operations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UIPlacementOp"}}
       }
     },
+    "UIPlacementProtectedUndo": {
+      "type": "object",
+      "description": "The one protected undo currently available for this owner's latest grouped recommendation adoption. It is emitted only while the layout revision still equals the adoption commit revision, so it doubles as the availability flag. The large previous image stays server-side and is never projected. Older clients ignore the member.",
+      "required": ["revision"],
+      "properties": {
+        "revision": {"$ref": "#/$defs/UIPlacementRevision", "description": "The committed revision of the grouped adoption the undo restores; the undo operation must carry this same revision."},
+        "scopes": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementScope"}, "description": "Scopes the grouped batch changed; the undo broadcast invalidates them."}
+      }
+    },
     "UIPlacementReceipt": {
       "type": "object",
       "description": "The owner's canonical layout and new revision after the whole batch commits.",
       "required": ["layout"],
       "properties": {
-        "layout": {"$ref": "#/$defs/UIPlacementLayout"}
+        "layout": {"$ref": "#/$defs/UIPlacementLayout"},
+        "protected_undo": {"$ref": "#/$defs/UIPlacementProtectedUndo"}
       }
     },
     "UIPlacementRejectCode": {

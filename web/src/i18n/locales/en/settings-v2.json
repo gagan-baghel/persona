@@ -80,7 +80,7 @@
   "section_context_compaction": "Context Compaction",
   "section_conversation_flow": "Conversation & Follow-ups",
   "section_supervision": "Supervision & Orchestration",
-  "section_protection_routing": "Protection & Approval Routing",
+  "section_protection_routing": "Read-only protection & approval display",
   "translate_auto_hint": "Automatically translate other languages in this browser; switch back to original anytime",
   "translate_model_hint": "Choose the model used for translation in Models",
   "translate_target_hint": "Saved in this browser; your phone keeps its own translation language",

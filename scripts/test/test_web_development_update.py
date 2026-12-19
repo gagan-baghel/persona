@@ -62,6 +62,21 @@ const (
         self.assertEqual(webdev.parse_protocol_floors(""), {})
         self.assertEqual(webdev.parse_protocol_floors("not go at all\nProtocol = x\n"), {})
 
+    def test_rejects_expression_suffixes_and_accepts_trailing_comments(self):
+        # A leading literal must not be truncated from a larger expression.
+        self.assertEqual(webdev.parse_protocol_floors("MinClientProtocol = 2 + 1\n"), {})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 1 << 1\n"), {})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 2, extra\n"), {})
+        # A pure literal with an end-of-line comment still parses.
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 3 // comment\n"),
+                         {"protocol": 3})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 3 /* block */\n"),
+                         {"protocol": 3})
+        # The three constants with trailing comments all resolve.
+        text = "Protocol = 1 // p\nMinClientProtocol = 2 /* c */\nMinAppBuild = 0\n"
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 1, "min_client_protocol": 2, "min_app_build": 0})
+
 
 class ProtocolFloorResolve(unittest.TestCase):
     def setUp(self):

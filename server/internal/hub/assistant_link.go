@@ -148,7 +148,7 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 			api.HandleFunc(pattern, h.startConversationOnce())
 			continue
 		}
-		if pattern == "POST /api/v1/task-plans/{id}/start" {
+		if pattern == "POST /api/v1/task-plans/{id}/start" || pattern == assistantwire.RoutePlanPermissionStart {
 			api.HandleFunc(pattern, h.startPlanRelayed())
 			continue
 		}

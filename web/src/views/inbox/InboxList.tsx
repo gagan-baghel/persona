@@ -4,7 +4,8 @@ import "./inbox-row-focus.css";
 // "Section bar", #9053), filters by source and kind, search, then the section chosen; under All every section stacked,
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { agentDraft, conversationRoute, interactionAsk, interactionTitle, isDone, isLark, isStaleAction, itemKey, itemRoute, liveStaleActionItems, muteItem, sameItem, markInbox, reloadInbox, sendReply, setAllDone, setDone, STALE_ACTION_DAYS, useInbox, type InboxItem, type InboxMute, type SectionKey, loadOlderDone } from "../../lib/inbox";
+import { agentDraft, conversationRoute, interactionAsk, interactionTitle, isDone, isLark, isStaleAction, itemKey, itemRoute, liveStaleActionItems, sameItem, markInbox, reloadInbox, setDone, STALE_ACTION_DAYS, useInbox, type InboxItem, type InboxMute, type SectionKey, loadOlderDone } from "../../lib/inbox";
+import { muteItem, sendReply, setAllDone } from "../../lib/inbox-writes";
 import { loadDoneDays, loadDoneGroup, inboxSourceLabelFilter, matches, sections, TIERS, waitingAgents, doneWithHistory } from "../../lib/inbox-list";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { canAddInboxTodo, canLinkInboxTask, readPersonalTodoSections, singleManagerOf, useInboxWorkScope } from "../../lib/inbox-work";

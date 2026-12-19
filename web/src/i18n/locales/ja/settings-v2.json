@@ -80,7 +80,7 @@
   "section_context_compaction": "コンテキスト圧縮",
   "section_conversation_flow": "会話とバックグラウンド処理",
   "section_supervision": "監督とオーケストレーション",
-  "section_protection_routing": "保護と承認ルーティング",
+  "section_protection_routing": "読み取り専用の保護と承認の表示",
   "translate_auto_hint": "このブラウザで対象外の言語を自動翻訳し、いつでも原文に戻せます",
   "translate_model_hint": "「モデル」で翻訳に使うモデルを設定します",
   "translate_target_hint": "このブラウザに保存されます（スマートフォンの設定とは独立）",

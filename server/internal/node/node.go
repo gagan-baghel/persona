@@ -162,8 +162,9 @@ type Node struct {
 	// fileReadDeps replaces file.read's filesystem operations in tests.
 	fileReadDeps   *fileReadDependencies
 	workspaceState localws.State
-	// usageSvc is the disk usage map's scans, cache and trash ledger (machine_storage_usage.go), made on first use.
-	usageSvc *machineops.UsageService
+	// usageSvc is the disk usage map's scans, cache and trash ledger (machine_storage_usage.go), built once.
+	usageSvcOnce sync.Once
+	usageSvc     *machineops.UsageService
 
 	home                string
 	allowTempCodexHomes bool   // tests with short-lived fixture homes only; production leaves this false
@@ -856,7 +857,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	n.gateLoggedDrop = false
 	n.mu.Unlock()
 	n.peer = rpc.New("n", w)
-	n.peer.ReadLimit = nodeproto.RPCReadLimit
+	runtimeextras.ApplyNodeLimits(n.peer, n.logger.Printf)
 	n.peer.AcceptTrace = true // the hub's trace, passed on by the manager: a send's span starts under it (assistantSend)
 	// Every outbound line hides values handed to Agent starts (secretenv.go).
 	// Terminal frames have already been scrubbed for both output paths.
@@ -3702,10 +3703,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			page = n.applyBotmuxTurns(ctx, p.SessionID, f, page, false)
 			n.toolViews.attach(p.SessionID, page, p.BeforeSeq == 0, f)
 			n.ttft.annotate(p.SessionID, page, p.BeforeSeq == 0)
-			if p.FoldWork {
-				return f.FoldPage(page, p.BeforeSeq == 0)
+			activeIDs := func() []string {
+				return resident.BackgroundPendingToolUseIDs(n.ccPlugins.permLedger(), n.activeAskTable(), p.SessionID)
 			}
-			return page
+			return transcript.FoldNodePage(f, page, params, p.FoldWork, p.BeforeSeq, activeIDs)
 		}
 		if p.AfterSeq != nil {
 			// more_after: the 500 cap cut it short; the caller asks again after the last seq (or takes the latest page).
@@ -3716,7 +3717,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return withSpan(map[string]any{"items": items(page), "has_more": false, "more_after": more}, span, true), nil
 		}
 		if p.Turns > 0 { // the phone pages by exchanges (user prompt + answer), not by rows
-			page, more, span := f.PageTurns(p.BeforeSeq, min(p.Turns, 10), 2000)
+			page, more, span := f.PageTurns(p.BeforeSeq, min(p.Turns, 10), transcript.TurnPageRawLimit(params))
 			return withSpan(map[string]any{"items": items(fold(page)), "has_more": more}, span, false), nil
 		}
 		page, more, span := f.Page(p.BeforeSeq, limit)

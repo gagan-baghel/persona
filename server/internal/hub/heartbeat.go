@@ -244,6 +244,10 @@ func (c *client) writeWS(ctx context.Context, conn wsWriter, keepAlive func(hear
 			if b = c.scopedSocketFrame(b); b == nil {
 				continue
 			}
+		} else if c.role == roleExtension {
+			if b = c.extSocket.Frame(b); b == nil {
+				continue
+			}
 		} else if c.role == roleReadOnly {
 			if c.hub.rejectDisabledReadOnly(c) {
 				return errReadOnlyDisabled

@@ -104,16 +104,8 @@ type runtimeRegistry struct {
 }
 
 const (
-	// defaultOriginStartTTL bounds how long a single-use origin_token remains valid while a cold start,
-	// agy_cold_start_gate wait, or in-flight send/compact/modes call completes attestation.
-	defaultOriginStartTTL = runtimeStartBudget
-	// defaultOriginQueuedTTL bounds how long a single-use origin_token for a queued inbox session.send
-	// remains valid while waiting behind an active turn.
-	defaultOriginQueuedTTL = 20 * time.Minute
 	// maxPendingOriginStarts caps concurrent unconsumed originStarts entries to bound memory and lock scans.
 	maxPendingOriginStarts = 256
-	// maxOriginEpochs bounds idle per-session revocation epoch entries retained in memory.
-	maxOriginEpochs = 4096
 )
 
 type runtimeListSnapshot struct {

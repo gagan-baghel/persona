@@ -63,7 +63,7 @@ import { DisclosureButton } from "../../ui/Disclosure";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { WorkGroup, WorkNodes, type WorkProps } from "./WorkGroup";
 import { turnChanges, turnChangesHeight } from "../../lib/turn-changes";
-import { useTurnChangesShown } from "../../lib/turn-changes-shown";
+import { useTurnChangesShown } from "../../lib/turn-changes-read";
 import type { Step } from "../../lib/turns";
 import { useCallSeeker } from "./jump";
 import { t } from "../../i18n";

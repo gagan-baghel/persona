@@ -32,7 +32,7 @@ type machineDeps struct {
 
 	// Mutations / actions.
 	AddOwnedLocalMachine func(context.Context, *MachineConfigView, string, json.RawMessage) error
-	AddSSHMachine        func(context.Context, *MachineConfigView, string) error
+	AddSSHMachine        func(context.Context, *MachineConfigView, string) (string, error)
 	AddMachine           func(context.Context, *MachineConfigView, string) error
 	RenameMachine        func(context.Context, string, string, string, string) (string, error)
 	ServeRemove          func(http.ResponseWriter, *http.Request, string, string)

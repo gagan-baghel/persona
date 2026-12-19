@@ -15,21 +15,20 @@ func TestCollectArchiveRowsCompositeMachineSessionKey(t *testing.T) {
 		return proto.Session{SessionID: id, Archived: true}
 	}
 	notHidden := func(proto.Session) bool { return false }
+	rows := func(archived, kept []proto.Session) func() ([]proto.Session, []proto.Session, func(proto.Session) bool) {
+		return func() ([]proto.Session, []proto.Session, func(proto.Session) bool) { return archived, kept, notHidden }
+	}
 	sources := []ArchiveSource{
 		{
 			MachineID: "machine-a",
 			Owner:     "mgr-a",
-			Hidden:    notHidden,
-			Archived:  []proto.Session{archived("shared-sess")},
 			// The kept list re-names the archived row on the same machine: it must collapse to one row.
-			Kept: []proto.Session{archived("shared-sess"), archived("a-only")},
+			Rows: rows([]proto.Session{archived("shared-sess")}, []proto.Session{archived("shared-sess"), archived("a-only")}),
 		},
 		{
 			MachineID: "machine-b",
 			Owner:     "mgr-b",
-			Hidden:    notHidden,
-			Archived:  []proto.Session{archived("shared-sess")},
-			Kept:      []proto.Session{archived("b-only")},
+			Rows:      rows([]proto.Session{archived("shared-sess")}, []proto.Session{archived("b-only")}),
 		},
 	}
 
@@ -66,5 +65,25 @@ func TestCollectArchiveRowsCompositeMachineSessionKey(t *testing.T) {
 	}
 	if byKey[pair{"machine-b", "shared-sess"}] != 1 {
 		t.Fatalf("machine-b shared-sess missing or duplicated: %v", byKey)
+	}
+}
+
+// A machine outside the caller's scope (another manager's, or not among the allowed machines) is never read: neither
+// its rows nor its deletion ledger, as before #35646 moved the collection here.
+func TestCollectArchiveRowsReadsOnlyMachinesInScope(t *testing.T) {
+	read := map[string]int{}
+	source := func(machine, owner string) ArchiveSource {
+		return ArchiveSource{MachineID: machine, Owner: owner, Rows: func() ([]proto.Session, []proto.Session, func(proto.Session) bool) {
+			read[machine]++
+			return []proto.Session{{SessionID: machine + "-s", Archived: true}}, nil, func(proto.Session) bool { return false }
+		}}
+	}
+	sources := []ArchiveSource{source("machine-a", "mgr-a"), source("machine-b", "mgr-b"), source("machine-c", "mgr-a")}
+	got := CollectArchiveRows(sources, "mgr-a", []string{"machine-a", "machine-b"})
+	if len(got) != 1 || got[0].MachineID != "machine-a" {
+		t.Fatalf("rows %+v, want machine-a's only", got)
+	}
+	if read["machine-a"] != 1 || read["machine-b"] != 0 || read["machine-c"] != 0 {
+		t.Fatalf("machines read %v, want machine-a once and nothing else", read)
 	}
 }

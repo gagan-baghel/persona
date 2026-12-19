@@ -6276,6 +6276,16 @@ own model). The everyday answer is the first page; each later page is one step m
   input in place and keeps the answer and interactive cards in the timeline. A folded background round uses the same status
   mark and binding chip in its compact outcome row. Both disclosures open on request and work without motion.
 
+## Coding Agent permissions (web)
+
+Settings › Permissions groups the existing modes for new Agents and dispatch roles. Each setting names which starts it
+applies to. Models and role editors link to those settings. The three common choices use the same wording here and on Web
+task plans. A role's read-only constraint describes the work that role can do.
+
+The same page shows who receives an ordinary Agent's pending requests. The current routing scope explains which requests
+go to a supervisor first. Automation links to the routing control. When a read-only task's execution authorization
+specifies the prompting mode, its decision card names it in the same terms as the tool permissions setting.
+
 ## Integrations & Extensions in web Settings
 
 People opening a custom extension page use Persona's risk card to review and authorize it. The sandbox keeps

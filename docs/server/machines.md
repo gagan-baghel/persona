@@ -416,7 +416,7 @@ machines, and one project's breakdown (`devices/usage_projects.go`, `devicewire/
   directory, `/tmp`, `/var/tmp`, macOS's `/var/folders`) is named by its path like any directory to a manager that
   answers `usage.features` with `temp_dirs: true` (#16827), and is `:temp` to an older one.
 - **Resolving it** (`resolveUsageDir`, in the background, once per directory and connection; the meter never waits for
-  it): the nearest `.git` above it, read as git does without running git (`node/gitplace.go`: a linked worktree's
+  it): the nearest `.git` above it, read as git does without running git (`node/workspace/gitops/gitplace.go`: a linked worktree's
   shared git dir, a submodule's own). Its remote is `origin`, else `upstream`, else the first one in the repository's
   `config` (read up to 256 KB): the SSH, scp-like, HTTPS and git:// spellings of one repository give one key, the user,
   password or token and the port are dropped, the host is lower case (`ssh.github.com`, `www.github.com` and the

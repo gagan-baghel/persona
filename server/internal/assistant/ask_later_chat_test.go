@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -183,15 +184,15 @@ func TestChannelRunIsNotHeldByANoWaitQuestion(t *testing.T) {
 		{"a waiting ask_user", []proto.Interaction{waiting}, nil, true},
 		{"an agent's resumable card", []proto.Interaction{hook}, nil, true},
 		{"both", []proto.Interaction{later, waiting}, nil, true},
-		{"a released detachable command card", []proto.Interaction{detached, other}, &pending{ix: detached, prepared: &preparedApproval{waiting: true}}, false},
-		{"a terminal detachable command card", []proto.Interaction{detached, other}, &pending{ix: detached, prepared: &preparedApproval{terminal: true}}, false},
-		{"a detachable command card in its initial wait", []proto.Interaction{detached}, &pending{ix: detached, prepared: &preparedApproval{}}, true},
-		{"a detachable command card beside a waiting one", []proto.Interaction{detached, hook}, &pending{ix: detached, prepared: &preparedApproval{waiting: true}}, true},
+		{"a released detachable command card", []proto.Interaction{detached, other}, &pending{ix: detached, prepared: &approvaldurable.Prepared{Waiting: true}}, false},
+		{"a terminal detachable command card", []proto.Interaction{detached, other}, &pending{ix: detached, prepared: &approvaldurable.Prepared{Terminal: true}}, false},
+		{"a detachable command card in its initial wait", []proto.Interaction{detached}, &pending{ix: detached, prepared: &approvaldurable.Prepared{}}, true},
+		{"a detachable command card beside a waiting one", []proto.Interaction{detached, hook}, &pending{ix: detached, prepared: &approvaldurable.Prepared{Waiting: true}}, true},
 		{"a detachable command card absent from fleet state", []proto.Interaction{detached}, nil, true},
 		{"a detachable command card restored without prepared state", []proto.Interaction{detached}, &pending{ix: detached, prepared: nil}, true},
-		{"a message_send card kept waiting", []proto.Interaction{send, other}, &pending{ix: send, prepared: &preparedApproval{clarified: true, waiting: true}}, false},
-		{"a terminal message_send card", []proto.Interaction{send}, &pending{ix: send, prepared: &preparedApproval{terminal: true}}, false},
-		{"a message_send card in its initial wait", []proto.Interaction{send}, &pending{ix: send, prepared: &preparedApproval{}}, true},
+		{"a message_send card kept waiting", []proto.Interaction{send, other}, &pending{ix: send, prepared: &approvaldurable.Prepared{Clarified: true, Waiting: true}}, false},
+		{"a terminal message_send card", []proto.Interaction{send}, &pending{ix: send, prepared: &approvaldurable.Prepared{Terminal: true}}, false},
+		{"a message_send card in its initial wait", []proto.Interaction{send}, &pending{ix: send, prepared: &approvaldurable.Prepared{}}, true},
 		{"a message_send card absent from fleet state", []proto.Interaction{send}, nil, true},
 		{"a message_send card restored without prepared state", []proto.Interaction{send}, &pending{ix: send, prepared: nil}, true},
 	} {

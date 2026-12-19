@@ -208,12 +208,16 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 		}
 	}
 	var forgottenChats, forgottenPeople []string
+	var syncIndex bool
 	defer func() {
 		for _, id := range forgottenChats {
 			e.Store.noteCommunicationStyle(KindChat, id, false)
 		}
 		for _, id := range forgottenPeople {
 			e.Store.noteCommunicationStyle(KindPerson, id, false)
+		}
+		if syncIndex {
+			e.Store.syncIndexIfExists()
 		}
 	}()
 	if len(out.Posts) > 0 {
@@ -298,8 +302,8 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 	if len(out.Chats) > 0 {
 		e.Store.sweepAttachmentPoolFromAllChatsLocked()
 	}
-	if len(out.Projects) > 0 || len(out.Items[KindTopic]) > 0 {
-		e.Store.syncIndexIfExists()
+	if len(out.Chats) > 0 || len(out.Projects) > 0 || len(out.Items[KindTopic]) > 0 {
+		syncIndex = true
 	}
 	return out, nil
 }

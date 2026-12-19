@@ -3,7 +3,9 @@ package upgrade
 import (
 	"errors"
 	"os"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -17,9 +19,11 @@ import (
 //
 // A retired attempt is cleaned only when its durable receipt proves a pre-commit rollback (never a commit
 // confirmation), the running build is the saved FromBuild, and VerifyRestoredGroup proves the whole program group
-// is the saved previous group. A ready marker or a retired attempt without such a receipt (committed then resolved)
-// fails closed. A not-ready marker with no retired attempt is the unpublished reserve that never replaced programs;
-// its historical idempotent cleanup is retained.
+// is the saved previous group. Before removing pending.json it idempotently writes the equivalent rolledback.json
+// when that marker is missing, closing the crash window between retiring the attempt and recording the rollback.
+// A ready marker or a retired attempt without such a receipt (committed then resolved) fails closed. A not-ready
+// marker with no retired attempt is the unpublished reserve that never replaced programs; its historical idempotent
+// cleanup is retained and writes no rollback marker.
 func ReconcileNoAttemptPending(status InstallStatus, updateDir string, p update.Pending, loadErr error, runningBuild int64) (bool, error) {
 	if status.Phase() != NoAttempt() || p.ControlledAttempt == "" || loadErr != nil {
 		return false, nil
@@ -36,6 +40,12 @@ func ReconcileNoAttemptPending(status InstallStatus, updateDir string, p update.
 		if !status.RetiredPreCommitRollback(id) || runningBuild != p.FromBuild || update.VerifyRestoredGroup(p) != nil {
 			return true, ErrInstallState
 		}
+		// The crash window can land between the journal retiring the attempt with its rollback receipt and
+		// rolledback.json being written. Persist the equivalent history marker before pending.json goes away,
+		// so the bad ToBuild reaches history and the bad-build list; an existing marker is never overwritten.
+		if err := ensureRetiredRollbackMarker(updateDir, p); err != nil {
+			return true, err
+		}
 	} else {
 		// No attempt was retired: the marker reserved an attempt before the intent was journaled and
 		// no program was replaced. Retain the historical idempotent cleanup for that unpublished
@@ -49,4 +59,21 @@ func ReconcileNoAttemptPending(status InstallStatus, updateDir string, p update.
 	}
 	update.ClearDevelopmentAdoption(updateDir, p)
 	return true, nil
+}
+
+// ensureRetiredRollbackMarker persists the rollback history marker for a retired pre-commit rollback unless one is
+// already there. It reuses update.RolledBack's exact wire shape so the old build's recordRolledBack records the same
+// history and bad build as a watchdog or edge rollback would.
+func ensureRetiredRollbackMarker(updateDir string, p update.Pending) error {
+	path := update.RolledBackPath(updateDir)
+	if _, err := os.Stat(path); err == nil {
+		return nil // an equivalent or manually recorded marker stays untouched
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return update.Save(path, update.RolledBack{
+		FromVersion: p.FromVersion, ToVersion: p.ToVersion, ToBuild: p.ToBuild,
+		Started: p.Started, At: time.Now(), Reason: i18n.T(i18n.Default, "hub-selfupdate.reason_went_back"),
+		Auto: p.Auto, Development: p.Development, Backup: p.Backup,
+	})
 }

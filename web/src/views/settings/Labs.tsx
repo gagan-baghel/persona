@@ -34,7 +34,7 @@ import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../li
 import { healthMainChatLabsSource } from "../../lib/labs-health-main-chat";
 import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-atlas";
 import { useChosenManager, useKnownDefault, useShownManager, sameManager } from "../../lib/manager-choice";
-import { resolveFeaturePlacement } from "../../lib/settings/feature-targets";
+import { resolveFeaturePlacement, settledAdvancedFeatureIds } from "../../lib/settings/feature-targets";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { workspaceLabsSource } from "../../lib/labs-workspace";
@@ -549,10 +549,17 @@ function LabsVisit({ manager }: { manager: string }) {
   const visible = useStore(({ assistant }) => labsProfileMatches(assistant, shown) ? visibleLabs(assistant) : NO_LABS);
   const unseen = useStore(({ assistant, labsSeen }) => labsSeen !== undefined && labsProfileMatches(assistant, shown)
     ? unseenLabs(assistant, terminal, labsSeen ?? fallback, waiting) : NO_LABS);
+  // Settled trials leave Labs for an advanced destination: drop them from both the new badges and the
+  // seen-remnant write so they neither light the dot nor linger in visit tracking (#35626 review).
+  const settled = useStore(({ assistant }) =>
+    labsProfileMatches(assistant, shown) ? [...settledAdvancedFeatureIds(assistant.features)] : NO_LABS);
+  const settledSet = new Set<string>(settled);
+  const visibleInLabs = visible.filter((id) => !settledSet.has(id));
+  const unseenInLabs = unseen.filter((id) => !settledSet.has(id));
   const seen = confirmed ?? fallback;
   const [entry, setEntry] = useState<{ unseen: readonly LabId[]; remaining: LabId[]; synced: boolean } | null>(null);
   if (entry === null && manager && confirmed !== undefined) {
-    setEntry({ unseen, remaining: visible.filter((id) => !seen.includes(id) && !waiting.includes(id)), synced: Array.isArray(confirmed) });
+    setEntry({ unseen: unseenInLabs, remaining: visibleInLabs.filter((id) => !seen.includes(id) && !waiting.includes(id)), synced: Array.isArray(confirmed) });
   }
   useLayoutEffect(() => {
     if (entry) void markLabsSeen(manager, entry.remaining, entry.synced);

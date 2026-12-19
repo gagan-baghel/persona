@@ -7,10 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -143,7 +143,7 @@ func HasPersonaProjectPrefix(base string, personaPrefixes []string) bool {
 }
 
 // nonAlnum is the project-directory normalization Claude Code uses: every character but letters and digits becomes "-".
-var nonAlnum = regexp.MustCompile(`[^A-Za-z0-9]`)
+var nonAlnum = lazyre.New(`[^A-Za-z0-9]`)
 
 // NormalizeProjectPrefix turns a state directory path into its Claude Code project prefix: its normalized form with a
 // trailing "-" so it prefixes every project directory under it.
@@ -225,11 +225,11 @@ func HasAssistantProfile(purpose, conversation, configDir string) bool {
 }
 
 // terminalEscapes strips OSC and CSI escape sequences an interactive zsh/banner may print before the JSON.
-var terminalEscapes = regexp.MustCompile(`\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]`)
+var terminalEscapes = lazyre.New(`\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]`)
 
 // tokenLike matches a value that looks like a credential rather than a source name, so a key itself is never reported
 // as apiKeySource. The pattern is the node package's verbatim tokenLike source.
-var tokenLike = regexp.MustCompile(`Bearer\s+[^\s"']+|\b(?:sk|vk|at|ak|pk|rk|plat|trxp_ak|ghp|gho|xox[bp])[-_][A-Za-z0-9._+/=-]{8,}|[A-Za-z0-9_+=-]{28,}`)
+var tokenLike = lazyre.New(`Bearer\s+[^\s"']+|\b(?:sk|vk|at|ak|pk|rk|plat|trxp_ak|ghp|gho|xox[bp])[-_][A-Za-z0-9._+/=-]{8,}|[A-Za-z0-9_+=-]{28,}`)
 
 // ParseAuthStatus reads `claude auth status --json`'s object out of what the shell printed (an interactive zsh may
 // print banners and escape codes first): the last JSON object with a boolean loggedIn. Only the fields ClaudeAuthStatus

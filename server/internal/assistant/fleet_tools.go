@@ -247,6 +247,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			}
 			tools = append(tools, s.ownerConversationTools(ctx, machine, session)...)
 			tools = append(tools, s.inboxReconcileTools(ctx, machine, session)...)
+			tools = append(tools, s.inboxReadTools(ctx, machine, session, true)...)
 			tools, resultErr = s.guardTools(ctx, machine, session, tools) // a page-routine identity failure keeps the rest
 			if tools == nil && resultErr != nil {
 				return nil, resultErr
@@ -268,6 +269,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 				}
 			}
 			tools = append(tools, s.spawnTools(ctx, machine, session)...)
+			tools = append(tools, s.inboxReadTools(ctx, machine, session, false)...)
 			tools = append(tools, s.origins.publishing.AgentDiscoveryTools(ctx, s.id, firstNonEmpty(s.canonical(machine), machine), s.machineTrust, session)...)
 		}
 		cfg := s.a2aConfig(ctx)
@@ -499,6 +501,24 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			}
 			return proto.TextResult("unknown tool "+name, true)
 		}
+	}
+	if inboxreconcile.IsReadTool(name) {
+		if !s.inboxReadAllowed(ctx, machine, session, assistant) {
+			return proto.TextResult("unknown tool "+name, true)
+		}
+		if assistant {
+			return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		}
+		if s.kernel != nil {
+			if out, ok, err := s.kernel.RunTool(ctx, name, args); ok {
+				tooltelemetry.RecognizeTool(ctx, name)
+				if err != nil {
+					return proto.TextResult(err.Error(), true)
+				}
+				return proto.TextResult(out, false)
+			}
+		}
+		return proto.TextResult("unknown tool "+name, true)
 	}
 	if !assistant && isDispatchTool(name) {
 		return s.dispatchTool(ctx, machine, session, name, args)

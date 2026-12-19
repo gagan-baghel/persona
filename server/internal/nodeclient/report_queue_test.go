@@ -171,6 +171,7 @@ func TestDurableReportDoesNotQueueOtherToolsOrClaimedSessions(t *testing.T) {
 		{Name: "agent_send", CodexThreadID: "thread"},
 		{Name: "report_to_supervisor", SessionID: "claimed"},
 		{Name: "report_to_supervisor", Assistant: true, CodexThreadID: "thread"},
+		{Name: "report_to_supervisor", MCPScope: MCPScopeDesktop, Pane: "w0:p1"},
 	} {
 		_, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) { return nil, ErrNoNode })
 		if !errors.Is(err, ErrNoNode) {
@@ -179,6 +180,29 @@ func TestDurableReportDoesNotQueueOtherToolsOrClaimedSessions(t *testing.T) {
 	}
 	if _, err := os.Stat(ReportQueuePath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected queue: %v", err)
+	}
+}
+
+func TestDurableReportQueuesAgyAgentScope(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	req := Request{
+		Kind:     "mcp.call",
+		Name:     "report_to_supervisor",
+		Pane:     "w0:p1",
+		MCPScope: MCPScopeAgyAgent,
+		Args:     json.RawMessage(`{"kind":"done","text":"Complete."}`),
+	}
+	line, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) { return nil, ErrNoNode })
+	if err != nil {
+		t.Fatalf("DurableReportCall: %v", err)
+	}
+	var queued proto.ToolResult
+	if json.Unmarshal(line, &queued) != nil || queued.IsError {
+		t.Fatalf("expected queued ack for agy-agent scope, got: %s", line)
+	}
+	entries, err := os.ReadDir(ReportQueuePath())
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("queue entries = %v, err = %v", entries, err)
 	}
 }
 

@@ -269,6 +269,11 @@ func newMachine(d *Devices, cfg MachineConfig) *Machine {
 	m := &Machine{cfg: cfg, d: d, watched: map[string]bool{}, lastSeq: map[string]int{}, kick: make(chan struct{}, 1),
 		timings: defaultTailcatTimings, deployRetry: 2 * time.Second, deployIdleLogEvery: deployIdleLogEvery, reconnectGrace: reconnectGrace,
 		linkUp: make(chan struct{}, 1), first: make(chan struct{}), attWake: make(chan struct{}, 1), storeWait: nodeStoreWait}
+	if d != nil {
+		if floor := d.metrics.activeEpochOf(cfg.ID); floor > 0 {
+			m.connEpoch.Store(floor)
+		}
+	}
 	m.setName(cfg.Name)
 	if dial := d.opts.DialNode; dial != nil {
 		m.dialNode = dial(cfg.ID)
@@ -280,6 +285,20 @@ func newMachine(d *Devices, cfg MachineConfig) *Machine {
 		m.err = "waiting for the connector"
 	}
 	return m
+}
+
+// advanceConnEpoch raises connEpoch to at least floor so a replacement Machine starts
+// strictly ahead of any previously observed connection epoch for the same machine ID.
+func (m *Machine) advanceConnEpoch(floor uint64) {
+	for {
+		cur := m.connEpoch.Load()
+		if cur >= floor {
+			return
+		}
+		if m.connEpoch.CompareAndSwap(cur, floor) {
+			return
+		}
+	}
 }
 
 // sameConfig: a and b are the same entry but perhaps for the name, which a running machine takes as it is (rename).

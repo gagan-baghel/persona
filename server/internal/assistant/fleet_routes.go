@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -418,7 +419,7 @@ func (s *Service) localFleetAppCall(ctx context.Context, p AppCall) (json.RawMes
 		out = r
 	case assistantwire.InteractionsClarify:
 		r, err := s.channelClarifyAt(ctx, a.Channel, a.InteractionID, a.Text, a.ClientMsgID, a.Action,
-			&clarificationOrigin{Channel: a.Channel, ChatID: a.ChatID, MessageID: a.MessageID}, a.CreatedAt)
+			&approvaldurable.ClarificationOrigin{Channel: a.Channel, ChatID: a.ChatID, MessageID: a.MessageID}, a.CreatedAt)
 		if err != nil {
 			return nil, true, err
 		}
@@ -516,11 +517,11 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 // channelClarify verifies the same fresh owner action as channelResolve, then
 // takes the separate non-final path. Blank and over-limit input is rejected
 // before that action is consumed. Field values never enter this envelope.
-func (s *Service) channelClarify(ctx context.Context, ch, id, text, clientMsgID, action string, origin *clarificationOrigin) (any, error) {
+func (s *Service) channelClarify(ctx context.Context, ch, id, text, clientMsgID, action string, origin *approvaldurable.ClarificationOrigin) (any, error) {
 	return s.channelClarifyAt(ctx, ch, id, text, clientMsgID, action, origin, nil)
 }
 
-func (s *Service) channelClarifyAt(ctx context.Context, ch, id, text, clientMsgID, action string, origin *clarificationOrigin, expected *time.Time) (any, error) {
+func (s *Service) channelClarifyAt(ctx context.Context, ch, id, text, clientMsgID, action string, origin *approvaldurable.ClarificationOrigin, expected *time.Time) (any, error) {
 	if err := validateClarifyQuestion(text); err != nil {
 		return nil, err
 	}

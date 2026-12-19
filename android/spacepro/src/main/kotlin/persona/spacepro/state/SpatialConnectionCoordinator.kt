@@ -1,7 +1,9 @@
 package persona.spacepro.state
 
 import android.content.Context
+import android.net.Network
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +17,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
@@ -62,6 +66,9 @@ import persona.spacepro.i18n.SpatialLocale
 import persona.spacepro.pairing.PairingInputParser
 import persona.spacepro.pairing.ParsedPairingInput
 import persona.spacepro.pairing.SpaceProPasswordLogin
+import persona.spacepro.platform.SpatialNetworkClassifier
+import persona.spacepro.platform.SpatialNetworkSnapshotProvider
+import persona.spacepro.platform.SpatialSystemConnectivityMonitor
 import persona.spacepro.remote.ScreenPhase
 import persona.spacepro.tunnel.SpaceProSshTunnel
 import persona.spacepro.ui.SpatialImageCache
@@ -69,6 +76,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Coordinates local hub discovery, QR/link/password pairing, SSH tunnel routing, Demo & Live Hub
@@ -112,6 +121,27 @@ internal class SpatialConnectionCoordinator(
     private var tunnelStatusJob: Job? = null
     private var snapshotRefreshJob: Job? = null
     private var snapshotSeq: Long = 0L
+    // Dedicated leaf locks/mutex keep main-thread lifecycle & connectivity callbacks completely off hubStorageLock.
+    // Strict acyclic lock order: networkApplyMutex -> hubStorageLock -> networkRefreshLock; foregroundApplyLock is leaf.
+    private val foregroundApplyLock = Any()
+    private val networkRefreshLock = Any()
+    private val networkApplyMutex = Mutex()
+    private var networkRefreshJob: Job? = null
+    private val networkRefreshSeq = AtomicLong(0L)
+    @Volatile
+    private var lastKnownNetwork: HubNetwork = HubNetwork(
+        id = SpatialNetworkClassifier.FALLBACK_NETWORK_ID,
+        available = true,
+    )
+    @Volatile
+    private var lastKnownForeground: Boolean = true
+    private val systemNetworkCallbackRegistered = AtomicBoolean(false)
+    private val defaultSnapshotProvider = SpatialNetworkSnapshotProvider(SpatialSystemConnectivityMonitor::snapshotNetworkFor)
+    @Volatile internal var networkSnapshotProvider: SpatialNetworkSnapshotProvider = defaultSnapshotProvider
+    @Volatile internal var networkRefreshDispatcher: CoroutineDispatcher = Dispatchers.IO
+    @Volatile internal var networkUpdateSinkForTest: ((HubNetwork) -> Unit)? = null
+    @Volatile internal var foregroundUpdateSinkForTest: ((Boolean, Boolean) -> Unit)? = null
+    @Volatile internal var activeConnectionIdentityOverrideForTest: (() -> Any?)? = null
 
     private val localProbeHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -148,7 +178,88 @@ internal class SpatialConnectionCoordinator(
     )
 
     fun reconnectHub() {
-        synchronized(runtime.hubStorageLock) { runtime.activeLiveConnection }?.reconnect()
+        runtime.activeLiveConnection?.reconnect()
+    }
+
+    fun setSystemNetworkCallbackRegistered(registered: Boolean) {
+        systemNetworkCallbackRegistered.set(registered)
+    }
+
+    val isSystemNetworkCallbackRegistered: Boolean
+        get() = systemNetworkCallbackRegistered.get()
+
+    fun onAppForegroundChanged(foreground: Boolean, wake: Boolean) {
+        val connection = synchronized(foregroundApplyLock) {
+            lastKnownForeground = foreground
+            val conn = runtime.activeLiveConnection
+            conn?.setForeground(foreground)
+            conn
+        }
+        foregroundUpdateSinkForTest?.invoke(foreground, wake)
+        if (wake) {
+            connection?.onWake()
+        }
+    }
+
+    fun refreshSystemNetwork(lostNetwork: Network? = null) {
+        val app = runtime.appContext
+        val provider = networkSnapshotProvider
+        if (app == null && provider === defaultSnapshotProvider) return
+        val dispatcher = networkRefreshDispatcher
+        val seq = synchronized(networkRefreshLock) {
+            networkRefreshJob?.cancel()
+            networkRefreshJob = null
+            networkRefreshSeq.incrementAndGet()
+        }
+        val launched = defaultScope.launch(dispatcher) {
+            val (expectedGen, expectedConn, expectedIdentity) = synchronized(runtime.hubStorageLock) {
+                if (networkRefreshSeq.get() != seq) return@launch
+                Triple(
+                    runtime.lifecycleGen,
+                    runtime.activeLiveConnection,
+                    activeConnectionIdentityOverrideForTest?.invoke() ?: runtime.activeLiveConnection,
+                )
+            }
+            val candidates = expectedConn?.allCandidates()?.map { it.url }.orEmpty()
+            val snapshot = runCatching { provider.capture(app, candidates, lostNetwork) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+                ?: return@launch
+            currentCoroutineContext().ensureActive()
+            // Serialize commit + OkHttpHubConnection.updateNetwork outside hubStorageLock so a preempted
+            // stale refresh can never overwrite a fresher snapshot on the socket.
+            networkApplyMutex.withLock {
+                val targetConn = synchronized(runtime.hubStorageLock) {
+                    if (!isActive || networkRefreshSeq.get() != seq || runtime.lifecycleGen != expectedGen) {
+                        return@withLock
+                    }
+                    val currentIdentity = activeConnectionIdentityOverrideForTest?.invoke() ?: runtime.activeLiveConnection
+                    if (expectedIdentity != null && currentIdentity !== expectedIdentity) {
+                        return@withLock
+                    }
+                    lastKnownNetwork = snapshot
+                    runtime.activeLiveConnection?.takeIf { it === expectedConn }
+                }
+                networkUpdateSinkForTest?.invoke(snapshot)
+                targetConn?.updateNetwork(snapshot)
+            }
+        }
+        synchronized(networkRefreshLock) {
+            if (networkRefreshSeq.get() == seq) {
+                networkRefreshJob = launched
+            } else {
+                launched.cancel()
+            }
+        }
+    }
+
+    internal fun lastKnownNetworkForTest(): HubNetwork = lastKnownNetwork
+    internal fun lastKnownForegroundForTest(): Boolean = lastKnownForeground
+    internal fun networkRefreshJobForTest(): Job? = synchronized(networkRefreshLock) { networkRefreshJob }
+    internal fun advanceNetworkRefreshSeqForTest(): Long = networkRefreshSeq.incrementAndGet()
+    internal fun advanceLifecycleGenForTest(): Long = synchronized(runtime.hubStorageLock) {
+        runtime.lifecycleGen += 1L
+        runtime.lifecycleGen
     }
 
     fun requestLiveSnapshotRefresh(
@@ -755,9 +866,7 @@ internal class SpatialConnectionCoordinator(
         onFinalizeCancelVoice(activation.previousResources.voiceCutoffToken)
         activation.previousResources.demoHub?.close()
         activation.previousResources.liveConnection?.close()
-        if (runtime.isCurrentLiveConnection(activation.generation, activation.connection)) {
-            activation.connection.reconnect()
-        }
+        activateLiveConnectionIfCurrent(activation)
     }
 
     private suspend fun pairThroughWay(parsed: ParsedPairingInput, attempt: Job): PairedHub = sshTunnel.pair(
@@ -875,7 +984,7 @@ internal class SpatialConnectionCoordinator(
         lateinit var inboxTransport: HttpInboxAssistantTransport
         val connection = OkHttpHubConnection(
             config = config,
-            initialNetwork = HubNetwork(id = "spacepro", available = true),
+            initialNetwork = lastKnownNetwork,
             onReady = { conn ->
                 // Reset any stale prior-socket grants ONCE while preserving terminals already subscribed on this
                 // exact socket generation, and immediately resubscribe remaining tracked terminals BEFORE HTTP
@@ -1343,6 +1452,11 @@ internal class SpatialConnectionCoordinator(
         snapshotRefreshJob?.cancel()
         snapshotRefreshJob = null
         snapshotSeq += 1L
+        synchronized(networkRefreshLock) {
+            networkRefreshJob?.cancel()
+            networkRefreshJob = null
+            networkRefreshSeq.incrementAndGet()
+        }
         runtime.cancelHubScopeLocked()
         tunnelStatusJob = null
         sshTunnel.show(null)
@@ -1470,10 +1584,25 @@ internal class SpatialConnectionCoordinator(
         onFinalizeCancelVoice(activation.previousResources.voiceCutoffToken)
         activation.previousResources.demoHub?.close()
         activation.previousResources.liveConnection?.close()
-        if (runtime.isCurrentLiveConnection(activation.generation, activation.connection)) {
-            activation.connection.reconnect()
-        }
+        activateLiveConnectionIfCurrent(activation)
         return true
+    }
+
+    private fun activateLiveConnectionIfCurrent(activation: LiveHubActivation) {
+        if (!runtime.isCurrentLiveConnection(activation.generation, activation.connection)) return
+        // Apply current foreground atomically under foregroundApplyLock so concurrent main-thread
+        // onAppForegroundChanged updates can never be overwritten by a stale read.
+        val stillCurrent = synchronized(foregroundApplyLock) {
+            if (runtime.activeLiveConnection !== activation.connection) {
+                false
+            } else {
+                activation.connection.setForeground(lastKnownForeground)
+                true
+            }
+        }
+        if (!stillCurrent || !runtime.isCurrentLiveConnection(activation.generation, activation.connection)) return
+        activation.connection.reconnect()
+        refreshSystemNetwork()
     }
 }
 

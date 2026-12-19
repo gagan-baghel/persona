@@ -474,11 +474,11 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	}
 	s.schedule().LoadSchedule(ctx) // warm run history before the radar reads it, even when supervision is off
 	if s.autoSupervisionOn(ctx) {
-		snap.MatterHealth = append(snap.MatterHealth, livesnapshot.ScheduleHealth(ctx, s.schedule(), now, web,
+		snap.MatterHealth = append(snap.MatterHealth, livesnapshot.ScheduleHealth(ctx, s.schedule(), now.In(s.location(ctx)), web, s.scheduleFailureTarget,
 			func(id string) livesnapshot.TodoFacts {
 				t, _ := s.todoNow(id)
 				facts := livesnapshot.TodoFacts{ID: assistantwire.RadarTodoID(t.ID), Title: t.Title, Origin: t.Origin,
-					Done: t.DoneAt != nil || t.Cancelled(), Supervisor: supervisorOf(t)}
+					Done: !scheduleTodoOpen(t), Supervisor: supervisorOf(t)}
 				if v := t.Supervision; v != nil {
 					facts.FollowedUpAt, facts.ResumedAt = v.FollowedUpAt, v.ResumedAt
 					if v.Progress != nil {

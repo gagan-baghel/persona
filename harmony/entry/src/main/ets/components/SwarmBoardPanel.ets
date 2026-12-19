@@ -71,7 +71,7 @@ export struct SwarmBoardPanel {
             .minFontScale(Tokens.typeMinScale('caption'))
             .maxFontScale(Tokens.typeMaxScale('caption'))
             .fontColor(Colors.danger)
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceSm, bottom: Tokens.spaceSm })
             .borderRadius(Tokens.radiusControl)
             .backgroundColor(Colors.dangerWash)
             .width('100%')
@@ -100,7 +100,7 @@ export struct SwarmBoardPanel {
               .maxFontScale(Tokens.typeMaxScale('label'))
               .fontFeature(Tokens.tabularNumerals)
               .fontColor(Colors.link)
-              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXxs, bottom: Tokens.spaceXxs })
               .borderRadius(Tokens.radiusCapsule)
               .backgroundColor(Colors.accentWell)
           }.width('100%')
@@ -152,7 +152,7 @@ export struct SwarmBoardPanel {
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
-              .padding(10)
+              .padding(Tokens.spaceM)
               .borderRadius(Tokens.radiusControl)
               .backgroundColor(Colors.v35Wash)
             }, (thread: SwarmPlanThreadView, index: number) => (thread.id || 'thread') + ':' + String(index) + ':' + String(this.swarmModel.revision))
@@ -231,7 +231,7 @@ export struct SwarmBoardPanel {
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
-              .padding(10)
+              .padding(Tokens.spaceM)
               .borderRadius(Tokens.radiusControl)
               .backgroundColor(Colors.v35Wash)
             }, (msg: SwarmMessageView, index: number) => (msg.seq > 0 ? String(msg.seq) : 'msg-' + String(index)) + ':' + String(this.swarmModel.revision))
@@ -243,7 +243,7 @@ export struct SwarmBoardPanel {
               .minFontScale(Tokens.typeMinScale('label'))
               .maxFontScale(Tokens.typeMaxScale('label'))
               .fontColor(Colors.secondary)
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
               .borderRadius(Tokens.radiusCapsule)
               .backgroundColor(Colors.control)
               .id('swarm.board.truncated')
@@ -251,7 +251,7 @@ export struct SwarmBoardPanel {
         }
       }
       .width('100%')
-      .padding(14)
+      .padding(this.environment.morphMetrics.cardPaddingVp)
       .borderRadius(PhoneStyle.cardRadius)
       .backgroundColor(Colors.surface)
       .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.environment.dark), radius: PhoneStyle.cardRadius })

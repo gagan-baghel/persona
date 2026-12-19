@@ -189,6 +189,96 @@ func TestBootRetiredAttemptMismatchFailsClosed(t *testing.T) {
 	}
 }
 
+// TestBootRetiredRollbackWritesRolledBackMarker is P2-2 end to end through the real boot seam: a pre-commit
+// rollback retired the journal and restored the old group, but the crash landed before rolledback.json was written.
+// Boot reconciliation must persist the equivalent marker (so the bad build reaches history/Bad) and then remove
+// pending.json. A second boot with the marker present keeps it byte-for-byte unchanged.
+func TestBootRetiredRollbackWritesRolledBackMarker(t *testing.T) {
+	f := newBootFixture(t, 2)
+	f.bindCutover(t, upgrade.CutoverPlan{})
+	verdict, err := f.state.ClaimRollback(f.id)
+	if err != nil || verdict != upgrade.PreviousProgramRollback() {
+		t.Fatalf("edge claim verdict=%v err=%v", verdict, err)
+	}
+	if err := f.state.RollbackPrograms(f.pending.ControlledAttempt, func() error {
+		return update.RestoreAll(f.pending)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(update.RolledBackPath(f.updateDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fixture must have no rolledback.json yet, stat err=%v", err)
+	}
+
+	updating, err := hub.BootRecoveryForTest(f.updateDir, 1)
+	if err != nil {
+		t.Fatalf("old build boot must recover and write the rollback marker: %v", err)
+	}
+	if updating {
+		t.Fatal("reconciled rollback must not report an update to resume")
+	}
+	if _, err := os.Stat(update.PendingPath(f.updateDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pending.json must be cleaned after reconciliation, stat err=%v", err)
+	}
+	var rb update.RolledBack
+	if ok, err := update.Load(update.RolledBackPath(f.updateDir), &rb); err != nil || !ok {
+		t.Fatalf("reconciliation must write rolledback.json: ok=%v err=%v", ok, err)
+	}
+	if rb.ToBuild != 2 || rb.FromVersion != f.pending.FromVersion || rb.Reason == "" {
+		t.Fatalf("marker must carry the failed build and reason for history/Bad: %+v", rb)
+	}
+	first, err := os.ReadFile(update.RolledBackPath(f.updateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A second boot must not overwrite the marker.
+	updating, err = hub.BootRecoveryForTest(f.updateDir, 1)
+	if err != nil || updating {
+		t.Fatalf("second boot updating=%v err=%v", updating, err)
+	}
+	second, err := os.ReadFile(update.RolledBackPath(f.updateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(second) != string(first) {
+		t.Fatalf("existing rolledback.json was rewritten across boots")
+	}
+}
+
+// TestBootRetiredRollbackKeepsExistingMarker: when rolledback.json was already written by the normal rollback path,
+// boot reconciliation removes pending.json but preserves the existing record verbatim.
+func TestBootRetiredRollbackKeepsExistingMarker(t *testing.T) {
+	f := newBootFixture(t, 2)
+	f.bindCutover(t, upgrade.CutoverPlan{})
+	if _, err := f.state.ClaimRollback(f.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.state.RollbackPrograms(f.pending.ControlledAttempt, func() error {
+		return update.RestoreAll(f.pending)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	existing := update.RolledBack{FromVersion: "v-old", ToVersion: "v-new", ToBuild: 777, Reason: "recorded first"}
+	if err := update.Save(update.RolledBackPath(f.updateDir), existing); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(update.RolledBackPath(f.updateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := hub.BootRecoveryForTest(f.updateDir, 1); err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+	after, err := os.ReadFile(update.RolledBackPath(f.updateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(raw) {
+		t.Fatal("existing rolledback.json must be preserved verbatim")
+	}
+}
+
 // TestBootPreCommitRollbackFiveInjectionPoints mirrors the Astra crash-point characterization with the real boot and
 // a migrated PostgreSQL plan. At each of the five crash points between a pre-commit rollback's durable resolved
 // write and pending.json cleanup, two consecutive boots of the restored old build must both recover and finish the

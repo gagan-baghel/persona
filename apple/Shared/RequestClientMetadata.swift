@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Bounded diagnostic attribution, not authentication or a device identity. Only fixed platform/surface names
 /// and the public app version are sent: no bundle ids, accounts, host names or installation identifiers.
@@ -87,7 +88,17 @@ nonisolated struct RequestClientMetadata: Equatable, Sendable {
         if appBuild == nil {
             request.setValue(nil, forHTTPHeaderField: Self.appBuildHeader)
         }
+        if let trace = Self.traceparent.withLock({ $0 })?() {
+            request.setValue(trace, forHTTPHeaderField: Self.traceparentHeader)
+        }
     }
+
+    static let traceparentHeader = "traceparent"
+
+    /// The W3C `traceparent` of the trace the app is in, when it is in one (`SDKTelemetry`, #35649): a request to the
+    /// hub continues it (docs/server/server.md "Operations", its Trace context). Set while the Sentry SDK runs; nil otherwise, in the
+    /// extensions and on the watch.
+    static let traceparent = OSAllocatedUnfairLock<(@Sendable () -> String?)?>(initialState: nil)
 
     private static func version(in bundle: Bundle) -> String {
         let release = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"

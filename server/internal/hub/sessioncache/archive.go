@@ -35,10 +35,9 @@ func ArchivedRowVisible(row proto.Session, hidden func(proto.Session) bool) bool
 type archiveSource struct {
 	MachineID string
 	Owner     string
-	Archived  []proto.Session
-	Kept      []proto.Session
-	// Hidden reports whether the hub's deletion ledger hides the row.
-	Hidden func(proto.Session) bool
+	// Rows reads the machine's archived and kept rows and its deletion ledger's filter (hidden reports whether the
+	// ledger hides a row). CollectArchiveRows calls it only for a machine in the caller's scope.
+	Rows func() (archived, kept []proto.Session, hidden func(proto.Session) bool)
 }
 
 // ArchiveSource is the exported alias the hub root builds.
@@ -79,8 +78,9 @@ func CollectArchiveRows(sources []ArchiveSource, manager string, allowedMachines
 		if manager != "" && s.Owner != manager {
 			continue
 		}
-		appendRows(s.MachineID, s.Owner, s.Archived, s.Hidden)
-		appendRows(s.MachineID, s.Owner, s.Kept, s.Hidden)
+		archived, kept, hidden := s.Rows()
+		appendRows(s.MachineID, s.Owner, archived, hidden)
+		appendRows(s.MachineID, s.Owner, kept, hidden)
 	}
 	return out
 }

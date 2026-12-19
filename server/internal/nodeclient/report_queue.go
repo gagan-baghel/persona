@@ -123,7 +123,7 @@ func DurableReportCall(ctx context.Context, req any, send Dialer) ([]byte, error
 	}
 	var r Request
 	if json.Unmarshal(raw, &r) != nil || r.Name != "report_to_supervisor" || r.Assistant || r.Guest ||
-		r.ReadonlyReportToken != "" || r.A2AToken != "" || r.MCPScope != "" || r.ToolSet != "" || (r.Pane == "" && r.CodexThreadID == "") {
+		r.ReadonlyReportToken != "" || r.A2AToken != "" || (r.MCPScope != "" && r.MCPScope != MCPScopeAgyAgent) || r.ToolSet != "" || (r.Pane == "" && r.CodexThreadID == "") {
 		return send(ctx, req)
 	}
 	var args map[string]json.RawMessage

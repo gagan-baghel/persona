@@ -115,6 +115,7 @@ func (s *Service) runSuperviseLoop(ctx context.Context) {
 		s.backgroundStranded(ctx)
 		s.superviseWatch(ctx, now)
 		s.drainHeldRelays(ctx, now)
+		s.RunConversationPatrol(ctx, now)
 	}
 	s.superviseLoop(ctx)
 }

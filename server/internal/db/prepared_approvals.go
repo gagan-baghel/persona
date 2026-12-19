@@ -72,6 +72,20 @@ func scanPreparedApprovalLifecycle(row pgx.Row) (PreparedApprovalLifecycle, erro
 	return rec, nil
 }
 
+const preparedApprovalExpiresAtSQL = `CASE WHEN $3::bigint IS NULL THEN '0001-01-01 00:00:00+00'::timestamptz ELSE clock_timestamp() + ($3::bigint * interval '1 microsecond') END`
+
+func (d *DB) preparedApprovalTTLMicros(expiresAt time.Time) *int64 {
+	if expiresAt.IsZero() {
+		return nil
+	}
+	now := time.Now()
+	if d.nowFn != nil {
+		now = d.nowFn()
+	}
+	us := expiresAt.Sub(now).Microseconds()
+	return &us
+}
+
 // SavePreparedApproval persists a durable prepared approval descriptor in pending state.
 // An existing active (composing, pending, or executing) row under the same interaction_id is never overwritten.
 func (d *DB) SavePreparedApproval(
@@ -107,7 +121,7 @@ func (d *DB) SavePreparedApprovalTracked(ctx context.Context, rec PreparedApprov
 			machine_id, session_id, idempotency_token, state, envelope,
 			logical_machine, logical_session, target_key, draft_payload_hash,
 			outbound_event_id, send_id, withdraw_reason, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
+		) VALUES ($1, $2, `+preparedApprovalExpiresAtSQL+`, $4, $5, $6, $7, $8, 'pending', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO UPDATE SET
 			created_at = EXCLUDED.created_at,
 			expires_at = EXCLUDED.expires_at,
@@ -128,7 +142,7 @@ func (d *DB) SavePreparedApprovalTracked(ctx context.Context, rec PreparedApprov
 			updated_at = clock_timestamp()
 		WHERE prepared_approvals.created_at < EXCLUDED.created_at
 		  AND prepared_approvals.state NOT IN ('composing', 'pending', 'executing', 'withdrawn')`,
-		rec.InteractionID, rec.CreatedAt.UTC(), rec.ExpiresAt.UTC(), rec.Family, rec.ToolName,
+		rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
 		rec.MachineID, rec.SessionID, rec.IdempotencyToken, rec.Envelope,
 		rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
 		rec.OutboundEventID, rec.SendID,
@@ -159,9 +173,9 @@ func (d *DB) ReservePreparedApprovalComposing(ctx context.Context, rec PreparedA
 			machine_id, session_id, idempotency_token, state, envelope,
 			logical_machine, logical_session, target_key, draft_payload_hash,
 			outbound_event_id, send_id, withdraw_reason, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
+		) VALUES ($1, $2, `+preparedApprovalExpiresAtSQL+`, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO NOTHING`,
-		rec.InteractionID, rec.CreatedAt.UTC(), rec.ExpiresAt.UTC(), rec.Family, rec.ToolName,
+		rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
 		rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
 		rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
 		rec.OutboundEventID, rec.SendID,
@@ -275,9 +289,9 @@ func (d *DB) ReservePreparedApprovalComposingChecked(
 			machine_id, session_id, idempotency_token, state, envelope,
 			logical_machine, logical_session, target_key, draft_payload_hash,
 			outbound_event_id, send_id, withdraw_reason, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
+		) VALUES ($1, $2, `+preparedApprovalExpiresAtSQL+`, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO NOTHING`,
-		rec.InteractionID, rec.CreatedAt.UTC(), rec.ExpiresAt.UTC(), rec.Family, rec.ToolName,
+		rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
 		rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
 		rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
 		rec.OutboundEventID, rec.SendID,
@@ -304,14 +318,14 @@ func (d *DB) PromotePreparedApprovalFromComposing(ctx context.Context, interacti
 	err = d.pool.QueryRow(ctx, `
 		UPDATE prepared_approvals
 		SET state = 'pending',
-		    expires_at = $3,
+		    expires_at = `+preparedApprovalExpiresAtSQL+`,
 		    envelope = $4::jsonb,
 		    updated_at = clock_timestamp()
 		WHERE interaction_id = $1
 		  AND created_at = $2
 		  AND state = 'composing'
 		RETURNING state`,
-		interactionID, createdAt.UTC(), expiresAt.UTC(), envelope,
+		interactionID, createdAt.UTC(), d.preparedApprovalTTLMicros(expiresAt), envelope,
 	).Scan(&state)
 	if err == nil {
 		return true, state, nil
@@ -508,19 +522,20 @@ func (d *DB) UpdatePreparedApprovalExpiry(ctx context.Context, interactionID str
 		tag interface{ RowsAffected() int64 }
 		err error
 	)
+	ttlMicros := d.preparedApprovalTTLMicros(expiresAt)
 	if len(envelope) > 0 {
 		tag, err = d.pool.Exec(ctx, `
 			UPDATE prepared_approvals
-			SET expires_at = $3, envelope = $4::jsonb, updated_at = clock_timestamp()
+			SET expires_at = `+preparedApprovalExpiresAtSQL+`, envelope = $4::jsonb, updated_at = clock_timestamp()
 			WHERE interaction_id = $1 AND created_at = $2 AND state = 'pending'`,
-			interactionID, createdAt.UTC(), expiresAt.UTC(), envelope,
+			interactionID, createdAt.UTC(), ttlMicros, envelope,
 		)
 	} else {
 		tag, err = d.pool.Exec(ctx, `
 			UPDATE prepared_approvals
-			SET expires_at = $3, updated_at = clock_timestamp()
+			SET expires_at = `+preparedApprovalExpiresAtSQL+`, updated_at = clock_timestamp()
 			WHERE interaction_id = $1 AND created_at = $2 AND state = 'pending'`,
-			interactionID, createdAt.UTC(), expiresAt.UTC(),
+			interactionID, createdAt.UTC(), ttlMicros,
 		)
 	}
 	if err != nil {

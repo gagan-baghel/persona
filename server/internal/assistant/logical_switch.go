@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
+	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/turnresume"
@@ -149,6 +150,13 @@ func (s *Service) logicalSwitchRoutes() {
 		view := map[string]any{"enabled": enabled, "reference_carry": enabled, "epoch": epoch, "switch": operation,
 			"supervision_required": role, "blocked_input": s.logicalHistory().LogicalBlockedInput(ctx, st, c),
 			"direction_clear": enabled && s.logicalHistory().DirectionClearEligible(ctx, id) && s.logicalHistory().SupportsDirectionClear(physicalMachine)}
+		if row, known := s.session(ctx, machine, id); known {
+			ev := s.conversationExecutionViewWith(ctx, machine, id, row, false, s.pendingInteractions(), c != nil && c.Switch != nil)
+			view["execution_state"] = ev.State().String()
+			if reason := ev.Reason(); reason != "" {
+				view["execution_reason"] = reason
+			}
+		}
 		if enabled && c != nil {
 			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
 				view["agy_fallback_handoff_pending"] = true
@@ -172,16 +180,28 @@ func (s *Service) logicalRoleRequired(ctx context.Context, machine, id string) (
 	return policy != "" || s.supervisionRoleOf(ctx, id).IsLeader() || id == cfg.BackgroundSupervisor || id == cfg.Main && cfg.MainSupervisesOwnTasks != nil && *cfg.MainSupervisesOwnTasks, nil
 }
 
-func (s *Service) conversationSwitchBusy(machine, id string, row proto.Session) bool {
-	return row.Status == proto.StatusWorking || s.conversationSwitchBlocked(machine, id, row)
+func (s *Service) conversationExecutionViewWith(ctx context.Context, machine, id string, row proto.Session, fresh bool, pending []proto.Interaction, logicalSwitchPending bool) reconcile.ExecutionView {
+	hasPending := slices.ContainsFunc(pending, func(ix proto.Interaction) bool { return ix.SessionID == id && s.sameMachine(ix.MachineID, machine) }) ||
+		fresh && s.autoCompact().HasPendingInteraction(machine, id)
+	b := &s.relays
+	b.mu.Lock()
+	loaded := b.loaded
+	if !loaded && (s.store() != nil || b.st.Queue == nil) {
+		loaded = s.relayLocked(ctx)
+	}
+	mq, known, draining := len(b.st.Queue[id]), loaded || b.st.Queue != nil, b.draining[id]
+	b.mu.Unlock()
+	rec, blocker := s.relays.patrol.Load().Status(id)
+	return reconcile.DeriveConversationState(reconcile.NewConversationSignals(row, hasPending, mq, known, draining, logicalSwitchPending, false, rec, blocker))
 }
-
+func (s *Service) conversationExecutionView(machine, id string, row proto.Session, fresh bool, logicalSwitchPending ...bool) reconcile.ExecutionView {
+	return s.conversationExecutionViewWith(context.Background(), machine, id, row, fresh, s.pendingInteractions(), len(logicalSwitchPending) > 0 && logicalSwitchPending[0])
+}
+func (s *Service) conversationSwitchBusy(machine, id string, row proto.Session) bool {
+	return s.conversationExecutionView(machine, id, row, false).BusyForSwitch()
+}
 func (s *Service) conversationSwitchBlocked(machine, id string, row proto.Session) bool {
-	return row.Starting || row.Status == proto.StatusBlocked || row.PendingInteractions > 0 ||
-		backgroundRunning(row) || len(row.Queued) > 0 || row.Compaction.Running() ||
-		slices.ContainsFunc(s.pendingInteractions(), func(ix proto.Interaction) bool {
-			return ix.SessionID == id && s.sameMachine(ix.MachineID, machine)
-		})
+	return s.conversationExecutionView(machine, id, row, false).SwitchBlocked()
 }
 
 // logicalSwitches is the session side of the book. Mutations use the same epoch

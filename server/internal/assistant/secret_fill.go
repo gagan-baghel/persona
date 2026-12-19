@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/secretfill"
+	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -70,7 +71,9 @@ func (h *secretFillHost) TakeHandoffClaim(id string) (deviceID string, always, o
 
 func (h *secretFillHost) TakeHandoffPush(id string) func(waited time.Duration) string {
 	push, pushed := h.s.takeHandoffPush(id)
-	return func(waited time.Duration) string { return handoffExpiredMessage(waited, push, pushed) }
+	return func(waited time.Duration) string {
+		return sharedelegation.HandoffExpiredMessage(waited, push.err, push.res.Held, push.res.Reason, push.res.Devices, pushed)
+	}
 }
 
 func (h *secretFillHost) OwnerCardMaxWait() time.Duration { return ownerCardMaxWait }

@@ -10,6 +10,9 @@ vi.mock("../../ui/atoms", async (original) => ({
 vi.mock("../../lib/inbox", async (original) => ({
   ...(await original<typeof import("../../lib/inbox")>()),
   setDone: (...a: unknown[]) => (calls.done.push(a), Promise.resolve(!calls.fail)),
+}));
+vi.mock("../../lib/inbox-writes", async (original) => ({
+  ...(await original<typeof import("../../lib/inbox-writes")>()),
   muteItem: (...a: unknown[]) => (calls.mute.push(a), Promise.resolve()),
 }));
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined }));

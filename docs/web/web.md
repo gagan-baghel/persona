@@ -3410,22 +3410,38 @@ when a hello no longer says it. The first screen and the early catalogs carry no
   its pattern, a page by its type, another origin `other`), never a host; a click or a key press only by its control's
   listed `data-testid` operation or its region, never a selector, label or text; no console breadcrumbs; messages,
   exception values and component stacks scrubbed like the error reports; stack frames only by the app's own file path.
-- **Profiling** (`browserProfilingIntegration`, `profileLifecycle: "trace"`): where the hub's `Document-Policy` allows
+- **Profiling** (`browserProfilingIntegration`, `profileLifecycle: "manual"`): where the hub's `Document-Policy` allows
   the JS Self-Profiling API (Chromium; elsewhere it stays off by itself), the SDK samples the page's JavaScript every
-  10 ms while a sampled trace runs (a page load, a navigation, an interaction) and sends it as profile chunks. The
-  transport rewrites each frame's file to the app's own script path (`app:///assets/<file>`, resolved with the
-  deploy's uploaded source maps) or `other`, and keeps the build's debug images only for the app's own scripts
-  (`scrub.ts` `scrubProfile`); the profiler records functions and positions, never arguments or values.
-- **Replay on error** (`lib/sentry/sentry-replay.ts`, its own lazy chunk of about 41 kB gzip, added once the SDK runs):
-  the recorder keeps only the last minute of the page in memory and sends it when an error is reported, then goes on
-  until the page reloads or for at most five minutes; never a whole session. Every text and input is masked, every
-  image, video, audio and SVG blocked, and the attributes that can carry a name, a label, a link or an id (`title`,
-  `aria-label`, `alt`, `href`, `src`, `id`, `data-testid`, …) are masked too; no request or response detail is kept.
-  Only the app's own page is recorded. The recorder resolves links, sources and styles to absolute URLs before any mask
+  10 ms from the moment it starts until the page closes, inside a trace or not, slow or not, and sends a profile chunk
+  every 25 seconds (`PROFILE_CHUNK_MS`). The SDK gives each profiler room for 3,000 samples (30 s) but rotates them
+  only every 60 s, so on its own each chunk stopped sampling after about half a minute (measured: 32 to 40 s of every
+  60); stopping and starting the profiler every 25 s leaves about 20 ms between chunks. The part since the last chunk
+  is lost when the page closes. The transport rewrites each frame's file to the app's own script path
+  (`app:///assets/<file>`, resolved with the deploy's uploaded source maps) or `other`, and keeps the build's debug
+  images only for the app's own scripts (`scrub.ts` `scrubProfile`); the profiler records functions and positions,
+  never arguments or values.
+- **Session replay** (`lib/sentry/sentry-replay.ts`, its own lazy chunk of about 41 kB gzip, added once the SDK runs):
+  the recorder records the whole session and sends what changed about every 5 seconds. A replay ends after an hour
+  (the SDK's ceiling) or 15 minutes without activity, and the next activity starts another; after 5 idle minutes it
+  pauses until the next activity. Every text and input is masked, every image, video, audio and SVG blocked, and the
+  attributes that can carry a name, a label, a link or an id (`title`, `aria-label`, `alt`, `href`, `src`, `id`,
+  `data-testid`, …) are masked too; no request or response detail is kept. Only the app's own page is recorded. The recorder resolves links, sources and styles to absolute URLs before any mask
   and hands its snapshots to the SDK without a hook, so it records uncompressed and the transport scrubs each recording
   before it leaves (`scrub.ts` `scrubEnvelope`: every URL in an attribute, a style or a text as its template, no
   host, the page's address as its type, no console breadcrumbs, no clicked element's text); a recording it cannot read
   is not sent. The transport gzips any envelope over 16 KB (`Content-Encoding: gzip`).
+- **Cost** (measured on the mock data with the production build in headless Chromium, the CPU slowed 4×, four
+  alternating runs each of: 60 key presses in a long chat, 60 more while a reply streams, 20 chat switches, sidebar
+  scrolling, then idle to three minutes): a key press in a quiet chat took the same with the SDK off, with the SDK as
+  it was before (trace-bound profiling, replay on error), with whole-page profiling and with profiling plus session
+  replay (median 14–15 ms, 90th percentile 20–22 ms). While a reply streamed, the replay cost about 4.5 frames a
+  second (39.1 against 43.6 with the SDK off) and 5 ms on the median key press (32 against 27); profiling alone stayed
+  within the runs' spread. The heap after a collection was about 6 MB larger with the SDK, with or without either.
+  The page sent about 190 KB a minute (as sent, mostly gzipped) over the three minutes: about 500 KB a minute while
+  busy (profile chunks 100, the replay 360) and under 50 idle.
+- **Stopping**: when a hello no longer says `telemetry_sdk`, or the server answers `{"enabled": false}`, the profiler
+  and the recorder are stopped before the SDK closes, the recorder without sending its last segment: both outlive the
+  SDK's `close()`, and the recorder sends through the transport directly.
 - **Our own spans** (above) keep what the SDK has no word for: the named operations (`chat.send`, `composer.input`, …)
   and long frames resolved to source files. While the SDK runs, `lib/rum/` sends no page views and no request spans and
   adds no `traceparent`: the SDK does. `lib/web-telemetry.ts` still measures the page load, including the part before the

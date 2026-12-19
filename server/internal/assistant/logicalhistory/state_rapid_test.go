@@ -129,10 +129,19 @@ func TestRapidLeaseClockMonotonic(t *testing.T) {
 	})
 }
 
+// testHeldLease builds a live, unheartbeated lease without a store, for this package's own tests.
+func testHeldLease(ctx context.Context, epoch int64) *HeldLease {
+	execCtx, cancel := context.WithCancelCause(ctx)
+	h := &HeldLease{lease: &db.ConversationLease{Epoch: epoch}, ctx: execCtx, cancel: cancel,
+		stop: make(chan struct{}), done: make(chan struct{})}
+	h.clock.extend(time.Now())
+	return h
+}
+
 // TestTestHeldLeaseFence covers the unheartbeated test lease: it is live at birth, carries its epoch/context, and
 // becomes invalid only when the cause is the lost-lease sentinel.
 func TestTestHeldLeaseFence(t *testing.T) {
-	h := NewTestHeldLease(context.Background(), 42)
+	h := testHeldLease(context.Background(), 42)
 	if h.LeaseEpoch() != 42 {
 		t.Fatalf("epoch=%d want 42", h.LeaseEpoch())
 	}

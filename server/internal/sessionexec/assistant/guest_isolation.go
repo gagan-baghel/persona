@@ -7,8 +7,11 @@ import (
 // ClaudeMdExcludeFiles returns the CLAUDE.md/AGENTS.md/rules paths that must
 // be excluded from a guest's settings so none of the owner's instructions reach
 // the model: every ancestor of cwd (and its real path), the home tree (and its
-// real path), and the explicit Claude config dir. The node shell applies the
-// list to the settings map; this rule owns the path set and order.
+// real path), and the explicit Claude config dirs. The node shell passes
+// CLAUDE_CONFIG_DIR as extraConfigDirs; it is ordered before the profile
+// configDir, matching the original []string{CLAUDE_CONFIG_DIR, configDir}.
+// The node shell applies the list to the settings map; this rule owns the path
+// set and order.
 func ClaudeMdExcludeFiles(cwd, home, configDir string, realPath func(string) string, extraConfigDirs ...string) []string {
 	var excludes []string
 	add := func(f string) {
@@ -48,7 +51,12 @@ func ClaudeMdExcludeFiles(cwd, home, configDir string, realPath func(string) str
 			}
 		}
 	}
-	for _, cfg := range append([]string{configDir}, extraConfigDirs...) {
+	// CLAUDE_CONFIG_DIR entries (extraConfigDirs) come first, then the profile
+	// configDir, as the node shell's original traversal ordered them.
+	cfgDirs := make([]string, 0, len(extraConfigDirs)+1)
+	cfgDirs = append(cfgDirs, extraConfigDirs...)
+	cfgDirs = append(cfgDirs, configDir)
+	for _, cfg := range cfgDirs {
 		if cfg != "" {
 			add(filepath.Join(cfg, "CLAUDE.md"))
 			add(filepath.Join(cfg, "AGENTS.md"))

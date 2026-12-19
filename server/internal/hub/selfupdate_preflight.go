@@ -23,7 +23,6 @@ import (
 var (
 	errUpgradePreflight       = updateprogram.ErrUpgradePreflight
 	updatePreflightLimit      = updateprogram.PreflightLimit
-	hubMigrationContractCheck = updateprogram.HubMigrationContractCheck
 	migrationContractFindings = updateprogram.MigrationContractFindings
 )
 

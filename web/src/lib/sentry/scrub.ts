@@ -170,7 +170,7 @@ function hostless(text: string, s: Scrubbers): string {
 /** A page's type as lib/rum/names.ts names it ("assistant", "session.chat", "settings/labs"). */
 const PAGE = /^[a-z][a-z0-9-]*(?:[./][a-z0-9-]+)?$/;
 
-// ── replay on error (lib/sentry/sentry-replay.ts) ──────
+// ── session replay (lib/sentry/sentry-replay.ts) ──────
 
 /** A URL anywhere in a text: absolute, or a path of the app's API. */
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>()]+|\/api\/v1\/[^\s'"<>()]*/gi;

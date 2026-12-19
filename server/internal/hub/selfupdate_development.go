@@ -409,7 +409,7 @@ func (u *updater) resolveDevelopment(ctx context.Context) (*update.Published, er
 		manifest.Edition = m.Edition
 		copy.Manifest = &manifest
 		copy.Development = &candidate
-		r = &copy
+		r = update.RefreshDevelopmentResolveFloors(&copy, r)
 	}
 	for _, record := range u.settings.History {
 		if record.Source == "web-dev" && record.Commit == candidate.Commit && record.Result == "rolled_back" {
