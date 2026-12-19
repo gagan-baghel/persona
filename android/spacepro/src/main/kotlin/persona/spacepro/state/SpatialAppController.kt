@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,6 +74,10 @@ class SpatialAppController(
 ) {
     private val _state = MutableStateFlow(SpatialUiState())
     val state: StateFlow<SpatialUiState> = _state.asStateFlow()
+
+    /** Strictly session-scoped terminal snapshot stream suppressing unrelated session/draft/parity churn. */
+    fun terminalSnapshotFlow(sessionKey: SessionKey): Flow<TerminalSnapshot?> =
+        state.map { it.terminalSnapshots[sessionKey] }.distinctUntilChanged()
 
     private val runtime = SpatialHubRuntime()
 
@@ -1130,7 +1136,7 @@ class SpatialAppController(
             overviewAlreadyOpen = current.overviewWindowOpen
             hadSubwindow = current.subwindowMode != SubwindowMode.None
             screenMachine = resolved.remoteScreenMachineId?.let { id ->
-                current.machines.firstOrNull { it.id == id && it.online }
+                current.machineById[id]?.takeIf { it.online }
             }
             val restoredDestination = resolved.primaryDestination ?: when (resolved.activePreset) {
                 SpatialDeskPresetKind.Focus -> PrimaryDestination.Assistant
@@ -1556,7 +1562,7 @@ class SpatialAppController(
             val saveableOverviewOpen = !runtime.overviewExcludedByFocus &&
                 (current.overviewWindowOpen || hasValidPendingOverview)
             val effectiveActiveScreenId = current.activeRemoteScreenMachineId?.takeIf { id ->
-                current.machines.any { it.id == id && it.online }
+                id in current.onlineMachineIds
             } ?: fallbackOnlineRemoteScreenIdLocked(current)
             captured = SpatialDeskPresetsModel.captureCurrentSnapshot(
                 state = current.copy(activeRemoteScreenMachineId = effectiveActiveScreenId),
@@ -1967,8 +1973,7 @@ class SpatialAppController(
         current: SpatialUiState,
         markPromoted: Boolean = false,
     ): String? {
-        val onlineIds = current.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
-        return runtime.fallbackOnlineRemoteScreenIdLocked(onlineIds, markPromoted = markPromoted)
+        return runtime.fallbackOnlineRemoteScreenIdLocked(current.onlineMachineIds, markPromoted = markPromoted)
     }
 
     /** Caller MUST hold [runtime.hubStorageLock]. Reconciles activeRemoteScreenMachineId after a failed or superseded launch rollback. */
@@ -2013,8 +2018,8 @@ class SpatialAppController(
             if (expectedLayoutVersion != null && presetLayoutVersion != expectedLayoutVersion) return
             val currentState = _state.value
             val isDemo = currentState.workspaceMode == WorkspaceMode.Demo
-            val currentMachine = currentState.machines.firstOrNull { it.id == machine.id } ?: machine
-            if (!isDemo && currentState.machines.none { it.id == machine.id && it.online }) return
+            val currentMachine = currentState.machineById[machine.id] ?: machine
+            if (!isDemo && machine.id !in currentState.onlineMachineIds) return
             capturedHubGen = runtime.lifecycleGen
             capturedFocusEpoch = runtime.remoteScreenFocusEpoch
             capturedLayoutVersion = presetLayoutVersion
@@ -2099,9 +2104,9 @@ class SpatialAppController(
                             // Revalidate online eligibility under lock so a concurrent MachinesEvent taking this
                             // computer offline while the OS window was launching never overwrites the online fallback.
                             val stillEligible = if (current.workspaceMode == WorkspaceMode.Demo) {
-                                current.machines.isEmpty() || current.machines.any { it.id == machine.id && it.online }
+                                current.machines.isEmpty() || machine.id in current.onlineMachineIds
                             } else {
-                                current.machines.any { it.id == machine.id && it.online }
+                                machine.id in current.onlineMachineIds
                             }
                             if (!stillEligible) {
                                 current
@@ -2114,7 +2119,7 @@ class SpatialAppController(
                                     current.remoteScreenCredentials ?: latestCreds
                                 }
                                 val existingNow = current.remoteScreenTargets[machine.id]
-                                val latestMachine = current.machines.firstOrNull { it.id == machine.id }
+                                val latestMachine = current.machineById[machine.id]
                                 val freshName = latestMachine?.displayName ?: existingNow?.machineName ?: target.machineName
                                 val freshOs = latestMachine?.let(RemoteScreenTargets::osOf) ?: existingNow?.os ?: target.os
                                 val freshTarget = RemoteScreenTargets.rehydrateTargetForRoute(
@@ -2297,7 +2302,7 @@ class SpatialAppController(
             )
             if (epoch >= runtime.remoteScreenFocusEpoch) {
                 _state.update { current ->
-                    val isOnline = current.machines.any { it.id == cleanId && it.online }
+                    val isOnline = cleanId in current.onlineMachineIds
                     when {
                         current.activeRemoteScreenMachineId == null && isOnline -> {
                             runtime.activeRemoteScreenLaunchToken = null
@@ -2380,8 +2385,7 @@ class SpatialAppController(
             _state.update { current ->
                 var next = current
                 if (!hasSaveableForMachine && !hasActivePendingOwner && !hasRelocalizedForMachine && next.activeRemoteScreenMachineId == cleanId) {
-                    val onlineIds = current.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
-                    val fallbackId = runtime.fallbackOnlineRemoteScreenIdLocked(onlineIds, markPromoted = true)
+                    val fallbackId = runtime.fallbackOnlineRemoteScreenIdLocked(current.onlineMachineIds, markPromoted = true)
                     next = next.copy(activeRemoteScreenMachineId = fallbackId)
                 }
                 val existingTarget = next.remoteScreenTargets[cleanId]

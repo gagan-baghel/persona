@@ -1453,15 +1453,27 @@ bounded recent session list. Explicitly resuming a dormant session with a new me
 compaction check.
 
 For every Assistant conversation (the main conversation and direction leads since #18825, any other since #24940;
-task Agents keep their own thresholds), the proactive sweep can also send a silent
-`/compact` at `assistant.main_compact_window` (400,000 tokens by default), after one minute of continuous observed
-safe idle and within three minutes of the last session activity (#18825). This usually runs one to two minutes
-after a turn settles, when the provider's prompt cache may still be warm. If a new message arrives while a safe-idle
-Assistant conversation is already at or above `assistant.main_compact_window` (for example during back-to-back turns
-shorter than the one-minute grace), pre-input compaction also sends that silent `/compact` before delivering the
-message. Both switches in the assistant row above apply. A window of `0` turns off this early trigger. The table's
-idle thresholds still govern the regular sweep and pre-input backstop. All automatic attempts share the same safety
-checks and two concurrent slots per node.
+task Agents keep their own thresholds), the node also sends a silent `/compact` at `assistant.main_compact_window`
+(400,000 tokens by default) as soon as a turn ends at or above it: in the pause after the reply, while the provider's
+prompt cache is still warm, rather than in front of the next message (#35565). The trigger is the session list that
+shows the turn settled and the conversation safe to compact. A message already on its way goes first, and the end of
+its own turn tries again. The periodic sweep retries a compaction that could not start then (no free slot, a paused
+account) while the last session activity is at most three minutes old. Before #35565 the sweep waited for one minute
+of continuous safe idle, and a message arriving sooner compacted the conversation first: on one production hub 23 of
+25 of these compactions ran in front of a message, which waited 24 to 75 seconds for the checkpoint.
+
+A message waits for this compaction only when the context is close to the model's hard limit: at least
+`proto.ContextNearlyFullShare` (85%) of the window agy reports with its usage, else the launcher's, the model
+catalog's or the known model's. That is the share at which `compact_if_full` and `agent_send` already compact an
+Agent ahead of a message, since the next turn would make the runtime compact mid-turn or run out as it reads. Then
+pre-input compaction sends the silent `/compact` before delivering the message, or waits for the checkpoint of the one
+already running. Below that the message is written at once, even over the soft window. If a turn-end compaction is
+still running, Antigravity queues the message behind the compaction prompt and runs it as a turn of its own once the
+prompt ends, or steers it in once the prompt goes on working past its checkpoint (see the runtime protocol in
+`docs/integrations/runtimes.md`). The node sends no steer while a compaction runs. A conversation whose window is
+unknown is never close, so it compacts at its turns' ends only. Both switches in the assistant row above apply. A
+window of `0` turns off this early trigger. The table's idle thresholds still govern the regular sweep and the
+pre-input backstop, unchanged. All automatic attempts share the same safety checks and two concurrent slots per node.
 
 The manager sends `agy_idle_compaction` in `node.configure` on connect and when policy changes. The `enabled` switch
 applies to both groups. `idle_minutes` and `context_tokens` carry the task agent thresholds. The optional
@@ -1475,8 +1487,8 @@ up to 4 hours. Sessions the runtime reports as permanently unreadable wait for n
 below the threshold. Those events also clear the failure count and cooldown.
 
 When Antigravity refuses an automatic compact for lack of quota, the node pauses automatic compaction for that
-launcher or profile across conversations (#19409). The same limit covers idle sweeps, pre-input compaction and
-the manager's post-turn requests for the main conversation and direction leads. A deferred post-turn request
+launcher or profile across conversations (#19409). The same limit covers idle sweeps, turn-end and pre-input
+compaction and the manager's post-turn requests for the main conversation and direction leads. A deferred post-turn request
 returns `busy` so queued messages can go through. Explicit commands keep their normal behavior.
 
 The first pause lasts 15 minutes. A single eligible conversation then probes for recovery, even

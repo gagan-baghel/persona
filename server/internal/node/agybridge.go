@@ -973,7 +973,7 @@ func (h *runtimeConn) agyWorking() bool {
 // The rows are the companion's runtime.sessions: Background lists only tasks running in a session its `agy acp` has
 // loaded (a terminal's tasks come separately, in agyPaneBackground, and a restart does not stop them), and the
 // hub-derived BackgroundWorking / BackgroundWaiting are not read, as they count a monitor too. Unlike
-// agySessionRowSafeIdle, which keeps idle compaction off every session with any background entry, this only decides
+// agy.RowSafeIdle, which keeps idle compaction off every session with any background entry, this only decides
 // whether a restart must wait. The list is not a full inventory: the companion lists only its recent sessions
 // (rt.recent: up to 80 from the last 14 days, besides those with live work, assistants and ones the phone drove lately)
 // and at most 50 running tasks per session, which this node caps at 50 too, so a command in an unlisted idle session or

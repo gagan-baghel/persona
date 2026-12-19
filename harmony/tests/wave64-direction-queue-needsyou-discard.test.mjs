@@ -1088,6 +1088,7 @@ test('R3 regressions: fail-closed launch codes, 409 epoch validation, uncertaint
     pendingWorkerReset: false,
     boundWorkspaceKey: '',
     refreshMachinesTelemetry: () => {},
+    onTabChanged: () => {},
     swarmController: { setVisible: () => {} },
     embeddedWorkspace: { bind: (o) => binds.push(o.selected.data().active_worker_session_id), selectTab: (t) => selects.push(t) }
   });

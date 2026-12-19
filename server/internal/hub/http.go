@@ -757,17 +757,12 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	cacheQuery := sessioncache.QueryFrom(q)
 	res, cached := h.sessionCache.Answer(key, session, cacheQuery, !m.reachable())
 	if !cached.Served() {
-		// Mint the read fence before the remote call: a clear/rewind/delete or structural switch landing while
-		// the call is in flight invalidates this ticket, so the late answer cannot overwrite the newer state and
-		// the offline fallback cannot serve the cleared tail.
-		readTicket := h.sessionCache.BeginRead(key)
-		err := m.call(ctx, "session.items", params, &res)
-		if err != nil && !strict && !userInputs && sessioncache.NodeUnavailable(err) {
-			if p, ok := h.sessionCache.StaleRead(key, session, cacheQuery, readTicket); ok {
-				res = p
-				err = nil
-			}
-		}
+		// One remote read per page and read fence, shared by the requests asking for it meanwhile (sessioncache Read).
+		var err error
+		res, err = h.sessionCache.Read(ctx, key, session, cacheQuery, func(ctx context.Context) (p sessioncache.Page, err error) {
+			err = m.call(ctx, "session.items", params, &p)
+			return p, err
+		})
 		if err != nil {
 			callErr(w, r, err)
 			return
@@ -775,9 +770,6 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		if strict && !res.StrictRead() {
 			writeErrCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.Err("chatexport.node_version"))
 			return
-		}
-		if !strict && !userInputs {
-			h.sessionCache.StoreRead(key, readTicket, session, cacheQuery, res)
 		}
 	}
 	if !strict && !res.Stale() {

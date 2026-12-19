@@ -2740,7 +2740,10 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 				cleanupIx := rec.Interaction
 				s.fleet.mu.Unlock()
 				releaseAdmission()
-				s.approvalDurable().FinalizeUnrestored(ctx, cleanupIx, durableSnap, cleanupState)
+				if err := s.approvalDurable().FinalizeUnrestoredWithAbort(ctx, cleanupIx, durableSnap, cleanupState, s.approvalJournalAborted); err != nil {
+					retry = append(retry, ix)
+					s.logf("finalize unrestored approval %s: %v", ix.ID, err)
+				}
 				continue
 			}
 			promoteDeadline = promote

@@ -188,7 +188,15 @@ web_deps() {
 # nothing is installed, and its output is printed (the prebuild privacy scan prints its hits on stdout).
 build_web() {
   [ -f ../web/package.json ] || return 0
-  (cd ../web && web_deps && PERSONA_WEB_OFFSETS="${web_offsets:-}" npm run "$web_script")
+  (cd ../web && web_deps && PERSONA_WEB_OFFSETS="${web_offsets:-}" PERSONA_WEB_SOURCEMAPS="${web_maps:-}" npm run "$web_script")
+}
+
+# upload_web_maps: the web build's scripts and source maps (written to $web_maps, never to web/dist) sent to the
+# Sentry-compatible backend the machine's environment configures (scripts/release/upload_sourcemaps.py,
+# docs/operations/release.md "Debug symbols"). A deploy never stops for them: a failure is one warning.
+upload_web_maps() {
+  [ -n "${web_maps:-}" ] && [ -d "$web_maps" ] || return 0
+  python3 ../scripts/release/upload_sourcemaps.py "$web_maps" ../web/dist || echo "warning: the web build's source maps were not uploaded (above); deploying on" >&2
 }
 
 # relink_manager <index>: the hub platform's personad and persona-manager linked again with the web build's index of its
@@ -221,6 +229,9 @@ build_assets() {
   if [ -n "${hub_plat:-}" ] && [ "${TARGETS[*]}" != web ] && [ "$skip_web" != 1 ] && [ -f ../web/package.json ]; then
     web_offsets="$build_dir/offsets.json"
   fi
+  # and its scripts with their source maps for the backend (upload_web_maps), removed with the build directory
+  web_maps=
+  if [ "$skip_web" != 1 ] && [ -f ../web/package.json ]; then web_maps="$build_dir/sourcemaps"; fi
   if [ "${TARGETS[*]}" != web ]; then
     build_go "$build_dir/packages" >"$build_dir/go.log" 2>&1 &
     go_pid=$!
@@ -249,6 +260,7 @@ build_assets() {
   if [ -n "$web_offsets" ] && [ -s "$web_offsets" ]; then
     relink_manager "$web_offsets" || { echo "go: build failed (output above); nothing was deployed" >&2; exit 1; }
   fi
+  upload_web_maps
   rm -rf "$build_dir"
   trap - EXIT
   if [ "$skip_web" != 1 ] && [ -f ../web/package.json ]; then echo "built web"; fi

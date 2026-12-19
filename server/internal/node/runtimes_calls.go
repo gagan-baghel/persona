@@ -45,7 +45,7 @@ var runtimeClaimTimeout = 5 * time.Second
 // runtimeFor is the runtime a hub call about session id goes to: the one listing it, else the one that listed it
 // before (an older session it no longer lists), else — for a session this machine has nothing else for (no agent, no
 // transcript) — the first connected runtime that answers for it. A session of a runtime that is not connected now is
-// refused (errRuntimeAway): it is not a Claude session to resume in a terminal. Only its content is read meanwhile
+// refused (runtimeAway): it is not a Claude session to resume in a terminal. Only its content is read meanwhile
 // when its conversation is a Claude transcript here (runtimeaway.go).
 //
 // A session none of them has, whose id is one a runtime gives its own sessions ("<runtime id>-…": Paseo's
@@ -78,7 +78,7 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 		}
 		if claimMethods[method] || method == "session.rename" || method == "session.close" || method == "session.rewind" || method == "session.archive" || method == "session.unarchive" ||
 			method == "session.queue.edit" || method == "session.queue.send_now" {
-			return nil, errRuntimeAway(label)
+			return nil, n.runtimeAway(ctx, label)
 		}
 		return nil, nil // unwatching and the like: nothing to refuse
 	}
@@ -92,7 +92,7 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 			return nil, n.runtimeGoneErr(id, gone)
 		}
 		if rt, starting := n.companionStarting(id); starting {
-			return nil, errRuntimeAway(rt)
+			return nil, n.runtimeAway(ctx, rt)
 		}
 		return nil, nil
 	}
@@ -119,7 +119,7 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 		// The runtimes asked are others; the session's own companion has not connected yet. Nothing is remembered as
 		// unclaimed, so it is asked once it has.
 		if rt, starting := n.companionStarting(id); starting {
-			return nil, errRuntimeAway(rt)
+			return nil, n.runtimeAway(ctx, rt)
 		}
 	}
 	n.runtimes.unclaim(id, gone)
@@ -253,11 +253,11 @@ func (n *Node) hasOwnSession(id string) bool {
 	return false
 }
 
-// errRuntimeAway: a session of a runtime that is not connected (its app is closed, the plugin is off). Nothing was
-// sent; the hub may let the app send it again.
-func errRuntimeAway(label string) error {
-	return &rpc.Error{Message: fmt.Sprintf("%s 没有连上这台电脑的 Persona（%s 没在运行，或插件没装好），没有发出去", label, label),
-		Code: "runtime_away", Data: json.RawMessage(`{"delivered":"none"}`)}
+// runtimeAway: a session of a runtime that is not connected (its app is closed, the plugin is off, or it is restarting
+// and coming back: runtimeextras.Rejoins), worded in ctx's language (runtimeextras.Away). Nothing was sent.
+func (n *Node) runtimeAway(ctx context.Context, label string) error {
+	coming := n.runtimes != nil && n.runtimes.rejoins.Coming(label, time.Now())
+	return runtimeextras.Away(i18n.From(ctx), label, coming)
 }
 
 // errRuntimeUnsupported: a session.* call the session's runtime has nothing for (no terminal, no TUI modes, a cap it

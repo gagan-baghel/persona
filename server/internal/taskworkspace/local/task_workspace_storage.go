@@ -80,8 +80,8 @@ func (e *Executor) inspectCheckoutStorage(ctx context.Context, r *taskworkspace.
 	if err := ctx.Err(); err != nil {
 		return target, "scan_budget"
 	}
-	if code := e.checkReclaimCheckout(ctx, r); code != "" {
-		return target, code
+	if problem := e.checkReclaimCheckout(ctx, r); problem != nil {
+		return target, problem.Code
 	}
 	admin, err := managedworkspace.ReadGit(ctx, r.Path, "rev-parse", "--absolute-git-dir")
 	if err != nil {

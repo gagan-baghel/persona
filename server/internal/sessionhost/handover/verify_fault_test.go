@@ -1,4 +1,4 @@
-package node
+package handover_test
 
 import (
 	"context"
@@ -13,9 +13,9 @@ import (
 // Without the explicit drill variable the injection hook is nil: the adoption coordinator runs the normal Verify
 // path with no added behavior and no per-call cost.
 func TestHandoverVerifyFaultHookDisabledByDefault(t *testing.T) {
-	t.Setenv(handoverVerifyFaultEnv, "")
-	if h := handoverVerifyFaultHook(); h != nil {
-		t.Fatalf("hook with unset/empty %s = %v, want nil", handoverVerifyFaultEnv, h)
+	t.Setenv(handover.VerifyFaultEnv, "")
+	if h := handover.VerifyFaultHook(); h != nil {
+		t.Fatalf("hook with unset/empty %s = %v, want nil", handover.VerifyFaultEnv, h)
 	}
 }
 
@@ -23,8 +23,8 @@ func TestHandoverVerifyFaultHookDisabledByDefault(t *testing.T) {
 // handover.ErrVerify, so the coordinator's existing rollback chain classifies and handles it. The failure is
 // synthetic and independent of the report contents.
 func TestHandoverVerifyFaultHookInjectsSyntheticMismatch(t *testing.T) {
-	t.Setenv(handoverVerifyFaultEnv, "1")
-	hook := handoverVerifyFaultHook()
+	t.Setenv(handover.VerifyFaultEnv, "1")
+	hook := handover.VerifyFaultHook()
 	if hook == nil {
 		t.Fatal("the injection hook is nil with the drill variable set")
 	}
@@ -35,7 +35,7 @@ func TestHandoverVerifyFaultHookInjectsSyntheticMismatch(t *testing.T) {
 	if !errors.Is(err, handover.ErrVerify) {
 		t.Fatalf("injected error %v does not wrap handover.ErrVerify", err)
 	}
-	if !strings.Contains(err.Error(), handoverVerifyFaultEnv) {
+	if !strings.Contains(err.Error(), handover.VerifyFaultEnv) {
 		t.Fatalf("injected error %q does not name the injection switch", err.Error())
 	}
 	if err := hook(context.Background(), sessionhost.Report{}); err == nil {

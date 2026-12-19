@@ -281,8 +281,8 @@ func TestClaudeResumeSignedOutOnAGuessedLauncherSaysSo(t *testing.T) {
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	writeTranscript(t, home, cwd, sidA, time.Now().Add(-time.Hour),
 		`{"type":"user","cwd":"`+cwd+`","message":{"role":"user","content":"hi"},"uuid":"u1"}`)
-	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, {Name: "claude-work", ConfigDir: filepath.Join(home, ".claude-work")},
-		{Name: "claude-gw", BaseURL: "https://gw.example.com"}, {Name: "codex", Agent: "codex"}})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"}, proto.Launcher{Name: "claude-work", ConfigDir: filepath.Join(home, ".claude-work")},
+		proto.Launcher{Name: "claude-gw", BaseURL: "https://gw.example.com"}, proto.Launcher{Name: "codex", Agent: "codex"})
 
 	_, err := request(t, n, "session.start", map[string]any{"resume_session_id": sidA, "prompt": "go on", "resume_automatic": true})
 	if err == nil {

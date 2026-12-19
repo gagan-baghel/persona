@@ -548,6 +548,9 @@ export function startRum(deps: RumDeps): () => void {
       const latest = open[open.length - 1];
       const op = latest && latest.attachUntil >= 0 && at - latest.start <= PRESS_MS ? latest : begin("route", at, { name, source: "route", page: next.page });
       rename(op, name, "route");
+      // A switch still waiting for its chat's data when the person goes on never gets it: it ends cancelled now, not
+      // at SWITCH_MAX_MS as a timeout that counts a wait nobody had.
+      for (const o of [...open]) if (o !== op && o.name === "chat.switch" && o.waits.has("data")) end(o, "cancelled", at);
       op.page = next.page;
       op.from = prev.page;
       if (op.nameTimer !== null) {

@@ -75,7 +75,7 @@ func (s *Service) ownsDurableWaiting(entry approvaldurable.JournalEntry) bool {
 // retainDurableWaiting says whether the journal's waiting durable card entry is still to be kept after a restart
 // (the component's RetainWaiting).
 func (s *Service) retainDurableWaiting(ctx context.Context, entry approvaldurable.JournalEntry) (bool, error) {
-	return s.approvalDurable().RetainWaiting(ctx, entry.ID, entry.CreatedAt, func() bool { return s.ownsDurableWaiting(entry) })
+	return s.approvalDurable().RetainWaitingWithAbort(ctx, entry, func() bool { return s.ownsDurableWaiting(entry) }, s.approvalJournalAborted)
 }
 
 // prepareRestoredDurableLocked rehydrates a pending durable prepared card under s.fleet.mu (the component's

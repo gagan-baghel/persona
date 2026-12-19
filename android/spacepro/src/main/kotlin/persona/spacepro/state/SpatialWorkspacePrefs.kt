@@ -174,7 +174,7 @@ object SpatialWorkspacePrefs {
     ): SpatialWorkspaceSnapshot? {
         if (snapshot == null || state.workspaceMode == WorkspaceMode.Unpaired) return null
         val pendingRemovals = state.agentLifecycle.pendingRemovals
-        val onlineMachineIds = state.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+        val onlineMachineIds = state.onlineMachineIds
         val validDetached = snapshot.normalizedDetachedKeys.filter { key ->
             key !in pendingRemovals &&
                 key.machineId in onlineMachineIds &&
@@ -195,7 +195,7 @@ object SpatialWorkspacePrefs {
             state.sessions.any { it.assistant && !it.archived && it.key == key }
         }
         val validMachine = snapshot.selectedMachineId?.takeIf { id ->
-            state.machines.any { it.id == id }
+            id in state.machineById
         }
         val resolved = SpatialWorkspaceSnapshot(
             detachedAgentKey = validDetached.firstOrNull(),

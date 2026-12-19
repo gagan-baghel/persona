@@ -206,8 +206,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	for _, sess := range standalone {
 		go s.reconnectedTurnEnd(machine, sess, now)
 	}
-	for _, group := range byTask {
-		go s.reconnectedTaskEnd(machine, connected, group, now)
+	for todo, group := range byTask {
+		go s.reconnectedTaskEnd(machine, todo, connected, group, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_drain.go, #6394)
@@ -274,17 +274,17 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
-// reconnectedTaskEnd aggregates all unsure reconnect stops for one open task on one machine connection batch so a
-// closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open, unreadable,
-// or interrupted.
-func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, group []proto.Session, observedAt time.Time) {
+// reconnectedTaskEnd aggregates all unsure reconnect stops for one open task, todo, on one machine connection batch so
+// a closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open,
+// unreadable, or interrupted.
+func (s *Service) reconnectedTaskEnd(machine, todo string, conn time.Time, group []proto.Session, observedAt time.Time) {
 	ctx, now := context.Background(), time.Now()
 	for _, sess := range group {
 		if taskapp.SessionSettleVeto(sess, now) || taskapp.SessionPendingWorkVeto(sess) {
 			return
 		}
 	}
-	rep, _, ok := s.verifyReconnectRows(ctx, machine, conn, group, true)
+	rep, _, ok := s.verifyReconnectRows(ctx, machine, todo, conn, group, true)
 	if !ok {
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(group[0].SessionID))
 		return

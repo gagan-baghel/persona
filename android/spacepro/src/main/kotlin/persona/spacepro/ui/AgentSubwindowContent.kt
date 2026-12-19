@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,7 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
 import com.pico.spatial.ui.design.TitleBar
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import persona.core.contracts.AgentState
@@ -153,7 +155,7 @@ fun CompanionSubwindowContent(
         if (mode == SubwindowMode.None || mode == SubwindowMode.PicoHooks) return
         val inspectedKey = (mode as? SubwindowMode.AgentInspector)?.sessionKey
         val inspectedSession = inspectedKey?.let { key ->
-            state.sessions.firstOrNull { it.key == key }?.let(state.agentLifecycle::effectiveSession)
+            state.sessionByKey[key]?.let(state.agentLifecycle::effectiveSession)
         }
         var lifecycleTrayOpen by remember(inspectedKey) { mutableStateOf(false) }
         var modesTrayOpen by remember(inspectedKey) { mutableStateOf(false) }
@@ -161,7 +163,7 @@ fun CompanionSubwindowContent(
             is SubwindowMode.AgentInspector ->
                 inspectedSession?.displayTitle ?: stringResource(R.string.spacepro_computer_sessions)
             is SubwindowMode.TerminalPane -> {
-                val machineName = state.machines.firstOrNull { it.id == mode.paneKey.machineId }?.displayName
+                val machineName = state.machineById[mode.paneKey.machineId]?.displayName
                 val paneTitle = if (mode.isHomeSpace && mode.title.isBlank()) {
                     stringResource(R.string.spacepro_terminals_home_shell)
                 } else {
@@ -230,7 +232,7 @@ fun CompanionSubwindowContent(
                             }
                         }
                         val inspectedMachine = inspectedSession?.let { s ->
-                            state.machines.firstOrNull { it.id == s.machineId && it.online && AgentToolbar.Inspector.remoteScreen }
+                            state.machineById[s.machineId]?.takeIf { it.online && AgentToolbar.Inspector.remoteScreen }
                         }
                         if (inspectedMachine != null && onOpenRemoteScreen != null) {
                             SpatialSecondaryIconButton(
@@ -362,7 +364,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
     swarmBoardActions: SwarmBoardActions? = null,
 ) {
     val palette = LocalSpatialPalette.current
-    val session = state.sessions.firstOrNull { it.key == mode.sessionKey }?.let(state.agentLifecycle::effectiveSession)
+    val session = state.sessionByKey[mode.sessionKey]?.let(state.agentLifecycle::effectiveSession)
 
     if (agentLifecycleActions != null) {
         SpatialAgentLifecycleTray(
@@ -455,7 +457,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     val sessionCards = if (persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(session)) {
                         emptyList()
                     } else {
-                        state.actionableInteractions.filter { it.sessionKey == mode.sessionKey }
+                        state.actionableBySession[mode.sessionKey].orEmpty()
                     }
                     PendingApprovalList(
                         interactions = sessionCards,
@@ -493,6 +495,8 @@ fun LiveTerminalPanel(
     onTerminalViewport: (SessionKey, TerminalPanelRole, TerminalSize) -> Unit = { _, _, _ -> },
     onTerminalPanelGone: (SessionKey, TerminalPanelRole) -> Unit = { _, _ -> },
     onTakeOverTerminal: ((SessionKey) -> Unit)? = null,
+    terminalSnapshotFlow: Flow<persona.spacepro.state.TerminalSnapshot?>? = null,
+    initialTerminalSnapshot: persona.spacepro.state.TerminalSnapshot? = null,
 ) {
     val palette = LocalSpatialPalette.current
     val context = LocalContext.current
@@ -500,8 +504,12 @@ fun LiveTerminalPanel(
     val playSound = rememberSpatialAudioFeedback()
     val metaStyle = spatialMetaStyle()
     val monoStyle = remember(metaStyle) { metaStyle.copy(fontFamily = FontFamily.Monospace) }
-    val snapshot = state.terminalSnapshots[sessionKey]
-    val sessionRow = state.sessions.firstOrNull { it.key == sessionKey }
+    val snapshot = if (terminalSnapshotFlow != null) {
+        terminalSnapshotFlow.collectAsState(initial = initialTerminalSnapshot ?: state.terminalSnapshots[sessionKey]).value
+    } else {
+        state.terminalSnapshots[sessionKey]
+    }
+    val sessionRow = state.sessionByKey[sessionKey]
     val controlState = snapshot?.controlState ?: SpatialTerminalControlState.Unknown
     val canType = !persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(sessionRow) &&
         when {

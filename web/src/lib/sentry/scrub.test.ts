@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ErrorEvent } from "@sentry/react";
 import { pathPattern, scrubText } from "../error-reports";
 import { regionOf, testidOp } from "../rum/names";
-import { frameFile, scrubBreadcrumb, scrubEvent, scrubSpan, urlTemplate, type Scrubbers, type StreamedSpan } from "./scrub";
+import { frameFile, scrubBreadcrumb, scrubEnvelope, scrubEvent, scrubProfile, scrubRecordingEvent, scrubReplayEvent, scrubSpan, scrubUrls, urlTemplate, type Scrubbers, type StreamedSpan } from "./scrub";
 
 const s: Scrubbers = {
   pathPattern,
@@ -131,5 +131,82 @@ describe("scrubSpan", () => {
       "browser.script.source_function_name": "cp",
     }), s);
     expect(out.attributes).toEqual({ "sentry.op": "ui.long-animation-frame", "browser.script.source_url": "/assets/client-Ab12Cd34.js", "browser.script.source_function_name": "cp" });
+  });
+});
+
+describe("replay on error", () => {
+  it("keeps the DOM's URLs as templates and no host, and the page's address as its type", () => {
+    const snapshot = { type: 2, data: { node: { type: 0, childNodes: [{ type: 2, tagName: "div", attributes: { class: "row", style: "background-image: url(https://hub.example.com/api/v1/avatars/alice?v=3)" }, childNodes: [{ type: 3, textContent: "****" }] }] } } };
+    scrubRecordingEvent(snapshot, s);
+    expect(snapshot.data.node.childNodes[0]!.attributes).toEqual({ class: "row", style: "background-image: url(/api/v1/:id/:id)" });
+    const mutation = { type: 3, data: { source: 0, adds: [{ node: { type: 2, tagName: "a", attributes: { "data-x": "/api/v1/sessions/mac-1/abc/items" } } }], attributes: [{ id: 4, attributes: { style: "x: url(https://hub.example.com/assets/a-P3jYeJwi.svg)" } }], texts: [{ id: 5, value: "see https://hub.example.com/x?y=1" }] } };
+    scrubRecordingEvent(mutation, s);
+    expect(mutation.data.adds[0]!.node.attributes).toEqual({ "data-x": "/api/v1/sessions/:id/:id/items" });
+    expect(mutation.data.attributes[0]!.attributes).toEqual({ style: "x: url(/assets/a-P3jYeJwi.svg)" });
+    expect(mutation.data.texts[0]!.value).toBe("see /:id");
+    const meta = { type: 4, data: { href: "https://hub.example.com/sessions/mac-1/abc", width: 1280, height: 800 } };
+    scrubRecordingEvent(meta, s);
+    expect(meta.data.href).toBe("app:///session.chat");
+  });
+
+  it("drops console breadcrumbs, forgets the clicked element, and keeps a request by its template and numbers", () => {
+    expect(scrubRecordingEvent({ type: 5, data: { tag: "breadcrumb", payload: { category: "console", message: "token=1" } } }, s)).toBeNull();
+    const click = { type: 5, data: { tag: "breadcrumb", payload: { category: "ui.click", message: 'button[title="Reply to Alice"]', data: { node: { textContent: "Reply", attributes: { id: "reply-alice" } } } } } };
+    scrubRecordingEvent(click, s);
+    expect(click.data.payload).toEqual({ category: "ui.click", message: "ui.click" });
+    const fetchSpan = { type: 5, data: { tag: "performanceSpan", payload: { op: "resource.fetch", description: "https://hub.example.com/api/v1/kb/notes/plan.md?q=1", data: { method: "GET", statusCode: 200, request: { headers: { a: "b" } }, size: 10 } } } };
+    scrubRecordingEvent(fetchSpan, s);
+    expect(fetchSpan.data.payload).toEqual({ op: "resource.fetch", description: "/api/v1/kb/:id/:id", data: { method: "GET", statusCode: 200, size: 10 } });
+  });
+
+  it("scrubs a whole envelope's recordings and sets their length again, leaving other items as they are", () => {
+    const events = [
+      { type: 4, data: { href: "https://hub.example.com/s/mac-1/abc", width: 1, height: 1 } },
+      { type: 2, data: { node: { type: 2, tagName: "a", attributes: { href: "https://hub.example.com/s/mac-1/abc?x=1" }, childNodes: [{ type: 3, textContent: "**** ****" }] } } },
+      { type: 5, data: { tag: "breadcrumb", payload: { category: "console", message: "Alice" } } },
+    ];
+    const recording = `{"segment_id":0}\n${JSON.stringify(events)}`;
+    const len = new TextEncoder().encode(recording).length;
+    const env = `{"event_id":"e1"}\n{"type":"replay_event"}\n{"replay_id":"r1"}\n{"type":"replay_recording","length":${len}}\n${recording}\n`;
+    const out = scrubEnvelope(env, s)!;
+    const lines = out.split("\n");
+    expect(lines[0]).toBe('{"event_id":"e1"}');
+    expect(lines[1]).toBe('{"type":"replay_event"}');
+    expect(lines[2]).toBe('{"replay_id":"r1"}');
+    const header = JSON.parse(lines[3]!) as { type: string; length: number };
+    const rest = out.slice(out.indexOf(lines[3]!) + lines[3]!.length + 1);
+    const payload = new TextDecoder().decode(new TextEncoder().encode(rest).subarray(0, header.length));
+    expect(header.type).toBe("replay_recording");
+    expect(payload.startsWith('{"segment_id":0}\n')).toBe(true);
+    const kept = JSON.parse(payload.slice(payload.indexOf("\n") + 1)) as { type: number; data: Record<string, unknown> }[];
+    expect(kept.map((e) => e.type)).toEqual([4, 2]);
+    expect(JSON.stringify(kept)).not.toMatch(/hub\.example\.com|mac-1|abc|Alice/);
+    expect(scrubEnvelope('{}\n{"type":"replay_recording","length":3}\nxyz\n', s)).toBeNull();
+  });
+
+  it("names a profile's frames by the app's own script paths only, and keeps only the app's debug images", () => {
+    const chunk = {
+      profiler_id: "p1",
+      debug_meta: { images: [{ type: "sourcemap", code_file: "https://hub.example.com/assets/App-P3jYeJwi.js", debug_id: "d1" }, { type: "sourcemap", code_file: "https://cdn.example.org/x.js", debug_id: "d2" }] },
+      profile: { frames: [{ function: "cp", abs_path: "https://hub.example.com/assets/client-Ab12Cd34.js", lineno: 1, colno: 169329 }, { function: "parse" }, { function: "x", abs_path: "https://cdn.example.org/x.js" }], stacks: [[0]], samples: [] },
+    };
+    const out = scrubProfile(chunk, s) as typeof chunk;
+    expect(out.profile.frames).toEqual([{ function: "cp", abs_path: "app:///assets/client-Ab12Cd34.js", lineno: 1, colno: 169329 }, { function: "parse" }, { function: "x", abs_path: "other" }]);
+    expect(out.debug_meta.images).toEqual([{ type: "sourcemap", code_file: "app:///assets/App-P3jYeJwi.js", debug_id: "d1" }]);
+    const body = JSON.stringify({ profile: { frames: [{ function: "cp", abs_path: "https://hub.example.com/assets/client-Ab12Cd34.js" }] }, debug_meta: { images: [{ code_file: "https://cdn.example.org/x.js" }] } });
+    const env = `{}\n{"type":"profile_chunk","length":${new TextEncoder().encode(body).length}}\n${body}\n`;
+    const scrubbed = scrubEnvelope(env, s)!;
+    const [, header, payload] = scrubbed.split("\n");
+    expect(JSON.parse(header!).length).toBe(new TextEncoder().encode(payload!).length);
+    expect(scrubbed).not.toMatch(/hub\.example\.com|cdn\.example\.org/);
+  });
+
+  it("names a replay's pages by type and its traces without a host, with no user or request", () => {
+    const out = scrubReplayEvent({ type: "replay_event", urls: ["https://hub.example.com/sessions/m/s"], segment_names: ["assistant", "GET hub.example.com"], user: { id: "u" }, request: { url: "x" } } as never, s) as unknown as Record<string, unknown>;
+    expect(out.urls).toEqual(["app:///session.chat"]);
+    expect(out.segment_names).toEqual(["assistant", "GET <host>"]);
+    expect(out.user).toBeUndefined();
+    expect(out.request).toBeUndefined();
+    expect(scrubUrls("a 192.0.2.7:443 b", s)).toBe("a <host> b");
   });
 });

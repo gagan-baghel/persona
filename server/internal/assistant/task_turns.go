@@ -1862,6 +1862,8 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 	return now.State != turnDone || now.Judged != nil && now.deferredAction() == nil
 }
 
+// resumeTurn finishes what a manager before this one, or a look that failed, left of task t's turn e: its judgment.
+// looked: nothing more to try now (a telling the ledger does not store is looked at again).
 func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bool) {
 	if e.deferredAction() != nil {
 		return s.resumeDeferredTaskAction(ctx, t, e)
@@ -1914,8 +1916,7 @@ func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bo
 		}
 	}
 	s.logf("task %s: the judgment of its agent's turn did not land %d times: told unjudged", t.ID, turnJudgeTries)
-	s.applyTaskDone(ctx, t, stretch(), true, taskDoneCheck{}, errors.New("the judgment did not land"))
-	return true
+	return !s.applyTaskDone(ctx, t, stretch(), true, taskDoneCheck{}, errors.New("the judgment did not land"))
 }
 
 func turnClosedEarlier(ctx context.Context, s *Service, t Todo, last proto.Session, end turnClose) bool {

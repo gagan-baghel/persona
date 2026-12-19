@@ -180,8 +180,9 @@ type Record struct {
 	Error               *Problem                     `json:"error,omitempty"`
 	Cleanup             *CleanupResult               `json:"cleanup,omitempty"`
 	Uses                []string                     `json:"uses"`
-	ReclaimClaim        *ReclaimClaim                `json:"reclaim_claim,omitempty"`   // Manager only
-	ReclaimAttempt      int64                        `json:"reclaim_attempt,omitempty"` // Node acknowledgement
+	ReclaimClaim        *ReclaimClaim                `json:"reclaim_claim,omitempty"`    // Manager only
+	ReclaimAttempt      int64                        `json:"reclaim_attempt,omitempty"`  // Node acknowledgement
+	ReclaimFailures     *reclaimFailures             `json:"reclaim_failures,omitempty"` // Manager only
 	ReclaimError        *Problem                     `json:"reclaim_error,omitempty"`
 	StoragePreview      []repository.StorageResource `json:"storage_preview,omitempty"`  // Node reply only
 	StorageRemovals     []repository.StorageRemoval  `json:"storage_removals,omitempty"` // Node reply only

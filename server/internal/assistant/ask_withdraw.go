@@ -217,7 +217,7 @@ func (s *Service) withdrawMessageSend(ctx context.Context, machine, self, id, re
 				close(fence.done)
 				s.fleet.mu.Unlock()
 			}
-	}, s.approvalJournalAborted)
+	}, s.approvalJournalAborted, func(ix proto.Interaction, r proto.Resolution) { s.notifyInteractionEnded(ix, r, "cancelled") })
 }
 
 func (s *Service) commitWithdrawnPrepared(p *pending, fence *clarifyAttempt, reason string) {

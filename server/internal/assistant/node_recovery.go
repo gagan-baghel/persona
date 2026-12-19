@@ -531,8 +531,6 @@ func detectDivergingProgress(old recoveryTarget, other TodoAgent, otherSess prot
 		other.MachineID, other.SessionID, other.Title, other.LinkedAt, otherListed, otherSess, outageStart)
 }
 
-func sessionHasCommitProgress(c proto.Session) bool { return taskapp.SessionHasCommitProgress(c) }
-
 // releaseCoveredNodeAgents releases old Agents on the returning node whose work
 // has already been covered elsewhere, stops live ones, and withdraws their
 // leftover background waits and pending approval gates.
@@ -577,10 +575,6 @@ func unresumableReason(listed bool, c proto.Session, rebooted bool) string {
 
 func nodeMatchTokens(machineID, machineName, hostname string) []string {
 	return taskapp.NodeMatchTokens(machineID, machineName, hostname)
-}
-
-func matchesNodeTokens(text string, tokens []string) bool {
-	return taskapp.MatchesNodeTokens(text, tokens)
 }
 
 func waitingOnNodeStep(c proto.Session, tokens []string) (string, bool) {

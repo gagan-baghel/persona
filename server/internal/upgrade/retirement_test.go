@@ -41,12 +41,25 @@ type retirement struct {
 	} `json:"requires"`
 	Providers []provider `json:"providers"`
 	Consumers []selector `json:"consumers"`
-	Evidence  []struct {
+	// FallbackConsumers are client call points that intentionally still speak a
+	// legacy route to an older Hub. They are not residual consumers of the
+	// server Provider being removed while their declared Hub-protocol window is
+	// still legal for this build; they stay visible in the report.
+	FallbackConsumers []fallbackConsumer `json:"fallback_consumers"`
+	Evidence          []struct {
 		Check string `json:"check"`
 		URL   string `json:"url"`
 	} `json:"evidence"`
 	State     string `json:"state"`
 	RemovedIn string `json:"removed_in"`
+}
+
+// fallbackConsumer pairs a consumer selector with the lowest Hub protocol
+// generation for which that legacy-Hub fallback is still retained. A zero
+// value is rejected: the window must be declared, never defaulted to 0.
+type fallbackConsumer struct {
+	selector
+	MinSupportedHubProtocol int `json:"min_supported_hub_protocol"`
 }
 
 type selector struct {
@@ -111,6 +124,11 @@ func decodeRetirements(data []byte) (retirementLedger, error) {
 		for _, s := range r.Consumers {
 			if !s.valid() {
 				return l, fmt.Errorf("%s: invalid consumer %+v", r.ID, s)
+			}
+		}
+		for _, f := range r.FallbackConsumers {
+			if !f.valid() || f.MinSupportedHubProtocol < 1 {
+				return l, fmt.Errorf("%s: invalid fallback consumer %+v", r.ID, f)
 			}
 		}
 		targets = append(targets, r.Providers...)
@@ -366,6 +384,9 @@ func retirementSources(t *testing.T, root string, l retirementLedger) retirement
 		for _, s := range r.Consumers {
 			args = append(args, "-e", s.needle())
 		}
+		for _, f := range r.FallbackConsumers {
+			args = append(args, "-e", f.needle())
+		}
 	}
 	// Git narrows the search to text candidates, including new unstaged files.
 	names := retirementGit(t, root, append(append(args, "--"), productionRoots...)...)
@@ -423,9 +444,56 @@ func routeUse(method, line, rest string, loc []int) bool {
 }
 
 func (r retirement) consumers(tree retirementTree, excluded map[string][]sourceSpan) []string {
+	return r.scanSelectors(tree, excluded, r.Consumers)
+}
+
+// fallbackHits returns the locations matched by fallback selectors whose
+// declared Hub-protocol window is still legal for this build. A declaration
+// above the current protocol, or below the baseline, protects nothing.
+func (r retirement) fallbackHits(tree retirementTree, excluded map[string][]sourceSpan, policy releasePolicy) []string {
+	active := make([]selector, 0, len(r.FallbackConsumers))
+	for _, f := range r.FallbackConsumers {
+		if fallbackWindowActive(f.MinSupportedHubProtocol, policy) {
+			active = append(active, f.selector)
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	return r.scanSelectors(tree, excluded, active)
+}
+
+// fallbackWindowActive reports whether minHubProtocol is a Hub generation this
+// build still speaks: the baseline is protocol 1 and policy.Protocol is the
+// current generation. A window that starts above the current generation is a
+// future declaration and must not exempt residual code today.
+func fallbackWindowActive(minHubProtocol int, policy releasePolicy) bool {
+	return minHubProtocol >= 1 && policy.Protocol >= minHubProtocol
+}
+
+// subtractLocations returns the sorted unique entries of hits that are not in
+// protected (both slices are file:line locations produced by the scanner).
+func subtractLocations(hits, protected []string) []string {
+	if len(protected) == 0 {
+		return hits
+	}
+	guard := make(map[string]bool, len(protected))
+	for _, p := range protected {
+		guard[p] = true
+	}
+	var out []string
+	for _, h := range hits {
+		if !guard[h] {
+			out = append(out, h)
+		}
+	}
+	return slices.Compact(slices.Clone(out))
+}
+
+func (r retirement) scanSelectors(tree retirementTree, excluded map[string][]sourceSpan, selectors []selector) []string {
 	var hits []string
-	patterns := make([]*regexp.Regexp, len(r.Consumers))
-	for i, s := range r.Consumers {
+	patterns := make([]*regexp.Regexp, len(selectors))
+	for i, s := range selectors {
 		patterns[i] = s.pattern(true)
 	}
 	for file, src := range tree {
@@ -437,7 +505,7 @@ func (r retirement) consumers(tree retirementTree, excluded map[string][]sourceS
 			}
 			text = string(b)
 		}
-		for i, s := range r.Consumers {
+		for i, s := range selectors {
 			needle := s.needle()
 			if !strings.Contains(text, needle) {
 				continue
@@ -524,7 +592,7 @@ func (l retirementLedger) checkBase(base retirementLedger) error {
 }
 
 type retirementReport struct {
-	protected, manual, consumers []string
+	protected, manual, consumers, fallback []string
 }
 
 func (r retirement) report(l retirementLedger, p releasePolicy, consumers []string) retirementReport {
@@ -595,10 +663,13 @@ func (l retirementLedger) audit(tree retirementTree, policy releasePolicy, show 
 			return fmt.Errorf("%s: %w", r.ID, err)
 		}
 		hits := r.consumers(tree, excluded)
+		fallback := r.fallbackHits(tree, excluded, policy)
+		blocking := subtractLocations(hits, fallback)
 		if show != nil {
 			show(r, hits)
 		}
-		a := r.report(l, policy, hits)
+		a := r.report(l, policy, blocking)
+		a.fallback = fallback
 		if removed && !a.ready() {
 			return fmt.Errorf("%s: removal blocked: %+v", r.ID, a)
 		}
@@ -655,7 +726,10 @@ func TestRetirementInventory(t *testing.T) {
 	p := inventoryPolicy(t, real)
 	t.Logf("Minimum client protocol %d, verified bridge %q, %d retirements, %d permanent targets", p.MinClientProtocol, p.RecommendedBridge, len(l.Items), len(l.Keep))
 	show := func(r retirement, hits []string) {
-		a := r.report(l, p, hits)
+		fallback := r.fallbackHits(tree, nil, p)
+		blocking := subtractLocations(hits, fallback)
+		a := r.report(l, p, blocking)
+		a.fallback = fallback
 		t.Logf("%s (%s)", r.ID, r.Kind)
 		for _, target := range r.Providers {
 			t.Logf("  Provider: %s", target)
@@ -671,8 +745,11 @@ func TestRetirementInventory(t *testing.T) {
 		if len(a.manual) > 0 {
 			t.Logf("  Manual verification required: %s", strings.Join(a.manual, ", "))
 		}
-		if len(hits) > 0 {
-			t.Logf("  Blocked by consumer candidates (%d):\n    %s", len(hits), strings.Join(hits, "\n    "))
+		if len(a.fallback) > 0 {
+			t.Logf("  Legacy-Hub fallback consumers inside the supported window (%d):\n    %s", len(a.fallback), strings.Join(a.fallback, "\n    "))
+		}
+		if len(blocking) > 0 {
+			t.Logf("  Blocked by residual consumer candidates (%d):\n    %s", len(blocking), strings.Join(blocking, "\n    "))
 		}
 	}
 	if err := l.audit(tree, real, show); err != nil {

@@ -133,8 +133,8 @@ fun AgentsPane(
     ) {
         state.filteredAgentSessions
     }
-    val machines = remember(state.machines) { state.machines.associateBy { it.id } }
-    val target = if (state.selectedMachineFilterId == null) state.machines.firstOrNull { it.online } else machines[state.selectedMachineFilterId]
+    val machines = state.machineById
+    val target = if (state.selectedMachineFilterId == null) state.firstOnlineMachine else machines[state.selectedMachineFilterId]
     val live = state.workspaceMode as? WorkspaceMode.Live
     val livePresentation = live?.connectionState?.spatialPresentation()
     var choosingLauncher by remember(live?.hubId, target?.id, live?.connectionState) { mutableStateOf(false) }
@@ -332,7 +332,9 @@ fun AgentsPane(
                 mutableStateOf(emptySet<String>())
             }
             val showMachineName = state.selectedMachineFilterId == null && state.agentTree.size > 1
-            val waiting = sessions.count(state::isSessionNeedsYou)
+            val waiting = remember(sessions, state.actionableCountBySession) {
+                sessions.count(state::isSessionNeedsYou)
+            }
             val split = state.agentFilter == AgentQuickFilter.All && waiting in 1 until sessions.size
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -363,8 +365,8 @@ fun AgentsPane(
                                 AgentSessionRow(
                                     session = session,
                                     machine = machine,
-                                    isPinned = state.agentLifecycle.isPinned(session),
-                                    isMuted = state.agentLifecycle.isMuted(session),
+                                    isPinned = state.isSessionPinned(session),
+                                    isMuted = state.isSessionMuted(session),
                                     onOpen = { onInspectSession(session.key) },
                                     onPopOut = { onPopOutSession(session.key) },
                                     onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
@@ -388,8 +390,8 @@ fun AgentsPane(
                         AgentSessionRow(
                             session = session,
                             machine = machine,
-                            isPinned = state.agentLifecycle.isPinned(session),
-                            isMuted = state.agentLifecycle.isMuted(session),
+                            isPinned = state.isSessionPinned(session),
+                            isMuted = state.isSessionMuted(session),
                             onOpen = { onInspectSession(session.key) },
                             onPopOut = { onPopOutSession(session.key) },
                             onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },

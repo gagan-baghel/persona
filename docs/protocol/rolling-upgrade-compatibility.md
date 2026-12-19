@@ -48,6 +48,15 @@ configuration, deployed clients, third-party integrations, private scripts and r
 For each required check, record an `evidence` entry with the matching `check` and an HTTPS `url` to the
 reviewed result. Reviewers verify the evidence itself. An empty scan alone cannot establish readiness.
 
+A provider can additionally declare `fallback_consumers`: selectors for the literal call points old clients
+keep using as a legacy-Hub fallback, each with `min_supported_hub_protocol`. A fallback hit is subtracted
+from the blocking consumers only while the compiled Hub protocol lies inside the declared window
+(`min_supported_hub_protocol <= protocol`); the inventory prints the protected locations separately. The
+declaration is scoped to those exact selectors and locations, so an undeclared residual occurrence of the
+same route, key or symbol still blocks removal, and a window whose floor is ahead of the current protocol
+protects nothing. This is only a precise exemption for a reviewed fallback path, never a blanket
+`consumers` waiver.
+
 Once all conditions hold and no consumers remain, remove only the named providers in a reviewed change.
 Set `state` to `removed`, record the release in `removed_in` and keep the selectors to block reintroduction.
 The guard compares with the merge base and follows Git file renames under the same ID. Keep runtime

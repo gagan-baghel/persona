@@ -1404,6 +1404,17 @@ snapshot the conversation has seen (`TestAssistantOnARuntimeSendsASlashCommandOn
 doubled text because the chat is drawn from the agent's own transcript: when a user bubble looks wrong, compare it with
 the hub's record of what was sent before looking at the client.
 
+## Maintenance in front of a message is the message's wait (#35565)
+
+An Antigravity Assistant conversation at its soft window (`assistant.main_compact_window`) was compacted before the
+next message whenever that message came within the idle sweep's one-minute grace: on one production hub 23 of 25 of
+these compactions, each holding the send 24 to 75 seconds until the checkpoint. Run such maintenance in the pause after
+a turn, let a message that arrives meanwhile reach the runtime's queue, and hold a message only when its turn could
+overflow (close to the model's hard limit). A start that has to happen at a given moment cannot use `TryTake` on the
+session's write lock: a session list being built takes that lock for a moment (`refreshAgyCompactions`), and the
+turn-end start was skipped in one of the first runs of its test. Check that no input is pending, wait for the lock,
+and check again (`sessionexec.Directory.TakeIdle`, used by `compactAgyAtTurnEnd`; `TestAgyAssistantCompactionOffTheSendPath`).
+
 ## Permanent conversation errors outrank silent-turn hints (#10399)
 
 When merging no-output turn handling, keep account-sealed compaction ahead of `no_output` / `stopped` handling in triage

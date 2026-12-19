@@ -129,14 +129,18 @@ func TestReleaseBridgeRoles(t *testing.T) {
 			t.Errorf("accepted %q without an anchor", role)
 		}
 	}
+	// A self-bridge is a non-tightening waypoint relative to the release it
+	// follows. Raising the format, either client floor or a database minimum /
+	// cutover is unsafe; widening a maximum generation window is exactly the
+	// forward-compatible move a bridge may carry (the old hardcoded fingerprint
+	// wrongly rejected those two widenings).
 	for _, change := range []func(*releasePolicy){
 		func(p *releasePolicy) { p.format = 2 },
 		func(p *releasePolicy) { p.MinClientProtocol = 2 },
 		func(p *releasePolicy) { p.MinAppBuild++ },
 		func(p *releasePolicy) { p.Hub.From = 1 },
 		func(p *releasePolicy) { p.Manager.From = 1 },
-		func(p *releasePolicy) { p.Manager.Write[1]++ },
-		func(p *releasePolicy) { p.Hub.Read[1]++ },
+		func(p *releasePolicy) { p.Hub.Read[0] = 2 },
 	} {
 		p := base
 		change(&p)
@@ -144,6 +148,24 @@ func TestReleaseBridgeRoles(t *testing.T) {
 		plan.Bridge = "self"
 		if _, err := ValidateReleaseTransition(&base, p, plan); err == nil {
 			t.Errorf("accepted unsafe bridge %+v", p)
+		}
+	}
+	for _, change := range []func(*releasePolicy){
+		func(p *releasePolicy) { p.Manager.Write[1]++ },
+		func(p *releasePolicy) { p.Hub.Read[1]++ },
+		func(p *releasePolicy) { p.Manager.Read[1] = 2 },
+	} {
+		p := base
+		change(&p)
+		plan := ordinary
+		plan.Bridge = "self"
+		intent, err := ValidateReleaseTransition(&base, p, plan)
+		if err != nil {
+			t.Errorf("rejected non-tightening window widening %+v: %v", p, err)
+			continue
+		}
+		if intent.bridgeTag != "v0.10.0" {
+			t.Errorf("bridge tag = %q, want v0.10.0", intent.bridgeTag)
 		}
 	}
 	unsafe := base

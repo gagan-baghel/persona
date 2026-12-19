@@ -64,9 +64,10 @@ internal fun SpatialMachinesWorkbench(
         }
     }
     val palette = LocalSpatialPalette.current
-    val cards = remember(state.machines, state.agentSessions, state.pendingInteractions, state.hubParity) {
+    val machines = state.deduplicatedMachines
+    val cards = remember(machines, state.agentSessions, state.pendingInteractions, state.hubParity) {
         SpatialWorkbenchModel.buildMachineCards(
-            machines = state.machines,
+            machines = machines,
             sessions = state.agentSessions,
             parity = state.hubParity,
             actionableCountBySession = state.actionableCountBySession,

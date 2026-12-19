@@ -2279,14 +2279,18 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		cacheOnly := p.CacheOnly && !forced && p.Host == "" && p.Source == ""
 		var ls []proto.Launcher
 		var err error
-		if cacheOnly {
-			launcherCache.Lock()
+		launcherCache.Lock()
+		// An edited startup file clears at like an invalidation: that list is wrong, not just old.
+		if !forced && (cacheOnly || launcherListFreshLocked(time.Now()) || !launcherCache.at.IsZero()) {
 			ls = launcherCache.list
-			launcherCache.Unlock()
-			ls = n.withAgyProfileLaunchers(ls)
-		} else {
-			ls, err = n.launchers(ctx, forced)
 		}
+		launcherCache.Unlock()
+		if ls == nil && !cacheOnly { // only a refresh, or no usable list yet, waits for the login shell
+			ls, err = n.shellLaunchers(ctx, forced)
+		} else if !cacheOnly { // an expired list is answered at once and read again in the background
+			ls, _ = n.cachedLaunchersWithSettings()
+		}
+		ls = n.withAgyProfileLaunchers(ls)
 		if !forced && slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Source == agyProfileSource }) {
 			err = nil
 		}

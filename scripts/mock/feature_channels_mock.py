@@ -30,7 +30,7 @@ REGISTRY = (
     ("terminal_local_output", "beta", "device", False), ("graph_narrow", "beta", "device", False),
     ("kb_topic_tree", "beta", "device", False), ("side_workspace", "beta", "device", False),
     ("selection_menu", "beta", "device", False), ("session_insights", "beta", "device", False),
-    ("terminal_native_vt", "beta", "device", False),
+    ("terminal_native_vt", "beta", "device", False), ("meeting_echo_with_speaker", "beta", "device", False),
 )
 STAGES = {"stable": ("stable", "deprecated"), "beta": ("beta", "stable", "deprecated"), "dev": ("dev", "beta", "stable", "deprecated")}
 STATE = {}

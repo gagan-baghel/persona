@@ -366,6 +366,13 @@ func (c *Component) reconcileExecutingRows(ctx context.Context, st preparedAppro
 // after a restart: the live manager owns it (owns), or its prepared_approvals row and its interaction both still wait,
 // unexpired, for an answer that a known executor can carry out.
 func (c *Component) RetainWaiting(ctx context.Context, id string, createdAt time.Time, owns func() bool) (bool, error) {
+	return c.RetainWaitingWithAbort(ctx, JournalEntry{ID: id, CreatedAt: createdAt}, owns, nil)
+}
+
+// RetainWaitingWithAbort is RetainWaiting with the root's locked journal abort hook so an
+// unfinished journal entry whose durable row already transitioned to 'withdrawn' before a crash
+// is cleanly aborted instead of being terminalized as a generic restart cancellation.
+func (c *Component) RetainWaitingWithAbort(ctx context.Context, entry JournalEntry, owns func() bool, abortJournal func(context.Context, proto.Interaction)) (bool, error) {
 	if owns() {
 		return true, nil
 	}
@@ -373,24 +380,68 @@ func (c *Component) RetainWaiting(ctx context.Context, id string, createdAt time
 	if !ok {
 		return false, nil
 	}
+	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
+	defer cancel()
+	state, storedAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, entry.ID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	var d approvalops.Durable
+	hasDurable := len(envelope) > 0 && json.Unmarshal(envelope, &d) == nil && d.Family() != ""
+	if state == db.PreparedApprovalWithdrawn {
+		matches := entry.CreatedAt.IsZero() || sameTimestampMicro(storedAt, entry.CreatedAt) || (hasDurable && d.CreatedAt().Equal(entry.CreatedAt))
+		if matches {
+			var rec *db.InteractionRecord
+			if recorder, ok := c.host.Store().(interactionRecords); ok {
+				var recErr error
+				rec, recErr = recorder.InteractionRecord(readCtx, entry.ID)
+				if recErr != nil {
+					return false, recErr
+				}
+			}
+			occurAt := storedAt
+			if hasDurable && !d.CreatedAt().IsZero() {
+				occurAt = d.CreatedAt()
+			}
+			ix := entry.JournalInteraction()
+			if ix.CreatedAt.IsZero() {
+				ix.CreatedAt = occurAt
+			}
+			if hasDurable {
+				ix.MachineID = cmp.Or(d.MachineID(), ix.MachineID)
+				ix.SessionID = cmp.Or(d.SessionID(), ix.SessionID)
+				ix.ToolName = cmp.Or(d.ToolName(), ix.ToolName)
+				ix.DecisionClass = d.DecisionClass()
+				ix.Private = d.Private()
+			}
+			recMatched := rec != nil && sameInteractionOrigin(ix, rec.Interaction) &&
+				(sameTimestampMicro(rec.Interaction.CreatedAt, occurAt) || sameTimestampMicro(rec.Interaction.CreatedAt, storedAt))
+			if recMatched {
+				ix = rec.Interaction
+			}
+			journalIx := entry.JournalInteraction()
+			if hasDurable || recMatched {
+				if err := c.finalizeWithdrawnInteraction(ctx, ix, &journalIx, abortJournal, nil); err != nil {
+					return false, err
+				}
+			} else {
+				c.ClearCardNotice(ix.ID, ix.CreatedAt)
+				c.abortJournalEntry(ctx, journalIx, abortJournal)
+			}
+		}
+		return false, nil
+	}
+	if state != db.PreparedApprovalPending || !hasDurable {
+		return false, nil
+	}
 	recorder, ok := c.host.Store().(interactionRecords)
 	if !ok {
 		return false, nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-	defer cancel()
-	state, storedAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, id)
-	if err != nil {
-		return false, err
-	}
-	if !found || state != db.PreparedApprovalPending {
-		return false, nil
-	}
-	var d approvalops.Durable
-	if err := json.Unmarshal(envelope, &d); err != nil {
-		return false, nil
-	}
-	if !createdAt.IsZero() && !d.CreatedAt().Equal(createdAt) && !sameTimestampMicro(storedAt, createdAt) {
+	if !entry.CreatedAt.IsZero() && !d.CreatedAt().Equal(entry.CreatedAt) && !sameTimestampMicro(storedAt, entry.CreatedAt) {
 		return false, nil
 	}
 	if !c.hasPreparedExecutor(d.Family()) {
@@ -400,7 +451,7 @@ func (c *Component) RetainWaiting(ctx context.Context, id string, createdAt time
 	if !expiresAt.After(now) {
 		return false, nil
 	}
-	rec, err := recorder.InteractionRecord(readCtx, id)
+	rec, err := recorder.InteractionRecord(readCtx, entry.ID)
 	if err != nil {
 		return false, err
 	}
@@ -540,16 +591,34 @@ func (c *Component) RestoreLocked(stored proto.Interaction, snap RestoreSnapshot
 // FinalizeUnrestored reconciles a durable card that could not be restored
 // (expired while down, unsupported version, or already terminal in prepared_approvals).
 func (c *Component) FinalizeUnrestored(ctx context.Context, ix proto.Interaction, snap RestoreSnapshot, state string) {
-	c.ClearCardNotice(ix.ID, ix.CreatedAt)
+	_ = c.FinalizeUnrestoredWithAbort(ctx, ix, snap, state, nil)
+}
+
+// FinalizeUnrestoredWithAbort is FinalizeUnrestored with the root's locked journal abort hook
+// so a withdrawn row that crashed before journal cleanup has its surviving journal entry aborted
+// cleanly rather than replaced with generic restart-cancellation text. A transient interaction
+// write failure on a withdrawn row leaves the journal intact and returns an error so startup
+// recovery retries the occurrence.
+func (c *Component) FinalizeUnrestoredWithAbort(ctx context.Context, ix proto.Interaction, snap RestoreSnapshot, state string, abortJournal func(context.Context, proto.Interaction)) error {
 	if state == db.PreparedApprovalExecuting {
-		c.ReconcileInterrupted(ctx)
-		return
+		c.ClearCardNotice(ix.ID, ix.CreatedAt)
+		c.ReconcileInterruptedWithAbort(ctx, abortJournal)
+		return nil
 	}
 	if st, ok := c.host.Store().(preparedApprovalStore); ok && snap.state == db.PreparedApprovalPending {
 		writeCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
 		_ = st.FinishPreparedApproval(writeCtx, ix.ID, snap.createdAt, state)
 		cancel()
 	}
+	if state == db.PreparedApprovalWithdrawn {
+		var journalIx *proto.Interaction
+		if snap.hasJournal {
+			j := ix
+			journalIx = &j
+		}
+		return c.finalizeWithdrawnInteraction(ctx, ix, journalIx, abortJournal, nil)
+	}
+	c.ClearCardNotice(ix.ID, ix.CreatedAt)
 	historyStatus := "cancelled"
 	journalStatus := "cancelled"
 	res := proto.Resolution{Dismiss: true, Reason: "assistant_restarted"}
@@ -564,11 +633,6 @@ func (c *Component) FinalizeUnrestored(ctx context.Context, ix proto.Interaction
 		historyStatus = "failed"
 		journalStatus = "failed"
 		notice = "The assistant restarted while the approved operation was executing. Its execution outcome is uncertain: check current state before retrying; do not assume it applied or that nothing changed."
-	case db.PreparedApprovalWithdrawn:
-		historyStatus = "cancelled"
-		journalStatus = "cancelled"
-		res = proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
-		notice = "The approval card was withdrawn before the owner answered; nothing was applied."
 	case db.PreparedApprovalCompleted:
 		historyStatus = "resolved"
 		journalStatus = "resolved"
@@ -586,6 +650,7 @@ func (c *Component) FinalizeUnrestored(ctx context.Context, ix proto.Interaction
 		(state == db.PreparedApprovalExpired || state == db.PreparedApprovalCancelled || state == db.PreparedApprovalFailed) {
 		c.host.FinishJournal(ctx, ix, journalStatus, notice, histErr == nil)
 	}
+	return nil
 }
 
 // ---- Assistant durable builders and deterministic executors ----

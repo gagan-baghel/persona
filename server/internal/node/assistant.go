@@ -519,7 +519,7 @@ func (n *Node) runtimeResumablePending(id, launcher string) bool {
 
 // checkAssistantResumable verifies that a resume_only send may continue conversation id.
 // Unlike assistantResumable, it distinguishes a truly missing conversation ("is gone") from a runtime conversation
-// whose owning runtime has not connected or pushed its initial session list yet after a restart (errRuntimeAway),
+// whose owning runtime has not connected or pushed its initial session list yet after a restart (runtimeAway),
 // and probes a ready runtime for older sessions outside its recent session window before concluding gone.
 func (n *Node) checkAssistantResumable(ctx context.Context, id, launcher string) error {
 	if n.assistantResumable(id) {
@@ -564,7 +564,7 @@ func (n *Node) checkAssistantResumable(ctx context.Context, id, launcher string)
 	}
 	if rt != nil {
 		if !rt.listedSessions() {
-			return errRuntimeAway(cmp.Or(rt.label(), rl, "runtime"))
+			return n.runtimeAway(ctx, cmp.Or(rt.label(), rl))
 		}
 		if !hasState {
 			return fmt.Errorf("conversation %s is gone", id)
@@ -573,7 +573,7 @@ func (n *Node) checkAssistantResumable(ctx context.Context, id, launcher string)
 			return fmt.Errorf("conversation %s is gone", id)
 		}
 		if rt.peer == nil {
-			return errRuntimeAway(cmp.Or(rt.label(), rl, "runtime"))
+			return n.runtimeAway(ctx, cmp.Or(rt.label(), rl))
 		}
 		cctx, cancel := context.WithTimeout(ctx, runtimeClaimTimeout)
 		var page struct {
@@ -589,20 +589,20 @@ func (n *Node) checkAssistantResumable(ctx context.Context, id, launcher string)
 			n.runtimes.unclaim(id, err)
 			return fmt.Errorf("conversation %s is gone", id)
 		}
-		return errRuntimeAway(cmp.Or(rt.label(), rl, "runtime"))
+		return n.runtimeAway(ctx, cmp.Or(rt.label(), rl))
 	}
 	if hasState && (runtimeSessionID(id) || st.EngineRuntime != "" || st.RemoteAgent || n.isManagedRuntimeLauncher(rl)) {
-		return errRuntimeAway(cmp.Or(rl, st.EngineRuntime, "runtime"))
+		return n.runtimeAway(ctx, cmp.Or(rl, st.EngineRuntime))
 	}
 	if n.isManagedRuntimeLauncher(launcher) {
-		return errRuntimeAway(launcher)
+		return n.runtimeAway(ctx, launcher)
 	}
 	if runtimeSessionID(id) {
 		if label, pending := n.runtimes.unlistedAssistantRuntime(); pending {
-			return errRuntimeAway(cmp.Or(rl, label, "runtime"))
+			return n.runtimeAway(ctx, cmp.Or(rl, label))
 		}
 		if rtID, pending := n.pendingAutoCompanionRuntime(id); pending {
-			return errRuntimeAway(cmp.Or(rl, rtID, "runtime"))
+			return n.runtimeAway(ctx, cmp.Or(rl, rtID))
 		}
 	}
 	return fmt.Errorf("conversation %s is gone", id)
@@ -1021,7 +1021,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				var known bool
 				targetRuntime, label, known = n.runtimes.belongs(id)
 				if targetRuntime == nil && known {
-					return "", errRuntimeAway(cmp.Or(label, rl))
+					return "", n.runtimeAway(ctx, cmp.Or(label, rl))
 				}
 			}
 			if !n.runtimeSupportsGuest(targetRuntime) {
@@ -1044,7 +1044,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				var known bool
 				targetRuntime, label, known = n.runtimes.belongs(id)
 				if targetRuntime == nil && known && st.Origin == originInbox {
-					return "", errRuntimeAway(cmp.Or(label, rl))
+					return "", n.runtimeAway(ctx, cmp.Or(label, rl))
 				}
 			}
 			if !n.runtimeSupportsInbox(targetRuntime) {
@@ -1506,6 +1506,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if idle {
 			missingMCPRebuild := n.missingPersonaMCP.RebuildPending(p.id)
 			mcpSchemaStale = n.staleCatalog(ctx, p) || missingMCPRebuild
+			timing.Mark("catalog_checked", true) // the hub's tool catalog, asked on every idle send (mcp.tools)
 			// Registering the owner after an empty start can change the visible tools.
 			// Until Codex writes a rollout, this process is the only copy of the thread.
 			// Defer just the catalog restart and keep the launch digest for the next idle send.
@@ -1524,6 +1525,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	writePolicyStale := false
 	if p != nil && (p.agent == "claude" || p.agent == "codex") {
 		launchPolicy, policyKnown, policyCurrent := n.assistantWriteLaunchPolicyCurrent(ctx, execution)
+		timing.Mark("policy_checked", true) // the write policy, asked of the hub when the kept one is a minute old
 		if !policyKnown && launchPolicy.IsZero() || !policyCurrent && execpolicy.KeepSandbox(p.writeLaunchPolicy, launchPolicy) {
 			// No policy to go by (none fetched, or invalidated), or one that cannot be verified and would drop its OS
 			// sandbox: the process keeps the boundary it was started with, never restarted without it (a replacement
@@ -1900,6 +1902,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	commit := func() {}
 	if hasInput {
 		answer := <-snapc
+		timing.Mark("context_received", true)
 		if n.contextOlder(id, answer) { // an overlapping send went first with a newer read (assistant_context.go)
 			answer = n.assistantContextForCwd(id, cwd, text)
 		}

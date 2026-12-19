@@ -3,7 +3,7 @@
 // fragment, user, IP or user agent. The rules of lib/error-reports.ts and lib/rum/ apply: an API path is its pattern
 // (`:id` for every segment that is not one of the API's words), a page is its type, a control its listed
 // `data-testid`'s operation or its region. The Persona server forwards what is left as it is; the backend scrubs again.
-import type { Breadcrumb, BreadcrumbHint, BrowserOptions, ErrorEvent } from "@sentry/react";
+import type { Breadcrumb, BreadcrumbHint, BrowserOptions, ErrorEvent, Event as SentryEvent } from "@sentry/react";
 
 /** A span as the SDK streams it (the argument of beforeSendSpan). */
 export type StreamedSpan = Parameters<NonNullable<BrowserOptions["beforeSendSpan"]>>[0];
@@ -169,3 +169,184 @@ function hostless(text: string, s: Scrubbers): string {
 
 /** A page's type as lib/rum/names.ts names it ("assistant", "session.chat", "settings/labs"). */
 const PAGE = /^[a-z][a-z0-9-]*(?:[./][a-z0-9-]+)?$/;
+
+// ── replay on error (lib/sentry/sentry-replay.ts) ──────
+
+/** A URL anywhere in a text: absolute, or a path of the app's API. */
+const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>()]+|\/api\/v1\/[^\s'"<>()]*/gi;
+
+/** text with every URL in it as its template and no host or address left (an attribute's value, a style). */
+export function scrubUrls(text: string, s: Scrubbers): string {
+  return hostless(text.replace(URL_IN_TEXT, (u) => urlTemplate(u, s)), s);
+}
+
+type Recorded = { type?: number; data?: Record<string, unknown> };
+type RecordedNode = { attributes?: Record<string, unknown>; textContent?: unknown; childNodes?: unknown[] };
+
+function scrubNode(node: unknown, s: Scrubbers) {
+  if (!node || typeof node !== "object") return;
+  const n = node as RecordedNode;
+  if (n.attributes && typeof n.attributes === "object") {
+    for (const [k, v] of Object.entries(n.attributes)) if (typeof v === "string") n.attributes[k] = scrubUrls(v, s);
+  }
+  if (typeof n.textContent === "string") n.textContent = scrubUrls(n.textContent, s);
+  if (Array.isArray(n.childNodes)) for (const c of n.childNodes) scrubNode(c, s);
+}
+
+const RRWEB_FULL_SNAPSHOT = 2;
+const RRWEB_INCREMENTAL = 3;
+const RRWEB_META = 4;
+const RRWEB_CUSTOM = 5;
+const RRWEB_MUTATION = 0;
+
+/** A recorded event as it may be kept (beforeAddRecordingEvent): the page's DOM with every URL in an attribute or a
+ *  style as its template and no host left (its text, inputs and media are masked by the recorder itself), the page's
+ *  address as its type, a breadcrumb as scrubBreadcrumb keeps one (no console, no clicked element's text or
+ *  attributes), a request or a resource by its template and its numbers. */
+export function scrubRecordingEvent<E>(event: E, s: Scrubbers): E | null {
+  const e = event as Recorded;
+  const data = e.data;
+  if (!data) return event;
+  switch (e.type) {
+    case RRWEB_FULL_SNAPSHOT:
+      scrubNode(data.node, s);
+      return event;
+    case RRWEB_INCREMENTAL:
+      if (data.source === RRWEB_MUTATION) {
+        for (const add of (data.adds as { node?: unknown }[] | undefined) ?? []) scrubNode(add.node, s);
+        for (const change of (data.attributes as { attributes?: Record<string, unknown> }[] | undefined) ?? []) {
+          for (const [k, v] of Object.entries(change.attributes ?? {})) if (typeof v === "string") change.attributes![k] = scrubUrls(v, s);
+        }
+        for (const text of (data.texts as { value?: unknown }[] | undefined) ?? []) if (typeof text.value === "string") text.value = scrubUrls(text.value, s);
+      }
+      return event;
+    case RRWEB_META:
+      if (typeof data.href === "string") data.href = `app:///${s.page(data.href)}`;
+      return event;
+    case RRWEB_CUSTOM: {
+      const payload = data.payload as Record<string, unknown> | undefined;
+      if (!payload) return event;
+      if (data.tag === "breadcrumb") {
+        const category = typeof payload.category === "string" ? payload.category : "";
+        if (category === "console") return null;
+        if (category.startsWith("ui.")) {
+          payload.message = category;
+          delete payload.data;
+        } else {
+          const kept = scrubBreadcrumb(payload as Breadcrumb, undefined, s);
+          if (!kept) return null;
+          data.payload = { ...kept, timestamp: payload.timestamp, type: payload.type };
+        }
+      } else if (data.tag === "performanceSpan") {
+        const op = typeof payload.op === "string" ? payload.op : "";
+        if (typeof payload.description === "string") {
+          payload.description = op.startsWith("navigation") ? s.page(payload.description) : urlTemplate(payload.description, s);
+        }
+        const d = payload.data as Record<string, unknown> | undefined;
+        if (d) {
+          const numbers: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(d)) if (typeof v === "number" || k === "method") numbers[k] = v;
+          payload.data = numbers;
+        }
+      }
+      return event;
+    }
+  }
+  return event;
+}
+
+/** A replay's own event as it may leave: the pages it saw by their types, its traces' names without a host, no request,
+ *  user or address. */
+export function scrubReplayEvent(event: SentryEvent, s: Scrubbers): SentryEvent {
+  const e = event as SentryEvent & { urls?: unknown; segment_names?: unknown };
+  if (Array.isArray(e.urls)) e.urls = e.urls.map((u) => (typeof u === "string" ? `app:///${s.page(u)}` : "other"));
+  // the names its traces' root spans had before beforeSendSpan renamed them (a request's: its method and host)
+  if (Array.isArray(e.segment_names)) {
+    e.segment_names = e.segment_names.map((n) => (typeof n !== "string" ? "other" : PAGE.test(n) ? n : hostless(s.scrubText(n), s)));
+  }
+  delete e.user;
+  delete e.request;
+  delete e.server_name;
+  delete e.extra;
+  return e;
+}
+
+/** A profile (a chunk, or a transaction's) as it may leave: every frame's file by the app's own script path
+ *  (app:///assets/<file>, which the deploy's uploaded source maps resolve) or `other`, and the build's debug images only
+ *  for the app's own scripts. Function names are the code's own; the profiler takes no arguments or values. */
+export function scrubProfile(payload: Record<string, unknown>, s: Scrubbers): Record<string, unknown> {
+  const profile = payload.profile as { frames?: { abs_path?: string; filename?: string }[] } | undefined;
+  for (const f of profile?.frames ?? []) {
+    if (f.abs_path !== undefined) f.abs_path = frameFile(f.abs_path, s);
+    if (f.filename !== undefined) f.filename = frameFile(f.filename, s);
+  }
+  const meta = payload.debug_meta as { images?: { code_file?: string }[] } | undefined;
+  if (Array.isArray(meta?.images)) {
+    meta.images = meta.images
+      .map((image) => ({ ...image, code_file: frameFile(image.code_file, s) }))
+      .filter((image) => image.code_file?.startsWith("app://"));
+  }
+  if (typeof payload.transaction === "string") payload.transaction = hostless(s.scrubText(payload.transaction), s);
+  return payload;
+}
+
+/** An envelope with its replay recordings and profiles scrubbed (lib/sentry/sentry-start.ts's transport). The replay
+ *  recorder hands the SDK its DOM snapshots and mutations without any hook (beforeAddRecordingEvent sees custom events
+ *  only) and resolves links, sources and styles to absolute URLs before any mask, so each recording (kept uncompressed
+ *  for this) has every event pass scrubRecordingEvent; a profile's frames name its scripts' URLs, so it passes
+ *  scrubProfile. Each item's length is set again. null when the envelope cannot be read: it is not sent. */
+export function scrubEnvelope(envelope: string, s: Scrubbers): string | null {
+  const bytes = new TextEncoder().encode(envelope);
+  const decoder = new TextDecoder();
+  const NL = 10;
+  let at = bytes.indexOf(NL);
+  if (at < 0) return null;
+  let envelopeOut = `${decoder.decode(bytes.subarray(0, at))}\n`;
+  at++;
+  while (at < bytes.length) {
+    let end = bytes.indexOf(NL, at);
+    if (end < 0) end = bytes.length;
+    const headerText = decoder.decode(bytes.subarray(at, end));
+    at = end + 1;
+    if (!headerText.trim()) continue;
+    let header: { type?: string; length?: number };
+    try {
+      header = JSON.parse(headerText);
+    } catch {
+      return null;
+    }
+    let payload: Uint8Array;
+    if (typeof header.length === "number") {
+      payload = bytes.subarray(at, at + header.length);
+      at += header.length + 1;
+    } else {
+      let stop = bytes.indexOf(NL, at);
+      if (stop < 0) stop = bytes.length;
+      payload = bytes.subarray(at, stop);
+      at = stop + 1;
+    }
+    let text = decoder.decode(payload);
+    if (header.type === "replay_recording") {
+      const cut = text.indexOf("\n");
+      if (cut < 0) return null;
+      try {
+        const events = JSON.parse(text.slice(cut + 1)) as unknown[];
+        const kept = events.map((e) => scrubRecordingEvent(e, s)).filter((e) => e !== null);
+        text = `${text.slice(0, cut)}\n${JSON.stringify(kept)}`;
+      } catch {
+        return null; // compressed or unreadable: never sent unscrubbed
+      }
+      envelopeOut += `${JSON.stringify({ ...header, length: new TextEncoder().encode(text).length })}\n${text}\n`;
+    } else if (header.type === "profile_chunk" || header.type === "profile") {
+      try {
+        text = JSON.stringify(scrubProfile(JSON.parse(text) as Record<string, unknown>, s));
+      } catch {
+        return null;
+      }
+      envelopeOut += `${JSON.stringify({ ...header, ...(typeof header.length === "number" ? { length: new TextEncoder().encode(text).length } : {}) })}\n${text}\n`;
+    } else {
+      envelopeOut += `${headerText}\n${text}\n`;
+    }
+  }
+  return envelopeOut;
+}

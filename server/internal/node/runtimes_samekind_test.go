@@ -27,16 +27,17 @@ func sameKindPaseoHello() map[string]any {
 	return h
 }
 
-// shellLaunchersOf puts launchers in the login shell's list (as withShellLaunchers does with names alone).
+// shellLaunchersOf puts launchers in the login shell's list (as withShellLaunchers does with names alone), fresh, and
+// restores the list and its settings after the test.
 func shellLaunchersOf(t *testing.T, list ...proto.Launcher) {
 	t.Helper()
 	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
+	oldAt, oldList, oldSettings := launcherCache.at, launcherCache.list, launcherCache.settings
 	launcherCache.at, launcherCache.list = time.Now(), list
 	launcherCache.Unlock()
 	t.Cleanup(func() {
 		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
+		launcherCache.at, launcherCache.list, launcherCache.settings = oldAt, oldList, oldSettings
 		launcherCache.Unlock()
 	})
 }

@@ -193,7 +193,7 @@ func sendStoredReport(ctx context.Context, r Request, path string, send Dialer) 
 			log.Printf("worker report %s: could not move to dead-letter: %v", filepath.Base(path), dlErr)
 			return line, nil
 		}
-		recordDeadLetter(r, path, line, moved)
+		recordDeadLetter(r, path, line, moved, true)
 		// Replace the bare hub rejection with an explicit not-delivered result and
 		// the correction path, so the worker never mistakes a dead-lettered
 		// report for one the supervisor received.
@@ -298,7 +298,7 @@ func ReplayReports(ctx context.Context, send Dialer) error {
 			if dlErr != nil {
 				return dlErr
 			}
-			recordDeadLetter(report.req, report.path, line, moved)
+			recordDeadLetter(report.req, report.path, line, moved, false)
 		}
 	}
 	return nil

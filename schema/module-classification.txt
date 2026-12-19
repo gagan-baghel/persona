@@ -1135,6 +1135,7 @@ apple apple/Packages/PersonaScreenKit screen-share
 apple apple/Packages/PersonaSSH core
 apple apple/Packages/PersonaTerminalVT core
 apple apple/Packages/PersonaWire core
+apple apple/Packages/SentrySDK core
 apple apple/Packages/TasksKernel core
 apple apple/Packages/TasksKernel/Sources/PersonalTodos personal-todos
 # --- Android (android/settings.gradle.kts) ----------------------------------------------------------------------

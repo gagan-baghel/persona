@@ -116,14 +116,7 @@ func TestRuntimeWithoutInstanceConnectsAsBefore(t *testing.T) {
 
 func TestRuntimeLauncherNamesHaveOneOwner(t *testing.T) {
 	n, _ := runtimeNode(t)
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude"}, {Name: "shared"}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"}, proto.Launcher{Name: "shared"})
 	hello := func(rt, launcher string) map[string]any {
 		return map[string]any{"runtime": rt, "launcher": launcher, "caps": map[string]any{"start": true, "send": true}}
 	}

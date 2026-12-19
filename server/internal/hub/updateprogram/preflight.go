@@ -241,7 +241,9 @@ func CandidatePreflight(ctx context.Context, r *update.Published, bin string, d 
 		}
 		defer activeHub.Close()
 	}
-	if activeHub != nil {
+	// A floor-only web-dev resolve preview has no built feed or declaration yet: database/contract
+	// verdicts wait for the compiled binary's export; this preview evaluates clients only.
+	if activeHub != nil && !update.DevelopmentResolveFloorPreview(r) {
 		databases, err := InspectHubDatabases(ctx, d.Config, activeHub, policy)
 		if err != nil {
 			logf("update: cannot select active databases: %v", err)

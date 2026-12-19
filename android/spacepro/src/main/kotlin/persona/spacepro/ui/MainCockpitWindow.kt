@@ -1061,7 +1061,7 @@ private fun CockpitContextPane(
                             label = session.displayTitle,
                             detail = listOfNotNull(
                                 session.agentLabel.takeIf(String::isNotBlank),
-                                state.machines.firstOrNull { it.id == session.machineId }?.displayName,
+                                state.machineById[session.machineId]?.displayName,
                             ).joinToString(" · "),
                             selected = false,
                             leading = { SessionMark(R.drawable.ic_lucide_terminal) },
@@ -1199,7 +1199,7 @@ private fun CockpitContextPane(
                         },
                     )
                 }
-                items(state.machines, key = { "machine-${it.id}" }) { machine ->
+                items(state.deduplicatedMachines, key = { "machine-${it.id}" }) { machine ->
                     val machinePending = actionableByMachine[machine.id] ?: 0
                     ContextPaneRow(
                         label = machine.displayName,
@@ -1339,7 +1339,7 @@ internal fun workspaceBadgeMeta(state: SpatialUiState, destination: HubWebDestin
     HubWebDestination.Inbox -> state.hubParity.openInboxCount.takeIf { it > 0 }?.toString()
     HubWebDestination.Todos -> state.hubParity.openTodosCount.takeIf { it > 0 }?.toString()
     HubWebDestination.TokenUsage -> state.hubParity.tokenUsage.todayTokens.takeIf { it > 0L }?.let(::formatCompactTokens)
-    HubWebDestination.Machines -> state.machines.count { it.online }.takeIf { it > 0 }?.toString()
+    HubWebDestination.Machines -> state.onlineMachineCount.takeIf { it > 0 }?.toString()
     HubWebDestination.Extensions -> state.hubParity.enabledExtensionsCount.takeIf { it > 0 }?.toString()
     HubWebDestination.Knowledge, HubWebDestination.Settings -> null
 }

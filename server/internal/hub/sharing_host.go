@@ -172,7 +172,7 @@ func (a sharingHost) ManagerCaller(id string) buswire.Caller {
 func (a sharingHost) BusIdentities(ctx context.Context) ([]db.BusIdentity, error) {
 	bs := a.h.busStore()
 	if bs == nil {
-		return nil, nil
+		return nil, publicshare.ErrNoBusStore
 	}
 	return bs.BusIdentities(ctx)
 }

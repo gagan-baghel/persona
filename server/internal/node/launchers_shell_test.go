@@ -22,17 +22,22 @@ func asBash(t *testing.T, defs, script string) string {
 	return asBashIn(t, t.TempDir(), defs, script)
 }
 
-func TestLauncherScanTimeoutDiscardsIncompleteFramesAndBoundsChildOutput(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses Unix shell process groups")
-	}
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
+// zshHome skips the test where there is no zsh on Unix, else makes a temporary home the login shell (zsh) reads its
+// startup files from.
+func zshHome(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("zsh"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("uses zsh on Unix")
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
 	t.Setenv("SHELL", "/bin/zsh")
+	return home
+}
+
+func TestLauncherScanTimeoutDiscardsIncompleteFramesAndBoundsChildOutput(t *testing.T) {
+	home := zshHome(t)
 	const hang = "exec /bin/sh -c '/bin/sleep 8 & wait'"
 	for name, rc := range map[string]string{
 		"startup":       "echo 'Welcome back'\n" + hang,
@@ -55,23 +60,26 @@ func TestLauncherScanTimeoutDiscardsIncompleteFramesAndBoundsChildOutput(t *test
 	}
 }
 
+// The list's login shell carries PERSONA_LAUNCHER_SCAN=1, so an rc file can skip what the list does not read.
+func TestLauncherScanShellCarriesTheScanMarker(t *testing.T) {
+	home := zshHome(t)
+	writeFile(t, filepath.Join(home, ".zshrc"), "[[ $PERSONA_LAUNCHER_SCAN == 1 ]] && alias scanmarked='claude --model opus'\n")
+	out, err := scanLaunchersFunc(t.Context())
+	if list, _, _, _, _ := mergeLaunchersWithAgyEnv(string(out)); err != nil || !slices.ContainsFunc(list, func(l proto.Launcher) bool {
+		return l.Name == "scanmarked"
+	}) {
+		t.Fatalf("scan = %v, %v; want the alias only a shell with PERSONA_LAUNCHER_SCAN=1 defines", list, err)
+	}
+}
+
 func TestConcurrentLaunchersShareFailedShellScan(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a Unix shell fixture")
-	}
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
+	home := zshHome(t)
 	refreshFinished := func() bool {
 		launcherCache.Lock()
 		defer launcherCache.Unlock()
 		return !launcherCache.fetching
 	}
 	waitFor(t, "previous background launcher refresh", refreshFinished)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "/bin/zsh")
 	stale := []proto.Launcher{{Name: "stale"}}
 	launcherCache.Lock()
 	oldAt, oldList, oldCodex, oldSettings, oldScripts := launcherCache.at, launcherCache.list, launcherCache.codex, launcherCache.settings, launcherCache.scripts

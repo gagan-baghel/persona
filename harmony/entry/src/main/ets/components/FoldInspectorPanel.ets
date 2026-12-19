@@ -29,6 +29,7 @@ import {
   classifyInspectorDetent,
   computeInspectorWidthBounds,
   detectCrossedInspectorDetent,
+  findNearestInspectorDetent,
   INSPECTOR_SPLITTER_HIT_VP,
   snapInspectorWidthOnRelease
 } from '../core/WorkstationLayout';
@@ -117,6 +118,7 @@ export struct FoldInspectorPanel {
   @Event onToggleFloatPulse: () => void = () => {};
   @Event onOpenShortcutsHud: () => void = () => {};
   @Event onFocusPane: () => void = () => {};
+  @Event onTabChanged: (tab: number) => void = (_tab: number) => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private liveView: NativeLiveView = nativeLiveView;
   @Local private rootWidth: number = 0;
@@ -274,6 +276,7 @@ export struct FoldInspectorPanel {
 
   @Monitor('workbenchTab')
   workbenchTabChanged(): void {
+    this.onTabChanged(this.workbenchTab);
     if (this.swarmController) {
       this.swarmController.setVisible(this.workbenchTab === 0);
     }
@@ -1908,7 +1911,8 @@ export struct FoldInspectorPanel {
               this.masterWidthVp,
               this.detailMinVp
             );
-            if (Math.abs(snapped - this.lastDragWidth) >= 2) {
+            if (Math.abs(snapped - this.dragStartWidth) >= 2 &&
+              (Math.abs(snapped - this.lastDragWidth) >= 2 || findNearestInspectorDetent(snapped, 0) !== null)) {
               Haptics.selection();
             }
             this.splitterDragging = false;
