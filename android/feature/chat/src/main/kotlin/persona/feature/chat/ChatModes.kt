@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.*
+import persona.core.contracts.DriverFamily
 import persona.core.contracts.Session
 import persona.core.contracts.api.AgentCreationService
 import persona.core.contracts.api.AgentModel
@@ -75,10 +76,39 @@ object SessionModes {
         Option("ultra", R.string.chat_modes_effort_ultra, R.string.chat_modes_codex_ultra_detail),
     )
 
-    /** A running session's effort choices: its own levels when the hub lists them (a Codex thread on its app-server), Claude Code's otherwise. */
-    fun effortOptions(session: Session): List<Option> =
-        if (session.efforts.isEmpty()) effortLevels
-        else session.efforts.map { id -> codexEffortLevels.firstOrNull { it.id == id } ?: Option(id, 0, 0, raw = id) }
+    /** Whether [session] runs on a companion driver (AGY or a descriptor declaring `dispatch.companion`). */
+    private fun isCompanionDriver(session: Session): Boolean =
+        session.driver?.let { it.family == DriverFamily.Agy || it.dispatch?.companion == true }
+            ?: (session.agent == "agy")
+
+    /**
+     * A running session's effort choices: its own [Session.efforts] when the hub lists them, else the driver
+     * descriptor's known effort levels (empty for unknown drivers without advertised levels), else Claude Code's.
+     */
+    fun effortOptions(session: Session): List<Option> {
+        if (session.efforts.isNotEmpty()) {
+            return session.efforts.map { id -> codexEffortLevels.firstOrNull { it.id == id } ?: Option(id, 0, 0, raw = id) }
+        }
+        session.driver?.let { d ->
+            val known = d.knownEffortLevels
+            if (known.isNotEmpty()) {
+                val preferCodex = d.family == DriverFamily.Codex || d.family == DriverFamily.Traex
+                val primary = if (preferCodex) codexEffortLevels else effortLevels
+                val secondary = if (preferCodex) effortLevels else codexEffortLevels
+                return known.map { level ->
+                    primary.firstOrNull { it.id == level.raw }
+                        ?: secondary.firstOrNull { it.id == level.raw }
+                        ?: Option(level.raw, 0, 0, raw = level.raw)
+                }
+            }
+            return when (d.family) {
+                DriverFamily.Claude -> effortLevels
+                DriverFamily.Codex, DriverFamily.Traex -> codexEffortLevels
+                DriverFamily.Agy, is DriverFamily.Unknown -> emptyList()
+            }
+        }
+        return effortLevels
+    }
 
     /** Claude Code's `/model` aliases (iOS PromptItems.claudeModels): picking one sends `/model <alias>`. */
     val claudeModels = listOf(
@@ -95,7 +125,7 @@ object SessionModes {
      * a Persona conversation.
      */
     fun bypassRestarts(session: Session): Boolean = !session.assistant && !session.stoppedClaudeModes &&
-        session.agent != "agy" && session.canChangeModes &&
+        !isCompanionDriver(session) && session.canChangeModes &&
         session.isClaude && !session.hasSource && !session.paneId.isNullOrBlank() && session.canSend && session.canTerminal &&
         !session.bypassAvailable && session.permissionMode != BYPASS
 
@@ -150,7 +180,7 @@ object SessionModes {
         val note = bypassNote(session)
         // where it can take it while it runs it says what it does, not "only when starting"; else when it takes effect
         val bypass = Option(BYPASS, R.string.chat_modes_bypass, note ?: R.string.chat_modes_bypass_detail_running)
-        val base = if (session.assistant || session.agent == "agy" || session.bypassAvailable || bypassRestarts(session) || stopped) {
+        val base = if (session.assistant || isCompanionDriver(session) || session.bypassAvailable || bypassRestarts(session) || stopped) {
             permissionModes.map {
                 when {
                     it.id == BYPASS -> bypass
@@ -161,7 +191,11 @@ object SessionModes {
         } else {
             permissionModes.filter { it.id != BYPASS }
         }
-        val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() }
+        val descriptorAllowed = session.driver?.let { d ->
+            val modes = d.knownChatPermissionModes.ifEmpty { d.knownPermissionModes }
+            modes.map { it.raw }.takeIf { it.isNotEmpty() }
+        }
+        val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() } ?: descriptorAllowed
         val list = if (allowed != null) base.filter { it.id in allowed } else base
         val current = session.permissionMode
         if (current.isNullOrEmpty() || list.any { it.id == current } || (allowed != null && current !in allowed)) return list
@@ -178,7 +212,7 @@ object SessionModes {
         if (session.listedModes != null) return false
         val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() } ?: return false
         if ("auto" in allowed) return false
-        return session.capabilities?.modes == true || session.assistant || session.agent == "agy"
+        return session.capabilities?.modes == true || session.assistant || isCompanionDriver(session)
     }
 
     /** Localized notice for mode menus when `Auto` was degraded or omitted by the runtime/server (#17279). */
@@ -207,7 +241,7 @@ object SessionModes {
     /** Allow Everything shown but not offered, saying why, where the agent cannot take it while it runs (iOS `bypassUnavailable`). */
     fun bypassUnavailable(session: Session): Option? =
         permissionModes.first { it.id == BYPASS }.takeIf {
-            !session.assistant && session.agent != "agy" && session.canChangeModes && !session.bypassAvailable && session.permissionMode != BYPASS &&
+            !session.assistant && !isCompanionDriver(session) && session.canChangeModes && !session.bypassAvailable && session.permissionMode != BYPASS &&
                 !bypassRestarts(session)
         }
 
@@ -219,7 +253,7 @@ object SessionModes {
      * session lists (#8261) are a switch both ways: only going into Allow Everything asks.
      */
     fun confirmation(session: Session, to: String): Confirmation? = when {
-        session.assistant || session.agent == "agy" || to == current(session) -> null
+        session.assistant || isCompanionDriver(session) || to == current(session) -> null
         to == BYPASS -> Confirmation.AllowEverything
         session.canConfigureStoppedClaudeModes -> null
         session.listedModes != null -> null

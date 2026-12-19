@@ -25,35 +25,40 @@ type stallDecision struct {
 	Key      string
 }
 
-// watchStall evaluates whether an active, successfully observed watch is stalled. It is pure: the
-// caller resolves effective bounds (per-watch values, setting defaults and explicit off) and supplies
-// the current time. maxWait and stallAfter of zero disable their respective rule. The unchanged rule
-// wins when both hold because it names the more specific failure; its key stays stable while the hash
-// is unchanged, so one frozen stretch alerts and escalates once.
+// watchStall evaluates whether an active watch is stalled. It is pure: the caller resolves effective
+// bounds (per-watch values, setting defaults and explicit off) and supplies the current time.
+// maxWait and stallAfter of zero disable their respective rule. max_wait is a parkAt-clock backstop
+// and therefore does not require a successful observation: a watch that never produced one (nil
+// observation, zero CheckedAt, or persistent command failure) must still warn past the bound. The
+// unchanged rule needs a successful reading and wins when both hold because it names the more
+// specific failure; its key stays stable while the hash is unchanged, so one frozen stretch alerts
+// and escalates once.
 func watchStall(parkAt time.Time, next db.ParkWatchObservation, maxWait, stallAfter time.Duration, now time.Time) (stallDecision, bool) {
-	if next.Failure != nil || next.CheckedAt.IsZero() {
-		return stallDecision{}, false
-	}
-	// A condition hit is handled by the existing review wake, never by the stall guard.
+	// A condition hit is handled by the existing review wake, never by the stall guard, including
+	// the max_wait backstop.
 	if next.Hit {
 		return stallDecision{}, false
 	}
-	if stallAfter > 0 && !next.LastChangeAt.IsZero() {
-		// Require a later successful poll than the one that stamped LastChangeAt. ObserveWatch
-		// stamps LastChangeAt on the first/changed reading and leaves it fixed while repeated polls
-		// return the same hash, advancing CheckedAt each time; a changed hash refreshes
-		// LastChangeAt to the same instant as CheckedAt. Thus CheckedAt after LastChangeAt means a
-		// subsequent matching observation exists. Without it a long interval (interval >
-		// stallAfter) or a skipped execution that replays the old observation could fire on a
-		// single reading before the next check was due.
-		repeated := next.CheckedAt.After(next.LastChangeAt)
-		since := next.LastChangeAt
-		if elapsed := now.Sub(since); repeated && elapsed >= stallAfter {
-			hash := next.Result.OutputHash
-			return stallDecision{
-				Kind: stallUnchanged, Since: since, Elapsed: elapsed, Expected: stallAfter,
-				Key: fmt.Sprintf("watch_stall@%s@%s", parkAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), hashPrefix(hash)),
-			}, true
+	// The unchanged rule needs a successful, stamped observation. A nil/zero observation or a
+	// persistent failure only skips that rule; max_wait below is evaluated from parkAt alone.
+	if next.Failure == nil && !next.CheckedAt.IsZero() {
+		if stallAfter > 0 && !next.LastChangeAt.IsZero() {
+			// Require a later successful poll than the one that stamped LastChangeAt. ObserveWatch
+			// stamps LastChangeAt on the first/changed reading and leaves it fixed while repeated polls
+			// return the same hash, advancing CheckedAt each time; a changed hash refreshes
+			// LastChangeAt to the same instant as CheckedAt. Thus CheckedAt after LastChangeAt means a
+			// subsequent matching observation exists. Without it a long interval (interval >
+			// stallAfter) or a skipped execution that replays the old observation could fire on a
+			// single reading before the next check was due.
+			repeated := next.CheckedAt.After(next.LastChangeAt)
+			since := next.LastChangeAt
+			if elapsed := now.Sub(since); repeated && elapsed >= stallAfter {
+				hash := next.Result.OutputHash
+				return stallDecision{
+					Kind: stallUnchanged, Since: since, Elapsed: elapsed, Expected: stallAfter,
+					Key: fmt.Sprintf("watch_stall@%s@%s", parkAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), hashPrefix(hash)),
+				}, true
+			}
 		}
 	}
 	if maxWait > 0 && !parkAt.IsZero() {

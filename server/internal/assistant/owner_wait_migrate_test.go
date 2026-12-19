@@ -56,3 +56,40 @@ func TestMigrateOwnerWaitsMovesOnlyTheJudgesToTheSupervisor(t *testing.T) {
 		t.Fatalf("a second pass moved %v", again)
 	}
 }
+
+// The to-dos' first load writes (the wait's move) and so publishes; publishSnapshot runs it before its lock. While the
+// to-dos cannot be read the snapshot is partial without them, and once they can it has them.
+func TestFirstTodoLoadInsideSnapshotPublishes(t *testing.T) {
+	ctx, database := context.Background(), managerDB(t)
+	s, _ := newQuietServiceOn(t, database)
+	task, err := s.createTodo(ctx, "judge", "", "conv1", "")
+	if err == nil {
+		err = s.superviseTodo(ctx, task.ID, "conv1", []string{"done"}, 0)
+	}
+	at := time.Now().Add(-time.Hour).UTC()
+	if _, _, werr := s.updateSupervision(ctx, task.ID, func(v *Supervision) bool {
+		v.State, v.Waits = reviewNeedsUser, &OwnerWait{Work: at, At: at, Reason: "pick one"}
+		return true
+	}); err != nil || werr != nil {
+		t.Fatal(err, werr)
+	}
+	restarted, f := newQuietServiceOn(t, newFailTodoLoadStore())
+	publish := func(when string) Snapshot {
+		published := make(chan struct{})
+		go func() { restarted.publish(ctx); close(published) }()
+		select {
+		case <-published:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("%s: the publish never finished: a to-do load under its lock published again", when)
+		}
+		return f.lastSnapshot()
+	}
+	if snap := publish("unreadable"); !snap.Partial || snap.Todos != nil {
+		t.Fatalf("snapshot while the to-dos cannot be read: partial %v, to-dos %+v", snap.Partial, snap.Todos)
+	}
+	restarted.setStore(func() Store { return database })
+	snap, v := publish("readable"), todoNow(restarted, task.ID).Supervision
+	if snap.Partial || snap.Todos == nil || len(snap.Todos.Origins) == 0 || v.State != "" || v.Waits == nil {
+		t.Fatalf("first snapshot with the to-dos: partial %v, to-dos %+v; owner wait %+v", snap.Partial, snap.Todos, v)
+	}
+}

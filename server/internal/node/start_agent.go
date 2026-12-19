@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -46,15 +48,22 @@ func (n *Node) checkOmpStartModel(ctx context.Context, launcher, model string) e
 }
 
 // launcherAgentType is the agent a launcher starts when nothing else says: pi, the Cursor CLI and the Antigravity CLI
-// by name (workagent.go), codex, traex and omp by name, else claude.
+// by name (workagent.go), codex, traex and omp by name, else claude. The closed name rule lives in agentexec so the
+// read-only resolver and these call sites share one classification.
 func launcherAgentType(name string) string {
-	if _, _, ok := workAgent(name); ok {
-		return name
+	return string(agentexec.FamilyForName(name))
+}
+
+// unsupportedAgentTypeError keeps the historical start refusal for a kind no
+// start path handles. For a kind outside the closed family set it also wraps
+// the typed agentexec miss so callers can errors.Is(err, agentexec.ErrUnknownLauncher)
+// instead of matching the message; a known family that merely has no work-agent
+// path keeps the exact original error.
+func unsupportedAgentTypeError(kind string) error {
+	if _, err := agentexec.ParseFamily(kind); err != nil {
+		return fmt.Errorf("unsupported agent type %q: %w", kind, err)
 	}
-	if name == "codex" || name == traexAgent || name == ompAgent {
-		return name
-	}
-	return "claude"
+	return fmt.Errorf("unsupported agent type %q", kind)
 }
 
 // Managed wrappers need not be named after the CLI they run. An explicit type wins.
@@ -80,6 +89,7 @@ func typedLaunchers(list []proto.Launcher) []agentLauncher {
 			if t == "" {
 				t = launcherAgentType(l.Name)
 			}
+			l.Driver = builtin.WireForLauncher(l) // strict family, refined by this launcher's first-message fact
 			out = append(out, agentLauncher{Launcher: l, AgentType: t})
 			seen[l.Name] = true
 		}

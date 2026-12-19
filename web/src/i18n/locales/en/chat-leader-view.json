@@ -12,5 +12,8 @@
   "only_folded_hint": "Showing key messages only. Open a summary below or switch to Full log to view automated activity.",
   "dismiss_bar": "Hide view bar",
   "show_bar": "Show top view bar",
-  "hide_bar": "Hide top view bar"
+  "hide_bar": "Hide top view bar",
+  "bg_fold_loading": "Loading background details…",
+  "bg_fold_load_failed": "Failed to load background details",
+  "bg_fold_load_more": "Load more details"
 }

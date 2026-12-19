@@ -70,7 +70,7 @@ describe("OverviewNeedsYouDecisions", () => {
     expect(pickBtn).toBeDefined();
     await act(async () => pickBtn!.click());
 
-    const acceptCall = calls.find((c) => c.url.includes("/todos/todo_safe_1/accept") && c.method === "POST");
+    const acceptCall = calls.find((c) => c.url.includes("/tasks/todo_safe_1/accept") && c.method === "POST");
     expect(acceptCall?.body).toEqual({ asked_at: at, option: "Hold at 10%" });
     expect(card.textContent).toContain(t("assistant-decisionrow.chosen", { option: "Hold at 10%" }));
   });
@@ -273,7 +273,7 @@ describe("OverviewNeedsYouDecisions", () => {
     const btn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Tonight"));
     await act(async () => btn!.click());
 
-    const acceptCall = calls.find((c) => c.url.includes("/todos/todo_409/accept"));
+    const acceptCall = calls.find((c) => c.url.includes("/tasks/todo_409/accept"));
     expect(acceptCall?.headers?.[MANAGER_HEADER.toLowerCase()]).toBe("work");
     expect(calls.some((c) => /\/todos(?:\?|$)/.test(c.url))).toBe(true);
     expect(host.textContent).toContain(t("assistant-brief.handled"));

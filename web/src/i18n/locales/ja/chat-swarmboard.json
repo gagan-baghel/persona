@@ -36,8 +36,6 @@
   "filter_member_active": "メンバー: {name}",
   "filter_thread_active": "スレッド: {title}",
   "clear_filter": "絞り込みを解除",
-  "expand_message": "全文を表示",
-  "collapse_message": "折りたたむ",
   "empty_messages": "ボードメッセージはまだありません",
   "empty_filtered": "現在の条件に一致するメッセージはありません",
   "show_all_messages": "すべてのメッセージを表示",
@@ -46,7 +44,5 @@
   "retry": "再試行",
   "live_polling": "ライブ更新中",
   "readonly_ended": "終了済み · 閲覧専用",
-  "readonly_short": "閲覧専用",
-  "expand_goal": "もっと見る",
-  "collapse_goal": "折りたたむ"
+  "readonly_short": "閲覧専用"
 }

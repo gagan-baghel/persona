@@ -28,7 +28,7 @@ import { PanelHeader } from "../ui/PanelHeader";
 import { parseAnsiRows } from "../lib/terminal-cells";
 import { TerminalPanel } from "./session/TerminalPanel";
 import { TerminalFeed } from "./session/terminal/feed";
-import { SidePanel } from "./SidePanel";
+import { SidePanel } from "./shell/overlays/SidePanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -56,11 +56,16 @@ enum Keyboard {
     /// - Will Change Frame: undocked or docked, as the frame says (nothing for a keyboard going away). Undocked counts as
     ///   down; a docked frame after a floating one is the keyboard docked again, up, whether Will Show follows or not.
     nonisolated static func after(_ note: Note, frame: CGRect, screen: CGRect?, up: Bool,
-                                  undocked: Bool) -> (up: Bool, undocked: Bool) {
+                                  undocked: Bool, allowsUndocked: Bool = true) -> (up: Bool, undocked: Bool) {
         switch note {
-        case .show: return frame.height > least ? (true, false) : (false, undocked)
-        case .hide: return (false, undocked)
+        case .show: return frame.height > least ? (true, false) : (false, allowsUndocked ? undocked : false)
+        case .hide: return (false, allowsUndocked ? undocked : false)
         case .change:
+            if !allowsUndocked {
+                // iPhones only ever present docked keyboards: transient full-width input-mode switch frames
+                // (9-key <-> 26-key) must never flip `isUndocked` or drop `isUp` mid-transition (#32101).
+                return (up || (undocked && frame.height > least), false)
+            }
             guard let floats = Self.undocked(frame, screen: screen) else { return (up, undocked) }
             return (!floats && (up || (undocked && frame.height > least)), floats)
         }
@@ -77,7 +82,11 @@ enum Keyboard {
 
     #if os(iOS)
     private func apply(_ note: Note, frame: CGRect, screen: CGRect?) {
-        let next = Self.after(note, frame: frame, screen: screen ?? Self.appScreen, up: isUp, undocked: isUndocked)
+        let resolvedScreen = screen ?? Self.appScreen
+        let isFullWidthPhoneFrame = UIDevice.current.userInterfaceIdiom == .phone
+            && resolvedScreen.map { frame.width >= $0.width - 1 } == true
+        let next = Self.after(note, frame: frame, screen: resolvedScreen, up: isUp, undocked: isUndocked,
+                              allowsUndocked: !isFullWidthPhoneFrame)
         if isUp != next.up { isUp = next.up }
         if isUndocked != next.undocked { isUndocked = next.undocked }
     }
@@ -112,7 +121,13 @@ extension View {
 #if os(iOS)
 private struct UndockedKeyboardHeight: ViewModifier {
     func body(content: Content) -> some View {
-        content.ignoresSafeArea(KeyboardState.shared.isUndocked ? .keyboard : [], edges: .bottom)
+        // Only iPad supports floating/split undocked keyboards (#2565). On iPhone, never observe
+        // `KeyboardState.isUndocked` or toggle `.ignoresSafeArea(.keyboard)` during input-mode height switches (#32101).
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            content.ignoresSafeArea(KeyboardState.shared.isUndocked ? .keyboard : [], edges: .bottom)
+        } else {
+            content
+        }
     }
 }
 #endif

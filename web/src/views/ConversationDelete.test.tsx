@@ -8,7 +8,7 @@ import { getState, markConversationDeleted, reset, upsertSession } from "../lib/
 import type { Session } from "../lib/types";
 import { ConversationRowMenu } from "./ConversationRowMenu";
 import { History } from "./assistant/History";
-import { ChatView } from "./chat/ChatView";
+import { ChatView } from "./shell/chat/ChatView";
 vi.hoisted(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }); });
 const chat = (patch: Partial<Session> = {}): Session => ({ machine_id: "hub", session_id: "trip", status: "idle", title: "Trip planning", cwd: "", assistant: true, updated_at: "2026-11-01T09:00:00Z", ...patch });
 let host: HTMLDivElement, root: Root, anchor: HTMLButtonElement;

@@ -31,5 +31,7 @@
   "duration_hours_other": "{count} 小时",
   "duration_hours_minutes": "{hours} 小时 {minutes} 分钟",
   "not_background_blocked": "这条消息已经不再等待后台任务了。",
-  "stop_background_unsupported": "请先更新这台电脑上的 Persona Link，才能从这里停止后台任务。"
+  "stop_background_unsupported": "请先更新这台电脑上的 Persona Link，才能从这里停止后台任务。",
+  "auth_required_launcher": "这台电脑上的「{launcher}」需要重新登录，消息尚未发出。请重新登录后点击重试。",
+  "auth_required": "这台电脑上的 Antigravity 需要重新登录，消息尚未发出。请重新登录后点击重试。"
 }

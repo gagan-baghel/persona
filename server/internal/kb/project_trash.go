@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // A deleted project is soft-deleted (#4412): its directory moves to the data dir's .trash/<id>/project (and the projects
@@ -43,6 +45,9 @@ type TrashEntry struct {
 	// Placed: the projects each Agent placement lost with it, by placement id (agent_projects.go); a restore gives
 	// them back.
 	Placed map[string][]string `json:"placed,omitempty"`
+	// Relations: edges touching the deleted project and the projects merged into it. They leave the live ledger so
+	// a later entity with one of these slugs cannot inherit them; a restore puts them back when both endpoints exist.
+	Relations []kbwire.Relation `json:"relations,omitempty"`
 }
 
 func (s *Store) trashPath(id string, parts ...string) string {
@@ -132,6 +137,14 @@ func (e *Engine) DeleteProject(slug string, now time.Time) (TrashEntry, error) {
 	if err == nil {
 		entry.Placed, err = st.unplaceProjects(append([]string{p.Slug}, entry.Merged...))
 	}
+	refs := []string{KindProject + "/" + p.Slug}
+	for _, merged := range entry.Merged {
+		refs = append(refs, KindProject+"/"+merged)
+	}
+	var skipped int
+	var relationErr error
+	entry.Relations, skipped, relationErr = st.RemoveEntityRelationsRecover(refs, true)
+	e.noteRelationRecovery(skipped, relationErr)
 	if werr := writeJSON(st.trashPath(entry.ID, "trash.json"), entry); err == nil {
 		err = werr
 	}
@@ -244,6 +257,9 @@ func (e *Engine) RestoreProject(id string) (TrashEntry, error) {
 		return TrashEntry{}, err
 	}
 	if err := st.replaceProjects(entry.Placed, entry.DeletedAt); err != nil {
+		return TrashEntry{}, err
+	}
+	if err := st.restoreRelationsDeletedAt(entry.Relations, entry.DeletedAt); err != nil {
 		return TrashEntry{}, err
 	}
 	if err := os.RemoveAll(st.trashPath(id)); err != nil {

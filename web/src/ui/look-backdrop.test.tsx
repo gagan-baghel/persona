@@ -378,7 +378,7 @@ let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let closePanel: typeof import("../lib/panel").closePanel;
 let openPanel: typeof import("../lib/panel").openPanel;
-let SidePanel: typeof import("../views/SidePanel").SidePanel;
+let SidePanel: typeof import("../views/shell/overlays/SidePanel").SidePanel;
 let Dialog: typeof import("./atoms").Dialog;
 let applyLook: typeof import("./look").applyLook;
 let setSurfaceStyle: typeof import("./look").setSurfaceStyle;
@@ -438,7 +438,7 @@ beforeAll(async () => {
   ({ act } = await import("react"));
   ({ createRoot } = await import("react-dom/client"));
   ({ closePanel, openPanel } = await import("../lib/panel"));
-  ({ SidePanel } = await import("../views/SidePanel"));
+  ({ SidePanel } = await import("../views/shell/overlays/SidePanel"));
   ({ Dialog } = await import("./atoms"));
   ({ applyLook, setSurfaceStyle } = await import("./look"));
 }, 30_000);

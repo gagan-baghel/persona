@@ -312,8 +312,9 @@ func TestPageSlotOldGrants(t *testing.T) {
 		items = append(items, slotKinds[key])
 	}
 	page := &db.AssistantPageRow{
-		Watch: json.RawMessage(`{"display":"number","question":"Spend"}`),
-		View:  json.RawMessage(`{"fallback":"Spend","sections":[{"items":[` + strings.Join(items, ",") + `]}]}`),
+		OwnerKind: db.AssistantPageOwnerMain,
+		Watch:     json.RawMessage(`{"display":"number","question":"Spend"}`),
+		View:      json.RawMessage(`{"fallback":"Spend","sections":[{"items":[` + strings.Join(items, ",") + `]}]}`),
 	}
 	legacy, err := EffectivePageSlots(page, nil)
 	if err != nil || !legacy.Reading || len(legacy.Items) != 0 {

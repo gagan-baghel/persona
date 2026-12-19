@@ -45,6 +45,14 @@ func NotMergedError(taskID, pr string) error {
 		"if the work is dropped. If nothing could be delivered at all, accept it with outcome cannot", taskID, pr, pr)
 }
 
+// SupersededClosedPRGuidance tells a supervisor how to unblock acceptance when
+// the failing PR is a closed, unmerged redundant follow-up while the same task
+// already has a merged delivery PR. The link tool re-checks these facts live
+// before allowing the demotion, so the hint never bypasses the safety rule.
+func SupersededClosedPRGuidance(taskID, pr string) string {
+	return fmt.Sprintf("task %s: %s is closed without merging and this task already has a merged delivery PR; if it is a superseded duplicate or follow-up, demote that one link with todo_repository_links_add (role \"reference\", urls [%s]; the tool verifies the closed state and merged sibling live) and retry task_review", taskID, pr, pr)
+}
+
 // IssueOpenError refuses acceptance while a linked issue is still open.
 func IssueOpenError(taskID, issueURL, state string) error {
 	st := strings.TrimSpace(state)

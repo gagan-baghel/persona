@@ -93,7 +93,7 @@ func TestNodeSilentErrorSaysTheLastReport(t *testing.T) {
 	d.add("mini", "Mac mini")
 	s, _ := newQuietServiceWithOpts(t, nil, shortSuperviseTimings, Options{Devices: d})
 	err := s.nodeSilent("mini", DeviceSessionItems, context.DeadlineExceeded)
-	if got := err.Error(); !strings.Contains(got, "the node on Mac mini did not answer within 20s") || !strings.Contains(got, "last report was 27 min ago") {
+	if got := err.Error(); !strings.Contains(got, "the node on Mac mini did not answer within 45s") || !strings.Contains(got, "last report was 27 min ago") {
 		t.Fatalf("error: %q", got)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, rpc.ErrNotSent) || !sendUnknown(err) {

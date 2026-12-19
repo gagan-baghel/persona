@@ -28,7 +28,7 @@ const (
 	botmuxOpen  = "<user_message>"
 	botmuxClose = "</user_message>"
 	// botmuxTaskOpen starts what an /api/trigger turn asks (botmux's buildExternalEventApplicationContext): the
-	// node's own sends to a botmux session arrive that way (node/hostbotmux.go Prompt).
+	// node's own sends to a botmux session arrive that way (modules/engines-extra/botmuxhost Prompt).
 	botmuxTaskOpen  = `<botmux_task trusted="true">`
 	botmuxTaskClose = "</botmux_task>"
 )

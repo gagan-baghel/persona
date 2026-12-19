@@ -276,10 +276,6 @@ var codexCatalogFields = codexmodel.CatalogFields
 
 func jsonKind(raw json.RawMessage) byte { return codexmodel.JSONKind(raw) }
 
-func fieldsOfKinds(obj json.RawMessage, fields map[string]byte) map[string]json.RawMessage {
-	return codexmodel.FieldsOfKinds(obj, fields)
-}
-
 // isCodexCatalog: body is a catalog Codex can read, `{"models":[…]}` with at least one entry, each with a unique,
 // non-empty slug and every required field, and one at least that its picker lists.
 func isCodexCatalog(body []byte) bool { return codexmodel.IsCatalog(body) }

@@ -31,7 +31,7 @@ vi.mock("../../ui/atoms", async (importOriginal) => ({
   toast: toastMock,
 }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { clearedSessionRoute } = await import("../../lib/session-clear");
 const { getState, reset, upsertSession } = await import("../../lib/store");
 const { t } = await import("../../i18n");

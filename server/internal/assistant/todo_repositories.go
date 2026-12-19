@@ -329,7 +329,7 @@ func (s *Service) toolTodoRepositories(ctx context.Context, machine, self, name 
 	var set repository.TaskSet
 	var err error
 	if todo.Supervision != nil {
-		ctx = repositorystore.WithSupervisedLinkEdit(ctx)
+		ctx = s.supervisedLinkEditContext(ctx, todo.ID)
 	}
 	if name == "todo_repositories_set" {
 		if in.RepoID != "" || in.Links != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 )
 
 // What an extension's token never sees of the conversations, whatever scopes it was granted (docs/extensions/extensions.md
@@ -21,13 +22,12 @@ import (
 // of a card or a session they are not shown (notifyws.go), nor is agent.changed (agent_changed.go).
 
 // spaceSession: s runs in a space, by its own Space or its directory (identity.InSpace counts a folder inside one,
-// which only hides more). The hub cannot see the manager's registry of spaces, so any space hides.
-func spaceSession(s *proto.Session) bool { return spaceRow(s.Space, s.Cwd) }
+// which only hides more). The hub cannot see the manager's registry of spaces, so any space hides. The rule lives
+// with the index projection in sessionlist; these root helpers keep the many call sites unchanged.
+func spaceSession(s *proto.Session) bool { return sessionlist.SpaceSession(s) }
 
 // spaceRow is spaceSession of a row's own Space and its directory.
-func spaceRow(space, cwd string) bool {
-	return space != "" || identity.InSpace(cwd)
-}
+func spaceRow(space, cwd string) bool { return sessionlist.SpaceRow(space, cwd) }
 
 // extensionToken: r carries an extension's token.
 func extensionToken(r *http.Request) bool { return principalOf(r.Context()).Role == roleExtension }
@@ -205,7 +205,7 @@ func (h *Hub) extensionReadable(next http.HandlerFunc) http.HandlerFunc {
 		if h.spacesHidden(r) {
 			if m := h.localMachine(r.PathValue("mid")); m != nil {
 				s, ok := m.session(r.PathValue("sid"))
-				if !ok && h.historyReads.readable(m.cfg.ID, r.PathValue("sid"), time.Now()) {
+				if !ok && h.historyReads.Readable(m.cfg.ID, r.PathValue("sid"), time.Now()) {
 					next(w, r) // a history row it was given (sessions_history.go), never a space's one
 					return
 				}

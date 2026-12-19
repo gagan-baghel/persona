@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext/history"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -127,6 +128,10 @@ func BuildDraftContext(
 	if anchor.IsZero() {
 		anchor = now
 	}
+	until := anchor
+	if !now.IsZero() && now.After(until) {
+		until = now
+	}
 
 	bg := &prompts.InboxDraftContext{}
 	if snap.sender != "" {
@@ -158,15 +163,15 @@ func BuildDraftContext(
 			person = nil
 		}
 
-		if chat != nil && chat.ID != "" && !agentSent.unread && !anchor.IsZero() {
-			wantStyle := includeOwnerStyle && exactChatID && chat.Kind != "bot"
+		if chat != nil && chat.ID != "" && !anchor.IsZero() {
+			wantStyle := includeOwnerStyle && exactChatID && chat.Kind != "bot" && !agentSent.Unread()
 			extraHistory, ownerStyle := extractDraftHistoryAndStyle(
-				e.Store, chat.ID, snap.contextText, queryText, owner, language, anchor, wantStyle, agentSent,
+				e, chat, snap.contextText, queryText, owner, language, loc, anchor, until, wantStyle, agentSent,
 			)
 			bg.ExtraHistory = extraHistory
 			bg.OwnerStyle = ownerStyle
 		}
-		hasPeerLexicon := hasSubstantialPeerLexicon(bg.ExtraHistory, snap.contextText, agentSent.unread)
+		hasPeerLexicon := hasSubstantialPeerLexicon(bg.ExtraHistory, snap.contextText, agentSent.Unread())
 
 		if chat != nil {
 			if sum := SanitizeContextText(e.Store.Summary(kb.KindChat, chat.ID)); sum != "" {
@@ -781,34 +786,31 @@ func draftTaskStateLabel(rawState string, open bool, language string) string {
 }
 
 func extractDraftHistoryAndStyle(
-	store *kb.Store,
-	chatID, itemContext, queryText, ownerName, language string,
-	anchor time.Time,
+	e *kb.Engine,
+	chat *kb.Chat,
+	itemContext, queryText, ownerName, language string,
+	loc *time.Location,
+	anchor, until time.Time,
 	wantStyle bool,
 	agentSent AgentSends,
 ) (extraHistory string, style []string) {
-	since := store.Since(chatID, anchor.AddDate(0, 0, -draftHistoryWindowDays), draftHistoryReadBytes)
-	if strings.TrimSpace(since) == "" {
-		return "", nil
-	}
-	entries := parseKBSinceEntries(since)
+	res := history.ReadChatHistory(e, chat, anchor.AddDate(0, 0, -draftHistoryWindowDays), until, loc, draftHistoryReadBytes, agentSent)
+	entries := res.Entries()
 	if len(entries) == 0 {
 		return "", nil
 	}
-	isAgentSent := func(en kbChatEntry) bool {
-		return agentSent.matches(en.text)
-	}
 
-	// 1. Collect owner's own recent messages in this chat as style/tone samples (skipped when ownerstyle already supplied them).
-	if wantStyle {
+	// 1. Collect pure human owner messages in this chat as fallback style samples (ID-first exclusion, fail-closed on unread/corrupt).
+	if wantStyle && !agentSent.Unread() {
+		ownerCheck := func(sender string) bool { return isOwnerSender(sender, ownerName) }
 		seenStyle := map[string]bool{}
 		styleRunes := 0
 		for i := len(entries) - 1; i >= 0 && len(style) < draftOwnerStyleMaxSamples; i-- {
 			en := entries[i]
-			if !isOwnerSender(en.sender, ownerName) || isAgentSent(en) {
+			if !res.OwnerStyleEligible(en, agentSent, ownerCheck) {
 				continue
 			}
-			sample := cleanDraftOwnerStyleSample(en.text)
+			sample := cleanDraftOwnerStyleSample(en.Text())
 			if sample == "" || seenStyle[sample] {
 				continue
 			}
@@ -823,9 +825,8 @@ func extractDraftHistoryAndStyle(
 		slices.Reverse(style)
 	}
 
-	// 2. Peer-lexicon grounding: always collect recent non-agent human turns from THIS same chat
-	//    not already verbatim in itemContext, combined with keyword-matched earlier messages so
-	//    live peer wording leads the model's lexical window.
+	// 2. Peer-lexicon grounding + factual history: collect recent turns (including ID-tagged Persona sends)
+	//    from THIS same chat not already verbatim in itemContext, combined with keyword-matched earlier messages.
 	earlierContext := stripLastLine(itemContext)
 	earlierLower := strings.ToLower(earlierContext)
 	var missingKeywords []string
@@ -848,27 +849,31 @@ func extractDraftHistoryAndStyle(
 	}
 	formatted := make([]formattedDraftEntry, 0, len(entries))
 	for _, en := range entries {
-		if isAgentSent(en) || entryAlreadyInContext(en.text, itemContext, ctxBodies, existingNorm) || isDraftNoisePlaceholder(en.text) || aiSelfIntroRe.MatchString(en.text) {
+		body := en.Text()
+		if entryAlreadyInContext(body, itemContext, ctxBodies, existingNorm) || strings.TrimSpace(body) == "" || mediaPlaceholderRe.MatchString(strings.TrimSpace(body)) || aiSelfIntroRe.MatchString(body) {
 			continue
 		}
-		cleanText := sanitizeDraftStyleTags(clipRunes(SanitizeContextLine(en.text), 200))
+		cleanText := sanitizeDraftStyleTags(clipRunes(SanitizeContextLine(body), 200))
 		if cleanText == "" {
 			continue
 		}
-		stamp := en.clock
-		if draftISODayRe.MatchString(en.day) {
-			stamp = en.day[5:10] + " " + en.clock
+		stamp := en.Clock()
+		if draftISODayRe.MatchString(en.Day()) {
+			stamp = en.Day()[5:10] + " " + en.Clock()
 		}
-		sender := SanitizeContextLine(en.sender)
-		if sender == "" {
-			sender = en.sender
+		speaker := en.PersonaTag()
+		if speaker == "" {
+			speaker = SanitizeContextLine(en.Sender())
+			if speaker == "" {
+				speaker = en.Sender()
+			}
 		}
-		line := fmt.Sprintf("[%s] %s%s%s", stamp, sender, sep, cleanText)
+		line := fmt.Sprintf("[%s] %s%s%s", stamp, speaker, sep, cleanText)
 		formatted = append(formatted, formattedDraftEntry{
 			ordinal: len(formatted),
 			line:    line,
 			runes:   utf8.RuneCountInString(line),
-			text:    en.text,
+			text:    body,
 		})
 	}
 	if len(formatted) == 0 {
@@ -970,10 +975,7 @@ func cleanDraftOwnerStyleSample(text string) string {
 
 func isDraftNoisePlaceholder(text string) bool {
 	s := strings.TrimSpace(text)
-	if s == "" {
-		return true
-	}
-	return mediaPlaceholderRe.MatchString(s)
+	return s == "" || draftNoisePlaceholderRe.MatchString(s)
 }
 
 func stripLastLine(s string) string {

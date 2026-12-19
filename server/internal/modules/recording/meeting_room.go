@@ -3,14 +3,13 @@ package recording
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -64,34 +63,32 @@ const (
 )
 
 // meetingSessionID is the session id of recording's conversation part: a UUID derived from both, so a creation asked
-// again after a restart asks for the same one.
+// again after a restart asks for the same one. The derivation is livealgo.MeetingSessionID.
 func meetingSessionID(recording, part string) string {
-	sum := sha256.Sum256([]byte("persona-meeting:" + part + ":" + strings.ToLower(recording)))
-	sum[6], sum[8] = sum[6]&0x0f|0x40, sum[8]&0x3f|0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+	return livealgo.MeetingSessionID(recording, part)
 }
 
 // meetingEnd is when recording r's meeting is over for its room ("The meeting's end"): the first upload carrying both
 // ended_at and complete, else feedEndWait after the first one carrying ended_at; a meeting no upload ended is over
 // feedStale after its last upload, and a trimmed one has ended. Zero while none of these has come; due says it has.
+// The rule is livealgo.MeetingEnd; the stored recording/live shapes are mapped onto the pure snapshot.
 func meetingEnd(r recordingwire.Recording, l recordingwire.Live, now time.Time) (at time.Time, due bool) {
-	switch {
-	case r.Trimmed():
-		return now, true
-	case r.EndedAt != nil && r.Complete:
-		return cmp.Or(l.EndedAt, now), true
-	case !l.EndedAt.IsZero():
-		at = l.EndedAt.Add(feedEndWait)
-	default:
-		at = feedLatest(r.Updated, l.EndedAt).Add(feedStale)
-	}
-	return at, !now.Before(at)
+	return livealgo.MeetingEnd(livealgo.MeetingEndInput{
+		Trimmed:     r.Trimmed(),
+		EndedAtSet:  r.EndedAt != nil,
+		Complete:    r.Complete,
+		LiveEndedAt: l.EndedAt,
+		Updated:     r.Updated,
+	}, now)
 }
 
 // A room reads images from the same knowledge base that tracks their delivery.
 type roomStore struct {
-	writers                   *writers.Writers
-	photoImage, artifactImage func(id string, n int) (string, []byte, error)
+	writers *writers.Writers
+	// photoImage and artifactImage read one whole legacy media asset through
+	// KBDocStore.GetAsset (reserved photo-<n> / artifact-<n> ids), preserving
+	// the historical not-found/deleted error classifications.
+	photoImage, artifactImage func(ctx context.Context, id string, n int) (string, []byte, error)
 }
 
 // roomLook is attendLook for a room meeting: it moves the room along (starting it, retrying it, ending it) and feeds
@@ -233,7 +230,7 @@ func (s *Recordings) roomStart(ctx context.Context, w *writers.Writers, id strin
 func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r recordingwire.Recording) (string, string, error) {
 	lang := cmp.Or(strings.TrimSpace(r.Language), string(s.lang(ctx)))
 	lean := r.Conv != nil && r.Conv.Room != nil && r.Conv.Room.Batching >= recordingwire.RoomBatchingLean // an older room keeps its own
-	wantWebRead := s.meetingRoomWebRead(ctx)
+	wantWebRead := s.meetingPolicy(ctx).RoomWebRead
 	owner := s.owner(ctx)
 	assistantName := s.hello(ctx).AssistantName
 	renderMD := func(webSearch, webRead bool) string {
@@ -277,7 +274,7 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 			return "", "", err
 		}
 	}
-	roomTools := meetingRoomStartToolNames(prep.MaxTools, s.roomWorkTools())
+	roomTools := meetingRoomStartToolNames(prep.MaxTools, s.h.RoomWorkTools())
 	if err := s.guestSetRoom(ctx, machine, sid, string(r.ID), roomTools...); err != nil {
 		return "", "", err // its tool calls could not be told from an ordinary guest's
 	}
@@ -290,11 +287,11 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 		"client_msg_id":  "meeting-" + r.ID}
 	// The In-meeting conversation's launcher and model (the main chat's while it follows it). A room keeps them until
 	// it is deleted.
-	if err := s.applyModel(ctx, purposeMeetingRoom, params); err != nil {
+	if err := s.h.ApplyModel(ctx, purposeMeetingRoom, params); err != nil {
 		return "", "", err
 	}
 	delete(params, "permission_mode")
-	finish := s.beginAssistantStart(machine)
+	finish := s.h.BeginAssistantStart(machine)
 	defer finish()
 	var res struct {
 		SessionID    string `json:"session_id"`
@@ -689,5 +686,5 @@ func (s *Recordings) roomRefusesSend(ctx context.Context, machine, session, lang
 	if err == nil && m.Room != nil && m.Room.SessionID == session && m.Room.State != recordingwire.RoomEnded && m.Room.State != recordingwire.RoomDeleted {
 		return nil
 	}
-	return &rpc.Error{Code: CodeMeetingEnded, Message: i18n.T(s.appLang(ctx, lang), "assistant-meeting.meeting_ended")}
+	return &rpc.Error{Code: CodeMeetingEnded, Message: i18n.T(s.h.AppLang(ctx, lang), "assistant-meeting.meeting_ended")}
 }

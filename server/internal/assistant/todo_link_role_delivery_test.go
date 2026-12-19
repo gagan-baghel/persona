@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -370,6 +371,77 @@ func TestLinkRoleEditRoundTrip(t *testing.T) {
 	setTestTodoLinkRole(t, s, todo.ID, foreignPR, repository.LinkRoleDelivery)
 	if got := linkRoles(t, s, todo.ID)[foreignPR]; got != repository.LinkRoleDelivery {
 		t.Fatalf("role edit did not persist: %q", got)
+	}
+}
+
+type releaseStateForge struct {
+	*fakeForge
+	states map[string]string
+}
+
+func (f releaseStateForge) PRStatus(_ context.Context, repo string, number int) (TodoPRStatus, error) {
+	return TodoPRStatus{State: f.states[repo+"#"+strconv.Itoa(number)]}, nil
+}
+
+func (f releaseStateForge) PRMerge(_ context.Context, repo string, number int) (bool, string, error) {
+	return f.states[repo+"#"+strconv.Itoa(number)] == "merged", mergeSHA, nil
+}
+
+// A closed unmerged redundant follow-up PR is demotable through the real link
+// tool only with a live merged sibling; the demoted task then closes. Open
+// targets and tasks without a merged sibling stay locked down (#34570/#34764).
+func TestSupervisedClosedFollowupPRReleaseEndToEnd(t *testing.T) {
+	const deadPR = "https://github.com/o/r/pull/34764"
+	for _, tc := range []struct {
+		name       string
+		deadState  string
+		mainState  string
+		wantDemote bool
+		wantClose  bool
+	}{
+		{name: "closed with merged main closes", deadState: "closed", mainState: "merged", wantDemote: true, wantClose: true},
+		{name: "open followup stays protected", deadState: "open", mainState: "merged"},
+		{name: "closed without merged sibling stays protected", deadState: "closed", mainState: "open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, todo, forge := linkRoleTask(t)
+			ctx := t.Context()
+			states := map[string]string{"o/r#21": tc.mainState, "o/r#34764": tc.deadState}
+			s.deploy.forge = releaseStateForge{fakeForge: forge, states: states}
+			forge.merged = true
+			if _, _, err := s.store().(*repositorystore.Store).ImportTodoRepositoryLinkDetails(ctx, todo.ID, []repository.LinkInput{
+				{URL: ownDeliveryPR, Role: repository.LinkRoleDelivery},
+				{URL: deadPR, Role: repository.LinkRoleDelivery},
+			}, "explicit"); err != nil {
+				t.Fatal(err)
+			}
+			args, _ := json.Marshal(map[string]any{"id": todo.ID, "links": []map[string]any{{"url": deadPR, "role": "reference"}}})
+			_, err := s.toolTodoRepositoryLinksAdd(ctx, "", "", "todo_repository_links_add", args)
+			if tc.wantDemote {
+				if err != nil {
+					t.Fatalf("proof-backed demotion refused: %v", err)
+				}
+				if got := linkRoles(t, s, todo.ID)[deadPR]; got != repository.LinkRoleReference {
+					t.Fatalf("dead PR role = %q, want reference", got)
+				}
+				if _, err := acceptReview(s, todo.ID, nil); err != nil {
+					t.Fatalf("task should close after demotion: %v", err)
+				}
+				if todoNow(s, todo.ID).DoneAt == nil {
+					t.Fatal("task stayed open after the redundant link was demoted")
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "only the owner can remove or reclassify") {
+				t.Fatalf("unsafe demotion: %v", err)
+			}
+			if got := linkRoles(t, s, todo.ID)[deadPR]; got != repository.LinkRoleDelivery {
+				t.Fatalf("protected PR role changed to %q", got)
+			}
+			if _, err := acceptReview(s, todo.ID, nil); err == nil {
+				t.Fatal("a protected delivery PR must keep the gate closed")
+			}
+		})
 	}
 }
 

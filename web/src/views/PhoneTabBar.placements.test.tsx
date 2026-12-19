@@ -40,7 +40,7 @@ vi.mock("../lib/store", async (original) => {
 
 import { initI18n } from "../i18n";
 import { setMessagesHome } from "../lib/messages-home";
-import { PhoneTabBar } from "./PhoneTabBar";
+import { PhoneTabBar } from "./shell/navigation/PhoneTabBar";
 import {
   MOBILE_TAB_BAR_REGION,
   PHONE_EXTERNAL_CHATS_TAB,

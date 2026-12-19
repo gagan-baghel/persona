@@ -36,7 +36,7 @@ func CleanNoise(s string) string {
 // message (without the tags and markdown around what the user wrote).
 func Topic(s string) string {
 	s = strings.Join(strings.Fields(CleanNoise(s)), " ")
-	s = strings.Trim(s, "，。,.：:；; ")
+	s = strings.Trim(s, "，。,.：:；; ") // i18n-ignore: punctuation trimmed from stored titles, not shown as copy
 	return CutRunes(s, MaxTopic)
 }
 

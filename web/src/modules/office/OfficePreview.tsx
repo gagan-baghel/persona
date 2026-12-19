@@ -1,7 +1,8 @@
 import { useCallback } from "react";
 import type { ModuleFilePreviewProps } from "../../core/module-host";
 import { t } from "../../i18n";
-import { extOf, viewKind } from "../../lib/files";
+import { extOf } from "../../lib/files";
+import { viewKind } from "../../lib/file-panels";
 import { bytes } from "../../lib/format";
 import { prepareWorkbookBytes } from "../../lib/document-archive";
 import { WORKBOOK_INPUT_BYTES, DocumentPreviewLimit } from "../../lib/document-preview-limits";

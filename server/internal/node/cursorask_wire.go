@@ -54,7 +54,7 @@ func (n *Node) cursorApprovalCards(ctx context.Context) []proto.Interaction {
 func (n *Node) cursorApprovalCard(ctx context.Context, session string, a host.Agent, d *screen.CursorApproval, now time.Time) proto.Interaction {
 	lang := i18n.From(ctx)
 	command := d.Command()
-	if hooked := n.cursorPaneCommand(a.PaneID, now); hooked != "" && cursorSameCommand(hooked, d.Command()) {
+	if hooked := n.cursorPaneCommand(a.PaneID, now); hooked != "" && cursor.ECursorSameCommand(hooked, d.Command()) {
 		command = hooked
 	}
 	tool := "Cursor"
@@ -71,7 +71,7 @@ func (n *Node) cursorApprovalCard(ctx context.Context, session string, a host.Ag
 		summary = d.Question()
 	}
 	input, _ := json.Marshal(map[string]string{"title": d.Question(), "command": command, "detail": d.Detail()})
-	id := cursorApprovalID(session, d.Rev())
+	id := cursor.ECursorApprovalID(session, d.Rev())
 	ix := proto.Interaction{
 		ID: id, SessionID: session, SessionTitle: a.Title, Cwd: a.Cwd, Kind: proto.IxPermission,
 		CreatedAt: n.cursorAsk.createdAt(id, now).UTC(), ExpiresAt: now.Add(24 * time.Hour).UTC(),
@@ -105,7 +105,7 @@ func (n *Node) cursorAnswer(ctx context.Context, session, id string, createdAt t
 	if err != nil {
 		return err
 	}
-	if d == nil || cursorApprovalID(session, d.Rev()) != id {
+	if d == nil || cursor.ECursorApprovalID(session, d.Rev()) != id {
 		return changed()
 	}
 	role := screen.CursorDecline

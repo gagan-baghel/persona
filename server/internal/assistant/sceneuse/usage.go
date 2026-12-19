@@ -1,7 +1,10 @@
 package sceneuse
 
 import (
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -81,9 +84,11 @@ func (info InfoUse) Sensitive() bool { return !info.Known || len(info.Categories
 // extension's, for sceneExtension only. General information is used as usual everywhere, by relevance outside its
 // track; sensitive information (or information whose categories are not known) is used freely in its own track only:
 // elsewhere only when on topic, handed out or sent to others only once the phone confirmed it, on the lock screen
-// only as news, read by an extension only with a grant for each of its categories, and never written to the shared
-// knowledge base. What the source track's kind and the track itself tighten (info.Rules) comes on top; it can only
-// make a rule stricter.
+// only as news, and read by an extension only with a grant for each of its categories. Writing to the knowledge base
+// (SceneKBWrite) is collection rather than outbound sharing: known categories are allowed so sensitivity metadata can
+// be preserved for use-side gates, while unknown information (such as an unregistered track) is denied. What the source
+// track's kind and the track itself tighten (info.Rules) comes on top; it can only make a rule stricter (for example,
+// the isolated Health space explicitly denies kb_write).
 func (t Tables) Usage(info InfoUse, sc Scene, grant Grant) UsageRule {
 	return t.tightened(info, sc, BaseUsage(info, sc, grant))
 }
@@ -139,10 +144,127 @@ func BaseUsage(info InfoUse, sc Scene, grant Grant) UsageRule {
 		}
 		return UsageAllow
 	case SceneKBWrite:
-		if sensitive {
+		if !info.Known {
 			return UsageDeny
 		}
 		return UsageAllow
 	}
 	return UsageDeny // a scene this manager does not know: the strict side
+}
+
+// SceneName returns the stable wire name for sc, or "unknown" for an unrecognized scene.
+func SceneName(sc Scene) string {
+	switch sc {
+	case SceneSourceTrack:
+		return "source_track"
+	case SceneElsewhere:
+		return "elsewhere"
+	case SceneHandOff:
+		return "hand_off"
+	case SceneLockScreen:
+		return "lock_screen"
+	case SceneOthers:
+		return "others"
+	case SceneExtension:
+		return "extension"
+	case SceneKBWrite:
+		return "kb_write"
+	default:
+		return "unknown"
+	}
+}
+
+// RuleName returns the stable wire name for r, or "unknown" for an unrecognized rule.
+func RuleName(r UsageRule) string {
+	switch r {
+	case UsageAllow:
+		return "allow"
+	case UsageRelevant:
+		return "relevant"
+	case UsageMinimal:
+		return "minimal"
+	case UsageRedact:
+		return "redact"
+	case UsageConfirm:
+		return "confirm"
+	case UsageDeny:
+		return "deny"
+	default:
+		return "unknown"
+	}
+}
+
+// CategorySummary returns a safe, deterministic label for info's matched categories ("unknown", "general", or sorted
+// comma-separated category names) without echoing any user content.
+func CategorySummary(info InfoUse) string {
+	if !info.Known {
+		if len(info.Categories) == 0 {
+			return "unknown"
+		}
+		cats := slices.Clone(info.Categories)
+		slices.Sort(cats)
+		cats = slices.Compact(cats)
+		return strings.Join(append(cats, "unknown"), ", ")
+	}
+	if len(info.Categories) == 0 {
+		return "general"
+	}
+	cats := slices.Clone(info.Categories)
+	slices.Sort(cats)
+	cats = slices.Compact(cats)
+	return strings.Join(cats, ", ")
+}
+
+// FormatDenyError builds an observable policy refusal error that names the scene, rule, and matched categories without
+// echoing sensitive content.
+func FormatDenyError(sc Scene, rule UsageRule, info InfoUse, prefix string) error {
+	return fmt.Errorf("%s (scene: %s, rule: %s, categories: %s)", prefix, SceneName(sc), RuleName(rule), CategorySummary(info))
+}
+
+// FormatKBWriteDeny builds an observable refusal error when a track's policy denies knowledge-base writes.
+func FormatKBWriteDeny(space string, info InfoUse) error {
+	if space == "health" {
+		return FormatDenyError(SceneKBWrite, UsageDeny, info,
+			"the health space doesn't write the knowledge base: health information stays in its conversations and memory")
+	}
+	return fmt.Errorf("%s. Nothing was saved", FormatDenyError(SceneKBWrite, UsageDeny, info,
+		"this space doesn't write the knowledge base: blocked by policy"))
+}
+
+// EvaluateKBWrite decides a knowledge-base write: plaintext credentials are always hard-denied with their matched
+// credential kinds disclosed; otherwise Usage(info, SceneKBWrite) decides whether the write is allowed (returning any
+// known sensitive categories to attach as metadata on the stored entry) or denied with an observable policy error.
+func EvaluateKBWrite(t Tables, info InfoUse, credentialKinds []string) ([]string, error) {
+	if len(credentialKinds) > 0 {
+		kinds := slices.Clone(credentialKinds)
+		slices.Sort(kinds)
+		kinds = slices.Compact(kinds)
+		return nil, errors.New("this isn't written to the knowledge base: plaintext credentials are not stored (categories: " +
+			strings.Join(kinds, ", ") + "; policy: credentials are never written to the knowledge base). Nothing was saved")
+	}
+	if rule := t.Usage(info, SceneKBWrite, nil); rule == UsageDeny {
+		return nil, fmt.Errorf("%s. Nothing was saved", FormatDenyError(SceneKBWrite, rule, info,
+			"this isn't written to the knowledge base: blocked by policy"))
+	}
+	if len(info.Categories) == 0 {
+		return nil, nil
+	}
+	cats := slices.Clone(info.Categories)
+	slices.Sort(cats)
+	return slices.Compact(cats), nil
+}
+
+// TrackRules returns a track's effective usage rules. Any track carrying sensitive default categories
+// (isolated private spaces such as Health or custom sensitive-default tracks) implicitly carries
+// kb_write:*:deny so its conversations never write to the shared knowledge base.
+func TrackRules(defaultCats []string, rules []assistantwire.TrackUsageRule) []assistantwire.TrackUsageRule {
+	if len(defaultCats) == 0 {
+		return rules
+	}
+	for _, r := range rules {
+		if r.Scene == "kb_write" && r.Category == "*" && r.Rule == "deny" {
+			return rules
+		}
+	}
+	return append(slices.Clone(rules), assistantwire.TrackUsageRule{Scene: "kb_write", Category: "*", Rule: "deny"})
 }

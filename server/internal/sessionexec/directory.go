@@ -21,6 +21,7 @@ type Directory struct {
 	recovery   Queue
 	deliveries Deliveries
 	order      Queue
+	output     Output
 }
 
 // NewDirectory builds a resident execution directory. A resident process
@@ -31,11 +32,16 @@ func NewDirectory() *Directory { return &Directory{} }
 func (d *Directory) Connect(ctx context.Context) *Binding[context.Context] {
 	return d.connection.Bind(ctx)
 }
+
+// Generation is the current connection replacement generation (zero before
+// any connection binds).
+func (d *Directory) Generation() uint64      { return d.connection.Snapshot().Generation() }
 func (d *Directory) Routes() *Routes         { return &d.routes }
 func (d *Directory) Input() *Input           { return &d.input }
 func (d *Directory) Writes() *Queue          { return &d.writes }
 func (d *Directory) Recovery() *Queue        { return &d.recovery }
 func (d *Directory) Deliveries() *Deliveries { return &d.deliveries }
+func (d *Directory) Output() *Output         { return &d.output }
 
 // Begin records arrival before a potentially slow startup. Check the lease
 // after waiting and before allowing any input to reach the adapter.
@@ -64,6 +70,20 @@ func (d *Directory) Begin(ctx context.Context, id string, a Admission, ready fun
 		return nil, err
 	}
 	return func() { release(); finish() }, nil
+}
+
+// TakeIdle takes id's write lock for work that gives way to input: it refuses while an input is pending, waits for
+// the lock (a reader may hold it for a moment), and refuses again if an input arrived meanwhile and now waits behind it.
+func (d *Directory) TakeIdle(id string) (func(), bool) {
+	if !d.input.Idle(id, 0) {
+		return nil, false
+	}
+	release := d.writes.Take(id)
+	if !d.input.Idle(id, 0) {
+		release()
+		return nil, false
+	}
+	return release, true
 }
 
 // Waiting identifies the last queued request, including one waiting for startup.

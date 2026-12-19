@@ -16,13 +16,14 @@ import (
 
 // inboxWrite is one item's change on its way to the database.
 type inboxWrite struct {
-	it      *InboxItem
-	prev    []byte // the item's stored form before the change; nil for an item the change created
-	told    int    // the agent's in-memory note count before the change
-	applied []byte // the stored form the change left (settle); nil while a round's step is changing it (roundWrite)
-	gen     uint64 // the mutation stamp settle took
-	undone  bool   // its row failed and the change was undone (saveWrites)
-	paced   func() // what the Inbox's pacing learns from the change (triagepace.Book), run only once its row is saved
+	it         *InboxItem
+	open, held bool
+	prev       []byte // the item's stored form before the change; nil for an item the change created
+	told       int    // the agent's in-memory note count before the change
+	applied    []byte // the stored form the change left (settle); nil while a round's step is changing it (roundWrite)
+	gen        uint64 // the mutation stamp settle took
+	undone     bool   // its row failed and the change was undone (saveWrites)
+	paced      func() // what the Inbox's pacing learns from the change (triagepace.Book), run only once its row is saved
 }
 
 // itemState is an item's stored form, leaving out the arrival stamp the save itself sets (arrived). Under b.mu.
@@ -35,7 +36,7 @@ func itemState(it *InboxItem) []byte {
 
 // beginWrite snapshots an item before a change; newWrite stands for an item the change creates. Under b.mu.
 func beginWrite(it *InboxItem) *inboxWrite {
-	w := &inboxWrite{it: it, prev: itemState(it)}
+	w := &inboxWrite{it: it, prev: itemState(it), open: it.open(), held: inboxConversationRunning(it)}
 	if it.Agent != nil {
 		w.told = it.Agent.told
 	}
@@ -46,6 +47,13 @@ func newWrite(it *InboxItem) *inboxWrite { return &inboxWrite{it: it} }
 
 // settle records what the change left and stamps the item. Under b.mu, right after the change.
 func (b *inboxBook) settle(w *inboxWrite) {
+	if it := w.it; w.open && !it.open() && it.Agent != nil && b.filing[it.ID] == nil {
+		if b.closing.Decision(it) == nil {
+			it.retireTurn(false)
+		}
+		// Some source paths clear handling before setting DoneAt.
+		b.closing.Begin(it, w.held)
+	}
 	w.applied = itemState(w.it)
 	w.gen = b.touched(w.it.ID)
 }
@@ -60,6 +68,7 @@ func (b *inboxBook) holds(w *inboxWrite) bool {
 func (b *inboxBook) restore(w *inboxWrite) {
 	if w.prev == nil {
 		delete(b.items, w.it.ID)
+		b.listMemo.forget(w.it.ID)
 		return
 	}
 	var p InboxItem

@@ -72,11 +72,7 @@ func archiveGenerationDrainNative(s *Service, sid string) {
 
 func archiveGenerationFixture(t *testing.T, row proto.Session) (*fleetTest, *db.DB, *archiveGenerationStore) {
 	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	key := runtimeListID("mac", row.SessionID)
 	store := &archiveGenerationStore{DB: database, key: key}
 	ft := newFleetTestOn(t, overrideDB(store.DB, store))

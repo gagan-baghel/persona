@@ -42,6 +42,8 @@ struct PersonaApp: App {
                 .urgentCallCover() // an answered urgent call's page, over everything (UrgentCallView.swift)
                 .overlay { MeetingFloatingWindow() } // a meeting recording with its room put away (#8731 V5)
                 .locationAlwaysOffer() // once, after a location read failed in the background (#13200)
+                // MetricKit's crashes, hangs and slow launches for the error reports (#34775): after the first frame, off the main actor.
+                .task { MetricKitReporter.shared.start() }
                 #endif
                 #if DEBUG && os(iOS)
                 .task { ProductionContinuityShadow.shared.install() } // Lazy: no core is created until a real input arrives.
@@ -161,6 +163,7 @@ struct PersonaApp: App {
                 // the audio past its retention.
                 RecordingDayTranscriber.shared.foreground()
                 RecordingDaySync.shared.foreground()
+                RecordingDayAudioSync.shared.foreground()
                 RecordingDayKeeper.shared.schedule()
                 LiveActivityController.shared.look(model.fleetLook) { model.fleetFaces }
                 // The home screen icon in step with the Avatar and Light & Dark (a scheme from a launch argument, a switch the system
@@ -205,6 +208,7 @@ struct PersonaApp: App {
                 // model download a run started in front stops.
                 RecordingDayTranscriber.shared.background()
                 RecordingDaySync.shared.background()
+                RecordingDayAudioSync.shared.background()
                 #if os(iOS)
                 QuickAction.publish() // the home screen menu with the conversations' titles as they are now (#2191)
                 RecordingDayCatchUp.scheduleIfNeeded() // transcribe and upload the day's backlog while charging
@@ -475,6 +479,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // deliver a chunk, and the catch-up task is registered before launching finishes, as the system requires.
         RecordingDayTranscriber.shared.start()
         RecordingDaySync.shared.start()
+        RecordingDayAudioSync.shared.start()
         #if os(iOS)
         RecordingDayCatchUp.register()
         #endif

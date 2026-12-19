@@ -30,6 +30,46 @@ type internalPackageRow struct {
 	reason string
 }
 
+// scanDirectChildPackages lists the admitted direct-child packages of one scanned
+// root (for example internal/assistant). A direct child directory is a real package
+// when it contains a non-test Go file directly; a directory that only nests packages
+// (such as internal/assistant/todo, which holds boardview/ and projection/ but no
+// root .go file) is not itself a package. testdata directories and dot/underscore
+// directories are skipped, matching scanInternalPackages.
+func scanDirectChildPackages(t *testing.T, tree fs.FS, root string) []string {
+	t.Helper()
+	entries, err := fs.ReadDir(tree, root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	var packages []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			continue
+		}
+		children, err := fs.ReadDir(tree, path.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, child := range children {
+			if child.IsDir() {
+				continue
+			}
+			childName := child.Name()
+			if strings.HasSuffix(childName, ".go") && !strings.HasSuffix(childName, "_test.go") {
+				packages = append(packages, path.Join(root, name))
+				break
+			}
+		}
+	}
+	slices.Sort(packages)
+	return packages
+}
+
 // scanInternalPackages lists the direct child packages the admission inventory
 // covers, sorted and de-duplicated. It reads every build variant: a directory
 // with only *_test.go files is not a production package.
@@ -37,33 +77,7 @@ func scanInternalPackages(t *testing.T, tree fs.FS) []string {
 	t.Helper()
 	var packages []string
 	for _, root := range internalPackageRoots {
-		entries, err := fs.ReadDir(tree, root)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if !entry.IsDir() || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
-				continue
-			}
-			children, err := fs.ReadDir(tree, path.Join(root, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, child := range children {
-				if child.IsDir() {
-					continue
-				}
-				childName := child.Name()
-				if strings.HasSuffix(childName, ".go") && !strings.HasSuffix(childName, "_test.go") {
-					packages = append(packages, path.Join(root, name))
-					break
-				}
-			}
-		}
+		packages = append(packages, scanDirectChildPackages(t, tree, root)...)
 	}
 	slices.Sort(packages)
 	return slices.Compact(packages)

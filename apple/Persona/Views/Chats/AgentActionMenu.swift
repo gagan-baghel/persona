@@ -121,8 +121,8 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
         self.sideCount = sideCount
         self.hosted = hosted
         self.showsSpace = showsSpace
-        offersTakeover = session.isCodex && !session.canSend && session.capabilities?.takeover?.canResume == true
-        offersContinuation = session.isCodex && !session.canSend && session.capabilities?.takeover != nil
+        offersTakeover = session.offersTakeover
+        offersContinuation = session.offersTakeoverContinuation
         self.terminalResume = terminalResume
         self.terminalPlacement = terminalPlacement
         self.headerProjection = headerProjection

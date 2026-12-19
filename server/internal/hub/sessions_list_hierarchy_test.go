@@ -276,7 +276,7 @@ func TestRuntimeListHierarchyValidationAndBinding(t *testing.T) {
 		t.Fatalf("roots delta: %v remove %v total %d", got, delta.Remove, delta.Total)
 	}
 	gone := runtimePage(t, h, "summary=1&machine_id=demo&parent_session_id=lead&since="+neturl.QueryEscape(under.Revision))
-	if !slices.Equal(gone.Remove, []string{runtimeListID("demo", "mid")}) || gone.Total != 2 {
+	if !slices.Equal(gone.Remove, []string{sessionlist.ListID("demo", "mid")}) || gone.Total != 2 {
 		t.Fatalf("under delta: %v remove %v total %d", pageIDs(gone), gone.Remove, gone.Total)
 	}
 }
@@ -354,10 +354,10 @@ func TestPagedCountsSupervisorHeld(t *testing.T) {
 	}
 	held, supervised := h.heldNeedsIDs(false)
 	slices.Sort(supervised)
-	if want := []string{runtimeListID("demo", "perm"), runtimeListID("demo", "screen")}; !slices.Equal(supervised, want) {
+	if want := []string{sessionlist.ListID("demo", "perm"), sessionlist.ListID("demo", "screen")}; !slices.Equal(supervised, want) {
 		t.Fatalf("supervised = %v, want %v", supervised, want)
 	}
-	if want := []string{runtimeListID("demo", "held-p1")}; !slices.Equal(held, want) {
+	if want := []string{sessionlist.ListID("demo", "held-p1")}; !slices.Equal(held, want) {
 		t.Fatalf("held = %v, want %v", held, want)
 	}
 }

@@ -1,6 +1,7 @@
 package codexdesktop
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"time"
@@ -136,4 +137,24 @@ func AppOriginClass(desktop, exec, sub, guardian bool, parent string) bool {
 // client name on a non-subagent vscode source (#10438).
 func SharedStampClass(originator, source, client string, sub bool) bool {
 	return originator == client && source == "vscode" && !sub
+}
+
+// ParseCodexSourceObject parses a Codex session_meta / state DB subagent JSON source object.
+func ParseCodexSourceObject(raw json.RawMessage) (parent string, guardian, sub bool) {
+	var top struct {
+		Subagent json.RawMessage `json:"subagent"`
+	}
+	if json.Unmarshal(raw, &top) != nil || len(top.Subagent) == 0 || bytes.Equal(top.Subagent, []byte("null")) {
+		return "", false, false
+	}
+	var spawn struct {
+		ThreadSpawn struct {
+			Parent string `json:"parent_thread_id"`
+		} `json:"thread_spawn"`
+		Other string `json:"other"`
+	}
+	if top.Subagent[0] == '{' && json.Unmarshal(top.Subagent, &spawn) == nil {
+		parent, guardian = spawn.ThreadSpawn.Parent, spawn.Other == "guardian"
+	}
+	return parent, guardian, true
 }

@@ -192,37 +192,36 @@ var probeCache = struct {
 	got map[string]proto.LauncherDetail
 }{at: map[string]time.Time{}, got: map[string]proto.LauncherDetail{}}
 
-// launcherProbeCached probes at most every 10 minutes per launcher: running one may run what it runs first (a script
-// that fetches a token), so opening its page again should not repeat that. Past that it reads the kept probe
-// (keptProbe), which a message or a start has usually taken already.
-func (n *Node) launcherProbeCached(ctx context.Context, name string) proto.LauncherDetail {
+// launcherProbeCached probes at most every 10 minutes per launcher: running one may run what it runs first (a script that
+// fetches a token), so opening its page again should not repeat that. Past that it reads the kept probe (keptProbe). The
+// error is the caller's or the probe's failure as it came (Error words it), so a start can tell one that ran out of time.
+func (n *Node) launcherProbeCached(ctx context.Context, name string) (proto.LauncherDetail, error) {
 	if err := ctx.Err(); err != nil {
-		return proto.LauncherDetail{Error: err.Error()}
+		return proto.LauncherDetail{Error: err.Error()}, err
 	}
 	if proto.IsExternalLauncher(name) {
-		return proto.LauncherDetail{Agent: "claude", Error: externalRefusal(ctx, "adapter_probe_unsupported").Error()}
+		return proto.LauncherDetail{Agent: "claude", Error: externalRefusal(ctx, "adapter_probe_unsupported").Error()}, nil
 	}
 	probeCache.Lock()
 	if at, ok := probeCache.at[name]; ok && time.Since(at) < 10*time.Minute {
 		d := probeCache.got[name]
 		probeCache.Unlock()
-		return d
+		return d, nil
 	}
 	probeCache.Unlock()
-	var d proto.LauncherDetail
-	if p, err := n.keptProbe(ctx, name); err == nil {
-		d = LauncherDetail(p)
-	} else {
-		d.Error = err.Error()
+	p, err := n.keptProbe(ctx, name)
+	if err != nil {
+		d := proto.LauncherDetail{Error: err.Error()}
 		if errors.Is(err, errProbeUnseen) {
 			d.Agent = launcherAgentType(name) // discovery only; starts must check Error
 		}
-		return d
+		return d, err
 	}
+	d := LauncherDetail(p)
 	probeCache.Lock()
 	probeCache.at[name], probeCache.got[name] = time.Now(), d
 	probeCache.Unlock()
-	return d
+	return d, nil
 }
 
 // launcherProbe runs the probe on this machine (a login shell, so ~/.zshrc defines the launcher).

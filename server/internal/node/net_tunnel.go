@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
@@ -179,7 +180,7 @@ func (n *Node) loadNetExpose() ([]int, error) {
 	if n.dir == "" {
 		return []int{}, nil
 	}
-	ports, err := LoadNetExpose(NetExposePath(n.dir))
+	ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(n.dir))
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +494,7 @@ func standbyNetAnswer(kind string) nodeproto.NetSockReply {
 	case nodeproto.SockNetDial, nodeproto.SockNetList, nodeproto.SockNetAudit:
 		return netSockFailure(nodeproto.NetCodeOffline, standbyAway)
 	case nodeproto.SockNetExpose:
-		ports, err := LoadNetExpose(NetExposePath(identity.HomeDir()))
+		ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(identity.HomeDir()))
 		if err != nil {
 			return netSockFailure(nodeproto.NetCodeFailed, err.Error())
 		}

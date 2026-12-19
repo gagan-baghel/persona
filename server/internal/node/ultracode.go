@@ -415,7 +415,10 @@ func (n *Node) ultracodeRow(s *proto.Session, pass *codexListPass) {
 // typed the switch already, or put the next try off (backoff), which the list's look from before does not know.
 func (n *Node) retryUltracode(id, pane string) {
 	// Pushed only when the list changed: a switch still waiting (backoff) is not news every few seconds.
-	defer func() { n.publish(n.sessionList(context.Background(), false)) }()
+	defer func() {
+		list, incomplete := n.sessionListWithCompleteness(context.Background(), false)
+		n.publish(list, incomplete)
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	settled := func() {

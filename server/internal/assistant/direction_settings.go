@@ -28,7 +28,7 @@ func directionAutoReviewPolicySettingID(key string) (string, bool) {
 }
 
 // directionOwnSettings adds the current directions to the ordinary settings catalog. Reads stay available to every
-// assistant conversation; toolPersonaSettings enforces the main-only write boundary before dispatch.
+// assistant conversation; toolPersonaSettings enforces the write boundary (main, or own active lead for prompt).
 func (s *Service) directionOwnSettings(ctx context.Context) []ownSetting {
 	cfg := s.settings(ctx)
 	ids := make([]string, 0, len(cfg.Leaders))
@@ -43,10 +43,9 @@ func (s *Service) directionOwnSettings(ctx context.Context) []ownSetting {
 	for _, id := range ids {
 		id, name := id, names[id]
 		out = append(out, ownSetting{Setting: Setting{
-			Key:   directionPromptSettingKey(id),
-			Title: "Direction notes: " + name,
-			About: "the owner's prompt for this direction, given to its lead conversation and its new Agents; " +
-				"any assistant conversation may read it, but only the main conversation may propose a change",
+			Key:     directionPromptSettingKey(id),
+			Title:   "Direction notes: " + name,
+			About:   "owner's prompt for this direction; readable anywhere, editable by main or this direction's own lead",
 			Value:   `a string (the whole prompt), or {"old":"one exact unique fragment","new":"replacement"} to change only that fragment; get first`,
 			Actions: []string{"get", "set"},
 		},

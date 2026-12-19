@@ -95,6 +95,92 @@ jobs:
                  p == b"scripts/test/test_agents_md.py" for p in paths):
               print("guides=true")
           PY
+      - name: Prefetch missing blobs for the merge diff
+        env:
+          GUIDES: ${{ steps.paths.outputs.guides }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A blobless checkout fetches each uncached blob in its own network round trip
+          # when privacy_check, changed_ratchets, gofmt or test_agents_md reads it.
+          # Fetch only the missing blobs needed by this job in one batch without
+          # downloading the rest of the repository.
+          python3 -I -B - "$GITHUB_WORKSPACE" "$BASE" "${GUIDES:-}" <<'PY'
+          import subprocess, sys
+
+          root, base, guides = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
+          blob_modes = {b"100644", b"100755", b"120000"}
+          oids = []
+
+          def git(*args, data=None):
+              return subprocess.run(
+                  ["git", "-C", root, *args], input=data, capture_output=True, check=True
+              ).stdout
+
+          # Both sides of BASE..HEAD (tree-only; --no-renames avoids lazy blob fetches).
+          fields = git(
+              "diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z", base, "HEAD"
+          ).split(b"\0")
+          for i in range(0, len(fields) - 1, 2):
+              header = fields[i].split(b" ")
+              if len(header) != 5 or not header[0].startswith(b":"):
+                  raise ValueError(f"unexpected git diff-tree header: {fields[i]!r}")
+              old_mode, new_mode, old_oid, new_oid = header[0][1:], header[1], header[2], header[3]
+              if old_mode in blob_modes and old_oid.strip(b"0"):
+                  oids.append(old_oid.decode("ascii"))
+              if new_mode in blob_modes and new_oid.strip(b"0"):
+                  oids.append(new_oid.decode("ascii"))
+
+          # Public attribution support files read by privacy_check.py at HEAD.
+          support = (
+              "harmony/native/ssh/licenses/public-attribution.json",
+              "harmony/native/ssh/licenses/locked-inventory.json",
+              "harmony/native/ssh/licenses/sdk-runtime/supplemental-inventory.json",
+              "harmony/entry/src/main/resources/rawfile/native-ssh-licenses.html",
+          )
+          for record in git("ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", *support).split(b"\0"):
+              if not record:
+                  continue
+              meta = record.split(b"\t", 1)[0].split(b" ")
+              if len(meta) == 3 and meta[1] == b"blob":
+                  oids.append(meta[2].decode("ascii"))
+
+          # All tracked AGENTS.md / CLAUDE.md blobs when test_agents_md.py will run.
+          if guides:
+              for record in git(
+                  "ls-files", "-s", "-z", "--", ":(glob)**/AGENTS.md", ":(glob)**/CLAUDE.md"
+              ).split(b"\0"):
+                  if not record:
+                      continue
+                  meta = record.split(b"\t", 1)[0].split(b" ")
+                  if len(meta) == 3 and meta[0] in blob_modes:
+                      oids.append(meta[1].decode("ascii"))
+
+          unique = list(dict.fromkeys(oids))
+          if not unique:
+              print("Prefetch: 0 candidate blobs")
+              sys.exit(0)
+
+          listing = git(
+              "rev-list", "--no-walk", "--objects", "--missing=print", "--stdin",
+              data=("\n".join(unique) + "\n").encode("ascii"),
+          ).decode("ascii")
+          missing = [line[1:].split()[0] for line in listing.splitlines() if line.startswith("?")]
+          if not missing:
+              print(f"Prefetch: 0/{len(unique)} blobs missing")
+              sys.exit(0)
+
+          print(f"Prefetch: fetching {len(missing)}/{len(unique)} missing blob(s)")
+          for offset in range(0, len(missing), 2000):
+              chunk = missing[offset:offset + 2000]
+              subprocess.run(
+                  ["git", "-C", root, "-c", "fetch.negotiationAlgorithm=noop",
+                   "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+                   "--no-auto-gc", "--stdin", "origin"],
+                  input=("\n".join(chunk) + "\n").encode("ascii"),
+                  check=True,
+              )
+          PY
       - name: Check privacy on the merge diff
         env:
           PERSONA_PRIVACY_ROOT: ${{ github.workspace }}

@@ -6,6 +6,8 @@
 import { Suspense, useEffect, useState, type ComponentProps } from "react";
 import { lazyPage } from "../../lib/lazy-page";
 import { canAddComputer, canConfirmComputer, pendingToConfirm } from "../../lib/computer-reads";
+import { NEW_CONVERSATION, usePickedLauncher } from "../../lib/assistant-chat";
+import { canonicalLauncher } from "../../lib/assistant-models";
 import { mainConversationMachine } from "../../lib/feed-cache";
 import { requestModelPicker } from "../../lib/model-switch";
 import {
@@ -64,7 +66,16 @@ export function useReadinessGate(on = true): ReadinessGate {
   const canAdd = useStore((s) => canAddComputer(s.features));
   const canConfirm = useStore((s) => canConfirmComputer(s.features));
   const r = on ? readiness : null;
-  const step = blockingStep(r);
+  // The main chat not started yet starts on the new chat's own pick (start-conversation.ts sends its launcher with the
+  // first message), which the hub's readiness does not know of: a model step it judged on another launcher (Main chat's
+  // configured one) says nothing of that start, so it must not hold the only send that would run the pick.
+  const draft = usePickedLauncher(NEW_CONVERSATION);
+  const unstarted = useStore((s) => !s.assistant?.main);
+  const judged = blockingStep(r);
+  const judgedLauncher = judged?.launcher || r?.launcher || "";
+  const pickedElsewhere = Boolean(judged?.id === "model" && unstarted && draft && judgedLauncher &&
+    canonicalLauncher(draft) !== canonicalLauncher(judgedLauncher));
+  const step = pickedElsewhere ? null : judged;
   const machine = r?.machine?.name ?? "";
   // "Add computer" is the in-app flow where a signed-in device can add one; the how-to pointing at /admin on an older hub
   const help = (h: HelpTopic) => (h === "add_computer" && canAdd ? setComputer({}) : setTopic(h));

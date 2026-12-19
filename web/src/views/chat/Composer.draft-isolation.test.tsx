@@ -19,7 +19,7 @@ import { setPublishedImageLimits } from "../../lib/image-limits";
 import { addContext, getContexts, newContext, removeContext } from "../../lib/links";
 import { skillDraft } from "../../lib/skill-mentions";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 type ScaleResult = { mime: string; data: string } | null;
 const pendingReads: { file: File; resolve: (result: ScaleResult) => void; reject: (error: Error) => void }[] = [];

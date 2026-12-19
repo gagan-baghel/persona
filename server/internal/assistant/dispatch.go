@@ -162,45 +162,39 @@ func (s *Service) dispatchTool(ctx context.Context, machine, session, name strin
 
 // dispatchStart starts a new agent on another computer for agent machine/session and records it as that agent's.
 func (s *Service) dispatchStart(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (result string, resultErr error) {
-	var a struct {
-		Machine    string `json:"machine"`
-		Cwd        string `json:"cwd"`
-		Prompt     string `json:"prompt"`
-		Launcher   string `json:"launcher"`
-		Runtime    string `json:"runtime"`
-		Channel    string `json:"channel"`
-		Model      string `json:"model"`
-		Effort     string `json:"effort"`
-		Speed      string `json:"speed"`
-		Capability string `json:"capability"`
-		Tier       string `json:"tier"`
-		MessageID  string `json:"message_id"`
-		Worktree   struct {
-			Branch string `json:"branch"`
-		} `json:"worktree"`
-	}
+	var a assistantwire.DispatchStartArgs
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %v", err)
 	}
-	a.Machine, a.Cwd, a.Prompt = strings.TrimSpace(a.Machine), strings.TrimSpace(a.Cwd), strings.TrimSpace(a.Prompt)
+	a.Normalize()
 	if a.Machine == "" || a.Cwd == "" || a.Prompt == "" {
 		return "", errors.New("machine, cwd and prompt are required; nothing was started")
 	}
 	if strings.EqualFold(a.Machine, "auto") {
-		from, _ := s.machineByName(ctx, machine)
-		task := PlanTask{Cwd: a.Cwd, Machine: from.ID, Launcher: a.Launcher, Tier: a.Tier}
-		suitable := func(alt Device) bool {
-			return !s.isHubDevice(ctx, alt) && s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
+		from, ok := s.machineByName(ctx, machine)
+		if !ok {
+			return "", errors.New("the calling computer is unknown; nothing was started")
 		}
-		alt, ok := s.recommendMachine(ctx, machine, suitable)
+		task := PlanTask{Cwd: a.Cwd, Machine: from.ID, Launcher: a.Launcher, Tier: a.Tier}
+		task.Model, task.Effort, task.Runtime, task.Channel, task.Speed, task.Capability = a.Model, a.Effort, a.Runtime, a.Channel, a.Speed, a.Capability
+		task.PlacementConstraints = a.PlacementConstraints
+		if err := s.normalizePlacementConstraints(ctx, &task); err != nil {
+			return "", fmt.Errorf("placement_constraints: %v; nothing was started", err)
+		}
+		workload := []string(nil)
+		if task.PlacementConstraints != nil {
+			workload = []string{task.PlacementConstraints.Workload}
+		}
+		requireHub := task.PlacementConstraints != nil && task.PlacementConstraints.RequireHub
+		suitable := func(alt Device) bool {
+			return (requireHub || !s.isHubDevice(ctx, alt)) && s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
+		}
+		alt, ok := s.recommendMachine(ctx, machine, suitable, workload...)
 		if !ok {
 			return "", errors.New("no available computer can take this task with its directory and launcher; nothing was started")
 		}
 		a.Machine = alt.ID
-		a.Cwd = proto.ExpandHome(models.Rehome(a.Cwd, from, alt), alt.Home)
-		if mapped, ok := s.repoMappedCwd(ctx, task, from, alt); ok {
-			a.Cwd = mapped
-		}
+		a.Cwd = proto.ExpandHome(s.rerouteCwd(ctx, task, from, alt), alt.Home)
 	}
 	am, ok := s.machineByName(ctx, a.Machine)
 	if !ok {
@@ -215,16 +209,16 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 	a.Cwd = proto.ExpandHome(a.Cwd, am.Home)
 	source := a2aRef{machine, session}
 	launch := a2aLaunch{
-		CWD: a.Cwd, Launcher: strings.TrimSpace(a.Launcher), Runtime: strings.TrimSpace(a.Runtime),
-		Channel: strings.TrimSpace(a.Channel), Model: strings.TrimSpace(a.Model), Effort: strings.TrimSpace(a.Effort),
-		Speed: strings.TrimSpace(a.Speed), Capability: strings.TrimSpace(a.Capability),
-		Tier: strings.TrimSpace(a.Tier), Branch: strings.TrimSpace(a.Worktree.Branch), Title: clip(oneLine(a.Prompt), 100),
+		CWD: a.Cwd, Launcher: a.Launcher, Runtime: a.Runtime,
+		Channel: a.Channel, Model: a.Model, Effort: a.Effort,
+		Speed: a.Speed, Capability: a.Capability,
+		Tier: a.Tier, Branch: a.Worktree.Branch, Title: clip(oneLine(a.Prompt), 100),
 	}
 	callerCeiling, callerCeilingSource := s.callerCapabilityCeiling(ctx, machine, session)
 	launch.CallerCeiling, launch.CallerCeilingSource = callerCeiling, callerCeilingSource
 	var resolved assistantwire.ResolvedLaunchWire
 	var refused error
-	if !s.dispatchRetry(sctx, source, a.MessageID) {
+	if !s.dispatchRetry(sctx, source, string(a.MessageID)) {
 		var rerr error
 		resolved, _, rerr = s.models().ResolveLaunch(sctx, models.LaunchResolveReq{
 			Draft:   assistantwire.LaunchDraftInput{Machine: am.ID, Workdir: a.Cwd, Branch: launch.Branch, Preset: launch.Tier, Runtime: launch.Runtime, Channel: launch.Channel, Launcher: launch.Launcher, Model: launch.Model, Effort: launch.Effort, Speed: launch.Speed, Capability: launch.Capability},
@@ -243,7 +237,7 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 			launch.Resolved = &resolved
 		}
 	}
-	tracker, existing, err := s.admitDispatchA2A(sctx, source, s.canonical(am.ID), a.MessageID, a.Prompt, launch, now, refused, dispatchlimit.SurfaceDispatch)
+	tracker, existing, err := s.admitDispatchA2A(sctx, source, s.canonical(am.ID), string(a.MessageID), a.Prompt, launch, now, refused, dispatchlimit.SurfaceDispatch)
 	if err != nil {
 		return "", err
 	}

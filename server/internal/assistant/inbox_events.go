@@ -127,7 +127,7 @@ type InboxRelated struct {
 // GET /api/v1/inbox encodes it again (inbox_list_memo.go): many changes put an entry here and make a call before they
 // save, or never save (a reply kept open). Under b.mu.
 func (b *inboxBook) chainAdd(it *InboxItem, e InboxChainEntry) {
-	delete(b.listMemo.kept, it.ID)
+	b.listMemo.forget(it.ID)
 	if len(it.Chain) == 0 && e.Kind != ChainReceived {
 		it.Chain = synthesizedChain(b.userLang(), it)
 		it.ChainSeq = len(it.Chain)
@@ -275,7 +275,7 @@ func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []Inbox
 	e.Messages = inboxcontext.TailSlice(messages, chainMessagesMax)
 	if len(it.Chain) > 0 && it.Chain[len(it.Chain)-1].Kind == ChainReceived {
 		last := &it.Chain[len(it.Chain)-1]
-		delete(b.listMemo.kept, it.ID)
+		b.listMemo.forget(it.ID)
 		last.Count += e.Count
 		last.At, last.Via = e.At, e.Via
 		if last.Sender != e.Sender {

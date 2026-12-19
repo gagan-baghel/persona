@@ -608,7 +608,7 @@ func TestAgentWebPublishDiscoveryAndExternalOriginRefusal(t *testing.T) {
 		proto.Session{MachineID: "server", SessionID: "ag-inbox", Title: "Inbox worker"},
 		proto.Session{MachineID: "server", SessionID: "ag-lark", Title: "Lark worker"},
 	)
-	if err := s.recordExternalAgentOrigin(ctx, assistantwire.AgentExternalOriginParams{MachineID: "server", SessionID: "ag-ext", Role: assistantwire.AgentExternalRoleExtension, Extension: "ext_a"}); err != nil {
+	if _, err := s.recordExternalAgentOrigin(ctx, assistantwire.AgentExternalOriginParams{MachineID: "server", SessionID: "ag-ext", Role: assistantwire.AgentExternalRoleExtension, Extension: "ext_a"}); err != nil {
 		t.Fatal(err)
 	}
 	s.inbox.init()

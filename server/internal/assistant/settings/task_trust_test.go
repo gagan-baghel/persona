@@ -120,3 +120,94 @@ func TestMatchOfflineTrustRemoveBoundaries(t *testing.T) {
 		t.Fatalf("expected invalid directory error, got %v", err)
 	}
 }
+
+// A remembered kind covers its directory's tree on its machine with its access, however the directory is spelled
+// (#8095); a too-broad directory covers only itself, and nothing covers a sibling whose name only starts the same.
+func TestTrustCoversTreeSpellingsAndBreadth(t *testing.T) {
+	homes := map[string]TrustHome{
+		"box": NewTrustHome("/home/me", "/data/home/me"),
+		"mac": NewTrustHome("/Users/me", ""),
+		"win": NewTrustHome(`C:\Users\me`, `D:\Profiles\me`),
+	}
+	have := map[string]bool{
+		"box|/home/me/src/tool|edit":     true,
+		"box|/home/me|edit":              true, // remembered on a card before #8095: the home itself, exact only
+		"box|/srv|edit":                  true, // right under /: exact only
+		"box|/data/home/me/notes/|edit":  true, // an older key in the resolved spelling, with a trailing slash
+		"mac|~/work|read":                true,
+		`box|\\server\share\app|edit`:    true, // UNC paths match only as written
+		`win|C:\Users\me|edit`:           true, // the Windows home itself: exact only (case- and slash-insensitive)
+		`win|C:\Users|edit`:              true, // right under drive root: exact only
+		`win|c:/Users/Me/src/tool/|edit`: true, // legacy Windows key with forward slashes and mixed case
+		`win|D:\Profiles\me\notes|edit`:  true, // legacy Windows key in HomeReal spelling
+		"win|~/docs|read":                true,
+	}
+	for _, tc := range []struct {
+		key  string
+		want bool
+	}{
+		{"box|/home/me/src/tool|edit", true},
+		{"box|/home/me/src/tool/cli|edit", true},
+		{"box|/home/me/src/tool/cli/deep/er|edit", true},
+		{"box|/home/me//src/tool/|edit", true},
+		{"box|/home/me/src/./tool/../tool/cli|edit", true},
+		{"box|/data/home/me/src/tool|edit", true},
+		{"box|/data/home/me/src/tool/cli|edit", true},
+		{"box|~/src/tool/cli|edit", true},
+		{"box|/home/me/notes/today|edit", true},
+		{"box|/home/me/src/toolbox|edit", false},
+		{"box|/home/me/src/other|edit", false},
+		{"box|/home/me/src|edit", false},
+		{"box|/home/me|edit", true},
+		{"box|/data/home/me|edit", true},
+		{"box|/home/me/anything|edit", false},
+		{"box|/srv|edit", true},
+		{"box|/srv/app|edit", false},
+		{"box|/home/me/src/tool/cli|read", false},
+		{"other|/home/me/src/tool/cli|edit", false},
+		{"mac|/Users/me/work/app|read", true},
+		{"mac|/Users/me/work/app|edit", false},
+		{`box|\\server\share\app|edit`, true},
+		{`box|\\server\share\app\x|edit`, false},
+		{`win|C:\Users\me|edit`, true},
+		{`win|c:/users/ME/|edit`, true},
+		{`win|D:\Profiles\me|edit`, true},
+		{`win|C:\Users\me\x|edit`, false},
+		{`win|C:\Users|edit`, true},
+		{`win|c:/users/|edit`, true},
+		{`win|C:\Users\other|edit`, false},
+		{`win|C:\Users\me\src\tool|edit`, true},
+		{`win|C:\Users\ME\src\tool\cli|edit`, true},
+		{`win|c:/users/me/src/./tool/../tool/cli/|edit`, true},
+		{`win|D:\Profiles\me\src\tool\cli|edit`, true},
+		{`win|~/src/tool/cli|edit`, true},
+		{`win|C:\Users\me\src\toolbox|edit`, false},
+		{`win|C:\Users\me\notes\today|edit`, true},
+		{`win|C:\Users\me\docs\spec|read`, true},
+		{`win|C:\Users\me\docs\spec|edit`, false},
+	} {
+		if got := TrustCovers(have, homes, tc.key); got != tc.want {
+			t.Errorf("TrustCovers(%q) = %v, want %v", tc.key, got, tc.want)
+		}
+	}
+	// No home reported (an older hub's list, an offline machine never seen): only the lexical forms meet.
+	if !TrustCovers(have, nil, "box|/home/me/src/tool/cli|edit") || TrustCovers(have, nil, "box|/data/home/me/src/tool|edit") {
+		t.Error("without homes: the tree should match lexically and the resolved spelling should not")
+	}
+	for dir, want := range map[string]bool{"/": false, "/home": false, "/home/me": false, "/data/home/me": false,
+		"/home/me/src": true, "/opt/repo": true, "/home/me/*": false} {
+		if got := TrustTreeDir(TrustDir(dir, homes["box"]), homes["box"]); got != want {
+			t.Errorf("TrustTreeDir(%q) = %v, want %v", dir, got, want)
+		}
+	}
+	for dir, want := range map[string]bool{
+		`C:\`: false, "C:/": false, `C:\Users`: false, "c:/Program Files": false,
+		`C:\Users\me`: false, "c:/users/ME/": false, `D:\Profiles\me`: false, "d:/profiles/ME": false,
+		"~": false, "~/..": false, `\\server\share\work`: false, `C:work`: false, `\work`: false,
+		`C:\Users\me\*`: false, `C:\Users\me\src`: true, "c:/Projects/app": true, "~/src": true,
+	} {
+		if got := TrustTreeDir(TrustDir(dir, homes["win"]), homes["win"]); got != want {
+			t.Errorf("win TrustTreeDir(%q) = %v, want %v", dir, got, want)
+		}
+	}
+}

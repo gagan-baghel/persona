@@ -9,7 +9,7 @@ vi.hoisted(() => {
 });
 // the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
 vi.mock("../../lib/ops", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/ops")>(), apiOp: vi.fn(async () => ({})) }));
-import { messageStream, preloadInteractiveCards } from "./MessageStream";
+import { messageStream, preloadInteractiveCards } from "../shell/chat/MessageStream";
 import { getState, reset } from "../../lib/store";
 import type { AnsweredCard } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";

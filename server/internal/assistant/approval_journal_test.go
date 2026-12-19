@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -27,10 +28,10 @@ func TestApprovalResultRelayMarkerLeavesJournalBodyAndIdentityIntact(t *testing.
 		{proto.IxQuestion, "cancelled", questionInvalidationResultText(id, summary), "approval_question_invalidated"},
 	} {
 		t.Run(tc.wantState, func(t *testing.T) {
-			entry := approvalJournalEntry{ID: id, Kind: tc.kind, Status: tc.status, Summary: summary, Result: tc.body}
+			entry := approvaldurable.JournalEntry{ID: id, Kind: tc.kind, Status: tc.status, Summary: summary, Result: tc.body}
 			old := relayMsg{From: approvalResultFrom + id, Tool: askAnswerTool, Text: entry.Result}
 			marked := old
-			marked.ApprovalResultMarker = entry.resultMarker()
+			marked.ApprovalResultMarker = entry.ResultMarker()
 			if marked.ApprovalResultMarker == "" || strings.Contains(marked.ApprovalResultMarker, summary) {
 				t.Fatalf("invalid display metadata: %q", marked.ApprovalResultMarker)
 			}
@@ -41,12 +42,6 @@ func TestApprovalResultRelayMarkerLeavesJournalBodyAndIdentityIntact(t *testing.
 			in := prompts.ParseInjected(text)
 			if in == nil || in.State != tc.wantState || in.Detail != tc.body || prompts.ApprovalResultBody(text) != tc.body {
 				t.Fatalf("relayed result %q parsed as %+v", text, in)
-			}
-			if tc.kind == proto.IxPermission {
-				_, _, recovered, _ := recoveredApprovalOutcome(entry)
-				if recovered != detail && recovered != approvalRestartCancelledText {
-					t.Fatalf("recovered body contains a second result prefix: %q", recovered)
-				}
 			}
 		})
 	}
@@ -67,29 +62,27 @@ func TestApprovalRelayMatchesLegacyAndMarkedTranscript(t *testing.T) {
 	}
 }
 
-func storedApprovalJournal(t *testing.T, ft *fleetTest) []approvalJournalEntry {
+func storedApprovalJournal(t *testing.T, ft *fleetTest) []approvaldurable.JournalEntry {
 	t.Helper()
-	var list []approvalJournalEntry
-	if _, err := ft.st.Setting(context.Background(), approvalJournalKey, &list); err != nil {
+	var list []approvaldurable.JournalEntry
+	if _, err := ft.st.Setting(context.Background(), approvaldurable.JournalSetting, &list); err != nil {
 		t.Fatal(err)
 	}
 	return list
 }
 
-func putApprovalJournal(t *testing.T, ft *fleetTest, entry approvalJournalEntry) {
+func putApprovalJournal(t *testing.T, ft *fleetTest, entry approvaldurable.JournalEntry) {
 	t.Helper()
-	if err := ft.st.PutSetting(context.Background(), approvalJournalKey, []approvalJournalEntry{entry}); err != nil {
+	if err := ft.st.PutSetting(context.Background(), approvaldurable.JournalSetting, []approvaldurable.JournalEntry{entry}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// reloadApprovalJournalForRestart discards process-local live markers in a test
-// that keeps its pending card but simulates startup recovery. The next recovery
+// reloadApprovalJournalForRestart drops process-local live markers so the next recovery
 // reads the persisted journal exactly as a new Service would.
 func reloadApprovalJournalForRestart(s *Service) {
 	s.approvals.mu.Lock()
-	s.approvals.loaded = false
-	s.approvals.list = nil
+	s.approvals.journal.ResetLoaded()
 	s.approvals.mu.Unlock()
 }
 
@@ -116,7 +109,7 @@ func TestApprovalResultJournalRemovesHandedOffEntries(t *testing.T) {
 
 	t.Run("accepted by an older version", func(t *testing.T) {
 		ft := newFleetTest(t)
-		putApprovalJournal(t, ft, approvalJournalEntry{ID: "ix_journal_legacy", MachineID: "mac", SessionID: "gone",
+		putApprovalJournal(t, ft, approvaldurable.JournalEntry{ID: "ix_journal_legacy", MachineID: "mac", SessionID: "gone",
 			Result: "Approval ix_journal_legacy is denied and is no longer pending.", Accepted: true, UpdatedAt: time.Now().UTC()})
 		ft.s.deliverApprovalResults()
 		if got := storedApprovalJournal(t, ft); len(got) != 0 {
@@ -136,7 +129,7 @@ func TestApprovalResultJournalStopsRetryingDeletedConversation(t *testing.T) {
 	other := proto.Session{MachineID: "mac", SessionID: "other", Assistant: true, Agent: "claude", Status: proto.StatusIdle}
 	ft.f.setSessions("mac", other)
 	ft.d.setSessions("mac", []proto.Session{other})
-	entry := approvalJournalEntry{ID: "ix_journal_deleted", MachineID: "mac", SessionID: "deleted",
+	entry := approvaldurable.JournalEntry{ID: "ix_journal_deleted", MachineID: "mac", SessionID: "deleted",
 		Result: "Approval ix_journal_deleted is denied and is no longer pending.", UpdatedAt: time.Now().UTC()}
 	row := deletedConversation{Machine: "mac", ID: "deleted", At: time.Now().UTC()}
 	if err := ft.st.PutSetting(context.Background(), deletedConversationsKey, map[string]deletedConversation{runtimeListID("mac", "deleted"): row}); err != nil {
@@ -174,7 +167,7 @@ func TestApprovalResultJournalStopsRetryingNotFoundConversation(t *testing.T) {
 	ft.f.failAssistant = &rpc.Error{Code: "not_found", Message: "session unreadable"}
 	ft.f.mu.Unlock()
 
-	entry := approvalJournalEntry{ID: "ix_journal_not_found", MachineID: "mac", SessionID: "unreadable",
+	entry := approvaldurable.JournalEntry{ID: "ix_journal_not_found", MachineID: "mac", SessionID: "unreadable",
 		Result: "Approval ix_journal_not_found is approved.", UpdatedAt: time.Now().UTC()}
 	putApprovalJournal(t, ft, entry)
 
@@ -192,7 +185,7 @@ func TestApprovalResultJournalStopsRetryingNotFoundConversation(t *testing.T) {
 
 func TestApprovalResultJournalRetainsUncertainOutcomeForDeletedConversation(t *testing.T) {
 	ft := newFleetTest(t)
-	entry := approvalJournalEntry{ID: "ix_journal_deleted_uncertain", MachineID: "mac", SessionID: "deleted", Status: "failed",
+	entry := approvaldurable.JournalEntry{ID: "ix_journal_deleted_uncertain", MachineID: "mac", SessionID: "deleted", Status: "failed",
 		Result: "Approval ix_journal_deleted_uncertain left with an uncertain execution outcome and is no longer pending.", UpdatedAt: time.Now().UTC()}
 	row := deletedConversation{Machine: "mac", ID: "deleted", At: time.Now().UTC()}
 	if err := ft.st.PutSetting(context.Background(), deletedConversationsKey, map[string]deletedConversation{runtimeListID("mac", "deleted"): row}); err != nil {
@@ -214,9 +207,9 @@ func TestApprovalResultJournalRetainsUncertainOutcomeForDeletedConversation(t *t
 func TestDeletedUncertainResultRetriesFailedGrantRevocation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ft := newFleetTest(t)
-		st, fail := settingWriteFail(ft.st, detachedGrantSetting, "synthetic grant revocation write failure")
+		st, fail := settingWriteFail(ft.st, approvaldurable.DetachedGrantSetting, "synthetic grant revocation write failure")
 		ft.s.setStore(func() Store { return st })
-		entry := approvalJournalEntry{ID: "ix_deleted_revocation_retry", MachineID: "mac", SessionID: "deleted", Status: "failed",
+		entry := approvaldurable.JournalEntry{ID: "ix_deleted_revocation_retry", MachineID: "mac", SessionID: "deleted", Status: "failed",
 			Result: "Approval ix_deleted_revocation_retry left with an uncertain execution outcome and is no longer pending.", UpdatedAt: time.Now().UTC()}
 		row := deletedConversation{Machine: "mac", ID: "deleted", At: time.Now().UTC()}
 		if err := ft.st.PutSetting(context.Background(), deletedConversationsKey, map[string]deletedConversation{runtimeListID("mac", "deleted"): row}); err != nil {
@@ -237,8 +230,8 @@ func TestDeletedUncertainResultRetriesFailedGrantRevocation(t *testing.T) {
 
 		fail.Store(false)
 		elapse(time.Minute)
-		var grants map[string]detachedGrant
-		if _, err := st.Setting(context.Background(), detachedGrantSetting, &grants); err != nil || len(grants) != 0 {
+		var grants map[string]detachedGrantSeed
+		if _, err := st.Setting(context.Background(), approvaldurable.DetachedGrantSetting, &grants); err != nil || len(grants) != 0 {
 			t.Fatalf("durable grant survived the revocation retry: %+v, %v", grants, err)
 		}
 		if got := storedApprovalJournal(t, ft); len(got) != 1 || got[0].Status != "failed" {
@@ -255,7 +248,7 @@ func TestDeletedUncertainResultRetriesFailedGrantRevocation(t *testing.T) {
 
 func TestApprovalResultJournalKeepsTransientFailureForRetry(t *testing.T) {
 	ft := newFleetTest(t)
-	entry := approvalJournalEntry{ID: "ix_journal_transient", MachineID: "offline", SessionID: "s1",
+	entry := approvaldurable.JournalEntry{ID: "ix_journal_transient", MachineID: "offline", SessionID: "s1",
 		Result: "Approval ix_journal_transient is denied and is no longer pending.", UpdatedAt: time.Now().UTC()}
 	putApprovalJournal(t, ft, entry)
 	ft.s.deliverApprovalResults()

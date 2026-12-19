@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // An extension's token may not send terminal control characters (docs/extensions/extensions.md "Hub API: scopes"):
@@ -134,7 +135,7 @@ func (h *Hub) refuseTerminalControls(w http.ResponseWriter, r *http.Request, p p
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
-	route, path := rowText(r.Pattern, 128), rowText(r.URL.EscapedPath(), 256)
+	route, path := proto.BoundedListText(r.Pattern, 128), proto.BoundedListText(r.URL.EscapedPath(), 256)
 	audit := extwire.Audit{Extension: p.Extension, Action: extwire.AuditTerminalControlRefused,
 		Detail: map[string]any{"route": route, "path": path}}
 	if err := h.extCallTo(ctx, p.Manager, extwire.HubAudit, audit, nil); err != nil {

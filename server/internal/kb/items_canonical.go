@@ -206,6 +206,9 @@ func (e *Engine) mergeCanonical(old, it *Item, source string) (*Item, error) {
 		// The other names it is known by are kept whatever the revision: a later item must find it by them.
 		next.Aliases, changed = aliases, true
 	}
+	if mergeItemSensitivity(&next, it) {
+		changed = true
+	}
 	if !changed {
 		return old, nil
 	}
@@ -219,6 +222,7 @@ func (e *Engine) mergeCanonical(old, it *Item, source string) (*Item, error) {
 // its owner updates it without them (a source that sends no canonical key, such as the Lark gateway, after the sync
 // merged into its item). An item that never had them is unchanged, so such a source is collected as before.
 func keepCanonical(it, old *Item) {
+	mergeItemSensitivity(it, old)
 	if it.CanonicalKey != "" || old.CanonicalKey == "" && len(old.Sources) == 0 && len(old.Aliases) == 0 {
 		return
 	}

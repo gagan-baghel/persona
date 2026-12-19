@@ -4,11 +4,33 @@
 //persona:layer library
 package spacework
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
+// A2AWorkspaceID is the reusable isolated sibling directory for one Space's omitted A2A working directory. A random
+// ID per launch would leave an unused managed directory behind forever; the stable ID is scoped to the Space slug.
+func A2AWorkspaceID(space string) string {
+	sum := sha256.Sum256([]byte("a2a-space:" + space))
+	return "a2a_" + hex.EncodeToString(sum[:12])
+}
+
+// SyncTargetAllowed is the common writability decision shared by Space document delivery and managed Space task
+// placement. onlineCapable means connected and already announcing the Space document capability; controlled excludes
+// pending and legacy WorkMachine computers. A provisional document stays off trusted candidates. Sensitive-Space
+// candidate filtering happens before this predicate in both callers.
+func SyncTargetAllowed(provisional, candidate, onlineCapable, controlled bool) bool {
+	return controlled && onlineCapable && (!provisional || !candidate)
+}
+
 // RemoteHostAllowed reports whether an ordinary Space may use another computer for a managed task workspace.
-// Sensitive Spaces and Health stay on their existing host. The target must be online, confirmed and outside the
-// retired work-machine designation.
-func RemoteHostAllowed(space string, sensitive, health, online, pending, legacyWork bool) bool {
-	return space != "" && !sensitive && !health && online && !pending && !legacyWork
+// Sensitive Spaces and Health stay on their existing host. The target must be online, sync-capable, confirmed and
+// outside the retired work-machine designation. For an ordinary Space the document store's target list contains
+// every controlled device, so these facts are exactly its sync-target membership and online condition; keep that
+// dependency in step with spacestore.targets.
+func RemoteHostAllowed(space string, sensitive, health, online, pending, legacyWork, syncCapable bool) bool {
+	return space != "" && !sensitive && !health && SyncTargetAllowed(false, true, online && syncCapable, !pending && !legacyWork)
 }
 
 // Collect loads each origin computer's ID group once and merges the returned values by conversation ID. load is

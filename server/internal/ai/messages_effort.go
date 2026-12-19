@@ -135,7 +135,7 @@ type messagesEffortCache struct {
 var processMessagesEffortCache messagesEffortCache
 
 func messagesEffortCacheKey(baseURL, key, model, viaMachine string) string {
-	return gateKeyFor("messages", apiEndpoint(baseURL, "messages"), key) + "\x00" + viaMachine + "\x00" + model
+	return gateKeyFor("messages", apiEndpoint(baseURL, "messages"), key) + "\x00" + viaMachine + "\x00" + normalizeGateModel(model)
 }
 
 func (c *messagesEffortCache) omitMessagesEffort(key, effort string) bool {

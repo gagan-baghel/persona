@@ -9,7 +9,7 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 });
 const shown = vi.hoisted(() => ({ sid: "", embedded: false, at: undefined as string | undefined }));
-vi.mock("./ChatView", () => ({
+vi.mock("../shell/chat/ChatView", () => ({
   ChatView: ({ sid, embedded, landAt }: { sid: string; embedded?: boolean; landAt?: string }) => {
     shown.sid = sid;
     shown.embedded = Boolean(embedded);

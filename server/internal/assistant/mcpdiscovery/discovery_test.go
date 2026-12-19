@@ -39,6 +39,7 @@ type fakeHost struct {
 	toolsErr  error
 	cursorErr error
 	cursors   []string
+	track     TrackWatch
 	changed   chan struct{}
 	heartbeat time.Duration
 	events    chan string // when set, gets each WatchEvent
@@ -118,12 +119,19 @@ func (h *fakeHost) ToolLanguage(ctx context.Context) string {
 	return "en"
 }
 
-func (h *fakeHost) VisibleTools(ctx context.Context, machine, session string, assistant, guest bool, visibility assistantwire.ToolVisibilityDecision, language string) ([]proto.Tool, error) {
+func (h *fakeHost) VisibleTools(ctx context.Context, machine, session string, assistant, guest bool, visibility assistantwire.ToolVisibilityDecision, language string, watch bool) ([]proto.Tool, TrackWatch, error) {
 	i := h.record(fmt.Sprintf("VisibleTools %s/%s %v %v %+v %s%s", machine, session, assistant, guest, visibility, language, where(ctx)))
-	if h.toolsErr != nil {
-		return nil, h.toolsErr
+	var identity *sessionauth.PageRoutineAuthorization
+	if errors.As(h.toolsErr, &identity) {
+		return next(h.tools, i), TrackWatch{}, h.toolsErr // a page routine identity failure keeps the list (assistant guardTools)
+	} else if h.toolsErr != nil {
+		return nil, TrackWatch{}, h.toolsErr
 	}
-	return next(h.tools, i), nil
+	if watch {
+		h.record("watch track")
+		return next(h.tools, i), h.track, nil
+	}
+	return next(h.tools, i), TrackWatch{}, nil
 }
 
 func (h *fakeHost) GuardDiscoveryCursor(ctx context.Context, machine, session string, assistant bool, base string) (string, error) {
@@ -384,6 +392,7 @@ func TestDiscoverPageRoutineIdentityFailureIsNotCacheable(t *testing.T) {
 	tools := []proto.Tool{
 		{Name: "a", Description: "first", InputSchema: json.RawMessage(`{"type":"object"}`)},
 		{Name: views.PageToolName, Description: "dashboard", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		{Name: "notify_user", Description: "notify", InputSchema: json.RawMessage(`{"type":"object"}`)},
 	}
 	for _, stage := range []string{"listing", "cursor"} {
 		for _, attested := range []bool{false, true} {
@@ -403,11 +412,7 @@ func TestDiscoverPageRoutineIdentityFailureIsNotCacheable(t *testing.T) {
 					same(t, "answer", out, map[string]any{"error": "identity unavailable"})
 					return
 				}
-				wantTools := []proto.Tool{}
-				if stage == "cursor" {
-					wantTools = tools[:1]
-				}
-				same(t, "answer", out, map[string]any{"tools": wantTools, "tool_language": "en"})
+				same(t, "answer", out, map[string]any{"tools": tools[:1], "tool_language": "en"})
 				if out["revision"] != nil || out["catalog_digest"] != nil || out["error"] != nil {
 					t.Fatalf("identity failure produced cacheable discovery metadata: %+v", out)
 				}
@@ -519,4 +524,44 @@ func TestDiscoverAnswersUnchangedWhenTheListStaysTheSame(t *testing.T) {
 		same(t, "calls", h.recorded(), join(admissionCalls("s1", " revision"), listingCalls(2, "s1", "c1", open, " revision"),
 			[]string{"WatchEvent wait", "Heartbeat"}))
 	})
+}
+
+func TestDiscoverTrackChangeRelistsUnderFreshAuthority(t *testing.T) {
+	first := "c1:guard:catalog_digest=" + digestOf(t, twoTools[:1])
+	for _, tc := range []struct {
+		name             string
+		assistant, guest bool
+		session          string
+		wantWatch        bool
+	}{
+		{"verified caller loses permission", true, false, "s1", true},
+		{"guest", true, true, "s1", false},
+		{"non assistant", false, false, "s1", false},
+		{"no session", true, false, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost([]string{"c1"}, []assistantwire.ToolVisibilityDecision{open, open, failed}, twoTools[:1])
+			// A commit during the first listing must wake the waiter even before
+			// it enters select. Do not rotate the global cursor.
+			signal := make(chan struct{})
+			h.track = WatchTrack(signal, func() bool { return true })
+			close(signal)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if !tc.wantWatch {
+				cancel()
+			}
+			out := New(h).Discover(ctx, "mac", tc.session, tc.assistant, tc.guest, first)
+			if slices.Contains(h.recorded(), "watch track") != tc.wantWatch {
+				t.Fatalf("watch admission: %v", h.recorded())
+			}
+			if tc.wantWatch {
+				if out["error"] == nil || out["tools"] != nil || out["revision"] != nil {
+					t.Fatalf("reused stale policy after wake: %v", out)
+				}
+			} else if out["unchanged"] != true || out["revision"] != first {
+				t.Fatalf("ordinary cancellation changed: %v", out)
+			}
+		})
+	}
 }

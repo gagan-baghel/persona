@@ -57,8 +57,8 @@ func newJoinE2EWorld(t *testing.T) *joinE2EWorld {
 		t.Fatal(err)
 	}
 	recordings := http.NewServeMux()
-	recHost := &joinE2ERecordingHost{t: t, runCtx: runCtx, mux: recordings}
-	layer, ok := recordinghost.New(moduleswitch.Set{}, recHost)
+	recHost := newJoinE2ERecordingHost(t, runCtx, recordings)
+	layer, ok := recordinghost.New(moduleswitch.Set{}, recHost, recHost.knobs)
 	if !ok {
 		t.Skip("the recording module is not in this build")
 	}

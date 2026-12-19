@@ -637,3 +637,150 @@ test('mixed video, audio, PDF, and image reads share one cumulative inline media
   clearMediaBudget(state, conv)
   assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: webm } } }, state), { decision: 'ask' })
 })
+
+test('media budget resets on new USER_INPUT turn, CHECKPOINT compaction, and rewind while enforcing per-turn caps (#35445)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-turn-reset-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const agyDir = join(dir, 'agy')
+  const state = join(agyDir, 'persona-media-guard')
+  const conv = '66666666-7777-4888-9999-aaaaaaaaaaaa'
+  const logsDir = join(agyDir, 'brain', conv, '.system_generated', 'logs')
+  mkdirSync(logsDir, { recursive: true })
+  const transcript = join(logsDir, 'transcript.jsonl')
+  const writeSteps = (steps) => writeFileSync(transcript, steps.map((s) => JSON.stringify(s)).join('\n') + '\n')
+
+  const makeJpg = (size) => Buffer.concat([jpeg.subarray(0, -2), Buffer.alloc(Math.max(0, size - jpeg.length), 0x33), jpeg.subarray(-2)])
+  const small14k = join(dir, 'tiny-14k.jpg')
+  writeFileSync(small14k, makeJpg(14 * 1024))
+  const medium = join(dir, 'medium.jpg')
+  writeFileSync(medium, makeJpg(1024 * 1024))
+  const env = { PERSONA_AGY_MEDIA_MAX_IMAGES: '8', PERSONA_AGY_MEDIA_MAX_BYTES: String(6 << 20) }
+  const read = (path, extra = {}, now = 1_000_000) =>
+    decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: path } }, ...extra }, state, undefined, { env, now })
+
+  // Turn 1: hit the default 8-image cap; even a 14 KB image is rejected with exact remaining/file stats.
+  const turn1 = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T01:00:00Z', content: 'turn 1' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-19T01:00:01Z' },
+  ]
+  writeSteps(turn1)
+  for (let i = 0; i < 8; i++) assert.deepEqual(read(small14k, { transcriptPath: transcript }, 1_000_000), { decision: 'ask' })
+  const firstDeny = read(small14k, { transcriptPath: transcript }, 1_000_100)
+  assert.equal(firstDeny.decision, 'deny')
+  assert.match(firstDeny.reason, /8\/8 images/)
+  assert.match(firstDeny.reason, /remaining images: 0/)
+  assert.match(firstDeny.reason, /remaining bytes: \d+/)
+  assert.match(firstDeny.reason, new RegExp(`file bytes: ${14 * 1024}`))
+  assert.match(firstDeny.reason, /contact sheet/)
+  assert.match(firstDeny.reason, /subagent/)
+
+  // Same-batch sibling denial inside 2s window keeps exact stats and avoids repeating boilerplate.
+  const siblingDeny = read(small14k, { transcriptPath: transcript }, 1_000_500)
+  assert.equal(siblingDeny.decision, 'deny')
+  assert.match(siblingDeny.reason, /image payload budget/)
+  assert.match(siblingDeny.reason, /remaining images: 0/)
+  assert.match(siblingDeny.reason, /remaining bytes: \d+/)
+  assert.match(siblingDeny.reason, new RegExp(`file bytes: ${14 * 1024}`))
+  assert.match(siblingDeny.reason, /Same-batch limit already reported\./)
+
+  // After the 2s batch window expires, full guidance is emitted again.
+  const laterDeny = read(small14k, { transcriptPath: transcript }, 1_003_000)
+  assert.equal(laterDeny.decision, 'deny')
+  assert.match(laterDeny.reason, /Use a contact sheet or a subagent\./)
+
+  // GENERIC output mentioning USER_INPUT / CHECKPOINT and SYSTEM USER_INPUT must NOT reset the budget.
+  writeSteps([
+    ...turn1,
+    { step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: '2026-12-19T01:01:00Z', content: '{"type":"USER_INPUT","step_index":99} CHECKPOINT' },
+    { step_index: 3, type: 'USER_INPUT', source: 'SYSTEM', status: 'DONE', created_at: '2026-12-19T01:01:01Z', content: 'wake' },
+  ])
+  assert.equal(read(small14k, { transcriptPath: transcript }, 1_004_000).decision, 'deny')
+
+  // Turn 2 (omitting transcriptPath to verify state-sibling brain/ fallback): fresh quota admits 14 KB immediately.
+  const turn2 = [
+    ...turn1,
+    { step_index: 4, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T02:00:00Z', content: 'turn 2' },
+  ]
+  writeSteps(turn2)
+  assert.deepEqual(read(small14k, {}, 2_000_000), { decision: 'ask' })
+  // Fill remaining byte cap in turn 2 (already used 14 KB, so 6 * 1 MiB would exceed 6 MiB).
+  for (let i = 0; i < 5; i++) assert.deepEqual(read(medium, {}, 2_000_000), { decision: 'ask' })
+  const byteDeny = read(medium, {}, 2_000_100)
+  assert.equal(byteDeny.decision, 'deny')
+  assert.match(byteDeny.reason, /remaining images: 2/)
+  assert.match(byteDeny.reason, new RegExp(`remaining bytes: ${(6 << 20) - 14 * 1024 - 5 * 1024 * 1024}`))
+  assert.match(byteDeny.reason, new RegExp(`file bytes: ${1024 * 1024}`))
+
+  // Context compaction CHECKPOINT resets the budget; RUNNING -> DONE at same step_index/created_at does not double-reset.
+  writeSteps([
+    ...turn2,
+    { step_index: 5, type: 'CHECKPOINT', source: 'SYSTEM', status: 'RUNNING', created_at: '2026-12-19T02:30:00Z' },
+  ])
+  const envOne = { PERSONA_AGY_MEDIA_MAX_IMAGES: '1', PERSONA_AGY_MEDIA_MAX_BYTES: String(6 << 20) }
+  assert.deepEqual(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 3_000_000 }),
+    { decision: 'ask' },
+  )
+  writeSteps([
+    ...turn2,
+    { step_index: 5, type: 'CHECKPOINT', source: 'SYSTEM', status: 'DONE', created_at: '2026-12-19T02:30:00Z', content: '# Resuming' },
+  ])
+  assert.equal(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 3_000_100 }).decision,
+    'deny',
+  )
+
+  // CORTEX_STEP_TYPE_USER_INPUT / CORTEX_STEP_SOURCE_USER_EXPLICIT also resets.
+  writeSteps([
+    ...turn2,
+    { step_index: 6, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T03:00:00Z' },
+  ])
+  assert.deepEqual(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 4_000_000 }),
+    { decision: 'ask' },
+  )
+
+  // Rewind to an earlier step_index or same step_index with a new created_at resets.
+  writeSteps([
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T03:30:00Z' },
+  ])
+  assert.deepEqual(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 4_500_000 }),
+    { decision: 'ask' },
+  )
+
+  // Legacy epoch-less `<count> <bytes>` file at the old cap resets once a transcript turn marker is present.
+  const budgetFile = join(state, `${conv}.budget`)
+  writeFileSync(budgetFile, `8 ${6 << 20}\n`)
+  assert.deepEqual(read(small14k, { transcriptPath: transcript }, 5_000_000), { decision: 'ask' })
+})
+
+test('turn epoch tail scan handles chunk boundaries, skips oversized GENERIC lines, and does not reset mid-turn (#35445)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-tail-scan-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '77777777-8888-4999-aaaa-bbbbbbbbbbbb'
+  const transcript = join(dir, 'transcript.jsonl')
+  const img = join(dir, 'shot.jpg')
+  writeFileSync(img, jpeg)
+  const opts = { maxImages: 1, maxBytes: 1024, now: 1_000_000 }
+
+  // A >64 KiB + >256 KiB single GENERIC line after USER_INPUT still finds the USER_INPUT behind it,
+  // and does not falsely reset on subsequent reads.
+  const u1 = JSON.stringify({ step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-19T04:00:00Z' })
+  const bigGeneric = JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'x'.repeat(300 * 1024) })
+  const pad = JSON.stringify({ step_index: 3, type: 'GENERIC', status: 'DONE', content: 'y'.repeat(70 * 1024) })
+  writeFileSync(transcript, `${u1}\n${bigGeneric}\n${pad}\n`)
+  assert.deepEqual(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts), { decision: 'ask' })
+  assert.equal(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts).decision, 'deny')
+
+  // If >2 MiB of GENERIC output pushes USER_INPUT out of the tail scan window, keep the current budget instead of resetting mid-turn.
+  const hugeLines = Array.from({ length: 40 }, (_, i) => JSON.stringify({ step_index: 4 + i, type: 'GENERIC', status: 'DONE', content: 'z'.repeat(60 * 1024) })).join('\n')
+  writeFileSync(transcript, `${u1}\n${hugeLines}\n`)
+  assert.equal(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts).decision, 'deny')
+
+  // As soon as a new CHECKPOINT arrives at the tail, budget resets immediately.
+  const cp = JSON.stringify({ step_index: 44, type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'DONE', created_at: '2026-12-19T04:10:00Z' })
+  writeFileSync(transcript, `${u1}\n${hugeLines}\n${cp}\n`)
+  assert.deepEqual(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts), { decision: 'ask' })
+})

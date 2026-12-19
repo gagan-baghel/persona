@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -31,22 +30,13 @@ import (
 )
 
 // The main conversation in charge of any agent (#5112, docs/assistant/unified-entry.md"Supervision"): stopping and redirecting one
-// (agent_interrupt), taking one it did not hand out under its supervision (agent_supervise), and the agents' own way
-// up to their supervisor (report_to_supervisor, one of the tools an agent gets, not the assistant; agentToolNames).
-
-// agentToolNames are the tools of the agents (not the assistant's conversations) that are this manager's own; their
-// descriptions and schemas are in prompts/mcp (docs/assistant/prompts.md). Each needs to know which agent calls it: the node
-// names the session of the agent's pane for them (node.callerTools). The list lives in assistantwire so the node reads
-// the same one (#9089).
 var agentToolNames = assistantwire.AgentToolNames
 
 // AgentTools are the agents' own tools (mcpTools for an agent). wait_until is deliberately excluded from the static
-// list and added per verified session only while assistant.wait_until is on.
 func (s *Service) AgentTools() []proto.Tool {
 	names := slices.DeleteFunc(slices.Clone(agentToolNames), func(name string) bool { return name == assistantwire.WaitUntilTool })
 	return toolsNamed(names)
 }
-
 func isAgentTool(name string) bool {
 	for _, n := range agentToolNames {
 		if n == name {
@@ -55,51 +45,45 @@ func isAgentTool(name string) bool {
 	}
 	return false
 }
-
 func (s *Service) externalSessionRefusal(ctx context.Context, self string, am Device, c proto.Session) error {
 	if c.SourceKind != proto.SourceRuntime || c.StartedByPersona {
 		return nil
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
-		return fmt.Errorf("cannot verify the open task assignment of %s on %s (external runtime session, source_kind=%s): %w. Use agent_read instead",
-			agentLabel(c), am.Name, c.SourceKind, err)
+		return fmt.Errorf("cannot verify the open task assignment of %s on %s (external runtime session, source_kind=%s): %w. Use agent_read instead", agentLabel(c), am.Name, c.SourceKind, err)
 	}
-	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok && self != "" &&
-		(t.Origin == self || supervisorOf(t) == self || s.backgroundSupervises(ctx, self, t)) {
+	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok && self != "" && (t.Origin == self || supervisorOf(t) == self || s.backgroundSupervises(ctx, self, t)) {
 		return nil
 	}
 	if self != "" && s.sessionInOwnedTaskWorkspace(ctx, self, am.ID, c) {
 		return nil
 	}
-	return fmt.Errorf("%s on %s is an external runtime session (source_kind=%s) that was not started by Persona and is not assigned to an open task of this conversation. Use agent_read instead",
-		agentLabel(c), am.Name, c.SourceKind)
+	return fmt.Errorf("%s on %s is an external runtime session (source_kind=%s) that was not started by Persona "+"and is not assigned to an open task of this conversation. Use agent_read instead", agentLabel(c), am.Name, c.SourceKind)
 }
 
 // dedicatedTaskWorkspaceTodo finds the Persona to-do that owns the dedicated
-// task workspace (new worktree, scratch, or prepared backend workspace)
-// matching machineID and cwd. Shared/existing directories never match so
-// external user sessions outside Persona-allocated task checkouts stay strictly
-// isolated. When multiple to-dos reference the same dedicated workspace, an open
-// or failed-start to-do wins over a closed one.
 func (s *Service) dedicatedTaskWorkspaceTodo(ctx context.Context, machineID, cwd string) (Todo, bool) {
-	return s.dedicatedTaskWorkspaceTodoWithKey(ctx, machineID, cwd, nil)
+	t, ok, _ := s.dedicatedTaskWorkspaceTodoScan(ctx, machineID, cwd, nil)
+	return t, ok
 }
 
 // dedicatedTaskWorkspaceTodoWithKey is dedicatedTaskWorkspaceTodo using an
-// optional caller-provided dirKey (for example from workView's cached Device)
-// and resolving s.taskDirKey lazily only when at least one dedicated-workspace
-// candidate exists on effMachine, avoiding unnecessary device RPCs or lock
-// re-entry during background ticks.
 func (s *Service) dedicatedTaskWorkspaceTodoWithKey(ctx context.Context, machineID, cwd string, dirKey func(string) string) (Todo, bool) {
+	t, ok, _ := s.dedicatedTaskWorkspaceTodoScan(ctx, machineID, cwd, dirKey)
+	return t, ok
+}
+
+// dedicatedTaskWorkspaceTodoScan is the strict variant: a plan-query failure is returned so callers can fail Unknown
+func (s *Service) dedicatedTaskWorkspaceTodoScan(ctx context.Context, machineID, cwd string, dirKey func(string) string) (Todo, bool, error) {
 	if strings.TrimSpace(machineID) == "" || strings.TrimSpace(cwd) == "" {
-		return Todo{}, false
+		return Todo{}, false, nil
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
-		return Todo{}, false
+		return Todo{}, false, err
 	}
 	todos := s.todosOf(ctx, "*")
 	if len(todos) == 0 {
-		return Todo{}, false
+		return Todo{}, false, nil
 	}
 	effMachine := s.effectiveBoardMachine(machineID)
 	history := s.planHistoryOnce()
@@ -107,9 +91,14 @@ func (s *Service) dedicatedTaskWorkspaceTodoWithKey(ctx context.Context, machine
 	var best Todo
 	bestFound := false
 	bestActive := false
+	var queryErr error
 	for _, t := range todos {
 		p, idx, err := s.currentPlanAssignmentIn(ctx, t, history)
 		if err != nil {
+			// errTaskNotInPlan is ordinary "no dedicated plan"; a real load failure makes ownership Unknown rather than Standalone.
+			if !errors.Is(err, errTaskNotInPlan) && queryErr == nil {
+				queryErr = err
+			}
 			continue
 		}
 		pt := p.Tasks[idx]
@@ -126,7 +115,7 @@ func (s *Service) dedicatedTaskWorkspaceTodoWithKey(ctx context.Context, machine
 		if wantCwd == "" {
 			wantCwd = dirKey(cwd)
 			if wantCwd == "" {
-				return Todo{}, false
+				return Todo{}, false, nil
 			}
 		}
 		if dirKey(wsDir) != wantCwd {
@@ -139,14 +128,14 @@ func (s *Service) dedicatedTaskWorkspaceTodoWithKey(ctx context.Context, machine
 			bestActive = active
 		}
 	}
-	return best, bestFound
+	// A best match beats an unrelated candidate query error; the scan error matters only with no match.
+	if bestFound {
+		return best, true, nil
+	}
+	return best, bestFound, queryErr
 }
 
 // sessionInOwnedTaskWorkspace reports whether an unlinked runtime session c is running inside a dedicated task
-// workspace allocated for a Persona to-do owned or supervised by self (or controlled by the main conversation),
-// including after the to-do has closed so leftover orphan sessions in that worktree can still be stopped or cleaned up.
-// Shared/existing directories never qualify so external user sessions outside Persona-allocated task checkouts stay
-// strictly read-only.
 func (s *Service) sessionInOwnedTaskWorkspace(ctx context.Context, self, machineID string, c proto.Session) bool {
 	if self == "" || c.Assistant || strings.TrimSpace(c.Cwd) == "" {
 		return false
@@ -159,12 +148,9 @@ func (s *Service) sessionInOwnedTaskWorkspace(ctx context.Context, self, machine
 }
 
 // isSupersededWorkspaceOrphan reports whether c is an unlinked non-assistant session running inside a Persona-allocated
-// dedicated task workspace whose owning to-do is already closed (not a failed start) or already has another active
-// linked agent. Such orphan sessions must not raise user-facing triage cards.
 func (s *Service) isSupersededWorkspaceOrphan(ctx context.Context, machineID string, c proto.Session) bool {
 	return s.isSupersededWorkspaceOrphanWithKey(ctx, machineID, c, nil)
 }
-
 func (s *Service) isSupersededWorkspaceOrphanWithKey(ctx context.Context, machineID string, c proto.Session, dirKey func(string) string) bool {
 	if c.Assistant || strings.TrimSpace(c.SessionID) == "" || strings.TrimSpace(c.Cwd) == "" {
 		return false
@@ -186,9 +172,6 @@ func (s *Service) isSupersededWorkspaceOrphanWithKey(ctx context.Context, machin
 }
 
 // ---- agent_interrupt ----
-
-// interruptSettleWait is how long agent_interrupt waits for a stopped turn to end before saying it has not yet;
-// interruptSettleEvery how often it looks meanwhile (tests shorten both).
 var (
 	interruptSettleWait  = 15 * time.Second
 	interruptSettleEvery = 500 * time.Millisecond
@@ -212,7 +195,6 @@ func agentNow(ctx context.Context, sessions func(context.Context, string) ([]pro
 }
 
 // toolAgentInterrupt stops an agent's turn (session.interrupt) and, with then, sends it the new instruction right after.
-// "Stopped" is said only once the turn has ended (#8097); idle/done after phone confirmation skips Esc (#10827).
 func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Machine   string `json:"machine"`
@@ -255,9 +237,7 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 		return "", err
 	}
 	rel, err := s.custodyRelease(ctx, custodyReleaseRequest{
-		CallerMachine: machine, CallerSession: self, Target: am, Session: c,
-		Mode: custody.ReleaseStop(), Tool: "agent_interrupt", Args: args, SystemAuto: confirmedStop,
-	})
+		CallerMachine: machine, CallerSession: self, Target: am, Session: c, Mode: custody.ReleaseStop(), Tool: "agent_interrupt", Args: args, SystemAuto: confirmedStop})
 	if err != nil {
 		return "", err
 	}
@@ -268,8 +248,7 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 		s.convergeInterruptedA2ATask(ctx, am.ID, c.SessionID, machine, self)
 	}
 	working, stopped, over := rel.Active, rel.Settled, rel.Over
-	const overSaid = "%s on %s had already ended its turn: nothing was interrupted, and its background work is still running " +
-		"(it can be stopped in the terminal on that computer). Do not tell the user it stopped."
+	const overSaid = "%s on %s had already ended its turn: nothing was interrupted, and its background work is still running " + "(it can be stopped in the terminal on that computer). Do not tell the user it stopped."
 	if then == "" {
 		if over {
 			return fmt.Sprintf(overSaid, agentLabel(c), am.Name), nil
@@ -278,19 +257,14 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 			return fmt.Sprintf("%s on %s was not working: nothing to stop.", agentLabel(c), am.Name), nil
 		}
 		if !stopped {
-			return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet: it still reads as working after %s. "+
-				"Do not tell the user it stopped; look again with agent_read before counting on it.", agentLabel(c), am.Name, interruptSettleWait), nil
+			return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet: it still reads as working after %s. "+"Do not tell the user it stopped; look again with agent_read before counting on it.", agentLabel(c), am.Name, interruptSettleWait), nil
 		}
-		return fmt.Sprintf("Stopped %s on %s: its turn was cut off, the session stays (agent_send to go on). What it did already is not undone.",
-			agentLabel(c), am.Name), nil
+		return fmt.Sprintf("Stopped %s on %s: its turn was cut off, the session stays (agent_send to go on). What it did already is not undone.", agentLabel(c), am.Name), nil
 	}
 	// The stop takes a moment to land; session.send queues the text if the agent still reads as working, and a
-	// closed agent is resumed first (as agent_send does), which can take minutes.
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	// The task or the target's privacy space can change while the stop lands. The task assignment is checked first, so
-	// a task closed meanwhile is named as such; an owned follow-up then always gets its supervision and privacy recheck
-	// (#19173), and the assignment is checked again on the session that recheck read. All of it before anything is sent.
 	err = s.externalSessionRefusal(sctx, self, am, c)
 	if err == nil && ownedFollowUp && working {
 		c, err = s.ownedInterruptTarget(sctx, machine, self, am, c)
@@ -325,9 +299,7 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	}
 	if t, ok := s.taskOf(ctx, am.ID, c.SessionID); ok && (t.Origin == self || t.Supervision != nil && t.Supervision.Supervisor == self) {
 		// The conversation shows what it told its task, as for agent_send to a task (routed); marked when it cut in, and
-		// naming the run it told (#10465).
-		if _, err := s.appendFeed(ctx, self, feedRouted, t.ID, map[string]any{"text": then, "interrupted": working && !over, "from": routedFromAssistant,
-			"machine_id": am.ID, "session_id": c.SessionID}); err != nil {
+		if _, err := s.appendFeed(ctx, self, feedRouted, t.ID, map[string]any{"text": then, "interrupted": working && !over, "from": routedFromAssistant, "machine_id": am.ID, "session_id": c.SessionID}); err != nil {
 			s.logf("task %s: routed feed: %v", t.ID, err)
 		}
 	}
@@ -342,17 +314,13 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 		return fmt.Sprintf("%s on %s was not working: sent the new instruction.", agentLabel(c), am.Name), nil
 	}
 	if !stopped {
-		return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet (it still reads as working after %s): the new "+
-			"instruction is queued and is read only when that turn ends. Do not tell the user it stopped; look again with agent_read.",
-			agentLabel(c), am.Name, interruptSettleWait), nil
+		return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet (it still reads as working after %s): the new "+"instruction is queued and is read only when that turn ends. Do not tell the user it stopped; look again with agent_read.", agentLabel(c), am.Name, interruptSettleWait), nil
 	}
 	if sent.Queued {
-		return fmt.Sprintf("Stopped %s on %s; the new instruction is queued behind what it is doing now and is read when that ends. "+
-			"What it did already is not undone.", agentLabel(c), am.Name), nil
+		return fmt.Sprintf("Stopped %s on %s; the new instruction is queued behind what it is doing now and is read when that ends. "+"What it did already is not undone.", agentLabel(c), am.Name), nil
 	}
 	return fmt.Sprintf("Stopped %s on %s and sent the new instruction. What it did already is not undone.", agentLabel(c), am.Name), nil
 }
-
 func (s *Service) interruptRefusal(ctx context.Context, self string, am Device, c proto.Session, then string) error {
 	if c.Assistant {
 		return fmt.Errorf("that is an assistant conversation, not a coding agent: it is the user's to stop")
@@ -364,13 +332,10 @@ func (s *Service) interruptRefusal(ctx context.Context, self string, am Device, 
 		return err
 	}
 	if stoppedAgent(c) { // read-only (#4754): nothing runs to stop; a resume is agent_send's (#8099)
-		return fmt.Errorf("%s has already stopped: nothing to interrupt, and nothing was sent. To go on with it and its "+
-			"context, use agent_send with resume true and resume_why; otherwise start a replacement: for its task, task_plan "+
-			"with continues (the task's todo id) and continues_why; for work on no task, agent_start", agentLabel(c))
+		return fmt.Errorf("%s has already stopped: nothing to interrupt, and nothing was sent. To go on with it and its "+"context, use agent_send with resume true and resume_why; otherwise start a replacement: for its task, task_plan "+"with continues (the task's todo id) and continues_why; for work on no task, agent_start", agentLabel(c))
 	}
 	return s.exitAllowed(ctx, self, am, c, then, 0)
 }
-
 func (s *Service) ownedInterruptTarget(ctx context.Context, machine, self string, am Device, c proto.Session) (proto.Session, error) {
 	current, presence, err := s.sessionState(ctx, am.ID, c.SessionID)
 	if presence == sessionPresenceUnknown {
@@ -379,15 +344,13 @@ func (s *Service) ownedInterruptTarget(ctx context.Context, machine, self string
 		}
 		return proto.Session{}, agentStateUnknownErr(am.Name, c.SessionID)
 	}
-	if presence != sessionPresencePresent || current.Assistant || current.HiddenByDirectory() || current.IsDeleted() || runSpace(current) != runSpace(c) ||
-		!s.ownedAgentFollowUp(ctx, machine, self, am, current) {
+	if presence != sessionPresencePresent || current.Assistant || current.HiddenByDirectory() || current.IsDeleted() || runSpace(current) != runSpace(c) || !s.ownedAgentFollowUp(ctx, machine, self, am, current) {
 		return proto.Session{}, errors.New("the Agent's supervision or privacy space changed; nothing was sent")
 	}
 	return current, nil
 }
 
 // interruptLanded waits up to interruptSettleWait for the agent's session to stop reading as working, after it was asked
-// to stop: true once it does (or is confirmed missing on a listed node), false when it still works or its state is unknown.
 func (s *Service) interruptLanded(ctx context.Context, machine, id string) bool {
 	deadline := time.Now().Add(interruptSettleWait)
 	for {
@@ -407,11 +370,6 @@ func (s *Service) interruptLanded(ctx context.Context, machine, id string) bool 
 }
 
 // ---- agent_supervise ----
-
-// toolAgentSupervise takes agent machine/session under the supervision of conversation self, the main conversation or a
-// supervisor (within leadTakeAllowed, #12953): a task of it already
-// gets the new done_when / expect_minutes; an agent of no task becomes one (a todo of this conversation with the
-// agent on it). A space supervisor may take over dispatched work in that space.
 func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		taskContractInput
@@ -446,14 +404,12 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 		return "", err
 	}
 	if !s.supervises(ctx, self) && !s.sideOwnsAgent(ctx, self, am.ID, c.SessionID) {
-		return "", fmt.Errorf("only the main conversation and a direction's lead supervise agents other than those this conversation started or supervises: from here, send it without a task")
+		return "", fmt.Errorf("only the main conversation and a direction's lead supervise agents other than those " + "this conversation started or supervises: from here, send it without a task")
 	}
 	if err := s.leadTakeAllowed(ctx, self, am, c); err != nil {
 		return "", fmt.Errorf("%w. Nothing changed", err)
 	}
-	todo, made, err := s.adoptAgentFor(ctx, self, self, am, c, a.Title, "", i18n.T(s.lang(ctx), "assistant-tasks.adopt_notes",
-		i18n.Args{"agent": agentLabel(c), "machine": am.Name, "cwd": c.Cwd}), a.DoneWhen, a.ExpectMinutes,
-		adoptionOptions{govern: true, update: true, role: a.Role, contract: &contract})
+	todo, made, err := s.adoptAgentFor(ctx, self, self, am, c, a.Title, "", i18n.T(s.lang(ctx), "assistant-tasks.adopt_notes", i18n.Args{"agent": agentLabel(c), "machine": am.Name, "cwd": c.Cwd}), a.DoneWhen, a.ExpectMinutes, adoptionOptions{govern: true, update: true, role: a.Role, contract: &contract})
 	if err != nil {
 		return "", err
 	}
@@ -470,13 +426,10 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 		return fmt.Sprintf("%s leads task %s (%q), supervised by %s. Its leader instructions were sent. done_when %s.", agentLabel(c), todo.ID, todo.Title, s.conversationWords(ctx, todo.Supervision.Supervisor), criteriaWords(nil, todo.Supervision)), nil
 	}
 	if !made {
-		return fmt.Sprintf("%s already works for your task %s (%q): you supervise it, done_when %s.", agentLabel(c), todo.ID, todo.Title,
-			criteriaWords(nil, todo.Supervision)), nil
+		return fmt.Sprintf("%s already works for your task %s (%q): you supervise it, done_when %s.", agentLabel(c), todo.ID, todo.Title, criteriaWords(nil, todo.Supervision)), nil
 	}
 	sup := cmp.Or(supervisorOf(todo), self)
-	return fmt.Sprintf("%s on %s is now your task %s (%q, its card is in the conversation): %s. done_when %s. The agent was not told: "+
-		"if it should work to these criteria or report to its supervisor (report_to_supervisor), tell it with agent_send.",
-		agentLabel(c), am.Name, todo.ID, todo.Title, s.followUpWords(ctx, self, sup), criteriaWords(nil, todo.Supervision)), nil
+	return fmt.Sprintf("%s on %s is now your task %s (%q, its card is in the conversation): %s. done_when %s. The agent was not told: "+"if it should work to these criteria or report to its supervisor (report_to_supervisor), tell it with agent_send.", agentLabel(c), am.Name, todo.ID, todo.Title, s.followUpWords(ctx, self, sup), criteriaWords(nil, todo.Supervision)), nil
 }
 
 // Space authority follows the dispatching conversation even when its worker runs elsewhere.
@@ -495,7 +448,6 @@ func (s *Service) governsSpaceTask(ctx context.Context, self string, t Todo) boo
 }
 
 // sideOwnsAgent reports whether side conversation self owns agent machineID/sessionID: it currently supervises its open
-// task, dispatched an unsupervised open task for it, or started/supervised its most recent closed task.
 func (s *Service) sideOwnsAgent(ctx context.Context, self, machineID, sessionID string) bool {
 	if self == "" || s.ensureTodosLoaded(ctx) != nil {
 		return false
@@ -510,22 +462,12 @@ func (s *Service) sideOwnsAgent(ctx context.Context, self, machineID, sessionID 
 }
 
 // adoptAgent puts agent c of machine am under conversation self's supervision (agent_supervise, agent_send with a
-// task): a task of self already gets the new done_when / expect_minutes (none: kept; update false: left as it is, for
-// the caller to write later), an agent of no task becomes one
-// (a todo with notes and the agent linked, named by adoptedTitle from title and prompt: made true; the caller puts its
-// card in the feed, taskCard); another
-// conversation's task, or the user's own todo, stays theirs (an error). If the agent cannot be linked to the todo just
-// made, that todo is closed (no empty task stays).
-func (s *Service) adoptAgent(ctx context.Context, self string, am Device, c proto.Session, title, prompt, notes string, doneWhen []string,
-	expect int, update bool) (Todo, bool, error) {
+func (s *Service) adoptAgent(ctx context.Context, self string, am Device, c proto.Session, title, prompt, notes string, doneWhen []string, expect int, update bool) (Todo, bool, error) {
 	return s.adoptAgentAs(ctx, self, am, c, title, prompt, notes, doneWhen, expect, update, false)
 }
 
 // adoptAgentAs is adoptAgent; with quiet the todo it makes is quiet whatever self's own tasks are (an agent that became
-// a task by itself, agent_tasks.go). An assistant's conversation is refused whatever its row's Assistant flag says
-// (assistantsConversation, #10801).
-func (s *Service) adoptAgentAs(ctx context.Context, self string, am Device, c proto.Session, title, prompt, notes string, doneWhen []string,
-	expect int, update, quiet bool) (Todo, bool, error) {
+func (s *Service) adoptAgentAs(ctx context.Context, self string, am Device, c proto.Session, title, prompt, notes string, doneWhen []string, expect int, update, quiet bool) (Todo, bool, error) {
 	return s.adoptAgentFor(ctx, self, self, am, c, title, prompt, notes, doneWhen, expect, adoptionOptions{update: update, quiet: quiet})
 }
 
@@ -537,9 +479,7 @@ type adoptionOptions struct {
 }
 
 // adoptAgentFor is adoptAgentAs with the todo's origin and supervisor kept separate (#5732). A side conversation
-// keeps its dispatch origin while the main conversation supervises the new task.
-func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am Device, c proto.Session, title, prompt, notes string, doneWhen []string,
-	expect int, opts adoptionOptions) (Todo, bool, error) {
+func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am Device, c proto.Session, title, prompt, notes string, doneWhen []string, expect int, opts adoptionOptions) (Todo, bool, error) {
 	if s.assistantsConversation(ctx, am.ID, c) {
 		return Todo{}, false, errors.New("that is an assistant conversation, not a coding agent")
 	}
@@ -603,7 +543,6 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	}
 	previous, continuing := s.closedTodoOfAgent(am.ID, c.SessionID)
 	// Only an explicit adoption/takeover continues the closed card's brief. A newly titled agent_send task is new work,
-	// even when it reuses the same Agent; it must not rewrite the old card's scope or lineage (#5732).
 	continuing = continuing && opts.update
 	if continuing {
 		if succ, ok := s.openSuccessor(previous.ID); ok {
@@ -637,7 +576,6 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	var rollback *continuationRollback
 	if continuing {
 		// A takeover inherits the brief and changes its scope before any ledger or Agent link is committed. A rejected
-		// risky criterion therefore aborts the whole adoption instead of surviving in an unapproved open card (#5732).
 		v, rollback, err = s.continueBriefFor(ctx, self, supervisor, previous, todo, notes, doneWhen, expect)
 		if err != nil {
 			s.dropContinuation(ctx, todo.ID, rollback, err)
@@ -680,7 +618,6 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 }
 
 // othersTask refuses an open todo t of agent c that is not conversation self's to supervise: the user's own todo, or
-// another conversation's task; nil when it is self's.
 func othersTask(c proto.Session, t Todo, self string) error {
 	switch {
 	case t.Origin == "":
@@ -692,16 +629,6 @@ func othersTask(c proto.Session, t Todo, self string) error {
 }
 
 // leadTakeAllowed is the boundary within which conversation self, a direction's lead, takes agent c of machine am
-// under its own supervision (agent_send with a task, also when resuming it, and agent_supervise; #12953), so a lead
-// does its own work without the main conversation sending for it. The main conversation is not limited here.
-//
-//   - An agent on an open task stays that task's: another conversation's or the user's own (named, with whose it is);
-//     one on self's own task goes on under it, as from the main conversation.
-//   - An agent on no open task (its earlier task, of any direction, is closed) becomes a new task of self; the closed
-//     to-do and its supervisor are left as they are. Moving an open task between supervisors stays agent_transfer's.
-//   - An agent waiting for the user (a question, plan, permission or dialog) is the user's to answer first.
-//   - An agent busy on work no task tracks that Persona did not start (a terminal the user opened) may be the user's
-//     own run: not taken until it is idle. One Persona started (the lead's own agent_start) is taken as it runs.
 func (s *Service) leadTakeAllowed(ctx context.Context, self string, am Device, c proto.Session) error {
 	if s.isMain(ctx, self) || !s.supervisionRoleOf(ctx, self).IsLeader() {
 		return nil
@@ -717,8 +644,7 @@ func (s *Service) leadTakeAllowed(ctx context.Context, self string, am Device, c
 			return othersTask(c, t, self)
 		}
 		if sup := cmp.Or(supervisorOf(t), t.Origin); sup != self && t.Origin != self && !s.governsSpaceTask(ctx, self, t) {
-			return fmt.Errorf("%s works for task %q (%s), supervised by %s: it stays theirs until that task is closed or "+
-				"its supervisor hands it over", agentLabel(c), t.Title, t.ID, s.conversationWords(ctx, sup))
+			return fmt.Errorf("%s works for task %q (%s), supervised by %s: it stays theirs until that task is closed or "+"its supervisor hands it over", agentLabel(c), t.Title, t.ID, s.conversationWords(ctx, sup))
 		}
 		return nil
 	}
@@ -726,8 +652,7 @@ func (s *Service) leadTakeAllowed(ctx context.Context, self string, am Device, c
 		return errors.New("agent is outside this space")
 	}
 	if !stoppedAgent(c) && c.Status == proto.StatusWorking && !c.StartedByPersona {
-		return fmt.Errorf("%s is busy on work no task tracks that Persona did not start (it may be the user's own run): send "+
-			"it without task, or wait until it is idle", agentLabel(c))
+		return fmt.Errorf("%s is busy on work no task tracks that Persona did not start (it may be the user's own run): send "+"it without task, or wait until it is idle", agentLabel(c))
 	}
 	return nil
 }
@@ -744,9 +669,6 @@ func (s *Service) conversationWords(ctx context.Context, id string) string {
 }
 
 // ---- agent_send with a task ----
-
-// sendTask is agent_send's task: new work handed to an agent that runs already becomes a supervised task of the main
-// conversation, as agent_supervise makes one, so it is tracked like a task_plan task instead of only said.
 type sendTask struct {
 	Title         string   `json:"title"`
 	DoneWhen      []string `json:"done_when"`
@@ -754,9 +676,6 @@ type sendTask struct {
 }
 
 // givenTask is agent_send's task as sent, nil for a reply (#3386): left out, null, or an object of only title,
-// done_when and expect_minutes that says nothing (sendTask.none), which runtimes that fill in every field of a tool's
-// schema send for a reply. Anything else stays a task, as before: another type, a field of the wrong type or a key the
-// task has not (a misspelled title) must not turn a hand-off into an untracked reply.
 func givenTask(raw json.RawMessage) *sendTask {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
@@ -771,13 +690,11 @@ func givenTask(raw json.RawMessage) *sendTask {
 }
 
 // none: task has only blank fields (no title, no non-blank done_when, no expect_minutes above 0); any real value in one
-// of them makes it a hand-off.
 func (t sendTask) none() bool {
 	return strings.TrimSpace(t.Title) == "" && len(cleanDoneWhen(t.DoneWhen)) == 0 && t.ExpectMinutes <= 0
 }
 
 // handedTask is the task agent_send with a task put the agent on: made now, or self's own that it worked for already
-// (then task's criteria are written once the text went: a send that fails changes nothing).
 type handedTask struct {
 	todo       Todo
 	made       bool
@@ -791,8 +708,6 @@ type handedTask struct {
 }
 
 // sendTaskAllowed refuses agent_send's task before anything is sent: an agent working for the user's own todo or
-// another conversation's task stays theirs; one on a task of self's with another title would put other work under
-// that task; and /exit is no work. Any conversation may hand work out, with main supervising it (#5732).
 func (s *Service) sendTaskAllowed(ctx context.Context, self string, am Device, c proto.Session, task sendTask, text string) error {
 	if exitText(text) {
 		return fmt.Errorf("%s closes the agent, it hands it no work: send it without task", strings.TrimSpace(text))
@@ -823,9 +738,6 @@ func exitText(text string) bool {
 }
 
 // supervisedElsewhere is the task agent c works for when a conversation other than self supervises it: a reply to it
-// goes as a side conversation, and /exit to it is refused (exitAllowed). Ownership that cannot be read is an error, so
-// a reply never goes without its provenance. The background supervisor speaks to the tasks no leader supervises as
-// their supervisor (supervise_background.go).
 func (s *Service) supervisedElsewhere(ctx context.Context, self string, am Device, c proto.Session) (Todo, bool, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, false, err
@@ -835,10 +747,6 @@ func (s *Service) supervisedElsewhere(ctx context.Context, self string, am Devic
 }
 
 // exitAllowed refuses /exit or /quit to an agent on a task another conversation supervises (#3537): a plain
-// agent_send of it, or agent_interrupt's then, before anything is stopped, sent or confirmed on the phone. The node
-// closes an agent only for the bare command without attachments (node send.go), so wrapped as a side conversation it
-// would be typed in as a prompt while the tool said it went; and closing the agent that conversation's task runs on is
-// not this conversation's to do. With attachments the text is no command, and goes as any reply does.
 func (s *Service) exitAllowed(ctx context.Context, self string, am Device, c proto.Session, text string, attachments int) error {
 	if !exitText(text) || attachments > 0 {
 		return nil
@@ -851,31 +759,22 @@ func (s *Service) exitAllowed(ctx context.Context, self string, am Device, c pro
 }
 
 // exitRefused is exitAllowed's answer once c is known to work for t, a task another conversation supervises: the
-// refusal for a bare /exit or /quit, nil for any other text. A tool that asked the phone first reads the task again
-// after the answer and checks with it, since the agent may have become that task's while the user was asked.
 func exitRefused(c proto.Session, t Todo, text string, attachments int) error {
 	if !exitText(text) || attachments > 0 {
 		return nil
 	}
-	return fmt.Errorf("%s works for task %q (%s) of another conversation: %s asks to close the agent that task runs on, which is "+
-		"not this conversation's to do; nothing was sent or stopped. The user can close it in the app, or with agent_archive "+
-		"and close once it is idle and they confirm on the phone", agentLabel(c), t.Title, t.ID, strings.TrimSpace(text))
+	return fmt.Errorf("%s works for task %q (%s) of another conversation: %s asks to close the agent that task runs on, which is "+"not this conversation's to do; nothing was sent or stopped. The user can close it in the app, or with agent_archive "+"and close once it is idle and they confirm on the phone", agentLabel(c), t.Title, t.ID, strings.TrimSpace(text))
 }
 
 // otherWork refuses task for agent c on self's own task t when its title is another (other work, not to be filed under
-// t); an empty title is more of t.
 func otherWork(c proto.Session, t Todo, task sendTask) error {
 	if title := clip(oneLine(task.Title), 40); title != "" && title != clip(oneLine(t.Title), 40) {
-		return fmt.Errorf("%s already works for your task %s (%q), not %q; nothing was sent. More of that task: send it with that "+
-			"title, or without task. Other work: close that task first (task_review), or hand the work to another agent",
-			agentLabel(c), t.ID, t.Title, title)
+		return fmt.Errorf("%s already works for your task %s (%q), not %q; nothing was sent. More of that task: send it with that "+"title, or without task. Other work: close that task first (task_review), or hand the work to another agent", agentLabel(c), t.ID, t.Title, title)
 	}
 	return nil
 }
 
 // adoptedTitle names the todo of an agent adopted as a task (#3020), as task_plan names its tasks (taskTitle): the
-// assistant's title when it is a real one, else it or the instruction (prompt) cleaned now, and retitle for the model to
-// name it later. The session's title or label only when neither leaves anything.
 func (s *Service) adoptedTitle(ctx context.Context, c proto.Session, given, prompt string) (title string, retitle bool) {
 	if strings.TrimSpace(given) != "" || strings.TrimSpace(prompt) != "" {
 		if title, retitle = s.taskTitle(ctx, given, prompt); title != "" {
@@ -886,11 +785,8 @@ func (s *Service) adoptedTitle(ctx context.Context, c proto.Session, given, prom
 }
 
 // handTask puts the agent under self's supervision for task before text is sent to it (adoptAgent): text is the new
-// todo's notes, and its title when task has none. An agent on a task of self's stays on it, unchanged until the send.
 func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.Session, task sendTask, text string) (*handedTask, error) {
 	// Decided under adoptMu (adoptAgent): another hand-off may have put the agent on a task since sendTaskAllowed.
-	// A direction lead owns its hand-off, and a live side conversation owns agents it started or already supervises;
-	// otherwise the main conversation supervises.
 	supervisor := s.settings(ctx).Main
 	if s.supervisionRoleOf(ctx, self).IsLeader() || s.liveSideSupervisor(ctx, self) && s.sideOwnsAgent(ctx, self, am.ID, c.SessionID) {
 		supervisor = self
@@ -917,8 +813,6 @@ func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.
 }
 
 // sent: the text went. A task made for it gets its card in the conversation; one it was on already gets task's
-// criteria; either way what it was told goes in under the task (routed, as a message on the task's card does). The
-// tool's answer says which; nothing without a task.
 func (h *handedTask) sent(ctx context.Context, s *Service, text string) string {
 	if h == nil {
 		return ""
@@ -941,25 +835,20 @@ func (h *handedTask) sent(ctx context.Context, s *Service, text string) string {
 		}
 		_ = s.reopenTodo(ctx, h.todo.ID) // #28527 new work leaves user_check; no-op otherwise
 	}
-	if _, err := s.appendFeed(ctx, h.self, feedRouted, h.todo.ID, map[string]string{"text": text, "from": routedFromAssistant,
-		"machine_id": h.run.MachineID, "session_id": h.run.SessionID}); err != nil {
+	if _, err := s.appendFeed(ctx, h.self, feedRouted, h.todo.ID, map[string]string{"text": text, "from": routedFromAssistant, "machine_id": h.run.MachineID, "session_id": h.run.SessionID}); err != nil {
 		s.logf("task %s: routed feed: %v", h.todo.ID, err)
 	}
 	if !h.made {
-		return fmt.Sprintf(" It already works for your task %s (%q): no new task was made, done_when %s.", h.todo.ID, h.todo.Title,
-			criteriaWords(nil, h.todo.Supervision)) + refused + h.otherWorkNote
+		return fmt.Sprintf(" It already works for your task %s (%q): no new task was made, done_when %s.", h.todo.ID, h.todo.Title, criteriaWords(nil, h.todo.Supervision)) + refused + h.otherWorkNote
 	}
 	sup := h.supervisor
 	if h.todo.Supervision != nil && h.todo.Supervision.Supervisor != "" {
 		sup = h.todo.Supervision.Supervisor
 	}
-	return fmt.Sprintf(" It is now your task %s (%q, its card is in the conversation): %s. done_when %s.", h.todo.ID, h.todo.Title,
-		s.followUpWords(ctx, h.self, sup), criteriaWords(nil, h.todo.Supervision))
+	return fmt.Sprintf(" It is now your task %s (%q, its card is in the conversation): %s. done_when %s.", h.todo.ID, h.todo.Title, s.followUpWords(ctx, h.self, sup), criteriaWords(nil, h.todo.Supervision))
 }
 
 // sendFailed: the send did not go, so a task made for it is taken back (deleted, its link with it: a closed task's
-// agent would be closed after a while, tasks_close.go). When it may have gone through, keep its task and tell the
-// caller to check the agent before sending the same words again.
 func (h *handedTask) sendFailed(ctx context.Context, s *Service, err error) error {
 	if sendUnknown(err) {
 		if h != nil && h.made {
@@ -980,10 +869,6 @@ func (h *handedTask) sendFailed(ctx context.Context, s *Service, err error) erro
 }
 
 // taskCard puts task id's card into conversation self. wake says how the task came to its Agent when it did not start
-// it (#5096, the clients' hand-off badge): wakeActive for an Agent that was running already (agent_supervise,
-// agent_send with a task, an Agent that became a task at its turn's end, a task moved to another conversation),
-// wakeResumed for a closed one the hand-off's message resumed. "": the task started its Agent, as task_plan and
-// agent_start do, and the card has no body.
 func (s *Service) taskCard(ctx context.Context, self, id, wake string) {
 	var body any
 	if wake != "" {
@@ -1003,8 +888,6 @@ const (
 type taskCardBody = assistantwire.TaskCardBody
 
 // dropContinuation closes an aborted takeover and removes only its own brief link and scope event. Every current or
-// snapshot member follows the latest restored brief; a revision recheck prevents a stale brief read from overwriting a
-// newer scope. Review fields are restored only when the before/after/current evidence attributes them to this abort.
 func (s *Service) dropContinuation(ctx context.Context, id string, rollback *continuationRollback, why error) {
 	ctx = context.WithoutCancel(ctx) // the caller may have left exactly when its Agent link failed; cleanup still has to commit
 	if rollback == nil {
@@ -1015,7 +898,6 @@ func (s *Service) dropContinuation(ctx context.Context, id string, rollback *con
 		why = errors.Join(why, fmt.Errorf("take back the continuation: %w", err))
 	}
 	// A member added after the before snapshot is included too. A member without a ledger still gets none: its later
-	// dispatch reads the restored brief instead of having a ledger invented by cleanup.
 	targets := map[string]bool{}
 	for todoID := range rollback.before {
 		targets[todoID] = true
@@ -1061,7 +943,6 @@ func (s *Service) dropAdoption(ctx context.Context, id string, why error) {
 }
 
 // openTodoOfAgent is the open todo agent mid/sid is active on, whoever opened it (taskOf: only an assistant
-// conversation's).
 func (s *Service) openTodoOfAgent(mid, sid string) (Todo, bool) {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
@@ -1073,7 +954,6 @@ func (s *Service) openTodoOfAgent(mid, sid string) (Todo, bool) {
 }
 
 // closedTodoOfAgent is the latest assistant task this agent carried before its new card. It supplies the source of a
-// take-over; a user's manual to-do is never adopted into assistant history (#5732).
 func (s *Service) closedTodoOfAgent(mid, sid string) (Todo, bool) {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
@@ -1101,33 +981,21 @@ func criteriaWords(list []string, v *Supervision) string {
 	if len(list) == 0 && v != nil {
 		list = v.DoneWhen
 	}
-	if len(list) == 0 {
-		return "not set (judge by what the task is for; set it with task_scope)"
-	}
-	return strconv.Quote(strings.Join(list, "; "))
+	return supervisequeue.CriteriaWords(list)
 }
 
 type reportBody = assistantwire.FeedReportBody
 
-// ---- report_to_supervisor ----
-
-// Report kinds an agent sends its supervisor.
 const (
 	upReportProgress = "progress"
 	upReportQuestion = "question"
 	upReportBlocked  = "blocked"
 	upReportDone     = "done"
+	reportLimit      = supervisequeue.WorkerReportLimit
+	reportWindow     = supervisequeue.WorkerReportWindow
 )
 
-// reportLimit / reportWindow bound how often one agent reports (each report can start a turn of the main
-// conversation: it is not to be flooded).
-const (
-	reportLimit  = 10
-	reportWindow = 10 * time.Minute
-)
-
-// joinReports is two reports of the same kind waiting together (cur first, then g): what both said and showed, so
-// a second question does not push the first one out.
+// joinReports folds two queued reports of the same kind in arrival order.
 func joinReports(cur, g superviseSignal) superviseSignal {
 	g.LatestReportAt = supervisequeue.FoldReportTime(cur.Key, g.Key, cur.LatestReportAt, g.LatestReportAt)
 	if g.Key != "" && cur.Key == g.Key {
@@ -1136,9 +1004,7 @@ func joinReports(cur, g superviseSignal) superviseSignal {
 	g.At = cur.At
 	// A call's permission observation cannot vouch for a report made by another call.
 	g.SourcePermission = proto.SourcePermission{}
-	if cur.Detail != "" && cur.Detail != g.Detail {
-		g.Detail = clipMiddle(cur.Detail+"\n—\n"+g.Detail, 3000)
-	}
+	g.Detail = supervisequeue.JoinReportDetail(cur.Detail, g.Detail)
 	g.Evidence = supervisequeue.JoinReportEvidence(cur.Evidence, g.Evidence)
 	if g.Step == 0 {
 		g.Step, g.Steps = cur.Step, cur.Steps
@@ -1147,6 +1013,8 @@ func joinReports(cur, g superviseSignal) superviseSignal {
 }
 
 var errNoSupervisor = errors.New("no supervisor")
+
+type readonlyStopReportKey struct{}
 
 // agentTool runs one of the agents' own tools for agent session on machine.
 func (s *Service) agentTool(ctx context.Context, machine, session, name string, args json.RawMessage) proto.ToolResult {
@@ -1198,55 +1066,47 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 type queuedReportDeliveryKey struct{}
 
 // A feed write can commit before the manager stores its receipt. Use the
-// same feed identity on retry, including after a manager restart.
 func (s *Service) appendReportFeed(ctx context.Context, conversation, todo string, body reportBody) error {
 	if key, _ := ctx.Value(queuedReportDeliveryKey{}).(string); key != "" {
-		id := fmt.Sprintf("feed_report_%x", sha256.Sum256([]byte(key)))
-		_, err := s.appendFeedOnce(ctx, id, conversation, feedReport, todo, body)
+		// Keep the feed identity stable if delivery is retried after the write commits.
+		_, err := s.appendFeedOnce(ctx, supervisequeue.ReportFeedID(key), conversation, feedReport, todo, body)
 		return err
 	}
 	_, err := s.appendFeed(ctx, conversation, feedReport, todo, body)
 	return err
 }
 
-// reportToSupervisor turns agent machine/session's report into a signal for the supervisor of the task it works
-// for: in the next Supervision message (a question, a block or a finish soon: they are urgent). A question with urgent
-// false is no signal: it goes into the queue of questions that can wait (later.go) when a briefing will list it.
 func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (answer string, reportErr error) {
 	if err := codereview.RejectWorkerReviewSkip(args); err != nil {
 		return "", err
 	}
 	var a struct {
-		ReportID   string                       `json:"report_id"`
-		ReportTask string                       `json:"report_todo_id"`
-		ReportedAt time.Time                    `json:"reported_at"`
-		Kind       string                       `json:"kind"`
-		Text       string                       `json:"text"`
-		Evidence   []string                     `json:"evidence"`
-		Step       int                          `json:"step"`
-		Steps      int                          `json:"steps"`
-		Urgent     *bool                        `json:"urgent"`
-		Criteria   []criterionReport            `json:"criteria"`
-		Handoff    *taskHandoffReceipt          `json:"handoff_receipt"`
-		Findings   *[]investigationFinding      `json:"findings"`
-		Phase      *assistantwire.TaskPhase     `json:"phase"`
-		Wait       *assistantwire.TaskWaitState `json:"wait_state"`
-		PR         string                       `json:"delivery_pr"`
-		Watch      *agentParkWatchRequest       `json:"watch"`
-		// The collaboration pipeline's stage contract (role_pipeline.go): the commit this stage produced or
-		// checked, the artifact it hands on, and a review's verdict.
-		Head        string `json:"head"`
-		ArtifactRef string `json:"artifact_ref"`
-		Verdict     string `json:"verdict"`
+		assistantwire.WorkerReportBase
+		ReportID   string                  `json:"report_id"`
+		ReportTask string                  `json:"report_todo_id"`
+		ReportedAt time.Time               `json:"reported_at"`
+		Criteria   []criterionReport       `json:"criteria"`
+		Handoff    *taskHandoffReceipt     `json:"handoff_receipt"`
+		Findings   *[]investigationFinding `json:"findings"`
+		Watch      *agentParkWatchRequest  `json:"watch"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", supervisequeue.FormatReportArgsError(err)
+	}
+	readonlyStop, _ := ctx.Value(readonlyStopReportKey{}).(bool)
+	if readonlyStop {
+		if a.ReportID == "" || a.ReportTask == "" {
+			return "", errNoSupervisor
+		}
+		a.Kind, a.Text = upReportBlocked, supervisequeue.ReadonlyStopText(s.lang(ctx), a.ReadonlyStopDetails)
 	}
 	switch a.Kind {
 	case upReportProgress, upReportQuestion, upReportBlocked, upReportDone:
 	default:
 		return "", fmt.Errorf("kind must be progress, question, blocked or done")
 	}
+	quietNow := now // receipt time, before ReportID replay moves `now` to reported_at
+
 	if a.Kind == upReportBlocked {
 		taskapp.FillReportedWaitTime(a.Wait)
 	}
@@ -1260,12 +1120,9 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 		if at, ok := reportedWaitDeadline(waiting, now, s.location(ctx)); ok && reportedTimedAction(waiting, now, s.location(ctx)) && !closeoutOwnPRWork.MatchString(waiting) && (a.Kind == upReportBlocked || reportedWaitIntent(waiting)) {
-			a.Wait = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitDate,
-				Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetTime, Ref: at.Format(time.RFC3339)},
-				Reason: knowledge.ClipBytes(oneLine(waiting), 600), Until: at}
+			a.Wait = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitDate, Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetTime, Ref: at.Format(time.RFC3339)}, Reason: knowledge.ClipBytes(oneLine(waiting), 600), Until: at}
 		} else if deployment := reportedDeploymentWait(waiting); deployment != nil {
-			candidate := &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
-				Target: assistantwire.TaskWaitTarget{Ref: deployment.Commit}, Reason: knowledge.ClipBytes(oneLine(waiting), 600)}
+			candidate := &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Ref: deployment.Commit}, Reason: knowledge.ClipBytes(oneLine(waiting), 600)}
 			if runtimeDeploymentWait(candidate) == nil {
 				deploymentNote := " [wait until local_hub nwverse/persona contains commit " + deployment.Commit + "]"
 				candidate.Reason = knowledge.ClipBytes(oneLine(waiting), 600-len(deploymentNote)) + deploymentNote
@@ -1275,10 +1132,9 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 				}
 			}
 			a.Wait = candidate
-		} else if source := closeoutPRSource(waiting + "\n" + strings.Join(a.Evidence, "\n")); source != "" && upstreamCloseout(waiting) && !closeoutOwnPRWork.MatchString(waiting) &&
-			!containsAny(strings.ToLower(waiting), []string{"owner decision", "user decision", "owner approval", "user approval", "用户决定", "用户批准", "用户拍板"}) { // i18n-ignore: literal Agent owner-action inputs.
-			a.Wait = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
-				Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: source}, Reason: knowledge.ClipBytes(oneLine(waiting), 600)}
+		} else if source := closeoutPRSource(waiting + "\n" + strings.Join(a.Evidence, "\n")); source != "" && upstreamCloseout(waiting) && !closeoutOwnPRWork.MatchString(waiting) && !containsAny(strings.ToLower(waiting), []string{
+			"owner decision", "user decision", "owner approval", "user approval", "\u7528\u6237\u51b3\u5b9a", "\u7528\u6237\u6279\u51c6", "\u7528\u6237\u62cd\u677f"}) { // i18n-ignore: literal Agent owner-action inputs.
+			a.Wait = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: source}, Reason: knowledge.ClipBytes(oneLine(waiting), 600)}
 		}
 	}
 	phase, err := taskapp.ReadTaskRuntimeReport(a.Phase, a.Wait)
@@ -1323,7 +1179,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if !ok {
 		return "Nobody receives this: your work is not a task Persona supervises. Ask the user what you need the usual way.", errNoSupervisor
 	}
-
 	var rejectionKey string
 	var reserved bool
 	defer func() {
@@ -1332,8 +1187,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 	}()
 	if a.ReportID != "" {
-		receiptKey, previous, finish, err := supervisequeue.BeginReport(ctx, s.store(), t.ID, machine, session,
-			a.ReportID, a.ReportTask, a.ReportedAt, taskRepositoryAgentLinkedAt(t, machine, session))
+		receiptKey, previous, finish, err := supervisequeue.BeginReport(ctx, s.store(), t.ID, machine, session, a.ReportID, a.ReportTask, a.ReportedAt, taskRepositoryAgentLinkedAt(t, machine, session))
 		if finish == nil {
 			return previous, err
 		}
@@ -1342,10 +1196,11 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		now = a.ReportedAt.UTC()
 		ctx = context.WithValue(ctx, queuedReportDeliveryKey{}, receiptKey)
 	}
+	if readonlyStop {
+		return s.reportNowSignal(ctx, t, machine, session, upReportBlocked, text, text, nil, 0, 0, now, true)
+	}
 	if s.agentSupervised(t) {
 		// A leader whose task closed leaves the worker to the conversation above it: rehome it now, so this report is
-		// told to that conversation instead of being lost until the next watch (task_leader.go). With nobody above, the
-		// worker is cancelled and says so.
 		if lead, _, _ := s.leaderAbove(t); lead.ID == "" || !s.leaderOpen(lead) {
 			var cancelled bool
 			if t, cancelled = s.rehomeWorker(ctx, t); cancelled {
@@ -1364,9 +1219,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	if s.rolePipelineOn(ctx) && (a.Kind == upReportDone || a.Kind == upReportBlocked) {
 		// A collaboration pipeline's stage receipt (role_pipeline.go). The stage's contract decides whether this
-		// report advances the pipeline, sends it back for rework, or is refused; the report itself goes on. Every
-		// done/blocked report must pass here even without contract fields, so a Summary stage advances and a
-		// Commit/Artifact/Verdict stage refuses the missing field instead of waking the supervisor.
 		out := s.rolePipelineReport(ctx, t, machine, session, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
 		if out.Handled {
 			if out.Refused {
@@ -1412,6 +1264,34 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", supervisequeue.NewReportRateLimitError(reportLimit, reportWindow, supervisequeue.RetryAfterSeconds(retryAfter))
 	}
 	reserved = true
+	// Apply the bounded quiet declaration after validation/rate-limit. An expired or
+	// unparseable value is ignored (Apply=false), never rejecting the replayed report.
+	if a.QuietUntil != nil && t.Supervision != nil {
+		if _, _, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
+			cur := stallpolicy.QuietFromPointers(v.QuietUntil, v.QuietSince)
+			r := stallpolicy.ApplyReport(stallpolicy.NewReportInput(true, *a.QuietUntil, quietNow, cur))
+			if !r.Apply() {
+				return false
+			}
+			if r.Clear() {
+				// Empty declaration ends the window but keeps QuietSince; only a new round clears it.
+				if v.QuietUntil == nil {
+					return false
+				}
+				v.QuietUntil = nil
+				return true
+			}
+			st := r.State()
+			if v.QuietUntil != nil && v.QuietUntil.Equal(st.Until()) && v.QuietSince != nil && v.QuietSince.Equal(st.Since()) {
+				return false
+			}
+			u, sc := st.Until(), st.Since()
+			v.QuietUntil, v.QuietSince = &u, &sc
+			return true
+		}); err != nil {
+			return "", err
+		}
+	}
 	// A blocked update may add findings, but cannot declare a clean completion.
 	if a.Findings != nil && (a.Kind == upReportDone || len(findings) != 0) {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)
@@ -1438,8 +1318,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		a.Kind, phase, a.Wait = upReportBlocked, assistantwire.TaskPhaseWorking, nil
 	}
 	signalText := fullReport
-	if a.Kind == upReportDone && phase == assistantwire.TaskPhaseWaiting && a.Wait != nil &&
-		a.Wait.WaitingOn == assistantwire.WaitExternal {
+	if a.Kind == upReportDone && phase == assistantwire.TaskPhaseWaiting && a.Wait != nil && a.Wait.WaitingOn == assistantwire.WaitExternal {
 		ref, _ := runtimeWaitPR(a.Wait.Target.Ref)
 		if !sameReplyPR(a.PR, ref) && !isObservedRuntimeWait(t, a.Wait, false) {
 			signalText = a.Wait.Reason + "\n" + a.Wait.Target.Ref + "\n\n" + fullReport
@@ -1462,21 +1341,19 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	if !blocked && phase == assistantwire.TaskPhaseWaiting && a.Wait != nil && a.Wait.WaitingOn == assistantwire.WaitExternal {
 		// Keep the reporter/deadline for progress waits too. The report remains
-		// progress; only its eventual due signal uses the blocked-wait path.
 		block, _ = newTaskRuntimeBlock(t, SessionRef{MachineID: machine, SessionID: session}, a.Wait, a.PR, text, now)
 	}
 	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, a.Kind, phase, a.Wait, a.PR, block, now); err != nil {
 		if a.PR != "" {
 			if st := s.store(); rejectionKey != "" && st != nil {
 				// Claim the notice under the receipt lock before raising it. The report itself can still succeed
-				// on retry if the delivery association or another prerequisite has changed.
 				var notified bool
 				found, readErr := st.Setting(ctx, rejectionKey, &notified)
 				if readErr != nil {
 					return "", errors.Join(err, readErr)
 				}
 				if found && notified {
-					return "", err
+					return "", taskapp.DeliveryPRAgentError(err, t.ID, a.PR)
 				}
 				if writeErr := st.PutSetting(ctx, rejectionKey, true); writeErr != nil {
 					return "", errors.Join(err, writeErr)
@@ -1484,9 +1361,10 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 			detail, associationPR := err.Error(), ""
 			if errors.Is(err, errRuntimeDeliveryAssociation) {
-				repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
-				detail = i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
 				associationPR = a.PR
+				if errors.Is(err, taskapp.ErrDeliveryUnbound) {
+					detail = i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\n" + taskapp.DeliveryPRRepairCommand(t.ID, a.PR)
+				}
 			}
 			if rejectionKey != "" {
 				ctx = context.WithValue(ctx, queuedReportDeliveryKey{}, rejectionKey)
@@ -1496,7 +1374,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 				return "", errors.Join(err, signalErr)
 			}
 		}
-		return "", err
+		return "", taskapp.DeliveryPRAgentError(err, t.ID, a.PR)
 	}
 	receipt := ""
 	if a.PR != "" {
@@ -1528,8 +1406,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		step = min(step, steps)
 	}
 	// A task leader's worker has no owner briefing to wait for: its report goes to the leader at once, urgent or not.
-	// Immersive attention mode takes a question that set no urgent and is not about the matter in focus as one that
-	// can wait (attention.go); an explicit urgent:true always goes at once.
 	saidLater := a.Urgent != nil && !*a.Urgent
 	byMode := a.Urgent == nil && a.Kind == upReportQuestion && s.attentionDefersQuestion(ctx, t, machine, session)
 	notUrgent := (saidLater || byMode) && !s.agentSupervised(t)
@@ -1561,11 +1437,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 }
 
 // reportLater keeps a question the agent said can wait without waking its supervisor. An active reporting conversation
-// gets the deferred report in its own feed, never the main briefing queue. Otherwise the question waits in the queue of
-// questions for the next briefing (later.go). queued false: it could not be kept (no morning or evening briefing would
-// list it, or the queue is full), and the answer says why; the report then goes as an urgent one. byMode: the agent
-// set no urgent and immersive attention mode deferred it, so the answers speak of the mode, not of urgent:false, and
-// tell the agent to ask again with urgent:true when it is blocked.
 func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, text string, evidence []string, byMode bool, now time.Time) (answer string, queued bool) {
 	// notKept is the prefix when the question could not be kept: it goes as an urgent one after all.
 	notKept := func(why string) string {
@@ -1589,8 +1460,7 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 				return notKept("the reporting conversation could not keep the question"), false
 			}
 			s.logf("task %s: %s reports a question deferred in its reporting conversation", t.ID, short(session))
-			return "Queued without waking your reporting conversation; it can answer there when it next runs. Go on with other work. " +
-				retry, true
+			return "Queued without waking your reporting conversation; it can answer there when it next runs. Go on with other work. " + retry, true
 		}
 	}
 	if !s.laterBriefed(ctx) {
@@ -1608,13 +1478,10 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 		s.logf("task %s: report feed: %v", t.ID, err)
 	}
 	s.logf("task %s: %s reports a question that can wait", t.ID, short(session))
-	return "Queued: the owner sees it in the next morning or evening briefing, under \"Can wait\", and answers it in your chat when they get to it. " +
-		"Nobody is woken and nobody answers right away: go on with other work. " + retry, true
+	return "Queued: the owner sees it in the next morning or evening briefing, under \"Can wait\", and answers it in your chat when they get to it. " + "Nobody is woken and nobody answers right away: go on with other work. " + retry, true
 }
 
 // isSpawnedSubagentWithActivePrimary reports whether (machine, session) is a spawned subagent on t while at least one
-// non-spawned primary agent of t is still active. Such a subagent's kind=done report finishes only its sub-part and
-// must not close or mark the parent task as completed.
 func (s *Service) isSpawnedSubagentWithActivePrimary(t Todo, machine, session string) bool {
 	if machine != "" && s.devs != nil {
 		machine = s.devs.Canonical(machine)
@@ -1644,7 +1511,6 @@ func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind,
 }
 
 // reportNowSignal is reportNow with the supervision signal's own text: signalText may add what only the supervisor
-// is asked to do (an unscheduled wait, agent_wait_unscheduled), while text is the Agent's report everywhere else.
 func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session, kind, text, signalText string, evidence []string, step, steps int, now time.Time, immediate bool, associationPR ...string) (string, error) {
 	current, _ := s.todoNow(t.ID)
 	subagentDone := kind == upReportDone && s.isSpawnedSubagentWithActivePrimary(t, machine, session)
@@ -1657,8 +1523,10 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 		s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
 	}
 	s.progressReported(machine, session, len(evidence), step, now) // evidence or a later step is progress (supervise_progress.go)
-	g := superviseSignal{Todo: t.ID, Kind: sigReport, Key: now.UTC().Format(time.RFC3339Nano), At: now, Machine: machine,
-		Session: session, Report: effectiveKind, Detail: signalText, Evidence: evidence, Step: step, Steps: steps, SourcePermission: devicewire.SourcePermissionFrom(ctx)}
+	g := superviseSignal{Todo: t.ID, Kind: sigReport, Key: now.UTC().Format(time.RFC3339Nano), At: now, Machine: machine, Session: session, Report: effectiveKind, Detail: signalText, Evidence: evidence, Step: step, Steps: steps, SourcePermission: devicewire.SourcePermissionFrom(ctx)}
+	if stop, _ := ctx.Value(readonlyStopReportKey{}).(bool); stop {
+		g.Key, g.To = supervisequeue.ReadonlyStopKey+g.Key, t.Supervision.Supervisor
+	}
 	if len(associationPR) > 0 {
 		g.DeliveryAssociationPR = associationPR[0]
 	}
@@ -1695,8 +1563,7 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 			s.signal(g)
 		}
 	}
-	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(),
-		machine: s.canonical(machine), session: session}
+	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: s.canonical(machine), session: session}
 	if text != progress.Text {
 		progress.Detail = text
 	}
@@ -1708,7 +1575,6 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 		s.advanceTaskReply(ctx, t, machine, session, strings.Join(append([]string{text}, evidence...), "\n"))
 	}
 	// What it asks, what blocks it and its finish show in the supervisor's conversation too, so the user can follow
-	// the handoff; progress reports only update the card (the stream stays quiet).
 	if effectiveKind != upReportProgress {
 		body := reportBody{Kind: effectiveKind, Text: text, Evidence: evidence, Step: step, Steps: steps}
 		if err := s.appendReportFeed(ctx, t.Supervision.Supervisor, t.ID, body); err != nil {
@@ -1734,12 +1600,10 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	if ctx.Value(queuedReportDeliveryKey{}) != nil {
 		return "Report recorded for your supervisor. Delivery to the conversation is not yet confirmed." + autoReviewSuffix, nil
 	}
-	return "Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is " +
-		"other work in the task; stop when you cannot go on." + autoReviewSuffix, nil
+	return "Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is " + "other work in the task; stop when you cannot go on." + autoReviewSuffix, nil
 }
 
 // reportsMidTurn: the Agent that reports is in the middle of a turn, so the turn's end signal follows its report
-// (reportStopHold). One that is not working, or not known, has no stop coming: its report goes out as it always did.
 func (s *Service) reportsMidTurn(ctx context.Context, machine, session string) bool {
 	if machine == "" || session == "" || s.noReportHold {
 		return false
@@ -1749,9 +1613,6 @@ func (s *Service) reportsMidTurn(ctx context.Context, machine, session string) b
 }
 
 // deliverReportingReport sends g to an active reporting conversation through the same notice path as its quiet tasks:
-// its own machine, no supervision-policy requirement, and notices removed when it is stopped. t names the reporter only
-// in the returned copy from superviseOpenTodoOf; no ledger is written. false selects the ordinary supervision route
-// when this is not a reporting report or its relay cannot be saved.
 func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g superviseSignal) bool {
 	machine, reporting := s.reporterOf(ctx, t.Origin)
 	if !reporting || t.Supervision == nil || t.Supervision.Supervisor != t.Origin {
@@ -1767,8 +1628,7 @@ func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g supervis
 	if !ok {
 		return true
 	}
-	msg := relayMsg{From: t.ID, FromTitle: i18n.T(s.lang(ctx), "assistant-conversations.supervision_source"), Tool: noticeTool, At: g.At.UTC(),
-		Title: t.Title, ReportKind: g.Report, Text: s.renderQueuedDigest(ctx, t.Origin, []prompts.SuperviseEntry{entry})}
+	msg := relayMsg{From: t.ID, FromTitle: i18n.T(s.lang(ctx), "assistant-conversations.supervision_source"), Tool: noticeTool, At: g.At.UTC(), Title: t.Title, ReportKind: g.Report, Text: s.renderQueuedDigest(ctx, t.Origin, []prompts.SuperviseEntry{entry})}
 	if g.DeliveryAssociationPR != "" {
 		msg.Signals = encodeDigestSignals([]superviseSignal{g})
 	}
@@ -1809,7 +1669,6 @@ func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g supervis
 }
 
 // stoppedAgent: c is an agent that has stopped and is read-only (node stopped.go, #4754): its terminal engine keeps its
-// conversation and terminal, and a message to it is refused (agent_stopped).
 func stoppedAgent(c proto.Session) bool {
 	if c.SourceKind == "codex_history" {
 		return c.Capabilities != nil && !c.Capabilities.Send && c.Capabilities.Read && c.Capabilities.Terminal && !c.IsSubagent

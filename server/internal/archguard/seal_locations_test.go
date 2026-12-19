@@ -48,7 +48,7 @@ func TestPlacesThatSealAreKnown(t *testing.T) {
 		"internal/hub/secretkey.go":                            3, // the hub's own secret.key
 		"internal/hub/peer_pair.go":                            2, // the hub's key: linked hubs' tokens
 		"internal/hub/devices_service.go":                      1, // the hub's key: the computers' connector credentials
-		"internal/hub/preview_origin.go":                       1, // the hub's key: self-contained preview session cookies, never stored
+		"internal/hub/previeworigin/previeworigin.go":          1, // the hub's HKDF-derived session key: self-contained preview session cookies, never stored
 		"internal/modules/health/offline_catalog.go":           1, // a random key in memory: five-minute exercise-image links, never stored
 		"internal/hub/artifacts_store.go":                      1, // the hub's key via HKDF ("persona/artifacts/link-seal/v1"): published_artifacts.token_sealed
 		"internal/hub/push_transport.go":                       1, // a phone's push key (pushcrypto)

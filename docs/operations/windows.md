@@ -289,9 +289,14 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
   tool sets retain both PowerShell and Bash. User environment, permissions, hooks and authentication settings remain
   intact. Opaque wrappers retain their own settings and receive the process preference without a forced overlay.
 
-  Windows generated hooks retain AskUserQuestion's Pre/Post lifecycle and perform no command review. Cached
-  PowerShell PreToolUse calls continue without contacting the node or changing Claude's permission decision. There is
-  no PowerShell AST gate, policy handshake, hook-failure blocking or policy-specific CLI version floor. Existing
+  Windows generated hooks retain AskUserQuestion's Pre/Post lifecycle and perform no command review on ordinary sessions. Cached
+  PowerShell PreToolUse calls on ordinary sessions continue without contacting the node or changing Claude's permission decision, with
+  no PowerShell AST gate, policy handshake, hook-failure blocking or policy-specific CLI version floor. Enforced read-only dispatches
+  (`PERSONA_DISPATCH_READONLY=1`, `--dispatch-readonly`) are the exception: they attach the dedicated wildcard `onFailure: "block"`
+  `PreToolUse` hook (where supported by the installed Claude Code version; older versions ignore `onFailure` and fall back to the
+  hook client's own fail-closed denial plus the `PermissionRequest` second gate), forward `PowerShell` to the node (where it is
+  denied before execution), fail closed when the node is unreachable or in standby, and launch Claude in `default` (ask) mode so
+  `PermissionRequest` remains active. Existing
   non-Windows Bash behavior remains. Voice KeyCommand and DSH wake commands use PowerShell syntax on Windows.
 
 - **Herdr restore**: a Windows PowerShell 7 pane receives a short `resume_argv` pointing to a retained private
@@ -351,9 +356,11 @@ What the node needs to know about Codex on macOS / Linux comes from `ps`, `lsof`
 - **The Codex App** (`codex_desktop_windows.go`): its legacy bus is not `<CODEX_HOME>/ipc/ipc.sock` but one named pipe per user session, `\\.\pipe\codex-ipc` (the App's main process is `ChatGPT.exe`, package `OpenAI.Codex`).
   Frames and methods are the macOS ones. The pipe is looked for in the pipe namespace (`FindFirstFile`), never opened just to see it: `os.Stat` opens it, which takes one of the App's free pipe instances or connects.
   The pipe does not say which Codex home the App uses, so an App chat is one in a home with the App's `.codex-global-state.sqlite` or `.codex-global-state.json`.
-  A thread the App has not loaded is opened with `codex://threads/<id>` through `ShellExecute` (no console window), only once `HKEY_CLASSES_ROOT\codex` is a URL protocol with a handler: the package registers it as a packaged app's protocol, with no `shell\open\command`.
+  With the pipe, a thread the App has not loaded is opened with `codex://threads/<id>` through `ShellExecute` (no console window), only once `HKEY_CLASSES_ROOT\codex` is a URL protocol with a handler: the package registers it as a packaged app's protocol, with no `shell\open\command`.
   When the pipe is absent, the node can send text through the running App's native queue. The default Codex home must have App state, and the registered `codex://` handler must match the running package in the node's Windows session.
-  The node checks the bundled CLI for queue support. Opening a thread may bring the App to the foreground. Interrupt still requires the pipe.
+  The node checks the bundled CLI for queue support. Interrupt still requires the pipe.
+  **Screen sharing:** Pause screen sharing before sending a private message from your phone. Without the pipe, the node asks Windows to open the target chat on each queue send, even if Codex loaded that chat earlier. This can bring Codex to the foreground and switch the visible chat. Retrying a pending message can open the chat again.
+  The running process alone cannot tell the node whether Codex is still reading the queue for that chat. A queue receipt confirms only that the message was queued. If no reply appears, check the target chat and its queue on the PC. Do not resend a message that is still queued or already appears in the conversation.
   For a new chat with an explicit model or reasoning effort, the node checks the saved settings in SQLite before sending the first message. If verification fails, the chat may exist without that message.
 - **`personad codex-start`**: npm installs `codex` as `codex.cmd`, and a batch file has `cmd.exe` read its arguments again, the first message among them (quotes, `&`, `%`, line breaks). codex-start runs the `codex.exe` the shim would start
   (with the `CODEX_MANAGED_*` variables its `codex.js` sets); another batch file launcher is refused when there is a message.

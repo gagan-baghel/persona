@@ -233,7 +233,7 @@ nonisolated enum IntegrationsPresentation {
         return counts
     }
 
-    /// Human-readable localized title and description for all 21 built-in server modules, aligned with Web.
+    /// Human-readable localized title and description for all 22 built-in server modules, aligned with Web.
     static func builtinModuleCopy(for moduleID: String?) -> BuiltinModuleCopy? {
         guard let moduleID else { return nil }
         switch moduleID {
@@ -246,6 +246,11 @@ nonisolated enum IntegrationsPresentation {
             return .init(
                 title: String(localized: "Cache Diagnostics [Integrations Module]"),
                 description: String(localized: "Inspect cache efficiency and resource usage across assistants to diagnose performance. [Integrations Module]")
+            )
+        case "computer-use":
+            return .init(
+                title: String(localized: "Computer Use [Integrations Module]"),
+                description: String(localized: "Let your assistant operate the browser and computer apps on your computers to get tasks done. [Integrations Module]")
             )
         case "engines-extra":
             return .init(

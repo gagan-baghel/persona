@@ -9,7 +9,7 @@ import { onOpenNewAgent, type NewAgentPreset } from "../../lib/new-agent";
 import { applyCompleteSessions, refreshTodos, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Session } from "../../lib/types";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;

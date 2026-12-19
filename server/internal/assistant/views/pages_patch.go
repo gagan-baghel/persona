@@ -34,7 +34,7 @@ const (
 // verifyPagePatch reads the page and, when requested, its latest reading after the one attempted write. It never
 // writes. The returned reading is the only row alert handling may use.
 func (c *Component) verifyPagePatch(ctx context.Context, st PageStore, before, written *db.AssistantPageRow, writer db.AssistantPageWriter, storedReading json.RawMessage, versionWritten bool, at time.Time) (*db.AssistantPageRow, *db.AssistantPageReadingRow, pagePatchWriteStatus, string) {
-	expectedAt := at.UTC().Truncate(pagePatchTimeQuantum)
+	requestAt := at.UTC().Truncate(pagePatchTimeQuantum)
 	expectedVersion := before.Version
 	if versionWritten {
 		expectedVersion++
@@ -58,7 +58,12 @@ func (c *Component) verifyPagePatch(ctx context.Context, st PageStore, before, w
 	if written.Version != expectedVersion {
 		return reloaded, nil, pagePatchUnreadable, "write_version_mismatch"
 	}
-	if !written.UpdatedAt.Equal(expectedAt) || !written.ContentAt.Equal(expectedAt) {
+	// The store stamps the write (updated_at, content_at and the reading's at) with one time it picks: the request's
+	// time at the database's microsecond precision, moved forward inside a page-reading transaction to no earlier than
+	// the transaction's clock and the page's own times (db.pageContentWriteTime). That stored time is the write's
+	// evidence; two stamps that differ, or one earlier than the request, are not this write.
+	expectedAt := written.UpdatedAt.UTC().Truncate(pagePatchTimeQuantum)
+	if !written.UpdatedAt.Equal(expectedAt) || !written.ContentAt.Equal(expectedAt) || expectedAt.Before(requestAt) {
 		return reloaded, nil, pagePatchUnreadable, "write_timestamp_mismatch"
 	}
 	if reloaded.Version != written.Version {
@@ -210,7 +215,12 @@ func (c *Component) pagePatch(ctx context.Context, st PageStore, p *db.Assistant
 	}
 	c.pages.events.refresh.supersedeTerminal(p.ID, superseded)
 	if reading != nil {
-		c.pageReadingCommitted(ctx, reading, verifiedReading)
+		if writer.Kind == db.AssistantPageByAgent {
+			c.pageReadingCommitted(ctx, reading, verifiedReading)
+		} else {
+			// A routine's write runs inside its slots transaction (usePageSlots), which finishes it after that commits.
+			c.PageReadingWritten(ctx, reading, verifiedReading)
+		}
 	}
 	if items := write.items; items != nil {
 		c.pageWritten(items)
@@ -249,7 +259,9 @@ func (c *pagePatchWrite) writePagePatch(ctx context.Context, st PageStore, p *db
 	}
 
 	now := time.Now()
-	if len(items) == 0 && in.ExpectedVersion == nil && in.IdempotencyKey == "" {
+	// Only a patch that names no items field at all is a plain reading; an explicit empty items list still makes a
+	// new page version (atomic items+reading patch).
+	if len(in.Items) == 0 && in.ExpectedVersion == nil && in.IdempotencyKey == "" {
 		storedReading, err := patchReading(p.Watch, in.Reading)
 		if err != nil {
 			return "", err
@@ -266,6 +278,9 @@ func (c *pagePatchWrite) writePagePatch(ctx context.Context, st PageStore, p *db
 		if status != pagePatchCurrent {
 			return "", pagePatchVerificationError(status)
 		}
+		// The refresh mark this write cleared is a fact of the write, not of the reloaded row: carry it, so the
+		// refresh it answered completes (pageReadingCommitted).
+		reloaded.ClearedRefresh = row.ClearedRefresh
 		if verifiedReading != nil {
 			if pending, ok := ctx.Value(pendingVerifiedPageReading{}).(**db.AssistantPageReadingRow); ok {
 				*pending = verifiedReading
@@ -322,16 +337,6 @@ func (c *pagePatchWrite) writePagePatch(ctx context.Context, st PageStore, p *db
 		out["patched"] = len(items)
 	}
 	return assistantwire.ToolJSON(out)
-}
-
-func (c *Component) appendReading(ctx context.Context, st PageStore, input db.NewAssistantPageReading) (string, error) {
-	row, _, err := st.AddAssistantPageReading(ctx, input)
-	if err != nil {
-		return "", PageWriteError(err)
-	}
-	c.PageReadingWritten(ctx, row)
-	c.pageWritten(row)
-	return assistantwire.ToolJSON(map[string]any{"id": row.ID, "version": row.Version, "updated_at": row.ContentAt, "reading": true})
 }
 
 func patchReading(rawWatch, rawReading json.RawMessage) (json.RawMessage, error) {

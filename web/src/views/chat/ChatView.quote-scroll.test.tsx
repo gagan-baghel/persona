@@ -19,7 +19,7 @@ vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "session", mid: "m", sid: "s" }) }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { reset, upsertSession } = await import("../../lib/store");
 const { addQuote, setQuotes } = await import("../../lib/drafts");
 const { t } = await import("../../i18n");

@@ -162,7 +162,7 @@ func TestShadowDefaultEmptyPolicyUsesFixedLauncherHealth(t *testing.T) {
 	s, f := launcherHealthHubOn(t, newStorelessService)
 	ctx := context.Background()
 	s.models().HealthRound(ctx, true)
-	useAdmissionSettings(s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: "shadow"})
+	useAdmissionSettings(t, s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: "shadow"})
 	_, _, err := s.startTaskAgent(ctx, &PlanTask{Machine: "l4", Cwd: "/work", Launcher: "work"}, false)
 	if msg, ok := err.(*i18n.Message); !ok || msg.Key != "assistant-tasks.fixed_launcher_unhealthy" || len(taskStartMachines(f)) != 0 {
 		t.Fatalf("empty policy lost fixed launcher health: %v starts=%v", err, taskStartMachines(f))
@@ -545,8 +545,8 @@ func TestAdmissionDirectionCapDefaultAllowsMoreThanEight(t *testing.T) {
 	ctx := context.Background()
 	cfg := s.admissionSettings(ctx)
 	lim := s.limitsFor(ctx, "busy", "dir-default", "", cfg)
-	if lim.directionCap != 0 {
-		t.Fatalf("the default direction line must be unlimited, got %d", lim.directionCap)
+	if lim.DirectionCap != 0 {
+		t.Fatalf("the default direction line must be unlimited, got %d", lim.DirectionCap)
 	}
 	var releases []func()
 	t.Cleanup(func() {
@@ -627,7 +627,7 @@ func TestDynamicAdmissionShadowOrderEquivalence(t *testing.T) {
 			d.machines["busy"] = admissionMachine(8)
 			d.samples["busy"] = admissionSample(6.0, 32*gib, 12*gib, 1)
 			d.samples["idle"] = admissionSample(0.5, 32*gib, 17*gib, 6)
-			useAdmissionSettings(s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: mode})
+			useAdmissionSettings(t, s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: mode})
 			ctx := context.Background()
 			if got, ok := s.recommendMachine(ctx, "", nil); !ok || got.ID != "busy" {
 				t.Fatalf("recommendMachine = %q,%v, want busy by legacy ratio", got.ID, ok)
@@ -650,7 +650,7 @@ func TestDynamicAdmissionShadowOrderEquivalence(t *testing.T) {
 func TestDynamicSlotsRefuseAndKeepStartupReservation(t *testing.T) {
 	s, _, d := admissionHub(t)
 	healthyIdle(d)
-	useAdmissionSettings(s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: "on"})
+	useAdmissionSettings(t, s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: "on"})
 	ctx := context.Background()
 	var releases []func()
 	for i := 0; i < 3; i++ {
@@ -681,7 +681,7 @@ func TestOnRefusalSpillEligibilityAndIsolation(t *testing.T) {
 		d.machines["busy"] = admissionMachine(8) // managed but with no sample: the named target refuses
 		cfg.Enabled = ptrBool(true)
 		cfg.DynamicSlots, cfg.Spill = "on", "on_refusal"
-		useAdmissionSettings(s, cfg)
+		useAdmissionSettings(t, s, cfg)
 		return s, f, d
 	}
 	t.Run("unset policy moves", func(t *testing.T) {
@@ -741,7 +741,7 @@ func TestDynamicDispatchLimitCap(t *testing.T) {
 	}
 	d.machines["idle"] = admissionMachine(64)
 	d.samples["idle"] = admissionSample(0.5, 128*gib, 8*gib, 0)
-	useAdmissionSettings(s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: "on"})
+	useAdmissionSettings(t, s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: "on"})
 	if limit, basis := s.dispatchLimit(ctx); limit != 12 || basis != "fleet_headroom" {
 		t.Fatalf("fleet dispatch limit = %d,%s, want 12,fleet_headroom", limit, basis)
 	}

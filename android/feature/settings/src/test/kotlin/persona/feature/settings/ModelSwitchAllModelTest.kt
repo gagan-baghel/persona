@@ -483,7 +483,8 @@ class ModelSwitchAllModelTest {
         assertNull(m.state.value.busy)
         gate.complete(Unit)
 
-        assertTrue(pending.await())
+        // The write is kept, but the page must not close: it may have been reopened meanwhile (#34578 review).
+        assertFalse(pending.await())
         assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
         assertTrue(hub.catalogReads > reads)
         assertNull(m.state.value.busy)
@@ -514,5 +515,56 @@ class ModelSwitchAllModelTest {
         assertEquals(3, m.state.value.sources?.size)
         assertTrue(m.state.value.choice.includeOverrides)
         assertNull(m.state.value.error)
+    }
+
+    @Test fun aLateApplyDoesNotCloseThePageReopenedMeanwhile() = runTest {
+        val hub = SwitchAllFakeHub()
+        val m = model(hub)
+        m.loadSources()
+        m.pickSource("launcher.claude")
+        m.preview()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        hub.switchStarted = started
+        hub.switchGate = gate
+
+        val pending = async { m.apply() }
+        started.await()
+        m.close() // The person leaves the page...
+        m.loadSources(force = true) // ...and opens it again before the write answers.
+        m.pickSource("launcher.codex")
+        gate.complete(Unit)
+
+        assertFalse(pending.await()) // So the page stays open.
+        assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
+        assertEquals("launcher.codex", m.state.value.choice.provider)
+        assertNull(m.state.value.busy)
+    }
+
+    // #34598 review: the page can also be closed and reopened while the catalog reloads after the write.
+    @Test fun aCloseAndReopenDuringTheCatalogReloadKeepsThePageOpen() = runTest {
+        val hub = SwitchAllFakeHub()
+        var holdReload = false
+        val reloadStarted = CompletableDeferred<Unit>()
+        val reloadGate = CompletableDeferred<Unit>()
+        val m = ModelSwitchAllModel(hub, { hub.revision }, {
+            if (holdReload) {
+                reloadStarted.complete(Unit)
+                reloadGate.await()
+            }
+        })
+        m.loadSources()
+        m.pickSource("launcher.claude")
+        m.preview()
+        holdReload = true
+
+        val pending = async { m.apply() }
+        reloadStarted.await()
+        m.close()
+        m.loadSources(force = true)
+        reloadGate.complete(Unit)
+
+        assertFalse(pending.await())
+        assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
     }
 }

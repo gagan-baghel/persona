@@ -13783,6 +13783,438 @@
     {
       "name": "follow_up_toggle_unconfirmed",
       "value": "Server did not confirm the change."
+    },
+    {
+      "name": "unread_quiet_section_title",
+      "value": "Quiet rules for Unread"
+    },
+    {
+      "name": "unread_quiet_section_hint",
+      "value": "Configure which cleanly completed runs fold under Show. Failures, pending questions, pins, and handoffs stay visible."
+    },
+    {
+      "name": "hide_background_unread",
+      "value": "Fold only background runs in Unread"
+    },
+    {
+      "name": "hide_background_unread_hint",
+      "value": "Group finished subagents and scheduled runs under Show while keeping handoffs and work that needs you visible."
+    },
+    {
+      "name": "hide_routine_task_unread",
+      "value": "Fold routine task runs in Unread"
+    },
+    {
+      "name": "hide_routine_task_unread_hint",
+      "value": "Fold cleanly completed scheduled task runs under Show while keeping failures, open to-dos, and handoffs visible."
+    },
+    {
+      "name": "unread_quiet_origins",
+      "value": "Fold completed sessions by origin"
+    },
+    {
+      "name": "unread_quiet_origins_hint",
+      "value": "Fold cleanly completed sessions started from selected origins when they end without errors or owner replies."
+    },
+    {
+      "name": "unread_quiet_origin_lark_agent",
+      "value": "Chat-triggered (/agent)"
+    },
+    {
+      "name": "unread_quiet_origin_extension",
+      "value": "Extension sessions"
+    },
+    {
+      "name": "unread_quiet_origin_channel",
+      "value": "Channel sessions"
+    },
+    {
+      "name": "unread_quiet_prefixes",
+      "value": "Fold completed sessions by title prefix"
+    },
+    {
+      "name": "unread_quiet_prefixes_hint",
+      "value": "Fold cleanly completed sessions whose title starts with any listed prefix (up to 20)."
+    },
+    {
+      "name": "unread_quiet_prefixes_placeholder",
+      "value": "Add title prefix (e.g. /cmd ·)"
+    },
+    {
+      "name": "unread_quiet_prefixes_add",
+      "value": "Add"
+    },
+    {
+      "name": "unread_quiet_prefixes_remove",
+      "value": "Remove prefix {prefix}"
+    },
+    {
+      "name": "unread_quiet_prefixes_empty",
+      "value": "No quiet title prefixes configured."
+    },
+    {
+      "name": "unread_quiet_prefix_empty",
+      "value": "Enter a non-empty prefix."
+    },
+    {
+      "name": "unread_quiet_prefix_control_char",
+      "value": "Control characters are not allowed."
+    },
+    {
+      "name": "unread_quiet_prefix_too_long",
+      "value": "Prefix must be 64 characters or fewer."
+    },
+    {
+      "name": "unread_quiet_prefix_limit_reached",
+      "value": "You can configure at most 20 prefixes."
+    },
+    {
+      "name": "unread_quiet_prefix_duplicate",
+      "value": "That prefix is already listed."
+    },
+    {
+      "name": "unread_settle_hours",
+      "value": "Auto-settle older Unread sessions"
+    },
+    {
+      "name": "unread_settle_hours_hint",
+      "value": "Move cleanly completed unread sessions older than this window under Show without marking them seen or archiving them."
+    },
+    {
+      "name": "unread_settle_off",
+      "value": "Off"
+    },
+    {
+      "name": "unread_settle_24h",
+      "value": "After 24 hours"
+    },
+    {
+      "name": "unread_settle_48h",
+      "value": "After 48 hours"
+    },
+    {
+      "name": "unread_settle_72h",
+      "value": "After 72 hours"
+    },
+    {
+      "name": "unread_settle_168h",
+      "value": "After 7 days"
+    },
+    {
+      "name": "unread_settle_custom",
+      "value": "After {hours} hours"
+    },
+    {
+      "name": "done_close_title",
+      "value": "Stop completed Agents after"
+    },
+    {
+      "name": "done_close_hint",
+      "value": "Close idle completed sessions after this grace (0–{max} min, 0 disables). Transcripts stay resumable."
+    },
+    {
+      "name": "done_close_unit",
+      "value": "min"
+    },
+    {
+      "name": "done_close_invalid",
+      "value": "Enter a whole number of minutes."
+    },
+    {
+      "name": "done_close_range",
+      "value": "Minutes must be between 0 and 525600."
+    },
+    {
+      "name": "done_close_unconfirmed",
+      "value": "Could not confirm the updated completed-Agent stop setting."
+    },
+    {
+      "name": "extension_ui_unsupported_client",
+      "value": "Open this extension on a supported device. You can still manage it here."
+    },
+    {
+      "name": "inbox_automation_title",
+      "value": "Inbox command sources & script automation"
+    },
+    {
+      "name": "inbox_automation_summary",
+      "value": "Sources / Scripts / Rules: {summary}"
+    },
+    {
+      "name": "inbox_automation_sources_title",
+      "value": "Command sources"
+    },
+    {
+      "name": "inbox_automation_scripts_title",
+      "value": "Whitelisted scripts"
+    },
+    {
+      "name": "inbox_automation_rules_title",
+      "value": "Routing rules"
+    },
+    {
+      "name": "inbox_automation_source_name",
+      "value": "Source name"
+    },
+    {
+      "name": "inbox_automation_script_name",
+      "value": "Script name"
+    },
+    {
+      "name": "inbox_automation_rule_value",
+      "value": "Match value"
+    },
+    {
+      "name": "inbox_automation_add",
+      "value": "Add"
+    },
+    {
+      "name": "inbox_automation_submit",
+      "value": "Submit for approval"
+    },
+    {
+      "name": "inbox_automation_pending_changes",
+      "value": "{count} pending change(s)"
+    },
+    {
+      "name": "inbox_automation_audit_title",
+      "value": "Recent audit runs"
+    },
+    {
+      "name": "inbox_automation_script_in_use",
+      "value": "Remove rules referencing this script before deleting it."
+    },
+    {
+      "name": "inbox_automation_status_pending",
+      "value": "Waiting for approval"
+    },
+    {
+      "name": "inbox_automation_status_approved",
+      "value": "Approved"
+    },
+    {
+      "name": "inbox_automation_status_applied",
+      "value": "Applied"
+    },
+    {
+      "name": "inbox_automation_status_declined",
+      "value": "Declined"
+    },
+    {
+      "name": "inbox_automation_status_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "inbox_automation_reset",
+      "value": "Reset"
+    },
+    {
+      "name": "unread_promote_section",
+      "value": "Unread visibility"
+    },
+    {
+      "name": "unread_promote_action",
+      "value": "Show in Unread"
+    },
+    {
+      "name": "unread_unpromote_action",
+      "value": "Return to quiet"
+    },
+    {
+      "name": "unread_promoted_toast",
+      "value": "Moved to Unread"
+    },
+    {
+      "name": "unread_unpromoted_toast",
+      "value": "Returned to quiet Unread"
+    },
+    {
+      "name": "inbox_automation_load_failed",
+      "value": "Failed to load inbox automation settings"
+    },
+    {
+      "name": "inbox_automation_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "inbox_automation_approval_timeout",
+      "value": "Approval timed out. Check owner approvals and retry."
+    },
+    {
+      "name": "inbox_automation_status_unknown",
+      "value": "Unknown status"
+    },
+    {
+      "name": "inbox_automation_rule_source",
+      "value": "Rule source"
+    },
+    {
+      "name": "inbox_automation_rule_tag",
+      "value": "Rule tag"
+    },
+    {
+      "name": "inbox_automation_rule_script",
+      "value": "Target script"
+    },
+    {
+      "name": "inbox_automation_err_duplicate_id",
+      "value": "An item with this ID already exists"
+    },
+    {
+      "name": "inbox_automation_err_script_in_use",
+      "value": "Script is referenced by a rule and cannot be removed"
+    },
+    {
+      "name": "inbox_automation_err_too_many_sources",
+      "value": "Too many command sources"
+    },
+    {
+      "name": "inbox_automation_err_too_many_scripts",
+      "value": "Too many whitelisted scripts"
+    },
+    {
+      "name": "inbox_automation_err_too_many_rules",
+      "value": "Too many automation rules"
+    },
+    {
+      "name": "inbox_automation_err_id_required",
+      "value": "ID is required"
+    },
+    {
+      "name": "inbox_automation_err_id_pattern",
+      "value": "ID contains invalid characters"
+    },
+    {
+      "name": "inbox_automation_err_path_required",
+      "value": "Path is required"
+    },
+    {
+      "name": "inbox_automation_err_path_too_long",
+      "value": "Path is too long"
+    },
+    {
+      "name": "inbox_automation_err_path_must_be_absolute",
+      "value": "Path must be absolute (start with /)"
+    },
+    {
+      "name": "inbox_automation_err_path_invalid_char",
+      "value": "Path contains invalid characters or .. segments"
+    },
+    {
+      "name": "inbox_automation_err_path_shell_meta",
+      "value": "Path contains disallowed shell metacharacters"
+    },
+    {
+      "name": "inbox_automation_err_interval_range",
+      "value": "Interval is out of allowed range"
+    },
+    {
+      "name": "inbox_automation_err_timeout_range",
+      "value": "Timeout is out of allowed range"
+    },
+    {
+      "name": "inbox_automation_err_args_max",
+      "value": "Too many arguments"
+    },
+    {
+      "name": "inbox_automation_err_arg_invalid",
+      "value": "Argument is invalid"
+    },
+    {
+      "name": "inbox_automation_err_format_invalid",
+      "value": "Output format is invalid"
+    },
+    {
+      "name": "inbox_automation_err_tier_invalid",
+      "value": "Inbox tier is invalid"
+    },
+    {
+      "name": "inbox_automation_err_tag_invalid",
+      "value": "Tag key or value is invalid"
+    },
+    {
+      "name": "inbox_automation_err_source_required",
+      "value": "Rule source is required"
+    },
+    {
+      "name": "inbox_automation_err_source_invalid",
+      "value": "Rule source is not recognized"
+    },
+    {
+      "name": "inbox_automation_err_value_required",
+      "value": "Rule match value is required"
+    },
+    {
+      "name": "inbox_automation_err_script_unknown",
+      "value": "Selected script does not exist"
+    },
+    {
+      "name": "done_close_save_failed",
+      "value": "Could not save idle close delay"
+    },
+    {
+      "name": "unread_promote_show_all",
+      "value": "Show all ({count})"
+    },
+    {
+      "name": "inbox_automation_err_id_reserved",
+      "value": "Source ID conflicts with a reserved rule source"
+    },
+    {
+      "name": "inbox_automation_remote_conflict",
+      "value": "Inbox automation changed remotely. Reset to load the latest config before submitting."
+    },
+    {
+      "name": "assistant_new_segment_action",
+      "value": "New segment…"
+    },
+    {
+      "name": "assistant_new_segment_title",
+      "value": "Start a new segment"
+    },
+    {
+      "name": "assistant_new_segment_direction_body",
+      "value": "Start a fresh session with updated Direction notes, instructions, and skills. This keeps the same sidebar entry, history, and tasks."
+    },
+    {
+      "name": "assistant_new_segment_body",
+      "value": "Start a fresh session with updated instructions and skills. Earlier messages remain visible in history."
+    },
+    {
+      "name": "assistant_new_segment_summary",
+      "value": "Start with a summary"
+    },
+    {
+      "name": "assistant_new_segment_summary_hint",
+      "value": "Carries a brief summary and recent context into your next message."
+    },
+    {
+      "name": "assistant_new_segment_none",
+      "value": "Start clean"
+    },
+    {
+      "name": "assistant_new_segment_none_hint",
+      "value": "Skips summary extraction. Earlier messages stay in history."
+    },
+    {
+      "name": "assistant_new_segment_done",
+      "value": "Started a new segment."
+    },
+    {
+      "name": "assistant_new_segment_unavailable",
+      "value": "New segment is unavailable for this conversation."
+    },
+    {
+      "name": "assistant_new_segment_busy",
+      "value": "Wait for the current turn or switch to finish first."
+    },
+    {
+      "name": "composer_queue_unconfirmed",
+      "value": "Awaiting review"
+    },
+    {
+      "name": "agent_launch_discard_hint",
+      "value": "Discarding removes this failed attempt and its unsent message or attachments."
     }
   ]
 }

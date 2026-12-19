@@ -1,6 +1,11 @@
 package hubttft
 
 import (
+	"bytes"
+	"context"
+	"log"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,4 +158,33 @@ func TestHubTTFTDisarmClearsBoundFallbackAndNativeOverwritesFallback(t *testing.
 			t.Fatalf("expected native ttft_ms 185 to overwrite fallback and survive disarm, got %+v", reread[0].TTFTMS)
 		}
 	})
+}
+
+// Dispatch marks the send's dispatch and arms the session; Returned marks the node's return; a delta with text is the
+// first token, marked on the send (first_token) and measured once; a disarmed turn, one with no session and an empty
+// delta mark and measure nothing.
+func TestDispatchFollowsTheTurnToItsFirstToken(t *testing.T) {
+	var out bytes.Buffer
+	send := NewTiming(log.New(&out, "", 0), "a1b2", time.Now())
+	ctx := WithTiming(context.Background(), send)
+	var tr Tracker
+	turn := tr.Dispatch(ctx, "m1", "s1")
+	turn.Returned(true)
+	tr.Delta("m1", "s1", "", time.Now())
+	tr.Delta("m1", "s1", "Hello", time.Now())
+	tr.Delta("m1", "s1", " world", time.Now())
+	tr.Dispatch(ctx, "m1", "s2").Disarm()
+	tr.Delta("m1", "s2", "Hello", time.Now())
+	tr.Dispatch(ctx, "m1", "").Disarm()
+	var phases []string
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		phases = append(phases, strings.TrimPrefix(strings.Fields(line)[2], "phase="))
+	}
+	want := []string{"dispatch_started", "node_returned", "first_token", "dispatch_started", "dispatch_started"}
+	if !slices.Equal(phases, want) {
+		t.Errorf("marked %v, want %v", phases, want)
+	}
+	if _, ok := tr.FirstToken("m1", "s2", time.Now()); ok {
+		t.Error("a disarmed turn measured its first token")
+	}
 }

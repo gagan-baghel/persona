@@ -59,6 +59,20 @@ const getModeSnapshot = () => macChromeMode(getSnapshot());
 export const useMacChromeMode = (): "windowed" | "fullscreen" | undefined =>
   useSyncExternalStore(subscribe, getModeSnapshot, () => undefined);
 
+/** Height of the macOS unified titlebar strip (styles.css: the sidebar's drag strip, the main header's 45 px): the
+ *  traffic lights draw over it and Electron treats it as the window's drag area whatever is stacked above it. */
+export const MAC_TITLEBAR_PX = 44;
+
+/** How far from the window's top a floating overlay keeps its top edge clear: the titlebar strip while windowed under
+ *  the unified titlebar, nothing elsewhere (browser, full screen, other platforms). */
+export const macTitlebarInset = (mode: "windowed" | "fullscreen" | undefined): number => (mode === "windowed" ? MAC_TITLEBAR_PX : 0);
+
+/** The titlebar inset now, for placement code that runs outside React's render (a menu measuring itself). */
+export const currentMacTitlebarInset = (): number => macTitlebarInset(getModeSnapshot());
+
+/** The titlebar inset, re-rendering when the window enters or leaves full screen. */
+export const useMacTitlebarInset = (): number => macTitlebarInset(useMacChromeMode());
+
 const BAY_ANCHOR_X = 168;
 const BAY_CUTOUT_MAX = 166;
 const BAY_RAMP_BX = 24;

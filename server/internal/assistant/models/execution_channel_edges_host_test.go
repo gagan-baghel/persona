@@ -13,6 +13,9 @@ func TestAskLauncherModelsFiltersAndMarksChannelEdges(t *testing.T) {
 	s, f, store := modelService(t)
 	ctx := context.Background()
 	ch := syntheticMultiProtocolChannel()
+	for i := range ch.Models {
+		ch.Models[i].OwnedBy = "example-owner"
+	}
 	if err := store.PutSetting(ctx, ExecChannelsKey, []StoredChannel{ch}); err != nil {
 		t.Fatalf("seed channel catalog: %v", err)
 	}
@@ -57,6 +60,9 @@ func TestAskLauncherModelsFiltersAndMarksChannelEdges(t *testing.T) {
 	claudeByID := map[string]proto.AgentModel{}
 	for _, m := range claudeRes.Models {
 		claudeByID[m.ID] = m
+	}
+	if claudeByID["claude-opus-5-5"].OwnedBy != "example-owner" || claudeByID["gemini-4-neon"].OwnedBy != "example-owner" || claudeByID["default"].OwnedBy != "example-owner" {
+		t.Fatalf("unexpected channel owners: %+v", claudeByID)
 	}
 	if _, ok := claudeByID["gpt-6.2-sol"]; ok {
 		t.Errorf("claude alias leaked incompatible GPT model: %+v", claudeRes.Models)

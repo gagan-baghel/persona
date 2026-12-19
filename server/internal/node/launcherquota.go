@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/quota"
 )
@@ -51,8 +52,7 @@ func launcherQuotaProbeAnswer(err error) (any, error) {
 // what the helper prints, run only when a request is sent and used for that request alone: never stored, logged or put
 // in an error. The metadata answer says there is a key when there is a helper, without running it.
 func launcherQuotaAnswer(ctx context.Context, p Probe, req *quota.Request, do launcherQuotaDo, helper keyHelperRun) (any, error) {
-	base := firstNonEmpty(p.Env["ANTHROPIC_BASE_URL"], p.Env["OPENAI_BASE_URL"])
-	key := firstNonEmpty(p.Env["ANTHROPIC_AUTH_TOKEN"], p.Env["ANTHROPIC_API_KEY"], p.Env["OPENAI_API_KEY"])
+	base, key := usagequota.LauncherGatewayEnv(p.Env)
 	if base == "" {
 		return launcherQuotaUnsupported(), nil
 	}

@@ -144,7 +144,7 @@ func TestEnsureDeliveryEvidenceApplyTaskDoneAndReviewReuse(t *testing.T) {
 			t.Fatalf("notice missing %q:\n%s", want, f.notices()[0])
 		}
 	}
-	entry, ok := s.digestEntryRecheck(ctx, superviseSignal{Todo: todo.ID, Kind: sigReview, Key: reviewKey(cur.Supervision), Detail: "done"}, "", false)
+	entry, ok, _ := s.digestEntryRecheck(ctx, superviseSignal{Todo: todo.ID, Kind: sigReview, Key: reviewKey(cur.Supervision), Detail: "done"}, "", false)
 	if !ok || !strings.Contains(entry.DeliveryEvidence, "pr: verified") || !strings.Contains(entry.DeliveryEvidence, "gate: verified") {
 		t.Fatalf("digest entry = %+v, ok=%v", entry, ok)
 	}
@@ -158,7 +158,7 @@ func TestEnsureDeliveryEvidenceReportDonePersistsAndReviewReuses(t *testing.T) {
 	now, detail := time.Now().UTC().Truncate(time.Microsecond), "shipped, compare https://github.com/o/r/pull/9"
 	s.noteProgress(ctx, todo.ID, TaskProgress{Kind: upReportDone, Text: detail, Evidence: []string{"commit: " + sha}, At: now})
 	sig := superviseSignal{Todo: todo.ID, Kind: sigReport, Report: upReportDone, Key: now.Format(time.RFC3339Nano), At: now, Detail: detail, Evidence: []string{"commit: " + sha}}
-	entry, ok := s.digestEntryRecheck(ctx, sig, "", false)
+	entry, ok, _ := s.digestEntryRecheck(ctx, sig, "", false)
 	if !ok || !strings.Contains(entry.DeliveryEvidence, "pr: verified") || !strings.Contains(entry.DeliveryEvidence, "commit: verified") {
 		t.Fatalf("report digest entry = %+v, ok=%v", entry, ok)
 	}

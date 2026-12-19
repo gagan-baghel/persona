@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +62,14 @@ import java.net.URI
 
 enum class SpatialTableAlignment { Left, Center, Right }
 
+@Immutable
 data class SpatialMarkdownLink(
     val label: String,
     val url: String,
     val host: String,
 )
 
+@Immutable
 data class SpatialTaskListItem(
     val checked: Boolean,
     val text: String,
@@ -76,21 +79,31 @@ data class SpatialTaskListItem(
 enum class SpatialDiffLineKind { FileHeader, Hunk, Added, Removed, Context }
 
 /** Parsed block elements for calm, scannable spatial typography in PICO OS 6 chat timelines. */
+@Immutable
 sealed interface SpatialMarkdownBlock {
+    @Immutable
     data class Heading(val level: Int, val text: String) : SpatialMarkdownBlock
+    @Immutable
     data class Paragraph(val text: String) : SpatialMarkdownBlock
+    @Immutable
     data class BulletList(
         val items: List<String>,
         val indents: List<Int> = emptyList(),
     ) : SpatialMarkdownBlock
-    data class TaskList(val items: List<SpatialTaskListItem>) : SpatialMarkdownBlock
+    @Immutable
+    data class Checklist(val items: List<SpatialTaskListItem>) : SpatialMarkdownBlock
+    @Immutable
     data class OrderedList(
         val items: List<Pair<String, String>>,
         val indents: List<Int> = emptyList(),
     ) : SpatialMarkdownBlock
+    @Immutable
     data class BlockQuote(val text: String) : SpatialMarkdownBlock
+    @Immutable
     data class CodeBlock(val language: String, val code: String) : SpatialMarkdownBlock
+    @Immutable
     data object HorizontalRule : SpatialMarkdownBlock
+    @Immutable
     data class Table(
         val headers: List<String>,
         val alignments: List<SpatialTableAlignment>,
@@ -234,7 +247,7 @@ object SpatialMarkdownChunker {
         is SpatialMarkdownBlock.Heading -> block.text.length + 16
         is SpatialMarkdownBlock.Paragraph -> block.text.length
         is SpatialMarkdownBlock.BulletList -> block.items.sumOf { it.length + 4 }
-        is SpatialMarkdownBlock.TaskList -> block.items.sumOf { it.text.length + 8 }
+        is SpatialMarkdownBlock.Checklist -> block.items.sumOf { it.text.length + 8 }
         is SpatialMarkdownBlock.OrderedList -> block.items.sumOf { it.first.length + it.second.length + 4 }
         is SpatialMarkdownBlock.BlockQuote -> block.text.length + 16
         is SpatialMarkdownBlock.CodeBlock -> block.code.length + 48
@@ -292,6 +305,16 @@ object SpatialMarkdownParser {
         maxBytes = 256L * 1024L,
     )
 
+    private data class StreamingPrefixState(
+        val prefix: String,
+        val blocks: List<SpatialMarkdownBlock>,
+    )
+
+    private val streamingPrefixLock = Any()
+    private val streamingPrefixes = ArrayDeque<StreamingPrefixState>(4)
+    private const val MAX_STREAMING_PREFIX_SLOTS = 4
+    private const val MAX_STREAMING_PREFIX_CHARS = 256 * 1024
+
     fun parseCached(raw: String): List<SpatialMarkdownBlock> {
         if (raw.isBlank()) return emptyList()
         parsedCache.get(raw)?.let { return it }
@@ -300,23 +323,123 @@ object SpatialMarkdownParser {
         return parsed
     }
 
-    /** Routes active streaming tails away from the finalized 256-entry LRU cache. */
+    /**
+     * Routes active streaming tails away from the finalized 256-entry LRU cache and incrementally reuses
+     * already-parsed blocks before the last blank line outside any open code fence (`O(tail)` per token).
+     */
     fun parseForDisplay(raw: String, streaming: Boolean): List<SpatialMarkdownBlock> {
         if (!streaming) return parseCached(raw)
         if (raw.isBlank()) return emptyList()
         streamingCache.get(raw)?.let { return it }
-        val parsed = parse(raw)
+        val parsed = parseStreamingIncremental(raw)
         streamingCache.put(raw, parsed, (raw.length.toLong() * 2L).coerceAtLeast(32L))
         return parsed
+    }
+
+    private fun normalizeNewlines(raw: String): String =
+        if (raw.indexOf('\r') >= 0) raw.replace("\r\n", "\n") else raw
+
+    private fun parseStreamingIncremental(raw: String): List<SpatialMarkdownBlock> {
+        val normalized = normalizeNewlines(raw)
+        val matched = synchronized(streamingPrefixLock) {
+            var best: StreamingPrefixState? = null
+            for (entry in streamingPrefixes) {
+                if (normalized.length >= entry.prefix.length &&
+                    normalized.startsWith(entry.prefix) &&
+                    (best == null || entry.prefix.length > best.prefix.length)
+                ) {
+                    best = entry
+                }
+            }
+            best
+        }
+        val basePrefixLen = matched?.prefix?.length ?: 0
+        val baseBlocks = matched?.blocks.orEmpty()
+        val tail = if (basePrefixLen == 0) normalized else normalized.substring(basePrefixLen)
+        val relSplit = findLastFenceSafeBlankSplit(tail)
+
+        val stablePrefixBlocks: List<SpatialMarkdownBlock>
+        val activeTail: String
+        if (relSplit > 0) {
+            val newlyStable = parseNormalized(tail.substring(0, relSplit))
+            stablePrefixBlocks = if (baseBlocks.isEmpty()) newlyStable else baseBlocks + newlyStable
+            val newPrefixEnd = basePrefixLen + relSplit
+            if (newPrefixEnd <= MAX_STREAMING_PREFIX_CHARS) {
+                recordStreamingPrefix(normalized.substring(0, newPrefixEnd), stablePrefixBlocks)
+            }
+            activeTail = tail.substring(relSplit)
+        } else {
+            stablePrefixBlocks = baseBlocks
+            activeTail = tail
+        }
+
+        val tailBlocks = if (activeTail.isBlank()) emptyList() else parseNormalized(activeTail)
+        return when {
+            stablePrefixBlocks.isEmpty() -> tailBlocks
+            tailBlocks.isEmpty() -> stablePrefixBlocks
+            else -> stablePrefixBlocks + tailBlocks
+        }
+    }
+
+    private fun recordStreamingPrefix(prefix: String, blocks: List<SpatialMarkdownBlock>) {
+        synchronized(streamingPrefixLock) {
+            val existingIdx = streamingPrefixes.indexOfFirst { prefix.startsWith(it.prefix) || it.prefix == prefix }
+            if (existingIdx >= 0) {
+                streamingPrefixes.removeAt(existingIdx)
+            } else if (streamingPrefixes.size >= MAX_STREAMING_PREFIX_SLOTS) {
+                streamingPrefixes.removeFirst()
+            }
+            streamingPrefixes.addLast(StreamingPrefixState(prefix = prefix, blocks = blocks))
+        }
+    }
+
+    /**
+     * Returns the character offset right after the last blank line occurring at fence-depth 0 in [text].
+     * Because every non-fenced block in [parseNormalized] terminates on a blank line, splitting at this
+     * offset is strictly equivalent to full parsing: `parse(a + b) == parse(a) + parse(b)`.
+     */
+    internal fun findLastFenceSafeBlankSplit(text: String): Int {
+        var openFenceChar: Char? = null
+        var openFenceLen = 0
+        var lastSafe = 0
+        var lineStart = 0
+        val n = text.length
+        while (lineStart < n) {
+            val nl = text.indexOf('\n', startIndex = lineStart)
+            val lineEnd = if (nl >= 0) nl else n
+            val nextStart = if (nl >= 0) nl + 1 else n
+            val trimmed = text.substring(lineStart, lineEnd).trim()
+            if (openFenceChar != null) {
+                if (isClosingFence(trimmed, openFenceChar, openFenceLen)) {
+                    openFenceChar = null
+                    openFenceLen = 0
+                }
+            } else if (trimmed.isEmpty()) {
+                if (nl >= 0) lastSafe = nextStart
+            } else if (trimmed[0] == '`' || trimmed[0] == '~') {
+                val fence = fenceRegex.matchEntire(trimmed)
+                if (fence != null) {
+                    val marker = fence.groupValues[1]
+                    openFenceChar = marker[0]
+                    openFenceLen = marker.length
+                }
+            }
+            lineStart = nextStart
+        }
+        return lastSafe
     }
 
     internal fun isFinalizedCachedForTest(raw: String): Boolean = parsedCache.get(raw) != null
 
     internal fun finalizedCacheSizeForTest(): Int = parsedCache.size()
 
+    internal fun streamingPrefixCountForTest(): Int = synchronized(streamingPrefixLock) { streamingPrefixes.size }
+
     internal fun clearCachesForTest() {
         parsedCache.clear()
         streamingCache.clear()
+        synchronized(streamingPrefixLock) { streamingPrefixes.clear() }
+        clearSpatialInlineMarkdownCacheForTest()
     }
 
     private fun computeIndentLevel(leadingWhitespace: String): Int {
@@ -339,9 +462,21 @@ object SpatialMarkdownParser {
         return true
     }
 
+    private fun isBulletMarker(ch: Char): Boolean = ch == '-' || ch == '*' || ch == '+' || ch == '•'
+
+    private fun isHrCandidate(trimmed: String): Boolean =
+        trimmed.length >= 3 && (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_')
+
+    private fun isFenceCandidate(trimmed: String): Boolean =
+        trimmed.length >= 3 && (trimmed[0] == '`' || trimmed[0] == '~')
+
     fun parse(raw: String): List<SpatialMarkdownBlock> {
         if (raw.isBlank()) return emptyList()
-        val lines = raw.replace("\r\n", "\n").split('\n')
+        return parseNormalized(normalizeNewlines(raw))
+    }
+
+    private fun parseNormalized(normalized: String): List<SpatialMarkdownBlock> {
+        val lines = normalized.split('\n')
         val blocks = mutableListOf<SpatialMarkdownBlock>()
         var i = 0
 
@@ -353,7 +488,9 @@ object SpatialMarkdownParser {
                 continue
             }
 
-            val fence = fenceRegex.matchEntire(trimmed)
+            val firstChar = trimmed[0]
+
+            val fence = if (isFenceCandidate(trimmed)) fenceRegex.matchEntire(trimmed) else null
             if (fence != null) {
                 val fenceMarker = fence.groupValues[1]
                 val fenceChar = fenceMarker[0]
@@ -370,31 +507,31 @@ object SpatialMarkdownParser {
                 continue
             }
 
-            if (hrRegex.matches(trimmed)) {
+            if (isHrCandidate(trimmed) && hrRegex.matches(trimmed)) {
                 blocks += SpatialMarkdownBlock.HorizontalRule
                 i++
                 continue
             }
 
-            if (i + 1 < lines.size && isTableStart(trimmed, lines[i + 1].trim())) {
+            if (i + 1 < lines.size && trimmed.contains('|') && isTableStart(trimmed, lines[i + 1].trim())) {
                 val headers = splitTableRow(trimmed)
                 val alignments = parseTableAlignments(lines[i + 1].trim(), headers.size)
                 i += 2
                 val rows = mutableListOf<List<String>>()
                 while (i < lines.size) {
                     val rowTrimmed = lines[i].trim()
-                    if (rowTrimmed.isEmpty() || !rowTrimmed.contains('|') || fenceRegex.matches(rowTrimmed)) break
+                    if (rowTrimmed.isEmpty() || !rowTrimmed.contains('|') || (isFenceCandidate(rowTrimmed) && fenceRegex.matches(rowTrimmed))) break
                     val rawCells = splitTableRow(rowTrimmed)
                     if (rawCells.isEmpty()) break
-                    val normalized = List(headers.size) { col -> rawCells.getOrNull(col).orEmpty() }
-                    rows += normalized
+                    val normalizedRow = List(headers.size) { col -> rawCells.getOrNull(col).orEmpty() }
+                    rows += normalizedRow
                     i++
                 }
                 blocks += SpatialMarkdownBlock.Table(headers, alignments, rows)
                 continue
             }
 
-            val heading = headingRegex.matchEntire(trimmed)
+            val heading = if (firstChar == '#') headingRegex.matchEntire(trimmed) else null
             if (heading != null) {
                 blocks += SpatialMarkdownBlock.Heading(
                     level = heading.groupValues[1].length,
@@ -404,7 +541,7 @@ object SpatialMarkdownParser {
                 continue
             }
 
-            if (trimmed.startsWith(">")) {
+            if (firstChar == '>') {
                 val quoteLines = mutableListOf<String>()
                 while (i < lines.size && lines[i].trim().startsWith(">")) {
                     val cleaned = lines[i].trim().removePrefix(">").trim()
@@ -417,7 +554,7 @@ object SpatialMarkdownParser {
                 continue
             }
 
-            if (taskRegex.matches(line)) {
+            if (isBulletMarker(firstChar) && taskRegex.matches(line)) {
                 val items = mutableListOf<SpatialTaskListItem>()
                 while (i < lines.size) {
                     val m = taskRegex.matchEntire(lines[i]) ?: break
@@ -428,16 +565,21 @@ object SpatialMarkdownParser {
                     )
                     i++
                 }
-                blocks += SpatialMarkdownBlock.TaskList(items)
+                blocks += SpatialMarkdownBlock.Checklist(items)
                 continue
             }
 
-            if (bulletRegex.matches(line)) {
+            if (isBulletMarker(firstChar) && bulletRegex.matches(line)) {
                 val items = mutableListOf<String>()
                 val indents = mutableListOf<Int>()
                 while (i < lines.size) {
                     val curLine = lines[i]
-                    if (hrRegex.matches(curLine.trim()) || taskRegex.matches(curLine)) break
+                    val curTrim = curLine.trim()
+                    if ((isHrCandidate(curTrim) && hrRegex.matches(curTrim)) ||
+                        (curTrim.isNotEmpty() && isBulletMarker(curTrim[0]) && taskRegex.matches(curLine))
+                    ) {
+                        break
+                    }
                     val m = bulletRegex.matchEntire(curLine) ?: break
                     indents += computeIndentLevel(m.groupValues[1])
                     items += m.groupValues[2].trim()
@@ -448,7 +590,7 @@ object SpatialMarkdownParser {
                 continue
             }
 
-            if (orderedRegex.matches(line)) {
+            if (firstChar.isDigit() && orderedRegex.matches(line)) {
                 val items = mutableListOf<Pair<String, String>>()
                 val indents = mutableListOf<Int>()
                 while (i < lines.size) {
@@ -466,16 +608,16 @@ object SpatialMarkdownParser {
             while (i < lines.size) {
                 val curLine = lines[i]
                 val cur = curLine.trim()
+                if (cur.isEmpty()) break
+                val ch = cur[0]
                 if (
-                    cur.isEmpty() ||
-                    fenceRegex.matches(cur) ||
-                    hrRegex.matches(cur) ||
-                    headingRegex.matches(cur) ||
-                    cur.startsWith(">") ||
-                    taskRegex.matches(curLine) ||
-                    bulletRegex.matches(curLine) ||
-                    orderedRegex.matches(curLine) ||
-                    (i + 1 < lines.size && isTableStart(cur, lines[i + 1].trim()))
+                    (isFenceCandidate(cur) && fenceRegex.matches(cur)) ||
+                    (isHrCandidate(cur) && hrRegex.matches(cur)) ||
+                    (ch == '#' && headingRegex.matches(cur)) ||
+                    ch == '>' ||
+                    (isBulletMarker(ch) && (taskRegex.matches(curLine) || bulletRegex.matches(curLine))) ||
+                    (ch.isDigit() && orderedRegex.matches(curLine)) ||
+                    (i + 1 < lines.size && cur.contains('|') && isTableStart(cur, lines[i + 1].trim()))
                 ) {
                     break
                 }
@@ -770,32 +912,75 @@ internal fun formatSpatialDiffCode(code: String, palette: SpatialPalette): Annot
     }
 }
 
+private data class InlineSpanCacheKey(
+    val text: String,
+    val codeBg: ULong,
+    val codeInk: ULong,
+    val linkInk: ULong,
+)
+
+private val spatialInlineSpanCache = BoundedMemoryLru<InlineSpanCacheKey, AnnotatedString>(
+    maxEntries = 512,
+    maxBytes = 2L * 1024L * 1024L,
+)
+
+internal fun clearSpatialInlineMarkdownCacheForTest() {
+    spatialInlineSpanCache.clear()
+}
+
+internal fun spatialInlineCacheSizeForTest(): Int = spatialInlineSpanCache.size()
+
+internal fun formatSpatialInlineMarkdownCached(
+    text: String,
+    codeBg: Color,
+    codeInk: Color,
+    linkInk: Color,
+): AnnotatedString {
+    if (text.isEmpty()) return AnnotatedString("")
+    val key = InlineSpanCacheKey(text, codeBg.value, codeInk.value, linkInk.value)
+    spatialInlineSpanCache.get(key)?.let { return it }
+    val formatted = formatSpatialInlineMarkdown(text, codeBg, codeInk, linkInk)
+    spatialInlineSpanCache.put(key, formatted, (text.length.toLong() * 3L).coerceAtLeast(48L))
+    return formatted
+}
+
+@Immutable
 private data class FormattedTaskItem(
     val checked: Boolean,
     val text: AnnotatedString,
     val indentLevel: Int,
 )
 
+@Immutable
 private sealed interface FormattedMarkdownBlock {
+    @Immutable
     data class Heading(val level: Int, val text: AnnotatedString) : FormattedMarkdownBlock
+    @Immutable
     data class Paragraph(val text: AnnotatedString, val links: List<SpatialMarkdownLink>) : FormattedMarkdownBlock
+    @Immutable
     data class BulletList(
         val items: List<AnnotatedString>,
         val indents: List<Int>,
         val links: List<SpatialMarkdownLink>,
     ) : FormattedMarkdownBlock
-    data class TaskList(
+    @Immutable
+    data class Checklist(
         val items: List<FormattedTaskItem>,
         val links: List<SpatialMarkdownLink>,
     ) : FormattedMarkdownBlock
+    @Immutable
     data class OrderedList(
         val items: List<Pair<String, AnnotatedString>>,
         val indents: List<Int>,
         val links: List<SpatialMarkdownLink>,
     ) : FormattedMarkdownBlock
+    @Immutable
     data class BlockQuote(val text: AnnotatedString, val links: List<SpatialMarkdownLink>) : FormattedMarkdownBlock
+    @Immutable
     data class CodeBlock(val language: String, val code: String) : FormattedMarkdownBlock
+    @Immutable
     data object HorizontalRule : FormattedMarkdownBlock
+    @Immutable
     data class Table(
         val headers: List<AnnotatedString>,
         val alignments: List<SpatialTableAlignment>,
@@ -838,7 +1023,7 @@ fun SpatialMarkdownBlocks(
     val palette = LocalSpatialPalette.current
     val formatted = remember(blocks, palette.inlineCodeBg, palette.inlineCodeInk, palette.accent) {
         blocks.map { block ->
-            fun inline(s: String) = formatSpatialInlineMarkdown(s, palette.inlineCodeBg, palette.inlineCodeInk, palette.accent)
+            fun inline(s: String) = formatSpatialInlineMarkdownCached(s, palette.inlineCodeBg, palette.inlineCodeInk, palette.accent)
             when (block) {
                 is SpatialMarkdownBlock.Heading -> FormattedMarkdownBlock.Heading(block.level, inline(block.text))
                 is SpatialMarkdownBlock.Paragraph -> FormattedMarkdownBlock.Paragraph(
@@ -850,7 +1035,7 @@ fun SpatialMarkdownBlocks(
                     indents = block.indents,
                     links = block.items.flatMap(SpatialLinkSanitizer::extractLinks).distinctBy(SpatialMarkdownLink::url),
                 )
-                is SpatialMarkdownBlock.TaskList -> FormattedMarkdownBlock.TaskList(
+                is SpatialMarkdownBlock.Checklist -> FormattedMarkdownBlock.Checklist(
                     items = block.items.map { item ->
                         FormattedTaskItem(
                             checked = item.checked,
@@ -930,7 +1115,7 @@ fun SpatialMarkdownBlocks(
                     }
                 }
 
-                is FormattedMarkdownBlock.TaskList -> {
+                is FormattedMarkdownBlock.Checklist -> {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         block.items.forEach { item ->
                             val indent = item.indentLevel.coerceIn(0, 3)

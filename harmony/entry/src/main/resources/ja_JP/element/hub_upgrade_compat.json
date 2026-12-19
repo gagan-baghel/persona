@@ -18,7 +18,7 @@
     },
     {
       "name": "hub_compat_guidance_dialog_body",
-      "value": "1. 最新の HarmonyOS 版 Persona をインストールしてください。\n2. または Web ブラウザで Hub を開き、更新と復旧を管理してください。\n3. Hub を以前のバージョンに戻した場合は、接続を再確認してください。"
+      "value": "1. AppGallery またはお使いの HarmonyOS 配布元（Persona GitHub Releases など）から最新の Persona をインストールしてください。\n2. または Web ブラウザで Hub を開き、更新と復旧を管理してください。\n3. Hub を以前のバージョンに戻した場合は、「再確認」をタップしてください。"
     },
     {
       "name": "hub_compat_recheck",
@@ -91,6 +91,14 @@
     {
       "name": "hub_upgrade_confirm_consequence",
       "value": "今すぐ Hub を更新すると、これらのデバイスはアプリを更新するまで Persona を利用できません。"
+    },
+    {
+      "name": "hub_upgrade_confirm_self_lockout_title",
+      "value": "このデバイスは切断され、ロールバックできなくなります"
+    },
+    {
+      "name": "hub_upgrade_confirm_self_lockout_body",
+      "value": "このアプリも新しい Hub と互換性がありません。このまま更新すると、このデバイスは直ちに接続を失い、アプリを更新するかブラウザで Hub ページを開いて復旧するまでロールバックできません。"
     },
     {
       "name": "hub_upgrade_update_apps_first",

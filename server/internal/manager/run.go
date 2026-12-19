@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/managerupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -129,6 +131,10 @@ func (e *env) runManager(ctx context.Context, build update.Build, dir string) er
 }
 
 func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, hostDataDir string, env []string, out io.Writer) error {
+	// OTLP export when the environment (or the host's hub.json) names a Collector, as the hub's own manager does
+	// (managercli.Assistant), from the process that runs the manager, not a development run's supervisor; the
+	// computers' names are added once its extensions know them (extmgr.Manager.Run).
+	defer telemetry.Start("persona-manager", build.Version, telemetry.HubBlock(hostDataDir), nil, log.Printf).Stop()
 	var watch *binaryWatch
 	supervised, worker := shouldWatchBinary(e.getenv), managerupdate.IsUpdateWorker(dir, build)
 	if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && build.Channel != update.Docker &&

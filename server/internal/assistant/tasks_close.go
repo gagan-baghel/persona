@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -128,50 +130,6 @@ func (s *Service) doneTaskAgents() []doneTaskAgent {
 	return out
 }
 
-// retirable says whether s, an agent of a task done at doneAt, may be closed now: running in a pane of the engine,
-// still since both the task was done and its last step at least taskCloseIdle ago, and with nothing going on.
-func retirable(s proto.Session, doneAt, now time.Time) bool {
-	return retirableAfter(s, doneAt, now, taskCloseIdle)
-}
-
-// retirableAfter is retirable with the time the agent must have been still.
-func retirableAfter(s proto.Session, doneAt, now time.Time, idle time.Duration) bool {
-	isRuntime := runtimeCanClose(s)
-	switch {
-	case s.Assistant, s.Starting, !s.StartedByPersona, s.Archived:
-		return false
-	case !isRuntime && s.SourceKind != "":
-		return false
-	case s.Status == proto.StatusOffline || (!isRuntime && s.PaneID == ""):
-		return false // not running: nothing to close
-	case s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked || s.Status == proto.StatusUnknown:
-		return false // working, waiting, or the engine cannot tell
-	case s.State == proto.StateWorking || s.State == proto.StateNeedsYou || s.PendingInteractions > 0:
-		return false
-	case taskAgentHasUnfinishedWork(s):
-		return false // more to come, or something it runs that the user may be using
-	}
-	// Only agents a node quits with Ctrl+C in their pane (node retire.go stoppable), or runtime-backed sessions with
-	// an explicit close capability (session.retire close_terminal). agy quits in panes too (#11087).
-	if !isRuntime && s.Agent != "" && s.Agent != "claude" && s.Agent != "codex" && s.Agent != "traex" && s.Agent != "agy" {
-		return false
-	}
-	last := doneAt
-	if s.UpdatedAt.After(last) {
-		last = s.UpdatedAt
-	}
-	return now.Sub(last) >= idle
-}
-
-func taskAgentHasUnfinishedWork(c proto.Session) bool {
-	// An open port can still serve the user after the turn finishes. Keep that
-	// protection against automatic retirement even for a daemon.
-	if len(c.Queued) > 0 || c.Loop != nil || len(c.Ports) > 0 {
-		return true
-	}
-	return backgroundRunning(c)
-}
-
 // closeDoneTaskAgents stops eligible agents of done tasks; refused remembers the sessions a node would not close,
 // seen what each agent did since its task was done.
 func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefused, seen doneSeen) {
@@ -225,7 +183,7 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 			since = w.running
 		}
 		startupBlocked := now.Sub(a.doneAt) >= taskCloseIdle && blockedAtTaskStartup(c)
-		if !startupBlocked && (!retirable(c, since, now) || (runtimeCanClose(c) && !s.closeEndedTerminals(ctx))) {
+		if !startupBlocked && (!idleclose.RetirableAfter(c, since, now, taskCloseIdle) || (runtimeCanClose(c) && !s.closeEndedTerminals(ctx))) {
 			continue
 		}
 		if s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {
@@ -265,7 +223,7 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 func blockedAtTaskStartup(c proto.Session) bool {
 	return c.StartedByPersona && !c.Assistant && c.SourceKind == "" && !c.Starting && c.PaneID != "" &&
 		c.Status == proto.StatusBlocked && c.State != proto.StateWorking && c.UpdatedAt.IsZero() &&
-		!c.BackgroundWorking && !c.BackgroundWaiting && !taskAgentHasUnfinishedWork(c)
+		!c.BackgroundWorking && !c.BackgroundWaiting && !idleclose.HasUnfinishedWork(c)
 }
 
 // doneTaskAgentStillLinked rechecks ownership after fetching the agent's row.
@@ -386,7 +344,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		return false
 	}
 	if runtimeCanClose(c) {
-		if agentCloseBusy(c) || !s.closeEndedTerminals(ctx) {
+		if archiveread.CloseBusy(c) || !s.closeEndedTerminals(ctx) {
 			return false
 		}
 		closed, err := s.closeEndedTerminal(cctx, machine, c.SessionID, cause)
@@ -402,7 +360,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		return true
 	}
 	// Both task and long-idle retirement honor close-on-end (#10355) through the guarded stop RPC.
-	closeIt := !agentCloseBusy(c) && s.closeEndedTerminals(ctx)
+	closeIt := !archiveread.CloseBusy(c) && s.closeEndedTerminals(ctx)
 	params := map[string]any{"session_id": c.SessionID, "retire": true, "stop_cause": cause}
 	if closeIt {
 		params["close_terminal"] = true
@@ -491,7 +449,7 @@ func (s *Service) archiveRetiredTaskAgent(ctx context.Context, a doneTaskAgent, 
 		s.logf("closed task agent %s/%s: archive: %v", c.MachineID, short(c.SessionID), err)
 		return
 	}
-	c.ArchiveChangedAt = archiveChangedAt(changedAt)
+	c.ArchiveChangedAt = archiveread.ChangedAt(changedAt)
 	publishMark, err := s.noteAgentArchiveClosed(ctx, c, time.Now().UTC(), false)
 	if err != nil {
 		s.logf("closed task agent %s/%s: archive close reason: %v", c.MachineID, short(c.SessionID), err)

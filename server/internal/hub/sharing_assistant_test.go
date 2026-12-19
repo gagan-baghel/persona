@@ -185,8 +185,7 @@ func TestHubAssistantSharingBindingIsolationAndAdminRevoke(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(method, "http://app.example.test:18660"+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:1234"
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(ManagerHeader, devicesOwner)
+		r.Header = http.Header{"Content-Type": {"application/json"}, ManagerHeader: {devicesOwner}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		if bearer != "" {
 			r.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -452,8 +451,7 @@ func TestHubAssistantSharingSingleOwnerAutoBindAndUnbindRespect(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(method, "http://app.example.test:18660"+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:1234"
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(ManagerHeader, devicesOwner)
+		r.Header = http.Header{"Content-Type": {"application/json"}, ManagerHeader: {devicesOwner}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		if bearer != "" {
 			r.Header.Set("Authorization", "Bearer "+bearer)
 		}

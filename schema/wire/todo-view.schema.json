@@ -646,6 +646,10 @@
           "type": "string",
           "description": "The owner's own words answering a decision, at most 4000 characters (400 beyond): sent to the to-do's Agent as they are, and kept with its decisions."
         },
+        "successor_runtime": {
+          "type": "string",
+          "description": "With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the existing session cannot continue. Does not switch a live or resumed session."
+        },
         "outcome": {
           "$ref": "#/$defs/TodoAskAnswerOutcome"
         },

@@ -387,13 +387,8 @@ func TestRoundToolSet(t *testing.T) {
 		if set != "" {
 			params["tool_set"] = set
 		}
-		raw, _ := json.Marshal(params)
-		out, handled, err := s.NodeRequest(context.Background(), "server", "mcp.tools", raw)
-		if err != nil || !handled {
-			t.Fatalf("mcp.tools: %v %v", handled, err)
-		}
 		var got []string
-		for _, tool := range out.(map[string]any)["tools"].([]proto.Tool) {
+		for _, tool := range privacyRequest(t, s, "server", "mcp.tools", params).(map[string]any)["tools"].([]proto.Tool) {
 			got = append(got, tool.Name)
 		}
 		return got
@@ -450,10 +445,7 @@ func TestBackgroundKeepsContextSetting(t *testing.T) {
 	t.Run("persona_settings", func(t *testing.T) {
 		s := newTestService(t, newFakeHub().withMachine())
 		const key = "assistant.background_supervisor_keeps_context"
-		tool := func(args string) (string, bool) {
-			r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-			return r.Content[0].Text, r.IsError
-		}
+		tool := settingsToolAs(ctx, s, "c1")
 		get := func() string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 		if got := get(); got != "false" {
 			t.Fatalf("default: %s", got)

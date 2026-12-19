@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -47,29 +46,15 @@ type listResponse struct {
 	Due *dueBoard `json:"due,omitempty"`
 }
 
-// fullRole reports whether the request carries either no caller role header (in-process callers) or a single
-// trimmed "full" role value across canonical and non-canonical header keys.
-func fullRole(r *http.Request) bool {
-	var total int
-	var value string
-	for k, vals := range r.Header {
-		if !strings.EqualFold(k, assistantwire.RoleHeader) {
-			continue
-		}
-		total += len(vals)
-		if total > 1 {
-			return false
-		}
-		if len(vals) == 1 {
-			value = vals[0]
-		}
-	}
-	return total == 0 || strings.TrimSpace(value) == "full"
+// roleAllowed admits an absent in-process role or a single role in roles.
+func roleAllowed(r *http.Request, roles ...string) bool {
+	role, present, valid := assistantwire.SingleRoleHeader(r)
+	return valid && (!present || slices.Contains(roles, role))
 }
 
-func (s service) ownerRoute(next http.HandlerFunc) http.HandlerFunc {
+func (s service) roleRoute(next http.HandlerFunc, allow func(*http.Request) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
+		if !allow(r) {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 			return
 		}
@@ -81,8 +66,23 @@ func (s service) ownerRoute(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s service) ownerRoute(next http.HandlerFunc) http.HandlerFunc {
+	return s.roleRoute(next, func(r *http.Request) bool { return roleAllowed(r, "full") })
+}
+
+// readRoute additionally admits the single canonical "extension" role for the
+// items collection; the hub has already checked the todos.read scope.
+func (s service) readRoute(next http.HandlerFunc) http.HandlerFunc {
+	return s.roleRoute(next, func(r *http.Request) bool { return roleAllowed(r, "full", "extension") })
+}
+
 func (s service) list(w http.ResponseWriter, r *http.Request) {
-	result, err := s.listItems(r.Context())
+	ctx := r.Context()
+	// Only a valid extension role (readRoute already scope-checked it) gets the HideFromExtensions scope.
+	if role, _, valid := assistantwire.SingleRoleHeader(r); valid && role == "extension" {
+		ctx = modapi.WithPersonalTodoExtensionScope(ctx)
+	}
+	result, err := s.listItems(ctx)
 	if err != nil {
 		s.fail(w, err)
 		return

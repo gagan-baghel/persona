@@ -50,12 +50,7 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 	// Start the first send so assistantSend holds n.execution().Writes().Take(sid) across the runtime RPC.
 	firstDone := make(chan error, 1)
 	go func() {
-		_, err := nodeCall(t, n, "session.send", map[string]any{
-			"session_id":    sid,
-			"text":          "first",
-			"client_msg_id": "active-send-1",
-			"segment_epoch": 2,
-		})
+		_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "first", "client_msg_id": "active-send-1", "segment_epoch": 2})
 		firstDone <- err
 	}()
 	<-firstInFlight
@@ -86,10 +81,7 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{
-				"session_id":    sid,
-				"segment_epoch": 2,
-			})
+			_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{"session_id": sid, "segment_epoch": 2})
 			restoreErrs <- err
 		}()
 	}
@@ -115,12 +107,7 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 			secondDone <- fmt.Errorf("restore before queued send: %w", err)
 			return
 		}
-		_, err := nodeCall(t, n, "session.send", map[string]any{
-			"session_id":    sid,
-			"text":          "second",
-			"client_msg_id": "active-send-2",
-			"segment_epoch": 2,
-		})
+		_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "second", "client_msg_id": "active-send-2", "segment_epoch": 2})
 		secondDone <- err
 	}()
 	waitFor(t, "second send queued behind typing lock", func() bool {
@@ -187,10 +174,7 @@ func TestSegmentRestoreRefusedDuringConcurrentRetireProbe(t *testing.T) {
 
 	retireDone := make(chan error, 1)
 	go func() {
-		_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{
-			"session_id":    testThread,
-			"segment_epoch": 4,
-		})
+		_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{"session_id": testThread, "segment_epoch": 4})
 		retireDone <- err
 	}()
 	<-inProbe
@@ -271,10 +255,7 @@ func TestSegmentSealAtomicAgainstConcurrentRetireAndRestore(t *testing.T) {
 
 		retireDone := make(chan error, 1)
 		go func() {
-			_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{
-				"session_id":    testThread,
-				"segment_epoch": 4,
-			})
+			_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{"session_id": testThread, "segment_epoch": 4})
 			retireDone <- err
 		}()
 		<-inProbe
@@ -325,19 +306,12 @@ func TestSegmentSealAtomicAgainstConcurrentRetireAndRestore(t *testing.T) {
 			sealCh := make(chan error, 1)
 			go func() {
 				<-start
-				_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{
-					"session_id":    sid,
-					"segment_epoch": 4,
-				})
+				_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{"session_id": sid, "segment_epoch": 4})
 				restoreCh <- err
 			}()
 			go func() {
 				<-start
-				_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{
-					"session_id":          sid,
-					"segment_epoch":       5,
-					"superseded_at_epoch": 5,
-				})
+				_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{"session_id": sid, "segment_epoch": 5, "superseded_at_epoch": 5})
 				sealCh <- err
 			}()
 			close(start)

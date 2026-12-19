@@ -427,6 +427,9 @@ func (s *Service) stopPlannedPredecessor(ctx context.Context, conversation strin
 	if err != nil {
 		return nil, err
 	}
+	if !task.startAllowOverlap && supersededContinuation(task.startPlanCreatedAt, todo) {
+		return nil, notReusable(task.ReuseTodo, "it is already done")
+	}
 	if s.planRequestGate(*task) != "" || s.requestStartPending(ctx, todo) {
 		return nil, i18n.Err("assistant-tasks.request_new_plan")
 	}

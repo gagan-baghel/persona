@@ -2,6 +2,7 @@ package loadadmit
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/runtimebusy"
@@ -24,16 +25,102 @@ func (v Violation) Args() i18n.Args { return v.args }
 
 func violation(key string, args i18n.Args) Violation { return Violation{key: key, args: args} }
 
+// MemoryReserveKey refuses a start when protecting the configured memory floor and recent startup reservations
+// would leave less than one session budget.
+const MemoryReserveKey = "assistant-tasks.admission_memory_reserve"
+
+// HostMemoryKey refuses a start when a fresh optional host/parent memory sample is below its threshold.
+const HostMemoryKey = "assistant-tasks.admission_host_memory"
+
+// MemoryPolicy is the resolved memory floor, workload budget and startup reservation for one decision.
+type MemoryPolicy struct {
+	floor         int64
+	reserved      int64
+	perSession    int64
+	hardReserve   bool
+	hostBlocked   bool
+	hostAvailable int64
+	hostThreshold int64
+	external      ExternalReading
+}
+
+// NewMemoryPolicy resolves the session budget once and keeps the larger of the warm-up ledger and the active-claim
+// estimate so the two accounting views are never added twice. An optional external reading adds the heavy-task ramp
+// reservation and may freeze admission on a fresh low host-memory sample.
+func NewMemoryPolicy(floor int64, workload string, override *int64, ledger int64, claims int,
+	readings ...ExternalReading) MemoryPolicy {
+	perSession := SessionBudget(workload, override)
+	var reading ExternalReading
+	if len(readings) > 0 {
+		reading = readings[0]
+	}
+	heavy := reading.HeavyReservedBytes()
+	return MemoryPolicy{floor: floor, perSession: perSession,
+		hardReserve:   (override != nil && *override > 0) || heavy > 0,
+		reserved:      saturatingAdd(ReservedMemory(ledger, claims, perSession), heavy),
+		hostBlocked:   reading.HostBlocked(),
+		hostAvailable: reading.HostAvailableBytes(), hostThreshold: reading.HostThresholdBytes(),
+		external: reading}
+}
+
+// ExternalReading is the single snapshot policy this decision resolved for the hard and dynamic lines.
+func (p MemoryPolicy) ExternalReading() ExternalReading { return p.external }
+
+// ReservedMemory returns the effective recent-start reservation. Claims cover starts whose warm-up note expired or
+// whose admission used another mode; max avoids counting the same start in both views.
+func ReservedMemory(ledger int64, claims int, perSession int64) int64 {
+	reserved := max(ledger, 0)
+	if claims <= 0 || perSession <= 0 {
+		return reserved
+	}
+	claimBytes := int64(claims)
+	if claimBytes > math.MaxInt64/perSession {
+		return math.MaxInt64
+	}
+	return max(reserved, claimBytes*perSession)
+}
+
+// Slots applies the same memory-slot formula as dynamic scoring.
+func (p MemoryPolicy) Slots(available int64) int {
+	return MemorySlots(available, p.floor, p.reserved, p.perSession)
+}
+
+func (p MemoryPolicy) reserveViolation(available int64) *Violation {
+	if p.hostBlocked {
+		v := violation(HostMemoryKey, i18n.Args{
+			"available": admissionline.HumanBytes(p.hostAvailable),
+			"limit":     admissionline.HumanBytes(p.hostThreshold),
+		})
+		return &v
+	}
+	if !p.hardReserve || available < p.floor || p.Slots(available) > 0 {
+		return nil
+	}
+	v := violation(MemoryReserveKey, i18n.Args{
+		"available": admissionline.HumanBytes(available),
+		"limit":     admissionline.HumanBytes(p.floor),
+		"reserved":  admissionline.HumanBytes(p.reserved),
+		"budget":    admissionline.HumanBytes(p.perSession),
+	})
+	return &v
+}
+
 // CoreViolations evaluates memory, swap, working-session/process and load lines in the same order
 // as the original root gate. working/hasWorking are the fleet's session count and whether a fresh
 // snapshot exists; when present they replace the node's process count. claims are starts already
-// admitted but not yet visible in the sample. maxProcs zero means automatic (no fixed process cap).
+// admitted but not yet visible in the sample. maxProcs zero means automatic (no fixed process cap). The optional
+// memory policy adds the configured startup-reservation check without changing existing callers.
 func CoreViolations(f ResourceFacts, minMemory int64, maxProcs int, loadPerCore, maxSwap float64,
-	claims, working int, hasWorking bool) []Violation {
+	claims, working int, hasWorking bool, memory ...MemoryPolicy) []Violation {
 	var out []Violation
 	if f.available < minMemory {
 		out = append(out, violation("assistant-tasks.admission_memory", i18n.Args{
 			"available": admissionline.HumanBytes(f.available), "limit": admissionline.HumanBytes(minMemory)}))
+	}
+	if len(memory) > 0 {
+		if v := memory[0].reserveViolation(f.available); v != nil {
+			out = append(out, *v)
+		}
 	}
 	if key, args := admissionline.Swap(f.os, f.available, f.memTotal, f.swapUsed, f.swapTotal, maxSwap); key != "" {
 		out = append(out, violation(key, args))

@@ -33,8 +33,6 @@ assistant_supervision_test.go 2
 assistant_tool_search_test.go 1
 assistant_tui_test.go 8
 awake_test.go 3
-browser_fill_test.go 1
-browser_test.go 13
 categories_env_test.go 1
 checkpoint_test.go 1
 cindybridge_test.go 1
@@ -57,10 +55,7 @@ codex_terminal_modes_test.go 1
 codex_win_extended_path_test.go 1
 codexapp_new_test.go 4
 command_gate_rules_test.go 3
-computer_fill_test.go 1
-computer_install_test.go 3
 convert_test.go 1
-cua_extras_test.go 3
 cursorhooks_test.go 3
 deadproxy_test.go 4
 doctor_pluginhooks_test.go 3
@@ -75,8 +70,6 @@ gitwrite_test.go 1
 guest_launcher_env_test.go 1
 herdragent_shell_test.go 1
 herdrinstall_test.go 1
-hostbotmux_test.go 4
-hostbotmux_turns_test.go 3
 hostherdr_sessions_test.go 1
 inbox_memory_policy_test.go 2
 inbox_model_policy_test.go 8
@@ -97,8 +90,6 @@ launchercheck_model_test.go 3
 launcherquota_test.go 1
 launchers_agy_proxy_test.go 1
 launchers_test.go 2
-lcu_archive_test.go 4
-lcu_install_test.go 4
 livereply_test.go 1
 managed_test.go 2
 mcp_gate_tools_test.go 2
@@ -115,7 +106,6 @@ prompts_golden_test.go 1
 readonly_start_test.go 2
 routine_check_test.go 1
 runner_handover_gate_test.go 1
-screenx264_test.go 5
 secretenv_test.go 1
 secretrun_test.go 2
 selfprogram_test.go 1

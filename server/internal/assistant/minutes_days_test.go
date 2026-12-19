@@ -65,10 +65,7 @@ func TestMinutesDaysSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 	const key = "assistant.minutes_days"
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func() string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 	set := func(value string) (string, bool) {
 		return tool(`{"action":"set","key":"` + key + `","value":` + value + `}`)
@@ -243,10 +240,7 @@ func TestRecordingDaysMigration(t *testing.T) {
 func TestRecordingDaysSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func(key string) string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 	set := func(key, value string) (string, bool) {
 		return tool(`{"action":"set","key":"` + key + `","value":` + value + `}`)

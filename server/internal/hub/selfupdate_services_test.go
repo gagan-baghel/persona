@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -57,17 +57,16 @@ func (c serviceCase) hub(t *testing.T) serviceHub {
 		self = filepath.Join(bin, c.self)
 	}
 	h.upd.self = func() (string, error) { return self, nil }
-	f := serviceFinder{
-		scopes: []unitScope{
-			{user: true, dirs: []string{filepath.Join(dir, "user"), filepath.Join(dir, "etc-user")}},
-			{dirs: []string{filepath.Join(dir, "system")}},
+	f := updateprogram.NewFinder(
+		t.TempDir(),
+		[]updateprogram.UnitScope{
+			updateprogram.NewUnitScope(true, filepath.Join(dir, "user"), filepath.Join(dir, "etc-user")),
+			updateprogram.NewUnitScope(false, filepath.Join(dir, "system")),
 		},
-		plists: []string{filepath.Join(dir, "agents")},
-		home:   t.TempDir(),
-		unit:   func() (string, bool) { return c.unit, true },
-	}
+		[]string{filepath.Join(dir, "agents")},
+	).WithUnit(func() (string, bool) { return c.unit, true })
 	if c.state != nil {
-		f.state = func(user bool, name string) (bool, bool) { s, ok := c.state[name]; return s == "on", ok }
+		f = f.WithState(func(user bool, name string) (bool, bool) { s, ok := c.state[name]; return s == "on", ok })
 	}
 	h.upd.services = f
 	return serviceHub{Hub: h, machine: m, target: target, dir: dir, execs: execs}
@@ -100,7 +99,7 @@ func TestUpdateServiceProbeDoesNotBlockStatusOrReserveStaleCandidate(t *testing.
 		t.Fatal(err)
 	}
 	probing, release := make(chan struct{}), make(chan struct{})
-	u.services.state = func(bool, string) (bool, bool) { close(probing); <-release; return false, true }
+	u.services = u.services.WithState(func(bool, string) (bool, bool) { close(probing); <-release; return false, true })
 	done := make(chan error, 1)
 	go func() { done <- u.begin(context.Background(), false) }()
 	<-probing
@@ -296,87 +295,3 @@ func TestUpdateLooksAgainBeforeTheSwap(t *testing.T) {
 
 // The program of a unit's ExecStart, read as systemd does. hub-systemd.sh reads the same table the same way
 // (scripts/test/test_hub_switch_deploy.py).
-func TestExecProgram(t *testing.T) {
-	b, err := os.ReadFile("testdata/exec_start.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cases []struct{ Line, Program string }
-	if err := json.Unmarshal(b, &cases); err != nil {
-		t.Fatal(err)
-	}
-	const home = "/home/u"
-	for _, c := range cases {
-		unit := filepath.Join(t.TempDir(), "a.service")
-		if err := os.WriteFile(unit, []byte("[Service]\n"+c.Line+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		got := ""
-		if p := unitPrograms(unit, nil, home); len(p) > 0 {
-			got = p[len(p)-1]
-		}
-		if want := strings.ReplaceAll(c.Program, "<home>", home); got != want {
-			t.Errorf("%s: %q, want %q", c.Line, got, want)
-		}
-	}
-}
-
-// The service the hub runs in, from its cgroup: a hub started by hand (a login session, a terminal) runs in none.
-func TestCgroupUnit(t *testing.T) {
-	for cgroup, want := range map[string]struct {
-		name string
-		user bool
-	}{
-		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/personad.service\n":         {"personad.service", true},
-		"12:pids:/system.slice/persona.service\n1:name=systemd:/system.slice/persona.service\n": {"persona.service", false},
-		"0::/user.slice/user-1000.slice/session-3.scope\n":                                      {},
-		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n":        {},
-		"0::/user.slice/user-1000.slice/user@1000.service\n":                                    {},
-		"0::/\n": {},
-	} {
-		if name, user := cgroupUnit(cgroup); name != want.name || user != want.user {
-			t.Errorf("%q: %q %v, want %+v", cgroup, name, user, want)
-		}
-	}
-}
-
-// What systemd says of a unit: it counts when it is enabled (or started without being asked for) or active.
-func TestUnitOn(t *testing.T) {
-	for show, want := range map[string][2]bool{
-		"UnitFileState=enabled\nActiveState=inactive\n":  {true, true},
-		"ActiveState=active\nUnitFileState=disabled\n":   {true, true},
-		"UnitFileState=static\nActiveState=inactive\n":   {true, true},
-		"UnitFileState=disabled\nActiveState=inactive\n": {false, true},
-		"UnitFileState=masked\nActiveState=inactive\n":   {false, true},
-		"UnitFileState=\nActiveState=inactive\n":         {false, true}, // not found
-		"":                                               {false, false},
-		"Failed to connect to bus: No medium found\n":    {false, false},
-	} {
-		if on, known := unitOn(show); on != want[0] || known != want[1] {
-			t.Errorf("%q: on %v known %v, want %v", show, on, known, want)
-		}
-	}
-}
-
-// A binary property list is read through plutil, as a Mac has it (a stand-in here).
-func TestReadBinaryPlist(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "a.plist")
-	if err := os.WriteFile(file, []byte("bplist00\x00\x01"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	xml := filepath.Join(dir, "a.xml")
-	if err := os.WriteFile(xml, []byte(strings.ReplaceAll(agentRunning, "%s", "/x")), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tools := filepath.Join(dir, "tools")
-	writeService(t, tools, "plutil", "#!/bin/sh\n[ \"$*\" = \"-convert xml1 -o - "+file+"\" ] && exec cat "+xml+"\nexit 1\n")
-	if err := os.Chmod(filepath.Join(tools, "plutil"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-	job, ok := readLaunchdJob(file)
-	if !ok || !slices.Equal(job.args, []string{"/x/persona-manager", "assistant"}) {
-		t.Fatalf("%+v %v", job, ok)
-	}
-}

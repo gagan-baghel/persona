@@ -13,7 +13,8 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ItemManager, useKnownDefault } from "../../lib/manager-choice";
 import { hasEvent, itemAtUid } from "../../lib/inbox-events";
-import { agentDraft, isDone, itemKey, itemRoute, kindLabel, muteItem, sameItem, setAllDone, setDone, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
+import { agentDraft, isDone, itemKey, itemRoute, muteItem, sameItem, setAllDone, setDone, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
+import { kindLabel } from "../../lib/inbox-list";
 import type { InboxChatStack } from "../../lib/inbox-groups";
 import { lineSummary } from "../../lib/inbox-markdown";
 import { agentWorking, canDraft, labelIsUrgent, muteShortName, muteTitle, openTitle, openURL, policyMenuTitle, sourceLine } from "../../lib/inbox-page";

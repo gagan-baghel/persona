@@ -4,6 +4,12 @@ import { modelDisplayName } from './ModelDisplay.ts';
 // and `ModelChangeDivider` exchange boundary analysis. Strict ArkTS compatible.
 import type { TranscriptItem } from './Domain';
 import { legacyContextTag } from './WireCompatibility.ts';
+import {
+  normalizeDriverId,
+  parseDriverDescriptor,
+  resolveDriver
+} from './DriverDescriptor.ts';
+import type { DriverDescriptorWire } from './DriverDescriptor.ts';
 
 export const LAUNCHER_SWITCH_FEATURE: string = 'launcher_switch';
 export const ENGINE_SWITCH_FEATURE: string = 'engine_switch';
@@ -14,7 +20,42 @@ const LEADING_CONTEXT_TAG_RE: RegExp = new RegExp(
   '^<(persona-context|' + legacyContextTag + ')\\b([^>]*)>([\\s\\S]*?)<\\/(persona-context|' + legacyContextTag + ')>'
 );
 
-const SUPPORTED_ENGINES: readonly string[] = ['claude', 'codex', 'agy'];
+const VALID_ENGINE_ID_RE: RegExp = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+
+/**
+ * Resolves an engine identifier for switch envelopes using optional catalog descriptors,
+ * built-in/static alias folding, and safe unknown-driver degradation (no closed allowlist).
+ */
+export function resolveEngineSwitchId(
+  raw: string,
+  catalog?: readonly (DriverDescriptorWire | string)[]
+): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const needle = normalizeDriverId(trimmed);
+  if (catalog && catalog.length > 0 && needle) {
+    for (let i = 0; i < catalog.length; i++) {
+      const entry = catalog[i];
+      if (typeof entry === 'string') {
+        if (normalizeDriverId(entry) === needle) return entry.trim().toLowerCase();
+      } else {
+        const parsed = parseDriverDescriptor(entry as Object);
+        if (!parsed) continue;
+        const candidateId = parsed.family || (parsed.ext_id || '').trim().toLowerCase() || (parsed.runtime_id || '').trim().toLowerCase();
+        if (candidateId && normalizeDriverId(candidateId) === needle) return candidateId;
+        if (parsed.display_name && normalizeDriverId(parsed.display_name) === needle) {
+          return candidateId || trimmed.toLowerCase();
+        }
+        if (parsed.aliases && parsed.aliases.some((alias: string) => normalizeDriverId(alias) === needle)) {
+          return candidateId || trimmed.toLowerCase();
+        }
+      }
+    }
+  }
+  const resolved = resolveDriver(trimmed);
+  if (resolved.knownCore || resolved.source === 'static') return resolved.id;
+  return VALID_ENGINE_ID_RE.test(trimmed) ? trimmed.toLowerCase() : '';
+}
 
 export interface PendingSwitchInfo {
   launcher: string;
@@ -185,7 +226,13 @@ function readXmlAttr(attrsRaw: string, attrName: string): string {
   return m ? unescapeXmlAttr(m[1]).trim() : '';
 }
 
-export function engineSwitchOf(kind: string, attrsRaw: string, innerBody: string, collaborationRoles: boolean = false): EngineSwitchContext | undefined {
+export function engineSwitchOf(
+  kind: string,
+  attrsRaw: string,
+  innerBody: string,
+  collaborationRoles: boolean = false,
+  catalog?: readonly (DriverDescriptorWire | string)[]
+): EngineSwitchContext | undefined {
   if (kind !== ENGINE_SWITCH_KIND) return undefined;
   const from = readXmlAttr(attrsRaw, 'from');
   const to = readXmlAttr(attrsRaw, 'to');
@@ -199,17 +246,21 @@ export function engineSwitchOf(kind: string, attrsRaw: string, innerBody: string
     return { from, to, model, resumed, text, handoffId, todoId,
       fromTier: readXmlAttr(attrsRaw, 'from_tier'), toTier: readXmlAttr(attrsRaw, 'to_tier') };
   }
-  const legacyFrom = from.toLowerCase();
-  const legacyTo = to.toLowerCase();
-  if (legacyFrom === legacyTo || !SUPPORTED_ENGINES.includes(legacyFrom) || !SUPPORTED_ENGINES.includes(legacyTo)) return undefined;
-  return { from: legacyFrom, to: legacyTo, model, resumed, text };
+  const resolvedFrom = resolveEngineSwitchId(from, catalog);
+  const resolvedTo = resolveEngineSwitchId(to, catalog);
+  if (!resolvedFrom || !resolvedTo || resolvedFrom === resolvedTo) return undefined;
+  return { from: resolvedFrom, to: resolvedTo, model, resumed, text };
 }
 
 /**
  * Extracts leading `<persona-context kind="engine-switch" ...>...</persona-context>` blocks from user prompt text
  * while preserving non-engine `<persona-context>` blocks (forwards/quotes/workspaces) verbatim for Compatibility.ts.
  */
-export function parseEngineSwitchText(input: string, collaborationRoles: boolean = false): ParsedEngineSwitchText {
+export function parseEngineSwitchText(
+  input: string,
+  collaborationRoles: boolean = false,
+  catalog?: readonly (DriverDescriptorWire | string)[]
+): ParsedEngineSwitchText {
   let remaining = input || '';
   let captured: EngineSwitchContext | undefined = undefined;
   const preservedPrefix: string[] = [];
@@ -222,7 +273,7 @@ export function parseEngineSwitchText(input: string, collaborationRoles: boolean
     const attrs = m[2];
     const body = m[3];
     const kind = readXmlAttr(attrs, 'kind');
-    const sw = tag === 'persona-context' ? engineSwitchOf(kind, attrs, body, collaborationRoles) : undefined;
+    const sw = tag === 'persona-context' ? engineSwitchOf(kind, attrs, body, collaborationRoles, catalog) : undefined;
     if (sw && !captured) {
       captured = sw;
     } else {

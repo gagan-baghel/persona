@@ -15,7 +15,7 @@ import { applyLeadersEvent, resetDirectionNames } from "../../lib/direction-name
 import { writeVerifyDrawer } from "../../lib/labs";
 import { refreshTodos, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
-import { AssistantTrayContents } from "./AssistantTrayContents";
+import { AssistantTrayContents } from "../shell/overlays/AssistantTrayContents";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => loadPages(), 60_000);

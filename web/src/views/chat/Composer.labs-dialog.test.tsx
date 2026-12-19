@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sendDraft } from "../../lib/drafts";
 import { useRoute } from "../../lib/router";
 import { t } from "../../i18n";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import { TerminalOptions } from "../session/terminal/TerminalOptions";
 import type { FeedView, TerminalFeed } from "../session/terminal/feed";
 import { LabsDialog } from "../settings/Labs";

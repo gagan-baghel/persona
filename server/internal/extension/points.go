@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/secretref"
 )
 
 // Point is an extension point: a place in the hub a plugin contributes to (docs/plans/plan-extensions.md "contributes").
@@ -35,10 +36,11 @@ type Point struct {
 var connectorID = lazyre.New(`^[a-z][a-z0-9]*$`)
 
 // schemePattern is a secret_providers scheme (op), reservedSchemes the ones no provider may claim: addresses and the
-// app's own links, which a secret field never holds as a reference.
+// app's own links, which a secret field never holds as a reference. The canonical rules live in the secretref leaf so
+// the computer-use node module shares them.
 var (
-	schemePattern   = lazyre.New(`^[a-z][a-z0-9+.-]{0,15}$`)
-	reservedSchemes = []string{"http", "https", "file", "data", "persona", "about", "javascript"}
+	schemePattern   = secretref.SchemePattern
+	reservedSchemes = secretref.ReservedSchemes
 )
 
 // ConnectorItem is a contribution to connectors: the connector protocol's manifest (docs/protocol/connector-protocol.md), known
@@ -1138,6 +1140,30 @@ var Points = map[string]Point{
 		}
 		if item.MaxSessions < 0 || item.MaxSessions > 4 {
 			return id, fmt.Errorf("terminal_sessions %s: max_sessions must be between 1 and 4", id)
+		}
+		return id, nil
+	}},
+	"outbound": {Name: "outbound", Namespace: "outbound", Version: 1, NeedsRPC: true, Item: func(raw json.RawMessage) (string, error) {
+		var item wire.OutboundItem
+		if err := strict(raw, &item); err != nil {
+			return "", err
+		}
+		id := item.ID
+		if !idPattern.MatchString(id) {
+			return id, fmt.Errorf("outbound id %q: 1-32 chars of a-z0-9_- starting with a letter or digit", id)
+		}
+		if len(item.Surfaces) == 0 {
+			return id, fmt.Errorf("outbound %s: surfaces is required", id)
+		}
+		seen := make(map[string]bool, len(item.Surfaces))
+		for _, surface := range item.Surfaces {
+			if surface != wire.OutboundSurfaceMessage && surface != wire.OutboundSurfaceDocument {
+				return id, fmt.Errorf("outbound %s: surface %q must be %q or %q", id, surface, wire.OutboundSurfaceMessage, wire.OutboundSurfaceDocument)
+			}
+			if seen[surface] {
+				return id, fmt.Errorf("outbound %s: duplicate surface %q", id, surface)
+			}
+			seen[surface] = true
 		}
 		return id, nil
 	}},

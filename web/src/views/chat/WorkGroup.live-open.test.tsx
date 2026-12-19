@@ -45,7 +45,8 @@ function draw(style: WorkLineStyle, s: Segment, live: boolean, expand: (f: Item)
   const ctx: ChatContextValue = { tasks: emptyTaskIndex(), subagents: [], scope: "x:", lineStyle: style };
   act(() => root.render(<ChatContext.Provider value={ctx}><SegmentView key={segmentIdentity(s)} seg={s} live={live} mid="m" sid="s" expandFold={expand} streaming={streaming} /></ChatContext.Provider>));
 }
-const header = () => host.querySelector<HTMLButtonElement>("[data-work-group] > button")!;
+// the header, or the one in the row it shares with the plan's chip (PlanCard.tsx PlanHead)
+const header = () => host.querySelector<HTMLButtonElement>("[data-work-group] > button, [data-work-group] > [data-work-head] > button")!;
 const detail = () => host.querySelector("[data-work-detail]");
 const detailText = () => detail()?.textContent ?? "";
 const slot = () => host.querySelector("[data-latest-text]");
@@ -274,12 +275,10 @@ describe.each(["assistant", "agents"] as const)("%s compact execution", (style) 
     await act(async () => { header().click(); await vi.dynamicImportSettled(); });
     expect(detailText()).toContain("Example subagent");
     expect(detailText()).toContain("Example workflow");
-    // one plan card, the latest list (#5156, cindy); the earlier update stays inspectable as a row
-    const cards = detail()!.querySelectorAll("[data-plan-card]");
-    expect(cards).toHaveLength(1);
-    expect(cards[0].textContent).toContain("Revised plan");
-    expect(cards[0].textContent).not.toContain("First plan");
-    expect(detail()!.querySelector('[data-action-row="TodoWrite"]')).not.toBeNull();
+    // the plan is never a card among the steps (its chip is the header's, PlanCard.interact.test.tsx): every update
+    // stays inspectable as a row
+    expect(detail()!.querySelector("[data-plan-card], [data-plan-chip]")).toBeNull();
+    expect(detail()!.querySelectorAll('[data-action-row="TodoWrite"]')).toHaveLength(2);
   });
   it("reloaded completed history starts folded and remains manually inspectable", () => {
     draw(style, seg(finished), false);

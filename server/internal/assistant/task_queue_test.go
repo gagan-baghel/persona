@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,23 +90,46 @@ func TestAdmissionQueueCardShowsWaiting(t *testing.T) {
 	}
 }
 
+// queueSettle waits until every async start a sweep launched has finished its queue bookkeeping, using a ticker so
+// high-load CI runs do not spin in a hot yield loop while keeping zero fixed sleeps.
+func queueSettle(t *testing.T, s *Service) {
+	t.Helper()
+	if s.taskStarting.Load() == 0 {
+		return
+	}
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if s.taskStarting.Load() == 0 {
+				return
+			}
+		case <-timeout.C:
+			t.Fatal("timed out waiting for queued starts to settle")
+		}
+	}
+}
+
 // Once the machine recovers, the next sweep starts the queued task without waiting for NextAt: the refusal's exact
 // gate line now passes, so the retry is pulled forward, still through the ordinary async start and the same gate.
 func TestAdmissionQueueRetryStartsWhenGateOpens(t *testing.T) {
 	s, f, d := admissionHub(t)
-	busyOverloaded(d)
+	useAdmissionSettings(t, s, `{"session_memory_bytes":4294967296}`)
+	d.machines["busy"] = admissionMachine(8)
+	d.samples["busy"] = admissionSample(0.5, 16*gib, 12*gib, 1)
 	p, _ := queuedStart(t, s, "busy")
-	if p.Tasks[0].Queue == nil {
-		t.Fatal("precondition: the task is queued")
-	}
-	nextAt := loadedQueue(t, s, p.ID).NextAt
+	queueSettle(t, s)
+	p.Tasks[0].Queue = loadedQueue(t, s, p.ID)
 
-	s.sweepAdmissionQueue(context.Background()) // the machine is still over every line: nothing starts
+	s.sweepAdmissionQueue(context.Background()) // memory headroom is still below the reserve: nothing starts
 	if got := taskStartMachines(f); len(got) != 0 {
 		t.Fatalf("a sweep while the gate is shut must not start anything: %v", got)
 	}
-	if q := loadedQueue(t, s, p.ID); q == nil || !q.NextAt.Equal(nextAt) {
-		t.Fatalf("the wait must stay untouched while the line is shut: %+v", q)
+	if q := loadedQueue(t, s, p.ID); q == nil || q.Key != "assistant-tasks.admission_memory_reserve" || !q.NextAt.Equal(p.Tasks[0].Queue.NextAt) {
+		t.Fatalf("the wait must keep the memory-reserve reason and stay untouched while the line is shut: %+v", q)
 	}
 
 	// The machine is healthy now while NextAt is still in the future; the sweep pulls the retry forward and it passes
@@ -500,29 +522,6 @@ func TestAdmissionQueueTimesOutAfterLookbackDowntime(t *testing.T) {
 	s.sweepAdmissionQueue(context.Background())
 	if receipts := strings.Count(feedKinds(s, "conv1"), feedReceipt); receipts != 1 {
 		t.Fatalf("the durable queue must produce exactly one failure receipt, got %d", receipts)
-	}
-}
-
-// queueSettle waits until every async start a sweep launched has finished its queue bookkeeping, using a ticker so
-// high-load CI runs do not spin in a hot yield loop while keeping zero fixed sleeps.
-func queueSettle(t *testing.T, s *Service) {
-	t.Helper()
-	if s.taskStarting.Load() == 0 {
-		return
-	}
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	timeout := time.NewTimer(5 * time.Second)
-	defer timeout.Stop()
-	for {
-		select {
-		case <-tick.C:
-			if s.taskStarting.Load() == 0 {
-				return
-			}
-		case <-timeout.C:
-			t.Fatal("timed out waiting for queued starts to settle")
-		}
 	}
 }
 
@@ -1063,74 +1062,36 @@ func TestAdmissionQueueEarlyReturnReleasesClaim(t *testing.T) {
 	}
 }
 
-// admissionQueueRestartStore combines heldRestartStore's durable in-memory to-dos/agents with task-plan storage so
-// hub restarts can be exercised deterministically across fresh Service instances without Postgres.
+// admissionQueueRestartStore combines heldRestartStore's durable in-memory to-dos/agents with task-plan storage (book)
+// so hub restarts can be exercised deterministically across fresh Service instances without Postgres.
 type admissionQueueRestartStore struct {
 	*heldRestartStore
-	planMu sync.Mutex
-	plans  map[string]db.TaskPlanRow
+	book *admissionQueueTestStore
 }
 
 func newAdmissionQueueRestartStore() *admissionQueueRestartStore {
-	return &admissionQueueRestartStore{
-		heldRestartStore: newHeldRestartStore(), plans: map[string]db.TaskPlanRow{},
-	}
+	return &admissionQueueRestartStore{heldRestartStore: newHeldRestartStore(), book: newAdmissionQueueTestStore()}
 }
 
-func (st *admissionQueueRestartStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	p.Tasks = slices.Clone(p.Tasks)
-	st.plans[p.ID] = p
-	return nil
+func (st *admissionQueueRestartStore) CreateTaskPlan(ctx context.Context, p db.TaskPlanRow) error {
+	return st.book.CreateTaskPlan(ctx, p)
 }
 
-func (st *admissionQueueRestartStore) TaskPlan(_ context.Context, id string) (*db.TaskPlanRow, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	p, ok := st.plans[id]
-	if !ok {
-		return nil, db.ErrTaskPlanNotFound
-	}
-	p.Tasks = slices.Clone(p.Tasks)
-	return &p, nil
+func (st *admissionQueueRestartStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
+	return st.book.TaskPlan(ctx, id)
 }
 
-func (st *admissionQueueRestartStore) UpdateTaskPlan(_ context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	p, ok := st.plans[id]
-	if !ok || p.State != from {
-		return false, nil
-	}
-	p.State, p.Tasks, p.UpdatedAt = to, slices.Clone(tasks), at
-	st.plans[id] = p
-	return true, nil
+func (st *admissionQueueRestartStore) UpdateTaskPlan(ctx context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
+	return st.book.UpdateTaskPlan(ctx, id, from, to, tasks, at)
 }
 
-func (st *admissionQueueRestartStore) TaskPlans(_ context.Context, conversation string) ([]db.TaskPlanRow, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	var out []db.TaskPlanRow
-	for _, row := range st.plans {
-		if row.Conversation != conversation {
-			continue
-		}
-		row.Tasks = slices.Clone(row.Tasks)
-		out = append(out, row)
-	}
-	return out, nil
+func (st *admissionQueueRestartStore) TaskPlans(ctx context.Context, conversation string) ([]db.TaskPlanRow, error) {
+	rows, err := st.book.TaskPlansQueued(ctx, time.Time{})
+	return slices.DeleteFunc(rows, func(row db.TaskPlanRow) bool { return row.Conversation != conversation }), err
 }
 
-func (st *admissionQueueRestartStore) TaskPlansQueued(_ context.Context, _ time.Time) ([]db.TaskPlanRow, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	out := make([]db.TaskPlanRow, 0, len(st.plans))
-	for _, row := range st.plans {
-		row.Tasks = slices.Clone(row.Tasks)
-		out = append(out, row)
-	}
-	return out, nil
+func (st *admissionQueueRestartStore) TaskPlansQueued(ctx context.Context, at time.Time) ([]db.TaskPlanRow, error) {
+	return st.book.TaskPlansQueued(ctx, at)
 }
 
 func (*admissionQueueRestartStore) AppendFeed(context.Context, db.FeedRow) error { return nil }

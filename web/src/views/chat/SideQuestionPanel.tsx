@@ -15,8 +15,8 @@ import { Button, Loading, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { TabPanel, Tabs, type TabItem } from "../../ui/Tabs";
-import { ChatView } from "./ChatView";
-import { Composer, type Outgoing } from "./Composer";
+import { ChatView } from "../shell/chat/ChatView";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 export function SidesPanel({ mid, sid, side, at, onClose }: { mid: string; sid: string; side?: string; at?: string; onClose: () => void }) {
   const parent = useStore(() => getSession(mid, sid));

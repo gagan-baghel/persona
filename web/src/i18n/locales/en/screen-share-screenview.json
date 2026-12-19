@@ -35,5 +35,10 @@
   "desktop_unsupported": "This computer's VNC server asks for a sign-in this page can't do. Allow VNC password, VeNCrypt or no-password sign-in on it.",
   "desktop_connection_lost": "Connection lost: the computer's VNC server stopped responding, or the network dropped.",
   "desktop_signin_title": "Sign in to this computer's VNC",
-  "desktop_signin_hint": "Use the VNC password (and account, if asked) set on {name}. They go only to that computer and aren't saved."
+  "desktop_signin_hint": "Use the VNC password (and account, if asked) set on {name}. They go only to that computer and aren't saved.",
+  "tab_title": "{name} · {kind}",
+  "tab_title_state": "{name} · {kind} · {state}",
+  "tab_vnc": "Screen (VNC)",
+  "tab_video": "Screen (video)",
+  "tab_disconnected": "Disconnected"
 }

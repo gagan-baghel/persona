@@ -359,7 +359,7 @@ func TestPanesListSaysWhatEachHostCanDo(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), `"abilities":{"rename":false,"close_pane":false,"split":false,"close_tab":false,"git":false,"run_here":false}`) {
 		t.Errorf("json = %s, %v", b, err)
 	}
-	if drivesScreen(&botmuxHost{}) {
+	if drivesScreen(&bmxStubHost{}) {
 		t.Error("botmux's terminals are driven by the node")
 	}
 }

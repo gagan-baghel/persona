@@ -498,10 +498,6 @@ func codexExecutableOfPIDs(pids []int) (int, string) {
 	return codexdiscovery.ExecutableOfPIDs(pids, codexProcessExecPath, codexProcessArgv)
 }
 
-func isCodexExecutablePath(path string) bool {
-	return codexdiscovery.IsCodexExecutablePath(path)
-}
-
 func codexScriptInArgv(argv []string) string {
 	return codexdiscovery.ScriptInArgv(argv)
 }

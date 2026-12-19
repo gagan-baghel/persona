@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,13 +56,14 @@ var indexSizes = struct {
 
 // SearchIndexStats is what one update did.
 type SearchIndexStats struct {
-	Files   int  // files searches read from disk
-	Read    int  // read into the index by this update
-	Waiting int  // not in the index: changed too recently, too large, or another file by the time it was read
-	Dropped int  // entries of files gone or changed, taken out
-	Merged  bool // the segments were written again as one
-	Rebuilt bool // the index on disk did not check out and was started again
-	Took    time.Duration
+	Files     int  // files searches read from disk
+	Read      int  // read into the index by this update
+	Unchanged int  // read after a rewrite but byte-identical to the indexed content; no new entry was needed
+	Waiting   int  // not in the index: changed too recently, too large, or another file by the time it was read
+	Dropped   int  // entries of files gone or changed, taken out
+	Merged    bool // the segments were written again as one
+	Rebuilt   bool // the index on disk did not check out and was started again
+	Took      time.Duration
 }
 
 // indexedFile reports whether the index holds d: every file a search reads from disk. Not a recording's uploaded
@@ -97,6 +99,43 @@ func statFile(p string) fileTime {
 		return fileTime{}
 	}
 	return fileTime{mod: fi.ModTime().UnixNano(), size: fi.Size(), ok: true}
+}
+
+// indexedContent is a recent read's digest and, for small documents, its built n-gram keys. The map is bounded:
+// repeated metadata-only rewrites can reuse the keys without tokenizing again, while the archive as a whole does
+// not gain a second in-memory index.
+type indexedContent struct {
+	digest    [sha256.Size]byte
+	digestSet bool
+	keys      []uint64 // nil: not retained; non-nil (possibly empty): reusable
+}
+
+const (
+	indexedContentMax    = 4096
+	indexedContentKeyMax = 256
+)
+
+func (ix *searchIndex) cachedContent(name string) (indexedContent, bool) {
+	c, ok := ix.content[name]
+	return c, ok
+}
+
+func (ix *searchIndex) rememberContent(name string, digest [sha256.Size]byte, digestSet bool, keys []uint64) {
+	if ix.content == nil {
+		ix.content = map[string]indexedContent{}
+	}
+	if _, exists := ix.content[name]; !exists && len(ix.content) >= indexedContentMax {
+		for old := range ix.content { // random map-order eviction (this cache is not an LRU); keep entries recent enough
+			delete(ix.content, old)
+			break
+		}
+	}
+	var retained []uint64
+	if len(keys) <= indexedContentKeyMax {
+		retained = make([]uint64, len(keys))
+		copy(retained, keys)
+	}
+	ix.content[name] = indexedContent{digest: digest, digestSet: digestSet, keys: retained}
 }
 
 // openTime is statFile of an open file: of that file, whatever its path names by now.
@@ -148,6 +187,11 @@ func (e *Engine) UpdateSearchIndex(ctx context.Context) (SearchIndexStats, error
 	defer ix.update.Unlock()
 	u := &indexUpdate{e: e, ix: ix, dir: e.Store.searchDir(), start: time.Now(), workers: max(1, min(4, runtime.GOMAXPROCS(0)/2))}
 	err := u.run(ctx)
+	if err != nil {
+		// Some batches may not have been published; their remembered digests/keys must not make a later run skip
+		// reading and replacing the old entry.
+		ix.content = nil
+	}
 	u.stats.Took = time.Since(u.start)
 	if err != nil && damaged(err) && u.snap != nil {
 		// A part of the index did not check out while it was merged: the next update starts it again, if it is
@@ -175,6 +219,7 @@ type indexUpdate struct {
 	// and still as the entry says (alive); the same for the log.
 	seen, alive       []bitset
 	logSeen, logAlive map[string]bool
+	purge             bool // this run must drop entries whose source was deleted on purpose
 }
 
 func (u *indexUpdate) run(ctx context.Context) error {
@@ -185,6 +230,7 @@ func (u *indexUpdate) run(ctx context.Context) error {
 		return err
 	}
 	purge := u.ix.purge.Swap(false)
+	u.purge = purge
 	done := false
 	defer func() {
 		if purge && !done {
@@ -326,7 +372,8 @@ func (u *indexUpdate) look(ctx context.Context, ents []*dirEnt) (todo []int, sta
 		if inSeg {
 			u.seen[r.seg].set(r.id)
 		}
-		if ld := snap.log[d.rel]; ld != nil {
+		ld := snap.log[d.rel]
+		if ld != nil {
 			u.logSeen[d.rel] = true
 			if ld.mod == st.mod && ld.size == st.size {
 				u.logAlive[d.rel] = true
@@ -336,6 +383,8 @@ func (u *indexUpdate) look(ctx context.Context, ents []*dirEnt) (todo []int, sta
 			u.alive[r.seg].set(r.id)
 			continue
 		}
+		// A changed stat is read once. Identical indexable text can reuse the previous keys below, but the
+		// replacement always carries the current stat so search can use it to skip the file.
 		if st.size > indexMaxFile || now.Sub(time.Unix(0, st.mod)) < indexSettle {
 			u.stats.Waiting++
 			continue
@@ -374,17 +423,41 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 	chunk := indexSizes.readChunk
 	docs := make([]*builtDoc, chunk)
 	other := make([]bool, chunk) // there, and not (or not for the whole read) the file the look saw
+	same := make([]bool, chunk)  // byte-identical to the content already indexed
+	digests := make([][sha256.Size]byte, chunk)
+	digestSets := make([]bool, chunk)
 	for start := 0; start < len(todo) && ctx.Err() == nil; start += chunk {
 		part := todo[start:min(len(todo), start+chunk)]
 		each(len(part), u.workers, func(i int) {
 			d, st := ents[part[i]], stats[part[i]]
-			docs[i], other[i] = nil, false
+			docs[i], other[i], same[i] = nil, false, false
 			raw, gone, ok := u.readLooked(d, st)
 			if !ok {
 				other[i] = !gone
 				return // changing, another file, or gone: the search reads it, and the next update looks again
 			}
-			docs[i] = &builtDoc{segDoc: segDoc{name: d.rel, mod: st.mod, size: st.size}, keys: fileGrams(fold(string(searchableReplayText(d.path, raw))))}
+			// Hash only when a previous small-document cache entry exists. A first build of the whole archive does
+			// not pay an extra digest pass; the second read warms the digest, and later metadata-only rewrites can
+			// reuse the n-gram keys. Hash the indexable text, not just physical bytes, because recording replay can
+			// transform the same file through its journal.
+			textBytes := searchableReplayText(d.path, raw)
+			previous, known := u.ix.cachedContent(d.rel)
+			var digest [sha256.Size]byte
+			digestSet := false
+			_, inSeg := u.snap.where[d.rel]
+			_, inLog := u.snap.log[d.rel]
+			if known && previous.keys != nil {
+				digest = sha256.Sum256(textBytes)
+				digestSet = true
+				if previous.digestSet && previous.digest == digest && (inSeg || inLog) && !u.purge {
+					docs[i] = &builtDoc{segDoc: segDoc{name: d.rel, mod: st.mod, size: st.size}, keys: previous.keys}
+					same[i] = true
+					digests[i], digestSets[i] = digest, true
+					return
+				}
+			}
+			digests[i], digestSets[i] = digest, digestSet
+			docs[i] = &builtDoc{segDoc: segDoc{name: d.rel, mod: st.mod, size: st.size}, keys: fileGrams(fold(string(textBytes)))}
 		})
 		for i, d := range docs[:len(part)] {
 			if d == nil {
@@ -395,7 +468,12 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 			}
 			batch = append(batch, *d)
 			keys += len(d.keys)
-			u.stats.Read++
+			if same[i] {
+				u.stats.Unchanged++
+			} else {
+				u.stats.Read++
+			}
+			u.ix.rememberContent(d.name, digests[i], digestSets[i], d.keys)
 			if bulk && (keys >= indexSizes.batchKeys || len(batch) >= indexSizes.batchFiles) {
 				if err := flush(); err != nil {
 					return err

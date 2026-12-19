@@ -880,21 +880,32 @@ func (s *Service) publishSoon() {
 
 // workReport is the snapshot's work: the stored states (with the switches' On), nil while they could not be read.
 func (s *Service) workReport(ctx context.Context) *WorkReport {
-	sw := s.triageSwitches(ctx)
-	if sw.Enabled && sw.ToolLoop {
+	s.loadWorkReport(ctx)
+	return s.loadedWorkReport(ctx)
+}
+
+// loadWorkReport loads what workReport reads, before publishSnapshot's lock: a load can end cards, which publishes.
+func (s *Service) loadWorkReport(ctx context.Context) {
+	if sw := s.triageSwitches(ctx); sw.Enabled && sw.ToolLoop {
 		if err := s.loadToolLoops(ctx); err != nil {
 			s.logf("tool loop: load: %v", err)
-			return nil
 		}
 	}
-	if !s.loadWork(ctx) {
+	s.loadWork(ctx)
+}
+
+// loadedWorkReport is workReport without loading: nil while the work is not loaded (the snapshot's, under its lock).
+func (s *Service) loadedWorkReport(ctx context.Context) *WorkReport {
+	sw := s.triageSwitches(ctx)
+	r := &WorkReport{On: sw.Enabled, Sessions: []SessionWork{}}
+	s.work.mu.Lock()
+	defer s.work.mu.Unlock()
+	if !s.work.loaded || sw.Enabled && sw.ToolLoop && !s.work.loopLoaded {
 		return nil
 	}
-	r := &WorkReport{On: sw.Enabled, Sessions: []SessionWork{}}
 	if !sw.active() {
 		return r
 	}
-	s.work.mu.Lock()
 	for _, e := range s.work.entries {
 		if !workShown(&e.Work) {
 			continue // unsure: nothing shown
@@ -907,7 +918,6 @@ func (s *Service) workReport(ctx context.Context) *WorkReport {
 		w.TurnAt = e.TurnAt
 		r.Sessions = append(r.Sessions, SessionWork{MachineID: e.MachineID, SessionID: e.SessionID, Work: w})
 	}
-	s.work.mu.Unlock()
 	sort.Slice(r.Sessions, func(i, j int) bool {
 		a, b := r.Sessions[i], r.Sessions[j]
 		return a.MachineID+"/"+a.SessionID < b.MachineID+"/"+b.SessionID

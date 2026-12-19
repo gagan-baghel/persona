@@ -362,6 +362,88 @@ func TestQuotaRoutingQualityHold(t *testing.T) {
 	}
 }
 
+// A known fresh reading competes in the first ok layer even at a low R; a candidate with no reading or a stale one
+// is one layer below it, however much cheaper its efficiency would make its total. An unknown ok candidate stays
+// above a hot one, and an all-unknown field keeps the efficiency/declared-order degradation.
+func TestQuotaRoutingKnownReadingOutranksUnknown(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	cfg := quotaroute.DefaultConfig()
+	pool := func(r float64) string {
+		return `{"id":"known-main","provider":"claude","pool_kind":"metered","route_policy":"best_bucket","launchers":["known"],` +
+			`"routing_score":` + fmt.Sprintf("%g", r) + `,"account_buckets":[{"id":"seat-1","windows":[` +
+			`{"window_minutes":10080,"used_percent":45,"resets_at":"` + rfc(84*time.Hour) + `"}]}]}`
+	}
+	for _, r := range []float64{10.2, 16.5, 21} {
+		for _, source := range []string{"none", "stale"} {
+			t.Run(fmt.Sprintf("R=%g/%s", r, source), func(t *testing.T) {
+				docs := []devices.UsageQuotaDocument{quotaDoc("s1", "known", pool(r))}
+				if source == "stale" {
+					stalePool := `{"id":"stale-main","provider":"codex","pool_kind":"metered","launchers":["unknown"],` +
+						`"account_buckets":[{"id":"seat-1","windows":[{"window_minutes":10080,"used_percent":10,` +
+						`"resets_at":"` + rfc(84*time.Hour) + `"}]}]}`
+					docs = append(docs, devices.NewUsageQuotaDocument("s2", "unknown",
+						json.RawMessage(`{"schema":"quota/1","pools":[`+stalePool+`]}`), now.Add(-time.Hour), false))
+				}
+				s, _, _ := quotaRoutingService(t, docs...)
+				list := []TierCandidate{{Launcher: "unknown"}, {Launcher: "known"}}
+				in := TierRankInput{Tier: "pace", Machine: "server", QuotaClass: quotaroute.ClassExecution, List: list,
+					Checks: []TierCandidateCheck{{Available: true}, {Available: true}}, preview: true}
+				// The known candidate is much more expensive by measured efficiency: only the layer rule keeps it first.
+				inputs := []ScoreInput{{Index: 0}, {Index: 1, Stats: CandidateStats{N: 9, MinutesP50: 120, FirstPass: 0.9}}}
+				routing, ranking := s.routeTier(ctx, in, inputs, CandidateStats{}, cfg, now)
+				if ranking.Index() != 1 {
+					t.Fatalf("chose %d (%s), want the known R=%v candidate; candidates %+v totals %v",
+						ranking.Index(), ranking.Reason(), r, routing.Candidates, ranking.Totals())
+				}
+				if got := routing.Candidates[1]; got.State != quotaroute.StateOK || got.RoutingScore != r || got.Source != quotaSourceDocument {
+					t.Fatalf("known candidate: %+v, want ok R=%v from quota/1", got, r)
+				}
+				unknown := routing.Candidates[0]
+				if unknown.State != quotaroute.StateOK || unknown.RoutingScore != 0 {
+					t.Fatalf("unknown candidate: %+v, want ok R=0", unknown)
+				}
+				if source == "stale" && !reflect.DeepEqual(unknown.Reasons, []string{quotaroute.ReasonStale}) {
+					t.Fatalf("stale reasons = %v, want %q", unknown.Reasons, quotaroute.ReasonStale)
+				}
+			})
+		}
+	}
+}
+
+func TestQuotaRoutingUnknownOKBeforeHotAndAllUnknownStable(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	cfg := quotaroute.DefaultConfig()
+	hot := `{"id":"hot-main","provider":"codex","pool_kind":"metered","launchers":["hot"],` +
+		`"account_buckets":[{"id":"seat-1","windows":[{"window_minutes":10080,"used_percent":80,` +
+		`"resets_at":"` + rfc(84*time.Hour) + `"}]}]}`
+	s, _, _ := quotaRoutingService(t, quotaDoc("s1", "hot", hot))
+	list := []TierCandidate{{Launcher: "unknown"}, {Launcher: "hot"}}
+	in := TierRankInput{Tier: "pace", Machine: "server", QuotaClass: quotaroute.ClassExecution, List: list,
+		Checks: []TierCandidateCheck{{Available: true}, {Available: true}}, preview: true}
+	inputs := []ScoreInput{{Index: 0}, {Index: 1}}
+	routing, ranking := s.routeTier(ctx, in, inputs, CandidateStats{}, cfg, now)
+	if ranking.Index() != 0 || routing.Candidates[1].State != quotaroute.StateHot || routing.Candidates[0].RoutingScore != 0 {
+		t.Fatalf("unknown ok vs hot: chose %d, %+v", ranking.Index(), routing.Candidates)
+	}
+
+	s, _, _ = quotaRoutingService(t)
+	list = []TierCandidate{{Launcher: "unknown-1"}, {Launcher: "unknown-2"}, {Launcher: "unknown-3"}}
+	in = TierRankInput{Tier: "pace", Machine: "server", QuotaClass: quotaroute.ClassExecution, List: list,
+		Checks: []TierCandidateCheck{{Available: true}, {Available: true}, {Available: true}}, preview: true}
+	inputs = []ScoreInput{{Index: 0}, {Index: 1}, {Index: 2}}
+	routing, ranking = s.routeTier(ctx, in, inputs, CandidateStats{}, cfg, now)
+	if ranking.Index() != 0 || ranking.Reason() != quotaroute.RankChosen {
+		t.Fatalf("all unknown: chose %d (%s), want the first declared", ranking.Index(), ranking.Reason())
+	}
+	for i, c := range routing.Candidates {
+		if c.RoutingScore != 0 || c.State != quotaroute.StateOK || math.IsNaN(ranking.Totals()[i]) || ranking.Totals()[i] <= 0 {
+			t.Errorf("unknown candidate %d: %+v total %v", i, c, ranking.Totals()[i])
+		}
+	}
+}
+
 // A start that names model families it must not run on passes their candidates over, and is refused when no other
 // candidate is left: it never falls back to an excluded family.
 func TestTierPickExcludeFamilies(t *testing.T) {
@@ -438,6 +520,48 @@ func TestModelProfileCandidatesShowQuotaRouting(t *testing.T) {
 	}
 	if rows := view.Tiers["review"]; len(rows) != 2 {
 		t.Fatalf("on: a judgment tier lists only its own: %+v", rows)
+	}
+}
+
+// The candidates preview keeps the health boundary: a launcher with no record yet stays usable, while a native
+// channel whose explicit sign-in check found it signed out is unavailable. Under quota routing on, the unreported
+// launcher is an unknown candidate and cannot take first place from a known fresh reading.
+func TestModelProfileCandidatesUnreportedAndSignedOutHealth(t *testing.T) {
+	ctx := context.Background()
+	s, _, f := quotaRoutingService(t)
+	f.launcherList = append(f.launcherList, proto.Launcher{Name: "fresh"})
+	tier := ModelTier{Launcher: "claude", Model: "m0", Candidates: []TierCandidate{
+		{Launcher: "fresh", Model: "m-f"},
+		{Launcher: "codex", Model: "m1"},
+		{Launcher: "claude", Model: "m0"},
+	}}
+	putTierProfilesL3(t, s, "economy", map[string]ModelTier{"pace": tier}, nil)
+	s.RecordHealth(ctx, "server", "codex", HealthResult{Agent: "codex", NotLoggedIn: true, Err: "not logged in", Source: HealthSourceCheck})
+	setQuotaRoutingMode(s, quotaroute.ModeOn)
+
+	view, err := s.ModelProfileCandidates(ctx, "economy", "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := view.Tiers["pace"]
+	if len(rows) != 3 {
+		t.Fatalf("candidates = %+v, want 3", rows)
+	}
+	if rows[0].Skip != "" || rows[0].Score == nil {
+		t.Fatalf("a launcher with no health record must stay usable while unreported: %+v", rows[0])
+	}
+	if rows[1].Skip != DispatchUnavailable {
+		t.Fatalf("a confirmed signed-out launcher: skip %q, want %q (%+v)", rows[1].Skip, DispatchUnavailable, rows[1])
+	}
+	if rows[2].Skip != "" {
+		t.Fatalf("the healthy known candidate: %+v", rows[2])
+	}
+	if rows[0].WouldPick || rows[1].WouldPick || !rows[2].WouldPick {
+		t.Fatalf("would_pick = %v, %v, %v; want only the known healthy candidate: %+v",
+			rows[0].WouldPick, rows[1].WouldPick, rows[2].WouldPick, rows)
+	}
+	if r := rows[0].Routing; r == nil || r.Source != quotaSourceNone || r.State != quotaroute.StateOK || r.RoutingScore != 0 {
+		t.Fatalf("the unreported launcher's routing: %+v, want source none, ok R=0", r)
 	}
 }
 

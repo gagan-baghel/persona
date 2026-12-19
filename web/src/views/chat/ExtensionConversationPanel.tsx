@@ -13,7 +13,7 @@ import { Icon } from "../../ui/icons";
 import { PanelHeader } from "../../ui/PanelHeader";
 import "./ExtensionConversationPanel.css";
 
-const LazyChatView = lazy(() => import("./ChatView").then((m) => ({ default: m.ChatView })));
+const LazyChatView = lazy(() => import("../shell/chat/ChatView").then((m) => ({ default: m.ChatView })));
 
 type ActionKind = "sendDraft" | "startNew" | "reconnect" | "retry";
 type Feedback = { tone: "info" | "error"; message: string };

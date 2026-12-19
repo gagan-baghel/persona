@@ -13,15 +13,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordingwire"
-	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
 // ModuleID is the recording module's id (its module.json): the kernel's switch turns it off by this name.
@@ -52,20 +47,8 @@ type Layer interface {
 	TranscriptionChanged()
 	TranscriptionJobsCheck(ctx context.Context)
 
-	// The Just me turns and the meeting turns of the conversations Persona attends meetings in.
-	JustMeNow(machine, session string) bool
-	JustMeSent(machine, session string)
-	JustMeStarted(machine, session string, newTurn, woken bool)
-	JustMeEnded(machine, session string, held bool)
-	MeetingTurnSent(machine, session, recording string, persona bool) (time.Time, error)
-	MeetingTurnNow(machine, session string) bool
-	MeetingTurnStarted(machine, session string, newTurn bool) bool
-	MeetingTurnEnded(machine, session string) bool
-	MeetingTurnStopped(machine, session string, row proto.Session, restarted bool) bool
-	MeetingTurnPrompt(machine, session string, p map[string]any)
-	MeetingTurnRunning(ctx context.Context, machine, session string) (bool, error)
-	MeetingTurnAgentRunning(ctx context.Context, machine string) (bool, error)
-	MeetingTurnUserSpoke(machine, session string)
+	// The meeting turns' and Just-me marks are owned by the resident meetingsession service the core wires and reaches
+	// the module through Host's SessionPort; the module keeps only the tool-policy refusal that reads them.
 	MeetingRefuses(ctx context.Context, machine, session, name string, assistant bool) (proto.ToolResult, bool)
 
 	// The meeting rooms: their tools and their refusal of what is not theirs.
@@ -75,8 +58,9 @@ type Layer interface {
 	RoomToolNames() []string
 }
 
-// Origin is a conversation's origin as the core keeps it.
-type Origin = struct{ Origin, Ref, Machine, Session, Ext string }
+// Origin is a conversation's origin as the core keeps it; the shared DTO lives in recordingwire so the module and
+// the core name one type.
+type Origin = recordingwire.ConversationOrigin
 
 // Capture is the server-internal meeting capture port implemented by the recording module (aliased from
 // recordingwire so both core packages and modules can reference the same port without importing each other).
@@ -103,112 +87,27 @@ type CaptureFeedError = recordingwire.CaptureFeedError
 // RoomWorkTool describes one extra non-meeting work tool permitted for a live meeting room.
 type RoomWorkTool = recordingwire.RoomWorkTool
 
-// Host is what the recording module asks of the core: the same methods as the module's own Host.
-type Host interface {
-	Logf(format string, args ...any)
-	Handle(pattern string, fn http.HandlerFunc)
-	RunCtx() context.Context
-	Hello(ctx context.Context) assistantwire.Hello
-	Event(ctx context.Context, ev map[string]any)
+// Knobs are the module's constructor-injected time overrides and feeder clock (the contract's type, aliased so the
+// composition root names it here). Nil means the defaults and the real clock and timer.
+type Knobs = recordingwire.Knobs
 
-	// The module's times over its defaults, and the attending feeder's clock and timer (nil: the real ones): a test and
-	// tuning knob of the core's (assistant.Options.RecordingTimings), never a user setting.
-	Timings() (one map[string]time.Duration, lists map[string][]time.Duration)
-	FeedClock() (now func() time.Time, after func(time.Duration, func()) func() bool)
+var port = moduleswitch.NewPort[func(Host, *Knobs) Layer]("recordinghost")
 
-	Lang(ctx context.Context) i18n.Lang
-	AppLang(ctx context.Context, lang string) i18n.Lang
-	Location(ctx context.Context) *time.Location
-	Owner(ctx context.Context) string
-	WebBase(ctx context.Context) string
-	MainSession(ctx context.Context) (machine, session string)
-	MeetingGlossary(ctx context.Context) []string
-	MeetingGuard(ctx context.Context) (quiet, limit time.Duration, autoEnd bool)
-	MeetingRoomWebRead(ctx context.Context) bool
-	RoomWorkTools() []RoomWorkTool
-
-	MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error)
-	KBWake()
-	KBReadOnly(ctx context.Context) bool
-	KBConnected() bool
-	SpeakerTurnsImport() bool
-
-	Setting(ctx context.Context, key string, out any) (bool, error)
-	PutSetting(ctx context.Context, key string, v any) error
-
-	Notify(ctx context.Context, n assistantwire.Notification) error
-	NoteCard(ctx context.Context, source string, n assistantwire.Notification)
-	ChannelsPushed(machine, session, title, body string)
-	FeishuPushKeyed(ctx context.Context, machine, session, title, body, key string) error
-	ChannelPushTo(ctx context.Context, machine, session, title, body, ref string, took func(id string) bool) (map[string]error, error)
-
-	ActionTodos(ctx context.Context, list []recordingwire.MinutesAction, actions []string, kind, recording string, version int,
-		note func(recordingwire.MinutesAction) string) (out []any, made, byTask map[string]string, err error)
-	ActionTodo(ctx context.Context, todoID string) string
-
-	MeetingAnswerModel() recordingwire.Model
-	ApplyModel(ctx context.Context, purpose string, params map[string]any) error
-
-	Call(ctx context.Context, device, method string, params, out any) error
-	SendOnce(ctx context.Context, machine string, params map[string]any) error
-	SendParams(ctx context.Context, p assistantwire.SendParams) (map[string]any, error)
-	Start(ctx context.Context, p assistantwire.StartParams) (proto.Session, error)
-	StartSignedIn(ctx context.Context, p assistantwire.StartParams) (proto.Session, error)
-	UserSpoke(ctx context.Context, r assistantwire.SessionRef)
-	MissingAssistantMachine(ctx context.Context) error
-	BeginAssistantStart(machine string) func()
-	TitleFixed(machine, id string, started time.Time, kind, topic string)
-	CanonicalMachine(machine string) string
-	SameMachine(a, b string) bool
-	AttendeeMachine(ctx context.Context, machine string) (ours, online bool)
-	AttendeeRow(ctx context.Context, machine, id string) (proto.Session, bool, error)
-	TurnSettling(machine, id string, now time.Time) bool
-	Session(ctx context.Context, machine, id string) (proto.Session, bool)
-	SessionsChanged(machine string)
-	IsMainOn(ctx context.Context, machine, session string) bool
-	LastSeq(ctx context.Context, machine, sid string) int
-
-	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
-	RoomOf(ctx context.Context, machine, session string) (string, bool, error)
-	GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error
-	GuestDrop(ctx context.Context, id string) error
-	IsRoom(session string) bool
-	ConversationOrigins() (map[string]Origin, bool)
-	OriginsOf(ctx context.Context, origin string) []Origin
-	OriginSet(ctx context.Context, machine, id, origin, ref, ext string)
-	OriginDrop(ctx context.Context, id string)
-
-	TranscriptionTarget(ctx context.Context) (ref, choice string, err error)
-	TranscriptionInfo(ctx context.Context, ref string) (extwire.TranscriptionInfo, error)
-	DialJob(ctx context.Context, ref string) (*transcribejob.Conn, error)
-	TranscriptionReadyAwait() bool
-
-	InSpaceRecording(ctx context.Context, rawID string) bool
-	// PutSpaceRecordingRoute answers the upload u of a recording saved into a track; clean is the module's check of an
-	// upload, run where the knowledge base's own upload runs it.
-	PutSpaceRecordingRoute(w http.ResponseWriter, r *http.Request, u recordingwire.RecordingUpload, clean recordingwire.UploadCleaner)
-	DeleteSpaceRecording(w http.ResponseWriter, r *http.Request, id string) bool
-	SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string)
-
-	DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error
-}
-
-var port = moduleswitch.NewPort[func(Host) Layer]("recordinghost")
-
-// Provide provides the module under its id: new makes its layer for one manager's host (init only; twice panics).
-func Provide(module string, new func(Host) Layer) { port.Provide(module, new) }
+// Provide provides the module under its id: new makes its layer for one manager's host and knobs (init only; twice
+// panics).
+func Provide(module string, new func(Host, *Knobs) Layer) { port.Provide(module, new) }
 
 // InBuild says whether the recording module is in this build and s has it on.
 func InBuild(s moduleswitch.Set) bool { return port.On(s) }
 
-// New is the module's layer for h; false when the module is not in this build or s switched it off (the `modules`
-// setting the manager started with), so it is absent exactly as one built out.
-func New(s moduleswitch.Set, h Host) (Layer, bool) {
+// New is the module's layer for h with knobs; false when the module is not in this build or s switched it off (the
+// `modules` setting the manager started with), so it is absent exactly as one built out.
+func New(s moduleswitch.Set, h Host, knobs *Knobs) (Layer, bool) {
 	newLayer, ok := port.Get(s)
 	if !ok {
 		return nil, false
 	}
-	return newLayer(h), true
+	return newLayer(h, knobs), true
 }
 
 // CaptureOf returns l's server-internal capture port, or nil when l is nil.

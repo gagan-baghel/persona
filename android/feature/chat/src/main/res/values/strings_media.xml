@@ -36,4 +36,9 @@
     <string name="chat_local_image_denied">Permission denied</string>
     <string name="chat_local_image_unreadable">Not a readable image</string>
     <string name="chat_local_image_open_file">Open file</string>
+    <string name="chat_composer_long_image_badge">Split into %1$d</string>
+    <string name="chat_attach_photo_sliced">%1$s, split into %2$d</string>
+    <string name="chat_composer_long_image_note">(Long image split into %1$d parts, in order)</string>
+    <string name="chat_composer_long_image_note_partial">(Long image split into %1$d parts, in order; only the first %2$d are attached)</string>
+    <string name="chat_composer_long_image_partial">This image is too long for one message: only the first %1$d of %2$d parts will be sent.</string>
 </resources>

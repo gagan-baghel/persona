@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/codex/appdb"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -603,7 +602,7 @@ func readCodexOriginHeader(path string, pass *codexListPass, useCache bool) code
 // spawned it (thread_spawn's parent_thread_id), or an approval review ({"other": "guardian"}). A rollout's session_meta
 // and the App's database row hold the same object.
 func codexSourceObject(raw json.RawMessage) (parent string, guardian, sub bool) {
-	return nodekit.ParseCodexSourceObject(raw)
+	return codexdesktop.ParseCodexSourceObject(raw)
 }
 
 // codexThreadOrigin is where src's thread came from: its rollout's first line, or, once the App moved the rollout into

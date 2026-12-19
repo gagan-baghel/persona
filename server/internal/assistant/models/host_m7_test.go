@@ -30,8 +30,10 @@ import (
 // hostM7 is the host with the root fake hub's launchers.list as one piece (fake_test.go), for the tests that reach a
 // part of it serviceHost has no field for: each call's params in order (fakeHub.launcherListParams), the gate every
 // answer waits for (launcherGate, as hostL2's), a machine whose list answers only when the call gives up
-// (slowLaunchers), a refresh that fails while ordinary reads answer (failLauncherRefresh), a machine's list for a
-// start in its engine host (hostLaunchers, as hostL2's) and a machine's rc file, which names its shell (rcFiles).
+// (slowLaunchers) unless the node holds an answer for a cache_only read (heldLaunchers, given after heldDelay), an
+// own-service answer that takes ownServiceDelay, a refresh that fails while ordinary reads answer
+// (failLauncherRefresh), a machine's list for a start in its engine host (hostLaunchers, as hostL2's) and a machine's
+// rc file, which names its shell (rcFiles).
 // hostL2 has the gate and the engine host's list too; hostM7 carries them again because in the root's answer they come
 // between the parts it adds. Its launchers.models runs onLauncherModels before it answers, and its plugins app answers
 // the voice plugins (fakeHub.voice). The fields are read and set under the hub's lock, as the root's are. Without a
@@ -42,6 +44,9 @@ type hostM7 struct {
 	launcherListParams  []map[string]any
 	launcherGate        chan struct{}
 	slowLaunchers       map[string]bool
+	heldLaunchers       map[string][]proto.Launcher
+	heldDelay           time.Duration
+	ownServiceDelay     time.Duration
 	failLauncherRefresh bool
 	hostLaunchers       map[string][]proto.Launcher
 	rcFiles             map[string]string
@@ -57,6 +62,14 @@ func useHostM7(s *Component, f *serviceHost) *hostM7 {
 }
 
 func (h *hostM7) Call(ctx context.Context, device, method string, params, out any) error {
+	if method == DeviceLaunchersOwnService {
+		h.serviceHost.mu.Lock()
+		wait := h.ownServiceDelay
+		h.serviceHost.mu.Unlock()
+		if err := waitOrDone(ctx, wait); err != nil {
+			return err
+		}
+	}
 	if method != assistantwire.DeviceLaunchersList && method != assistantwire.DeviceLaunchersModels {
 		return h.serviceHost.Call(ctx, device, method, params, out)
 	}
@@ -110,6 +123,16 @@ func (h *hostM7) launchersList(ctx context.Context, p assistantwire.DeviceCall) 
 			}
 		}
 		return json.Marshal(LauncherListing{Source: proto.ExternalLauncherSource, Launchers: external})
+	}
+	if held, ok := h.heldLaunchers[p.Device]; ok && a["cache_only"] == true {
+		wait := h.heldDelay
+		f.mu.Unlock()
+		err := waitOrDone(ctx, wait)
+		f.mu.Lock()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"launchers": held})
 	}
 	if h.launcherGate != nil {
 		gate := h.launcherGate
@@ -437,4 +460,17 @@ type launcherSyncReplyM7 struct {
 func sessionLimitLineM7(in time.Duration) (string, time.Time) {
 	reset := time.Now().UTC().Add(in).Truncate(time.Minute)
 	return fmt.Sprintf("You've hit your session limit · resets %s (UTC)", reset.Format("3:04pm")), reset
+}
+
+// waitOrDone waits d, or until ctx is done (its error).
+func waitOrDone(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

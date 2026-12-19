@@ -1,5 +1,6 @@
 import { api, enc } from "../../lib/api";
 import { currentHeaders } from "../../lib/manager-choice";
+import { apiTaskTwin, taskOwnerHeaders } from "../../lib/task-twin";
 import type { Todo, TodoCausalTraceResponse, TodoDecision } from "../../lib/todos";
 
 /** How a to-do's Decisions list is shown (#6447, docs/assistant/todos.md "Decision records"): the first few, the
@@ -22,7 +23,10 @@ export function supersedeCandidates(d: TodoDecision, all: TodoDecision[]): TodoD
 
 /** Every decision of a todo, oldest first, superseded ones included (`superseded_by` set). */
 export async function fetchTodoDecisions(todoId: string): Promise<TodoDecision[]> {
-  const r = await api<{ decisions: TodoDecision[] }>(`/todos/${enc(todoId)}/decisions?all=1`);
+  const id = enc(todoId);
+  const r = await apiTaskTwin<{ decisions: TodoDecision[] }>(`/tasks/${id}/decisions?all=1`, `/todos/${id}/decisions?all=1`, {
+    headers: taskOwnerHeaders(id),
+  });
   return r.decisions ?? [];
 }
 
@@ -30,30 +34,37 @@ export async function addTodoDecision(
   todoId: string,
   d: { question: string; choice: string; reason?: string; supersedes_id?: string },
 ): Promise<TodoDecision> {
-  const r = await api<{ decision: TodoDecision }>(`/todos/${enc(todoId)}/decisions`, {
+  const id = enc(todoId);
+  const r = await apiTaskTwin<{ decision: TodoDecision }>(`/tasks/${id}/decisions`, `/todos/${id}/decisions`, {
     method: "POST",
+    headers: taskOwnerHeaders(id),
     json: { question: d.question.trim(), choice: d.choice.trim(), reason: d.reason?.trim() || undefined, supersedes_id: d.supersedes_id || undefined },
   });
   return r.decision;
 }
 
 export function reportConcern(todoId: string, report: string): Promise<{ todo: Todo; closed: boolean }> {
-  return api(`/todos/${enc(todoId)}/decisions`, {
+  const id = enc(todoId);
+  return apiTaskTwin(`/tasks/${id}/decisions`, `/todos/${id}/decisions`, {
     method: "POST",
+    headers: taskOwnerHeaders(id),
     json: { source: "reported", choice: report.trim() },
   });
 }
 
 /** Marks decision `id` as replacing the earlier `supersedesId` ("" undoes it). */
 export async function setDecisionSupersedes(todoId: string, id: string, supersedesId: string): Promise<TodoDecision> {
-  const r = await api<{ decision: TodoDecision }>(`/todos/${enc(todoId)}/decisions/${enc(id)}`, {
+  const tid = enc(todoId);
+  const r = await apiTaskTwin<{ decision: TodoDecision }>(`/tasks/${tid}/decisions/${enc(id)}`, `/todos/${tid}/decisions/${enc(id)}`, {
     method: "PATCH",
+    headers: taskOwnerHeaders(tid),
     json: { supersedes_id: supersedesId },
   });
   return r.decision;
 }
 
-/** Fetch on-demand read-only causal audit trace for a to-do; only call when todos_v2 === true (#16433). */
+/** Fetch on-demand read-only causal audit trace for a to-do; only call when todos_v2 === true (#16433).
+ *  No ungated Core /tasks trace twin exists (the only twin is module-prefix and module-gated), so this stays on /todos. */
 export async function fetchTodoCausalTrace(id: string, signal?: AbortSignal): Promise<TodoCausalTraceResponse> {
   const res = await api<TodoCausalTraceResponse>(`/todos/${enc(id)}/trace`, {
     headers: currentHeaders(),

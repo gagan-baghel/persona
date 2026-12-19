@@ -5,7 +5,10 @@
 # error. Add a line only for a boundary that must outlive a panic of code it does not own, and say which in the reason.
 # Paths are relative to server/; the reason follows the path on the same line.
 cmd/password-wasm/main.go the browser's password worker answers a failed OPAQUE step with its JSON error instead of ending the WASM program
+internal/agentexec/terminal_arbitrator.go the terminal scan runs read-only family and plugin detectors as untrusted code in its own goroutines; a panic in one detector is recorded as that detector's diagnostic so one family cannot fail the scan or the sibling detectors
 internal/agents/avatar.go the SVG rasterizer panics on some malformed images, and an avatar that cannot be drawn is an error
+internal/assistant/approvaldurable/send_facts.go the bounded async send-fact subscriber worker isolates panics in caller-supplied subscriber callbacks so one misbehaving observer cannot crash the worker or starve sibling observers
+internal/botcard/diagramimage/diagram.go the oksvg/rasterx SVG rasterizer panics on some malformed model-produced path data, and a diagram that cannot be drawn is returned as an error so one card fails open instead of taking down the send
 internal/assistant/fleet.go guard answers a store that does not keep a fleet table, which panics on it, as errNoTable
 internal/assistant/knowledge/kb.go Component.guarded logs a panic with its stack, so one malformed message does not stop the knowledge-base loop
 internal/assistant/launcher_import_tool.go the launcher_import confidentiality boundary catches RPC/store panics so discovered credentials are never formatted into outer recovery or model errors
@@ -21,7 +24,7 @@ internal/hub/error_reports.go recoverPanics answers a hub handler's panic with 5
 internal/kb/topic_distill.go a distill worker logs its panic and stops the batch, so one bad source cannot end the process
 internal/modules/lark/feishubot/conn.go a Feishu event handler's panic becomes that event's error, so the bot's connection stays up
 internal/node/codex_catalog_shim.go survive logs a panic in a launcher's catalog lookup goroutine instead of ending the node
-internal/node/lcu_installer_shape.go the installer shape check reads a tokenizer panic as an installer it does not accept
+internal/modules/computer-use/nodecua/lcu_installer_shape.go the installer shape check reads a tokenizer panic as an installer it does not accept
 internal/node/thumb.go the SVG thumbnail drawer panics on some malformed images, and a thumbnail that cannot be drawn is an error
-internal/outboundhook/dispatch.go a Provider is untrusted hook code the seam does not own; a panic in Prepare or Observe is logged and fails open so one provider cannot stop the send path or its siblings (issue #34534)
+internal/outboundhook/dispatch.go a Provider is untrusted hook code the seam does not own; the Prepare and Observe workers recover its panics, log only the cached provider id plus a bounded type classification and fail open so one provider cannot stop the send path or its siblings (issue #34534)
 internal/rpc/rpc.go a caller-provided writer or line hook can panic in a worker, so the waiting caller receives the panic or the transport owner receives the detached failure

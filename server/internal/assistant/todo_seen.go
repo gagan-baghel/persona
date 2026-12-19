@@ -187,8 +187,7 @@ func (s *Service) todoSeenRoutes() {
 				apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 				return
 			}
-			if err := s.ensureTodosLoaded(r.Context()); err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			if !s.todosReadable(r.Context(), w) {
 				return
 			}
 			ctx, id := r.Context(), r.PathValue("id")

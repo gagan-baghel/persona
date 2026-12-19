@@ -7,7 +7,7 @@ import type { MentionRepository } from "../../lib/mentions-repositories";
 import type { Machine } from "../../lib/types";
 import type { Workspace } from "../../lib/workspace-board";
 import type { AssistantComposerPanelProps } from "./AssistantComposerPanel";
-import type { AssistantMentions, ComposerPanel, MentionSource } from "./ComposerPanel";
+import type { AssistantMentions, ComposerPanel, MentionSource } from "../shell/chat/ComposerPanel";
 
 type CapturedPanelProps = ComponentProps<typeof ComposerPanel> & Record<string, unknown>;
 
@@ -50,7 +50,7 @@ vi.mock("../../lib/store", () => ({
   useStore: (selector: (state: { machines: Machine[] }) => unknown) => mocks.useStore(selector),
 }));
 
-vi.mock("./ComposerPanel", () => ({
+vi.mock("../shell/chat/ComposerPanel", () => ({
   ComposerPanel: (props: CapturedPanelProps) => {
     mocks.captured.push(props);
     return <div data-mock-composer-panel data-loading={String(Boolean(props.assistant?.loading))} />;

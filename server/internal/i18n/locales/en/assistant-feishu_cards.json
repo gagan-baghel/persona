@@ -74,6 +74,7 @@
   "unknown_action": "Unknown action",
   "press_not_sent": "That didn't go through: {error}\nPress the card again to retry.",
   "working_on_it": "Working on it…",
+  "view_action_sent": "Sent — the assistant is continuing.",
   "no_such_machine": "That computer isn't there.",
   "cannot_start": "Couldn't start it: {error}",
   "started": "Started",

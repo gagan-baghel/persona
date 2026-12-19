@@ -316,7 +316,7 @@ func (s *Service) toolAgentCommunication(ctx context.Context, machine, session s
 	if s.outboundSendBlocked(ctx, machine, session) {
 		return "", errors.New("this conversation cannot send outward messages")
 	}
-	a := outboundApproval{ID: current.ID, Kind: "agent_communication", Scenario: current.Messages.Delegation.Topic, Identity: current.Messages.Identity, Machine: machine, Session: session, Todo: current.Messages.Delegation.TodoID, SelectedSender: string(chosen.Key), Recipient: in.Target}
+	a := outboundApproval{ID: current.ID, EventID: outboundvoice.NewOutboundEventID(), Kind: "agent_communication", Scenario: current.Messages.Delegation.Topic, Identity: current.Messages.Identity, Machine: machine, Session: session, Todo: current.Messages.Delegation.TodoID, SelectedSender: string(chosen.Key), Recipient: in.Target}
 	sendID := "agent-communication:" + namedClientID(machine+"\n"+session+"\n"+in.Key)
 	already, err := s.sendPreparedOutbound(ctx, chosen, g.Messages.Channel, in.Target, prepared.WireText, prepared.WireText, sendID, outboundtext.PreparedMentions(prepared.Bindings), "", false, a)
 	if err != nil {

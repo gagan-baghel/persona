@@ -6,11 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/meetings"
 	"github.com/nwverse/persona/server/internal/meetingwire"
@@ -155,9 +157,30 @@ func readMeetingsBody(w http.ResponseWriter, r *http.Request, out any) bool {
 	return false
 }
 
+// meetingsUpcomingCaller lets through the owner's own signed-in apps as well as extension tokens on the owner's
+// manager granted appointments.read (which receive 7-day busy blocks only, with provider grant links stripped).
+func (h *Manager) meetingsUpcomingCaller(w http.ResponseWriter, r *http.Request) (isExt bool, ok bool) {
+	p := principalOf(r.Context())
+	switch {
+	case byOwnDevice(r.Context()) && p.Extension == "":
+		isExt = false
+	case p.Role == roleExtension && p.Extension != "" && slices.Contains(p.Scopes, extwire.ScopeAppointmentsRead) && !h.isMember():
+		isExt = true
+	default:
+		writeErrCode(w, http.StatusForbidden, codeMeetingsForbidden, i18n.Err("hub-meetings.forbidden"))
+		return false, false
+	}
+	if !h.meetingsOn() {
+		writeMeetingsErr(w, meetingwire.ErrOff)
+		return false, false
+	}
+	return isExt, true
+}
+
 // getMeetingsUpcoming is GET /api/v1/meetings/upcoming?days=&from=.
 func (h *Manager) getMeetingsUpcoming(w http.ResponseWriter, r *http.Request) {
-	if !h.meetingsCaller(w, r) {
+	isExt, ok := h.meetingsUpcomingCaller(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -181,7 +204,7 @@ func (h *Manager) getMeetingsUpcoming(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), meetingsRequestTimeout)
 	defer cancel()
-	out, err := h.meetings().Upcoming(ctx, from, days)
+	out, err := h.meetings().UpcomingDetailed(ctx, from, days, isExt)
 	if err != nil {
 		if !errors.Is(err, meetingwire.ErrOff) {
 			h.logf("meetings: reading the owner's calendar: %v", err)

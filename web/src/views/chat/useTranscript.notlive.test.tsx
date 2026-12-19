@@ -461,7 +461,7 @@ describe("useTranscript notLive recovery and reload", () => {
 
     // Calling refresh() runs readPage, resolves its promise, increments pageEpoch, and resets liveUpdatedAfterPage.
     let done = false;
-    let p!: Promise<void> | void;
+    let p!: Promise<boolean | void> | void;
     act(() => {
       p = tr.refresh?.();
       void Promise.resolve(p).then(() => { done = true; });

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunStep } from "../../lib/run-step";
 import { Icon, iconStroke } from "../../ui/icons";
 import { FADE_OUT_MS, LINGER_MS } from "../../ui/motion";
-import { formatBackgroundWhat, RunningStatusView, statusWords, WaitingView } from "./RunningStatusBar";
+import { formatBackgroundWhat, RunningStatusView, statusWords, WaitingView } from "../shell/chat/RunningStatusBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -41,7 +41,7 @@ vi.mock("../../lib/api", async (orig) => {
     },
   };
 });
-vi.mock("../chat/ChatView", () => ({ ChatView: ({ readOnly, headerActions, landAt }: { readOnly?: boolean; headerActions?: React.ReactNode; landAt?: string }) => {
+vi.mock("../shell/chat/ChatView", () => ({ ChatView: ({ readOnly, headerActions, landAt }: { readOnly?: boolean; headerActions?: React.ReactNode; landAt?: string }) => {
   hub.chatReadOnly = readOnly;
   hub.chatAt = landAt;
   return <><div data-testid="archive-chat" data-readonly={readOnly}>Stored transcript</div>{headerActions}</>;
@@ -51,7 +51,7 @@ vi.mock("../chat/ReadOnlyChatView", () => ({ ReadOnlyChatView: ({ headerActions,
   hub.chatAt = landAt;
   return <><div data-testid="archive-chat" data-readonly>Stored transcript</div>{headerActions}</>;
 } }));
-vi.mock("../chat/Composer", () => ({ Composer: () => {
+vi.mock("../shell/chat/Composer", () => ({ Composer: () => {
   hub.composer++;
   return <div data-testid="composer" />;
 } }));

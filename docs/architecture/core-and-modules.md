@@ -250,7 +250,8 @@ Because a missing flag means off, every flag a client gates on has to be announc
   `server/internal/modules/all/node` runs `server/internal/moduleswitch/switchtest` over the root: every seam each
   module of the build recorded must hand out its provider with the module on and nothing with it switched off, and every
   call the root's `init` makes must be such a seam. The only calls allowed otherwise are the root's own
-  (`kernel.Provide`) and the binary-only ones below; an entry no longer called fails.
+  (`kernel.Provide`; `builtinext.RegisterBuiltinProgramModule`, the program → module ownership every build registers
+  so a trimmed one still gates the program off) and the binary-only ones below; an entry no longer called fails.
 - **Checked on a running hub**: `python3 scripts/ci/core-only-smoke.py --switched-off <ids>` builds by default, starts
   a hub on a disposable Postgres, checks every module but the opt-in ones is on, writes the row (enabling the opt-in
   modules the ids leave out), restarts and checks the ids are gone (the manager's loaded modules, their flags,
@@ -264,6 +265,7 @@ What switched off means, by seam (each port follows `Set.On`; a build without th
 | Kernel slots (`settings`, `feature`, `hub_routes`, `mcp_tools`, `background_jobs`, schedule facts) | every module | Not loaded: no setting, route, tool or job, and its `module.<id>` flag is gone from the hello |
 | `server/internal/builtinext` (`RegisterStandard`, `ProvideVoice`) | `volc`, `voice` | The built-in extension is not registered or started; no meeting transcribes with it |
 | `server/internal/builtinext` (`AddProgram`) | `volc`, `voice` | The extension host starts no `personad volc` / `personad voice`, a `hub.json` entry's included (`ProgramOff`: it fails as the unknown subcommand would). The subcommand stays in the binary |
+| `server/internal/builtinext` (`RegisterBuiltinProgramModulePresent`) | `computer-use` | The extension manager withdraws the programs the module owns (`ego`, `cua`): their tools and surfaces go, as in a build without the module, where the tag-free ownership finds no provider present |
 | `server/internal/botport` | `lark` | No bot client is made: the bot cannot be bound, registered or started |
 | `server/internal/botport` (`MeetingService.MeetingProvider`, the core's `meetingwire.Provider` seam) | `lark` | No meeting provider: the meetings routes (`/api/v1/meetings/`) answer `meetings_off`, `meetings_join` is gone from the hello, and the kept bookings stay untouched until the module returns |
 | `server/internal/cliport` | `lark` | `lark.cli` is not read (logged at start), the extension host's lark-cli integration is off and the knowledge base's Lark import (`kb.lark_minutes`) logs that and skips its runs |
@@ -767,7 +769,7 @@ manifest declares `feature: module.recording`, which the kernel announces while 
   retention days, whether the hub can transcribe, whether an answer may hold earlier meetings). `Writer` is the
   write primitives (`CommitRecording`, the upload's commit under the undo journal; `PutMeta`, `PutSummary`,
   `WriteFile`, `WriteDurable`,
-  `RecoverRecording`, `BumpPhotosRev`, `PutPhotoBook`, `PutPhotoText`, `UpdateMeetingLocked`), the change feed, the
+  `RecoverRecording`, `PutPhotoBook`, `PutArtifactBook`, `UpdateMeetingLocked`), the change feed, the
   index and its purge, the engine's clock, log, models and output language, and `Locks`: the store's locks the
   writers take themselves (recordings, then meeting, then files, then meta, and the files lock's read side for an
   audio append; the order is the store's and did not change). **The live log's lock and the audio writers' state

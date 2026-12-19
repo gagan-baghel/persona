@@ -343,7 +343,7 @@ func (e *engine) ActiveCaptures(kind recordingwire.CaptureKind) []recordingwire.
 			mode = r.Conv.Transcription.Mode
 		}
 		var segs []RecordingSegment
-		if raw, err := e.Store.recordingRead(string(r.ID), "segments.json"); err == nil && len(raw) > 0 {
+		if raw, err := e.Store.readSegments(string(r.ID)); err == nil && len(raw) > 0 {
 			_ = json.Unmarshal(raw, &segs)
 		}
 		out = append(out, recordingwire.ActiveCapture{

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AgyAcpClient } from '../lib/acp.js'
 import { isAuthenticationRequired } from '../lib/errors.js'
-import { NativeOAuthRecovery, isNativeOAuthChannel, normalizeChannel } from '../lib/pool.js'
+import { AgyAcpPool, NativeOAuthRecovery, isNativeOAuthChannel, normalizeChannel } from '../lib/pool.js'
 
 const native = { id: 'native', authMode: 'oauth', keyMode: false, env: null }
 const authError = { code: -32000, message: 'Authentication required', data: { private: 'sensitive-provider-payload' } }
@@ -494,6 +494,38 @@ test('process replacement after authenticate succeeds still advances pool genera
   assert.equal(recovery.generation, 1)
 })
 
+test('AgyAcpPool rekeyAuth preserves scope suffix after auth generation bump', () => {
+  const spec = { ...native, rev: 'r1', key: 'native\0oauth\0r1' }
+  const pool = new AgyAcpPool({
+    defaultSpec: spec,
+    defaultCwd: '/tmp/proj',
+    make: (s, key, binaryGen, authGen, opts) => ({
+      channelSpec: s,
+      poolKey: key,
+      binaryGen,
+      authGen,
+      scope: opts?.scope || '',
+      proc: { pid: 1 },
+      recycling: false,
+    }),
+  })
+  const roWorker = pool.get(spec, '/tmp/proj', { scope: 'ro' })
+  pool.bindSession('raw-ro-1', spec, '/tmp/proj', 'ro')
+  assert.equal(roWorker.poolKey, pool.keyFor(spec, '/tmp/proj', 0, 0, 'ro'))
+
+  const nextGen = pool.bumpAuthGeneration(spec, () => true)
+  assert.equal(nextGen, 1)
+  const expectedKey = pool.keyFor(spec, '/tmp/proj', 0, 1, 'ro')
+  assert.equal(roWorker.poolKey, expectedKey)
+  assert.equal(pool.forSession('raw-ro-1', true), roWorker)
+  assert.equal(pool.get(spec, '/tmp/proj', { scope: 'ro' }), roWorker, 'must reuse rekeyed scoped worker without duplicating')
+
+  const nextGen2 = pool.bumpAuthGeneration(spec, () => true)
+  assert.equal(nextGen2, 2)
+  assert.equal(roWorker.poolKey, pool.keyFor(spec, '/tmp/proj', 0, 2, 'ro'))
+  assert.equal(pool.get(spec, '/tmp/proj', { scope: 'ro' }), roWorker)
+})
+
 test('unexpected child exit during authenticate still pauses pool-wide recovery', async t => {
   const recovery = new NativeOAuthRecovery()
   const a = fixture(t, { recovery, handle({ msg, reject, client, child }) {
@@ -543,4 +575,36 @@ test('multiple healthy waiters share a single replacement flight when the first 
   assert.equal(b.count('authenticate') + c.count('authenticate'), 1)
   assert.equal(recovery.paused, false)
   assert.equal(recovery.generation, 1)
+})
+
+test('AgyAcpPool rekeyAuth preserves scope suffix after auth generation bump', () => {
+  const spec = { ...native, rev: 'r1', key: 'native\0oauth\0r1' }
+  const pool = new AgyAcpPool({
+    defaultSpec: spec,
+    defaultCwd: '/tmp/proj',
+    make: (s, key, binaryGen, authGen, opts) => ({
+      channelSpec: s,
+      poolKey: key,
+      binaryGen,
+      authGen,
+      scope: opts?.scope || '',
+      proc: { pid: 1 },
+      recycling: false,
+    }),
+  })
+  const roWorker = pool.get(spec, '/tmp/proj', { scope: 'ro' })
+  pool.bindSession('raw-ro-1', spec, '/tmp/proj', 'ro')
+  assert.equal(roWorker.poolKey, pool.keyFor(spec, '/tmp/proj', 0, 0, 'ro'))
+
+  const nextGen = pool.bumpAuthGeneration(spec, () => true)
+  assert.equal(nextGen, 1)
+  const expectedKey = pool.keyFor(spec, '/tmp/proj', 0, 1, 'ro')
+  assert.equal(roWorker.poolKey, expectedKey)
+  assert.equal(pool.forSession('raw-ro-1', true), roWorker)
+  assert.equal(pool.get(spec, '/tmp/proj', { scope: 'ro' }), roWorker, 'must reuse rekeyed scoped worker without duplicating')
+
+  const nextGen2 = pool.bumpAuthGeneration(spec, () => true)
+  assert.equal(nextGen2, 2)
+  assert.equal(roWorker.poolKey, pool.keyFor(spec, '/tmp/proj', 0, 2, 'ro'))
+  assert.equal(pool.get(spec, '/tmp/proj', { scope: 'ro' }), roWorker)
 })

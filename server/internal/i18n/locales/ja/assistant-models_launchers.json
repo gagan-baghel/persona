@@ -67,5 +67,17 @@
   "err_scope_empty": "このプロバイダーに少なくとも 1 台のコンピューターを選んでください",
   "err_scope_unknown_machine": "{machine} はあなたのコンピューターではありません",
   "err_via_kind": "コンピューター経由で送信できるのは直接 API 接続だけです",
-  "err_via_machine": "{machine} はこのアシスタントのコンピューターではありません"
+  "err_via_machine": "{machine} はこのアシスタントのコンピューターではありません",
+  "err_fallback_targets_required": "フォールバックプロバイダーには少なくとも 1 つのターゲットが必要です",
+  "err_fallback_targets_limit": "フォールバックプロバイダーに指定できるターゲットは最大 {max} 件です",
+  "err_fallback_target_provider": "各フォールバックターゲットにはプロバイダーが必要です",
+  "err_fallback_self": "フォールバックプロバイダー {name} は自身を参照できません",
+  "err_fallback_cycle": "フォールバックプロバイダー {name} に循環参照があります",
+  "err_fallback_depth": "フォールバックプロバイダーのネストは最大 {max} 階層までです",
+  "err_fallback_duplicate": "フォールバックターゲット {target} が重複しています",
+  "err_fallback_model_invalid": "フォールバックターゲットのモデルが無効です",
+  "err_fallback_effort": "フォールバックの思考の強さ {effort} はサポートされていません",
+  "err_fallback_fields": "フォールバックプロバイダーで設定できるのは name、display_name、fallbacks のみです",
+  "err_fallback_kind_change": "フォールバックプロバイダーと他の接続タイプは相互に変更できません",
+  "err_fallback_no_target": "フォールバックプロバイダー {name} に利用可能なターゲットがありません"
 }

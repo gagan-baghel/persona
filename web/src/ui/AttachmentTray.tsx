@@ -4,7 +4,9 @@ import { SignedImg } from "./SignedImg";
 import { t } from "../i18n";
 
 type AttachmentTrayProps = {
-  attachments: { id: string; name: string; url?: string; preparing?: boolean }[];
+  /** `parts`: a long picture cut into that many slices (#35106), one tile with a label saying so. */
+  /** `openable: false`: a tile that does not open (a long picture is not marked up, #35218). */
+  attachments: { id: string; name: string; url?: string; preparing?: boolean; parts?: number; openable?: boolean }[];
   onRemove?: (id: string) => void;
   /** Click a picture to open it (the composer expands it above the input and offers markup). */
   onOpen?: (id: string) => void;
@@ -36,18 +38,24 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
     const square = Boolean(a.url || preparing);
     const active = Boolean(!preparing && activeId && activeId === a.id);
     const preparingLabel = preparing ? t("ui-attachmenttray.preparing", { name: a.name }) : undefined;
+    // A long picture's tile: its preview, then the slice count beside it; the remove button keeps the corner past it.
+    const parts = !preparing && a.url && a.parts ? t("ui-attachmenttray.split_into", { count: a.parts }) : undefined;
+    const still = a.url && (
+      <SignedImg src={a.url} alt={a.name} onError={onError && (() => onError(a.id))} className={cx("rounded-[7px] object-cover", parts ? "size-12.5 shrink-0" : "size-full")} />
+    );
     return (
       <span
         key={a.id}
         data-attachment-id={a.id}
         data-preparing={preparing ? "" : undefined}
         aria-busy={preparing || undefined}
-        title={preparingLabel ?? a.name}
+        title={preparingLabel ?? (parts ? `${a.name} · ${parts}` : a.name)}
+        data-attachment-parts={parts ? a.parts : undefined}
         className={cx(
           // the control radius: in the composer a tile sits on the card's 6 px padding, concentric with its 14
           "group/att relative rounded-control bg-field transition-shadow duration-150",
           active ? "ring-2 ring-accent" : "ring-1 ring-inset ring-line",
-          square ? "size-[52px] shrink-0 p-px" : "flex h-[52px] max-w-full items-center gap-2 px-3 pr-7",
+          parts ? "flex h-13 shrink-0 items-center gap-2 p-px pr-6" : square ? "size-[52px] shrink-0 p-px" : "flex h-[52px] max-w-full items-center gap-2 px-3 pr-7",
         )}
         style={{ animation: `pop-in 200ms ${EASE} both` }}
       >
@@ -76,7 +84,8 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
             </span>
           </div>
         ) : a.url ? (
-          onOpen ? (
+          // a tile marked not openable shows its picture only (a long picture is not marked up, #35218)
+          onOpen ? a.openable === false ? still : (
             <button
               type="button"
               aria-label={openLabel?.(a.name) ?? t("ui-attachmenttray.edit", { name: a.name })}
@@ -84,14 +93,17 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
               aria-pressed={activeId ? active : undefined}
               onMouseDown={keepFocus ? prevent : undefined}
               onClick={() => onOpen(a.id)}
-              className="block size-full cursor-pointer rounded-[7px]"
+              className={cx("block cursor-pointer rounded-[7px]", parts ? "size-12.5 shrink-0" : "size-full")}
             >
               <SignedImg src={a.url} alt={a.name} onError={onError && (() => onError(a.id))} className="size-full rounded-[7px] object-cover" />
             </button>
-          ) : (
-            <SignedImg src={a.url} alt={a.name} onError={onError && (() => onError(a.id))} className="size-full rounded-[7px] object-cover" />
-          )
+          ) : still
         ) : <><Icon name="read" size={16} className="shrink-0 text-ink-3" /><span className="min-w-0 truncate text-label text-ink-2">{a.name}</span></>}
+        {parts && (
+          <span data-attachment-parts-label className="rounded-full bg-accent-tint px-1.5 py-0.5 text-submeta font-medium whitespace-nowrap text-accent-ink">
+            {parts}
+          </span>
+        )}
         {onRemove && (
           <AttachmentRemoveButton
             label={t(preparing ? "ui-attachmenttray.cancel" : "ui-attachmenttray.remove", { name: a.name })}

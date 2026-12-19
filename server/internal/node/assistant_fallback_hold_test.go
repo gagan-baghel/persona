@@ -54,7 +54,7 @@ func TestProtectedConversationDoesNotSwitchToTheFallback(t *testing.T) {
 					t.Fatal("protected failure entered automatic model recovery")
 				}
 			}
-			if p.model.Model != "primary-model" || n.modelRecovery(id) != nil || n.recoveries[id] != nil || len(sent) != 0 {
+			if p.model.Model != "primary-model" || n.modelRecovery(id) != nil || n.recoveryReg().Lookup(id) != nil || len(sent) != 0 {
 				t.Fatal("protected failure changed model or queued an immediate retry")
 			}
 		})
@@ -148,7 +148,7 @@ func TestAssistantHoldStartsOnlyWhenTheSwitchAnswered(t *testing.T) {
 		n := assistantNode(t)
 		p := &assistantProc{id: id, launcher: "claude", model: modelExecution{Model: "fallback-model"}}
 		n.processes.Register(id, "", p)
-		n.recoveries = map[string]*assistantTurnRecovery{id: {launcher: "claude", from: modelExecution{Model: "primary-model"}, switched: c.switched}}
+		n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {launcher: "claude", from: modelExecution{Model: "primary-model"}, switched: c.switched}})
 		n.clearAssistantRecovery(p, c.answered)
 		f := n.fallbacks[id]
 		if (f != nil) != c.want || f != nil && (f.to.Model != "fallback-model" || f.from.Model != "primary-model") {
@@ -161,7 +161,7 @@ func TestAssistantHoldStartsOnlyWhenTheSwitchAnswered(t *testing.T) {
 func TestAssistantHandoverKeepsTheFallbackHold(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	keptProc(t, a, id, "claude")
 	a.mu.Lock()

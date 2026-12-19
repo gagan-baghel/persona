@@ -240,20 +240,3 @@ func (s *Store) trimArtifactsBookLocked(r *Recording, zone *time.Location) (chan
 	}
 	return changed, rev, keep, nil
 }
-
-// bumpArtifactsRev bumps recording id's PartArtifacts revision (its minutes changed which artifacts they cite).
-// The caller holds recMu.
-func (s *Store) bumpArtifactsRev(id string, start time.Time) error {
-	zone := s.Zone()
-	s.recFilesMu.Lock()
-	defer s.recFilesMu.Unlock()
-	if !s.photosHereLocked(id) {
-		return nil
-	}
-	b, _, err := s.readArtifactsLocked(id)
-	if err != nil {
-		return err
-	}
-	b.Rev++
-	return s.putArtifactsLocked(id, &b, start, zone)
-}

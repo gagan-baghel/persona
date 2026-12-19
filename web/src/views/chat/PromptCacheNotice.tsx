@@ -13,7 +13,7 @@ import type { PromptCache } from "../../lib/prompt-cache-wire";
 import { formatCost, usePrices } from "../../lib/turn-cost";
 import type { Session } from "../../lib/types";
 import { Button, IconButton } from "../../ui/atoms";
-import { useContinueInNewChat } from "./ContextRestartNotice";
+import { useContinueInNewChat } from "../shell/chat/ContextRestartNotice";
 
 const NO_IDS: string[] = [];
 

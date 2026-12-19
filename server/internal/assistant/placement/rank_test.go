@@ -92,6 +92,21 @@ func TestScoreCandidateAndCompareDiskAware(t *testing.T) {
 	})
 }
 
+func TestFreeSlotsOnlyComeFromDynamicResolution(t *testing.T) {
+	h, score := BuildHeadroomAndScore("box", 16*giB, 32*giB, nil, nil, "/", intPtr(0), 0, 8, f64(0.5))
+	if h.FreeSlots != nil {
+		t.Fatalf("BuildHeadroomAndScore exposed the legacy free-slot estimate: %v", *h.FreeSlots)
+	}
+	score = ApplyFreeSlots(h, score, 4)
+	if h.FreeSlots == nil || *h.FreeSlots != 4 || score.FreeSlots() != 4 {
+		t.Fatalf("ApplyFreeSlots = headroom %v score %d, want 4", h.FreeSlots, score.FreeSlots())
+	}
+	score = ApplyFreeSlots(h, score, -3)
+	if h.FreeSlots == nil || *h.FreeSlots != 0 || score.FreeSlots() != 0 {
+		t.Fatalf("negative slots were not clamped: headroom %v score %d", h.FreeSlots, score.FreeSlots())
+	}
+}
+
 func TestRecommendationOrderKeepsLegacyRatioInShadow(t *testing.T) {
 	hIdle, sIdle := BuildHeadroomAndScore("idle", 15*giB, 32*giB, nil, nil, "/", intPtr(6), 0, 8, f64(0.5))
 	hHeavy, sHeavy := BuildHeadroomAndScore("heavy", 20*giB, 32*giB, nil, nil, "/", intPtr(1), 0, 8, f64(6.0))

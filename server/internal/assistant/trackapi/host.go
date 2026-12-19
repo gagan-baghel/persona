@@ -43,7 +43,9 @@ type Host interface {
 	// Kind is kind slug among Kinds; false when there is none.
 	Kind(ctx context.Context, slug string) (Kind, bool)
 	// TracksChanged drops what the assistant read of the registry, so the next lookup reads it again.
-	TracksChanged()
+	// Pass the committed track slug or kind slug to wake affected readers.
+	// Failed writes and cache-only invalidations pass two empty strings.
+	TracksChanged(slug, kind string)
 	// DefaultTrackDir is a new track's directory, relative to the state directory.
 	DefaultTrackDir(slug string) string
 	// PrepareTrackSoon prepares track slug's directory on the assistant's computer, in the background.

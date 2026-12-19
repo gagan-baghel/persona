@@ -40,7 +40,7 @@ import { preloadPages } from "../../lib/lazy-page";
 import { setSidebarCollapsed } from "../../lib/layout";
 import { href, parse } from "../../lib/router";
 import { getState, reset, subscribe } from "../../lib/store";
-import { Sidebar } from "../../views/Sidebar";
+import { Sidebar } from "../../views/shell/navigation/Sidebar";
 import { personalTodos } from "./module";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

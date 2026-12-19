@@ -789,8 +789,11 @@ type TodoAskAnswer struct {
 	Response string `json:"response,omitempty"`
 	// The owner's own words answering a decision, at most 4000 characters (400 beyond): sent to the to-do's Agent as
 	// they are, and kept with its decisions.
-	Text    string `json:"text,omitempty"`
-	Outcome string `json:"outcome,omitempty"`
+	Text string `json:"text,omitempty"`
+	// With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
+	// existing session cannot continue. Does not switch a live or resumed session.
+	SuccessorRuntime string `json:"successor_runtime,omitempty"`
+	Outcome          string `json:"outcome,omitempty"`
 	// With outcome undo: the receipt the decline answered.
 	Receipt string `json:"receipt,omitempty"`
 }

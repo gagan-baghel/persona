@@ -287,7 +287,9 @@
     <string name="settings_update_none">No update available yet.</string>
     <string name="settings_update_check_failed">Couldn\'t check for updates. Try again later.</string>
     <string name="settings_update_up_to_date">Up to date</string>
+    <string name="settings_update_app_too_old_title">App update required</string>
     <string name="settings_update_no_apk">Hub has no APK</string>
+    <string name="settings_update_no_apk_detail">This hub doesn\'t host an Android APK. Download and install the latest Persona APK from GitHub Releases or your release distribution channel, then reopen the app.</string>
     <string name="settings_update_package_mismatch">Different app</string>
     <string name="settings_update_package_mismatch_detail">The release APK is for a different Android app and cannot update this installation.</string>
     <string name="settings_update_signature_mismatch">Signature mismatch</string>

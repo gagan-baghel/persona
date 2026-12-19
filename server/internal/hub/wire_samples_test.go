@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -255,7 +256,7 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 	// carry both; a summary row keeps the pick and leaves the switch and the launcher out (the apps keep theirs).
 	switching := proto.Session{MachineID: "m1", SessionID: "s3", Title: "示例切换", Cwd: "/home/user/project", Status: proto.StatusIdle,
 		PaneID: "w1:p2", Agent: "claude", Launcher: "example", Model: "example-model", Effort: "high", UpdatedAt: now,
-		PendingSwitch: &proto.PendingSwitch{Launcher: "work", Model: "work-model", Effort: "max", At: now}}
+		SessionPending: &proto.SessionPending{PendingSwitch: &proto.PendingSwitch{Launcher: "work", Model: "work-model", Effort: "max", At: now}}}
 	picked := proto.Session{MachineID: "m1", SessionID: "a1", Title: "示例对话", Status: proto.StatusIdle, Agent: "claude",
 		Launcher: "claude", Model: "example-model", Assistant: true, UpdatedAt: now,
 		ModelPick: &proto.ModelPick{Launcher: "work", Model: "work-model", Effort: "high"}}
@@ -267,10 +268,10 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 			"/sessions/1/model_pick/effort": "high", "/sessions/1/pending_switch": nil},
 		"server/internal/proto/session.go: PendingSwitch, ModelPick", "docs/protocol/protocol.md: Switching a running Agent to another provider")
 	add("sessions", "sessions_summary_model_pick", "摘要行保留 model_pick，省略启动器和等待中的切换。", "sessions",
-		httpJSON(map[string]any{"sessions": []runtimeRowSummary{runtimeSummary(switching), runtimeSummary(picked)}}),
+		httpJSON(map[string]any{"sessions": []sessionlist.RuntimeRowSummary{sessionlist.RuntimeSummary(switching), sessionlist.RuntimeSummary(picked)}}),
 		map[string]any{"/sessions/0/waiting": false, "/sessions/0/launcher": nil, "/sessions/0/pending_switch": nil, "/sessions/0/model": "example-model",
 			"/sessions/1/model_pick/launcher": "work", "/sessions/1/model_pick/effort": "high", "/sessions/1/launcher": nil},
-		"server/internal/hub/sessions_list.go: runtimeSummary", "docs/protocol/protocol.md: Summary rows")
+		"server/internal/sessionlist/runtime_summary.go: RuntimeSummary", "docs/protocol/protocol.md: Summary rows")
 
 	m := newMachine(h, MachineConfig{ID: "m1", Name: "示例电脑", Kind: "ssh", SSHHost: "example.com"})
 	m.online = true

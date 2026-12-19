@@ -384,8 +384,8 @@ func (e *setupEnv) builtinProgram() string {
 	id := assistantwire.AssistantID
 	if e.goos == "darwin" {
 		for _, label := range []string{managerconf.BuiltinLabel, compat.LegacyManagerLabel(id)} {
-			if job, ok := readLaunchdJob(filepath.Join(e.home, "Library", "LaunchAgents", label+".plist")); ok && len(job.args) > 0 {
-				return homePath(job.args[0], e.home)
+			if job, ok := readLaunchdJob(filepath.Join(e.home, "Library", "LaunchAgents", label+".plist")); ok && len(job.Args()) > 0 {
+				return homePath(job.Args()[0], e.home)
 			}
 		}
 		return ""

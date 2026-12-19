@@ -38,7 +38,7 @@ It also rules out writing a second indexer inside Persona. This plan answers how
 - **Codex App**: the App deletes rollouts once a chat's history moves into its SQLite database (#3305). The node reads
   that database with the system `sqlite3`, read-only (`codexAppThreads`, `server/internal/node/codex_appdb.go`), and
   writes the history back as rollout lines in its own state directory (`codexAppHistoryPath`,
-  `server/internal/node/codex_apphistory.go`), so one reader serves both.
+  `server/internal/node/codex_apphistory_shim.go`), so one reader serves both.
 - **Other programs** answer `session.items` through their own APIs (`server/internal/node/opencode.go`,
   `server/internal/node/ompcalls.go`, `server/internal/node/daemons.go`). This plan does not cover them in its first
   version (see "Coverage" below).
@@ -164,7 +164,7 @@ never in the answer.
 
 Codex App chats need a step first. The node's history file for a chat (`codexAppHistoryPath`) is written or brought
 up to date only when the chat is opened or watched (`refreshCodexAppHistory`,
-`server/internal/node/codex_apphistory.go`), so a chat never opened in Persona has none, and an old one may lack the
+`server/internal/node/codex_apphistory_shim.go`), so a chat never opened in Persona has none, and an old one may lack the
 latest turns. Before matching, the node lists
 the eligible App threads from the App's database (`codexAppThreads`), newest first, and brings each history up to date
 with a form of `refreshCodexAppHistory` that takes the search's context and deadline (PR 2 adds it; today's callers

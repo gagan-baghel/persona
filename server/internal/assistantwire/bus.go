@@ -175,6 +175,10 @@ const (
 	// lists todo_images only while every manager whose to-dos it merges names it, so an older manager never receives an
 	// image create it would silently drop. Existing image metadata and byte reads remain available on capable managers.
 	CapabilityTodoImages = "todo_images"
+	// CapabilityHandoffImages: the manager accepts images on inbox hand-offs (POST /api/v1/inbox/{id}/handoff and
+	// /handoff/queue). The hub lists inbox_handoff_images only while every manager whose inbox it merges names it, and
+	// fails closed with 501 if a request carries images for an older manager so they are never silently dropped.
+	CapabilityHandoffImages = "inbox_handoff_images"
 )
 
 // BusLanesHello is the hub's matching opt-in, returned only to a manager that offered lanes.

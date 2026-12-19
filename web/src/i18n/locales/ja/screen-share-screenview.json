@@ -35,5 +35,10 @@
   "desktop_unsupported": "このコンピュータの VNC サーバは、このページで対応していないサインイン方式を求めています。VNC パスワード、VeNCrypt、またはパスワードなしのサインインを許可してください。",
   "desktop_connection_lost": "接続が切れました: コンピュータの VNC サーバが応答しなくなったか、ネットワークが切断されました。",
   "desktop_signin_title": "このコンピュータの VNC にサインイン",
-  "desktop_signin_hint": "{name} に設定された VNC パスワード（求められた場合はアカウントも）を入力してください。そのコンピュータにのみ送られ、保存されません。"
+  "desktop_signin_hint": "{name} に設定された VNC パスワード（求められた場合はアカウントも）を入力してください。そのコンピュータにのみ送られ、保存されません。",
+  "tab_title": "{name} · {kind}",
+  "tab_title_state": "{name} · {kind} · {state}",
+  "tab_vnc": "画面 (VNC)",
+  "tab_video": "画面 (ビデオ)",
+  "tab_disconnected": "切断されました"
 }

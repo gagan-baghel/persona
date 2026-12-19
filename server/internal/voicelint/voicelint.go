@@ -1150,7 +1150,15 @@ func LintMessage(out string, opts ...Option) proto.VoiceLintReport {
 			})
 		}
 
-		rawSyms := zhForbiddenMsgSymRe.FindAllString(clean, -1)
+		rawLocs := zhForbiddenMsgSymRe.FindAllStringIndex(clean, -1)
+		var rawSyms []string
+		for _, loc := range rawLocs {
+			sym := clean[loc[0]:loc[1]]
+			if sym == enDash && isRangeEnDash(clean, loc[0]) {
+				continue
+			}
+			rawSyms = append(rawSyms, sym)
+		}
 		if len(rawSyms) > 0 {
 			slices.Sort(rawSyms)
 			rawSyms = slices.Compact(rawSyms)
@@ -1236,7 +1244,15 @@ func LintMessage(out string, opts ...Option) proto.VoiceLintReport {
 			})
 		}
 
-		enSyms := enForbiddenMsgSymRe.FindAllString(clean, -1)
+		enLocs := enForbiddenMsgSymRe.FindAllStringIndex(clean, -1)
+		var enSyms []string
+		for _, loc := range enLocs {
+			sym := clean[loc[0]:loc[1]]
+			if sym == enDash && isRangeEnDash(clean, loc[0]) {
+				continue
+			}
+			enSyms = append(enSyms, sym)
+		}
 		if len(enSyms) > 0 {
 			slices.Sort(enSyms)
 			enSyms = slices.Compact(enSyms)

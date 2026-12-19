@@ -98,6 +98,10 @@ type NodePermissions struct {
 	Files bool `json:"files,omitempty"`
 	// MacOSPrivacy: it asks for macOS's privacy permissions (Full Disk Access, Accessibility…), granted on that Mac.
 	MacOSPrivacy bool `json:"macos_privacy,omitempty"`
+	// AgentRuntimes: it registers its own agents through the computer's runtime socket. The node gives the program a
+	// private relay socket (PERSONA_RUNTIME_SOCKET) that leads only to the node's runtime.sock, and signs a short-lived
+	// relay ticket binding it to this run. Requires a legal node.command.
+	AgentRuntimes bool `json:"agent_runtimes,omitempty"`
 }
 
 // Keep-running choices of a node program.

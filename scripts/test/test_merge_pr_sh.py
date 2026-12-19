@@ -179,7 +179,7 @@ class MergePrTests(unittest.TestCase):
     def test_the_check_reads_the_verified_head_not_the_files_api(self):
         """The files come from the diff of the head merge-pr.sh verified: an API that says nothing (or something else,
         as it would if the PR moved after the check) changes no verdict."""
-        for name, api in (("api empty", []), ("api names a panel file", ["web/src/views/chat/ChatView.tsx"])):
+        for name, api in (("api empty", []), ("api names a panel file", ["web/src/views/shell/chat/ChatView.tsx"])):
             with self.subTest(name):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.merge_with_files(["server/internal/hub/hub.go"], api_files=api)
@@ -305,7 +305,7 @@ class MergePrTests(unittest.TestCase):
 
     def test_unverifiable_web_and_new_native_actions_stop_the_merge(self):
         for path, source, diagnostic in (
-            ("web/src/views/chat/ChatView.tsx", "function Header() { return null; }", "TypeScript"),
+            ("web/src/views/shell/chat/ChatView.tsx", "function Header() { return null; }", "TypeScript"),
             ("apple/Persona/Views/Chat/ChatView.swift", ".toolbar { ToolbarItem { Button(action: run) {} } }", "1 new Button"),
         ):
             with self.subTest(path=path):
@@ -321,6 +321,25 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("new Button", result.stderr)
         self.assertEqual(self.merges(calls), [])
+
+    def test_core_ui_governance_is_a_hard_block_even_with_verify_bypass_and_no_remote_check(self):
+        """6D: the Core UI Governance gate is part of the unconditional changed-ratchets step, so
+        PERSONA_MERGE_SKIP_VERIFY=1 (which only skips merge_verify.py) cannot bypass it. merge-pr.sh trusts its own
+        exact-head gate and never polls remote check statuses; a missing/pending remote check therefore cannot open
+        the merge, and a local violation still refuses it."""
+        self.assertEqual(self.env.get("PERSONA_MERGE_SKIP_VERIFY"), "1")
+        head = self.open_pr(files={"harmony/entry/src/main/ets/pages/Index.ets":
+                                   "@Builder phoneHeader() { Button(label).onClick(open) }"})
+        result, calls = self.merge_pr(self.view(head))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("new Button", result.stderr)
+        self.assertIn("not merged: fix the ratchet failures", result.stderr)
+        self.assertEqual(self.merges(calls), [])
+        # No remote check-status/read call may substitute for or override the local gate.
+        self.assertFalse(
+            [c for c in calls if c["argv"][:1] == ["api"] and
+             any("check-runs" in a or a.endswith("/statuses") or "/checks" in a for a in c["argv"])],
+            [c["argv"] for c in calls if c["argv"][:1] == ["api"]])
 
     def test_an_unformatted_go_file_blocks_the_merge(self):
         """The Go files the PR changes under server/ must be gofmt-formatted (merge_gofmt.py); formatted, it merges."""

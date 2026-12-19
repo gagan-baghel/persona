@@ -101,6 +101,38 @@ class TrayNeedsYouTest {
         assertEquals(listOf("own-1", "task-card", "mine"), shown.map { it.id })
     }
 
+    @Test fun sessionlessOwnerCardsHomeOnlyToTheMainConversation() {
+        val cards = listOf(
+            Interaction("sessionless-approval", "hub", "", kind = "permission", createdAt = at, outwardWrite = true),
+            Interaction("sessionless-ask", "hub", "", kind = "question", createdAt = at),
+            Interaction("sessionless-held", "hub", "", kind = "permission", delegating = true, createdAt = at),
+            Interaction("sessionless-mirror", "hub", "", kind = "permission", mirrorOf = "sessionless-approval", createdAt = at),
+        )
+        val other = SessionKey("hub", "other-main")
+        // A non-main conversation calls without the main flag and does not claim a sessionless card.
+        assertEquals(
+            emptyList<String>(),
+            trayRequests(other, cards, emptyList(), emptySet(), owner = "assistant", defaultManager = "assistant",
+                includeSessionlessOwnerCards = false).map { it.id },
+        )
+        // The main conversation claims owner-held, non-mirror cards only, matching server persona_cards (D18).
+        val shown = trayRequests(main, cards, emptyList(), emptySet(), owner = "assistant", defaultManager = "assistant",
+            includeSessionlessOwnerCards = true)
+        assertEquals(listOf("sessionless-approval", "sessionless-ask"), shown.map { it.id })
+        // The flag defaults off for existing callers/widgets.
+        assertEquals(
+            emptyList<String>(),
+            trayRequests(main, cards, emptyList(), emptySet(), owner = "assistant", defaultManager = "assistant").map { it.id },
+        )
+        // The second filter inside trayNeedsYou (own = conversation cards) must also admit the homed sessionless card
+        // only when the main-conversation flag is on.
+        val entries = assistantEntries("main", "main", emptyList(), listOf(idle), cards, emptyList(), emptyList(), now)
+        val withoutFlag = trayNeedsYou("main", entries, cards, emptyList(), groupByOrigin = true)
+        assertEquals(emptyList<String>(), withoutFlag.own.map { it.id })
+        val withFlag = trayNeedsYou("main", entries, cards, emptyList(), groupByOrigin = true, includeSessionlessOwnerCards = true)
+        assertEquals(listOf("sessionless-approval", "sessionless-ask"), withFlag.own.map { it.id })
+    }
+
     @Test fun draftsMoveHereUnchanged() {
         assertEquals(listOf(TrayDraft.Inbox(inbox), TrayDraft.Feed(message)), trayDrafts(listOf(inbox), listOf(message)))
         assertEquals("mail-1", TrayDraft.Feed(message).id)

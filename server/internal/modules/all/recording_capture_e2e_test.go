@@ -20,12 +20,14 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/modules/voice"
 	"github.com/nwverse/persona/server/internal/modules/voice/voicetest"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -74,7 +76,7 @@ type captureE2EHost struct {
 	readyKnown        bool
 	readyOK           bool
 	channelsPushedCnt int
-	finalGapWait      time.Duration
+	knobs             *recordingwire.Knobs
 }
 
 func (h *captureE2EHost) Logf(format string, args ...any) { h.t.Logf(format, args...) }
@@ -84,29 +86,30 @@ func (h *captureE2EHost) Hello(context.Context) assistantwire.Hello {
 	return assistantwire.Hello{}
 }
 func (h *captureE2EHost) Event(context.Context, map[string]any) {}
-func (h *captureE2EHost) Timings() (map[string]time.Duration, map[string][]time.Duration) {
-	return map[string]time.Duration{
-		"audioStartWait":   2 * time.Second,
-		"audioAckEvery":    30 * time.Millisecond,
-		"audioPingEvery":   time.Minute,
-		"audioEndWait":     5 * time.Second,
-		"fallbackAfter":    300 * time.Millisecond,
-		"jobRetry":         200 * time.Millisecond,
-		"jobReadyWait":     3 * time.Second,
-		"jobIdle":          time.Minute,
-		"jobDoneWait":      5 * time.Second,
-		"jobAwayIdle":      10 * time.Second,
-		"echoHoldMost":     time.Minute,
-		"hubSegmentsEvery": 50 * time.Millisecond,
-		"hubTick":          10 * time.Millisecond,
-		"interimShown":     10 * time.Second,
-		"finalEvery":       time.Hour,
-		"finalGapWait":     h.finalGapWait,
-		"stopGrace":        150 * time.Millisecond,
-	}, map[string][]time.Duration{"finalRetries": {0, 0}, "finalUnreachableRetries": {0, 0}}
-}
-func (h *captureE2EHost) FeedClock() (func() time.Time, func(time.Duration, func()) func() bool) {
-	return nil, nil
+
+// captureE2EKnobs are the short timings the capture/transcription e2e tests run with. finalGapWait starts at zero and
+// TestLarkMeetingEndToEndAutoLeaveAloneNoAudioMinutesPromptly raises it to the real 30 minutes through the knobs.
+func captureE2EKnobs() *recordingwire.Knobs {
+	return recordingwire.NewKnobs(
+		map[string]time.Duration{
+			"audioStartWait":   2 * time.Second,
+			"audioAckEvery":    30 * time.Millisecond,
+			"audioPingEvery":   time.Minute,
+			"audioEndWait":     5 * time.Second,
+			"fallbackAfter":    300 * time.Millisecond,
+			"jobRetry":         200 * time.Millisecond,
+			"jobReadyWait":     3 * time.Second,
+			"jobIdle":          time.Minute,
+			"jobDoneWait":      5 * time.Second,
+			"jobAwayIdle":      10 * time.Second,
+			"echoHoldMost":     time.Minute,
+			"hubSegmentsEvery": 50 * time.Millisecond,
+			"hubTick":          10 * time.Millisecond,
+			"interimShown":     10 * time.Second,
+			"finalEvery":       time.Hour,
+			"finalGapWait":     0,
+			"stopGrace":        150 * time.Millisecond,
+		}, map[string][]time.Duration{"finalRetries": {0, 0}, "finalUnreachableRetries": {0, 0}}, nil, nil)
 }
 func (h *captureE2EHost) Lang(context.Context) i18n.Lang            { return i18n.En }
 func (h *captureE2EHost) AppLang(context.Context, string) i18n.Lang { return i18n.En }
@@ -117,9 +120,8 @@ func (h *captureE2EHost) MainSession(context.Context) (string, string) {
 	return "box", "main"
 }
 func (h *captureE2EHost) AttendeeMachine(context.Context, string) (bool, bool) { return false, false }
-func (h *captureE2EHost) MeetingGlossary(context.Context) []string             { return nil }
-func (h *captureE2EHost) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
-	return 0, 0, false
+func (h *captureE2EHost) MeetingPolicy(context.Context) recordingwire.MeetingPolicy {
+	return recordingwire.MeetingPolicy{}
 }
 func (h *captureE2EHost) MeetingStore(context.Context) (recordingwire.MeetingStore, error) {
 	return h.eng, nil
@@ -132,7 +134,6 @@ func (h *captureE2EHost) KBWake() {
 }
 func (h *captureE2EHost) KBReadOnly(context.Context) bool { return false }
 func (h *captureE2EHost) KBConnected() bool               { return true }
-func (h *captureE2EHost) SpeakerTurnsImport() bool        { return false }
 func (h *captureE2EHost) Setting(context.Context, string, any) (bool, error) {
 	return false, nil
 }
@@ -215,10 +216,11 @@ func (h *captureE2EHost) transcriptionReady() bool {
 }
 
 type captureE2EEnv struct {
-	host  *captureE2EHost
-	layer recordinghost.Layer
-	ext   *extmgr.Manager
-	cap   recordinghost.Capture
+	host    *captureE2EHost
+	layer   recordinghost.Layer
+	ext     *extmgr.Manager
+	cap     recordinghost.Capture
+	workers sync.WaitGroup
 }
 
 func newCaptureE2EEnv(t *testing.T, voiceCfg voice.Config, minutesJSON string) *captureE2EEnv {
@@ -241,8 +243,9 @@ func newCaptureE2EEnv(t *testing.T, voiceCfg voice.Config, minutesJSON string) *
 		voiceURL: voiceSrv.URL,
 		model:    model,
 		wakeCh:   make(chan struct{}, 16),
+		knobs:    captureE2EKnobs(),
 	}
-	layer, ok := recordinghost.New(moduleswitch.Set{}, host)
+	layer, ok := recordinghost.New(moduleswitch.Set{}, host, host.knobs)
 	if !ok {
 		t.Fatal("recordinghost.New returned false with recording module built in")
 	}
@@ -268,15 +271,46 @@ func newCaptureE2EEnv(t *testing.T, voiceCfg voice.Config, minutesJSON string) *
 		t.Fatal("extmgr.Manager.RecordingCapture() returned nil")
 	}
 
+	env := &captureE2EEnv{host: host, layer: layer, ext: ext, cap: cap}
 	t.Cleanup(func() {
 		cancelRun()
+		env.workers.Wait()
 		wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := layer.Wait(wctx); err != nil {
 			t.Errorf("recording layer Wait: %v", err)
 		}
 	})
-	return &captureE2EEnv{host: host, layer: layer, ext: ext, cap: cap}
+	return env
+}
+
+// TestRecordingCaptureDecoratorPreservesOptionalCapabilities wraps the real recording capturePort through the
+// meetingbook projection decorator exactly as the assistant composition does, and verifies the two optional methods
+// the Lark meeting bot type-asserts (captions_ask.go captionAsker, owner_identity.go ownerMarker) survive the wrap.
+// PR #35095's decorator embedded only the base interface and hid both, disabling caption questions and owner-asked
+// persistence.
+func TestRecordingCaptureDecoratorPreservesOptionalCapabilities(t *testing.T) {
+	env := newCaptureE2EEnv(t, voice.Config{}, `{}`)
+	raw := env.layer.Capture()
+	if raw == nil {
+		t.Fatal("layer.Capture() returned nil")
+	}
+	wrapped := meetingbook.ProjectCapture(raw, func() *meetingsessionapp.Service {
+		return meetingsessionapp.NewService(nil)
+	})
+
+	type captionAsker interface {
+		AskFromCaptions(context.Context, string, string, float64) (recordingwire.LiveAsk, error)
+	}
+	type ownerMarker interface {
+		MarkCaptureOwnerAsked(context.Context, string, time.Time) error
+	}
+	if _, ok := wrapped.(captionAsker); !ok {
+		t.Fatalf("wrapped real capture %T loses AskFromCaptions", wrapped)
+	}
+	if _, ok := wrapped.(ownerMarker); !ok {
+		t.Fatalf("wrapped real capture %T loses MarkCaptureOwnerAsked", wrapped)
+	}
 }
 
 func waitUntil(t *testing.T, what string, cond func() bool) {
@@ -314,8 +348,8 @@ func TestCapturePortEndToEndFakeTranscriptionDialect(t *testing.T) {
 		`{"title":"Capture port review","decisions":[{"text":"Keep the capture port inside the server","line":1}],"actions":[{"who":"Alice","what":"Build session recovery","line":2}]}`)
 
 	// Start the real FinalPasses background loop and a minutes worker woken by KBWake.
-	go env.layer.FinalPasses(env.host.runCtx)
-	go func() {
+	env.workers.Go(func() { env.layer.FinalPasses(env.host.runCtx) })
+	env.workers.Go(func() {
 		for {
 			select {
 			case <-env.host.runCtx.Done():
@@ -324,7 +358,7 @@ func TestCapturePortEndToEndFakeTranscriptionDialect(t *testing.T) {
 				env.host.eng.RecordingProvider().WriteMinutes(env.host.runCtx, 10)
 			}
 		}
-	}()
+	})
 
 	ctx := context.Background()
 	id := "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1"

@@ -31,6 +31,7 @@
   "delivery_failed": "无法将消息加入投递队列，请重试。",
   "drag": "拖动第 {n} 条排队消息调整顺序",
   "send_now": "立即发送",
+  "send_now_unavailable": "此对话不支持立即发送。",
   "send_now_tip": "立即将所有排队消息发送给 {agent}，无需等待下一步",
   "send_now_tip_runtime": "立即发送下一条排队消息",
   "edit": "编辑",

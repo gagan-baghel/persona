@@ -1,0 +1,25 @@
+{
+  "title": "月度预算分配",
+  "fallback": "本月预算 100 万元：研发 45 万、市场 25 万、运维 15 万、行政 10 万、储备 5 万；研发占比最大。",
+  "sections": [
+    {
+      "items": [
+        {
+          "type": "chart",
+          "kind": "donut",
+          "title": "预算分布（万元）",
+          "unit": "万元",
+          "series": [
+            {"name": "预算", "points": [
+              {"label": "研发", "value": 45},
+              {"label": "市场", "value": 25},
+              {"label": "运维", "value": 15},
+              {"label": "行政", "value": 10},
+              {"label": "储备", "value": 5}
+            ]}
+          ]
+        }
+      ]
+    }
+  ]
+}

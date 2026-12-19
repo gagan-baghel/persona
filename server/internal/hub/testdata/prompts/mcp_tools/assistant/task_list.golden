@@ -1,6 +1,6 @@
 {
   "name": "task_list",
-  "description": "按最近更新时间列出任务。默认 active 显示开放任务。query 按标题或备注搜索，不区分大小写。翻页时将 next_cursor 传给 cursor。计数涵盖全部可见任务。",
+  "description": "按更新排序，默认未完成；query 忽略大小写搜标题/备注；next_cursor→cursor 翻页。",
   "input_schema": {
     "type": "object",
     "additionalProperties": false,

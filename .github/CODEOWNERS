@@ -60,6 +60,7 @@
 /sdk/go/ @chyroc @szupzj18 @zhangqian-silk
 /server/ @chyroc @szupzj18 @zhangqian-silk
 /server/cmd/briefing/
+/server/cmd/deepseek-speech/
 /server/cmd/openai-speech/
 /server/cmd/second-opinion/
 /server/cmd/volc/
@@ -67,6 +68,7 @@
 /server/cmd/weekly-review/
 /server/extensions/briefing/
 /server/extensions/cache-monitor/
+/server/extensions/deepseek-speech/
 /server/extensions/engines-extra/
 /server/extensions/github/
 /server/extensions/imessage/
@@ -75,6 +77,9 @@
 /server/extensions/mail/
 /server/extensions/office/
 /server/extensions/openai-speech/
+/server/extensions/outbound-style/
+/server/extensions/proposal-brief/
+/server/extensions/recording/
 /server/extensions/second-opinion/
 /server/extensions/volc/
 /server/extensions/web-publishing/
@@ -82,6 +87,7 @@
 /server/internal/lark/
 /server/internal/protectedapps/
 /server/internal/knowledgeuihost/historyadapt/
+/server/internal/modules/computer-use/
 /server/internal/modules/engines-extra/
 /server/internal/modules/execution-pools/
 /server/internal/modules/health/

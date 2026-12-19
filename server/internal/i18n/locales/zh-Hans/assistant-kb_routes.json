@@ -3,6 +3,7 @@
   "disabled": "此助手已关闭知识库。",
   "read_only": "知识库为只读模式，暂不支持修改。",
   "source_settings_forbidden": "只有所有者可以修改项目的来源设置。",
+  "refresh_forbidden": "只有所有者可以要求立即重写项目摘要。",
   "unknown_kind": "未知的类别：只能搜 projects、chats、people、docs、meetings、events、recordings 或 topics。",
   "parent_self": "项目不能放到自己下面。",
   "parent_cycle": "那个项目已经在这个项目下面，这个项目不能再放到它下面。",

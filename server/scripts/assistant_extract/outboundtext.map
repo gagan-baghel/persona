@@ -17,9 +17,9 @@
 # read the store, the models component, the log and the noInfoTag switch, and hand back the root's ownChange; only
 # their text rule moves (outboundtext.PrivacySignal, a later commit of the same change).
 #
-# The root forwarders the move keeps, each for a file #19908's lane owns, so it compiles unchanged:
-# parsedOutboundMessage (self_check.go) and isUnsafeOutboundBidiRune (supervise_drift.go), in outbound_privacy.go.
-# They go when those files can name the package themselves.
+# The root forwarder the move keeps, for a file #19908's lane owns, so it compiles unchanged: parsedOutboundMessage
+# (self_check.go), in outbound_privacy.go. It goes when that file can name the package itself. supervise_drift.go now
+# calls outboundtext.SingleLine directly, so its former isUnsafeOutboundBidiRune forwarder is gone.
 
 # The bound of an owner's deny note is the root's clarify question bound (approval_clarify.go): SanitizeOwnerDenyNote
 # takes it as maxRunes, and the root keeps sanitizeOwnerDenyNote (outbound_privacy.go), which passes it. The rewrite

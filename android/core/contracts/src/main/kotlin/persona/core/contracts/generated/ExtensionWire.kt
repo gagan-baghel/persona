@@ -387,13 +387,20 @@ data class ExtensionNodeRuntime(
 
 /**
  * What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
- * permissions.
+ * permissions, or to register agents through the computer's runtime socket.
  */
 @Serializable
 data class ExtensionNodePermissions(
     val network: List<String>? = null,
     val files: Boolean? = null,
     @SerialName("macos_privacy") val macosPrivacy: Boolean? = null,
+    /**
+     * Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+     * socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+     * runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+     * extension-namespaced runtime id and cannot claim a built-in family.
+     */
+    @SerialName("agent_runtimes") val agentRuntimes: Boolean? = null,
 )
 
 @Serializable
@@ -574,6 +581,7 @@ data class ExtensionContributes(
     @SerialName("cloud_hosts") val cloudHosts: List<ExtensionCloudHostItem>? = null,
     @SerialName("code_intelligence") val codeIntelligence: List<ExtensionCodeIntelligenceItem>? = null,
     @SerialName("terminal_sessions") val terminalSessions: List<ExtensionTerminalSessionItem>? = null,
+    val outbound: List<ExtensionOutboundItem>? = null,
     val messaging: List<ExtensionMessagingItem>? = null,
     /** Extra keys stay at this object's level on the wire; declared fields always win. */
     val additionalProperties: Map<String, JsonElement> = emptyMap(),
@@ -628,12 +636,13 @@ private data class ExtensionContributesKnown(
     @SerialName("cloud_hosts") val cloudHosts: List<ExtensionCloudHostItem>? = null,
     @SerialName("code_intelligence") val codeIntelligence: List<ExtensionCodeIntelligenceItem>? = null,
     @SerialName("terminal_sessions") val terminalSessions: List<ExtensionTerminalSessionItem>? = null,
+    val outbound: List<ExtensionOutboundItem>? = null,
     val messaging: List<ExtensionMessagingItem>? = null,
 )
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -689,6 +698,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             cloudHosts = fields.cloudHosts,
             codeIntelligence = fields.codeIntelligence,
             terminalSessions = fields.terminalSessions,
+            outbound = fields.outbound,
             messaging = fields.messaging,
             additionalProperties = obj.filterKeys { it !in keys },
         )
@@ -744,6 +754,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             cloudHosts = value.cloudHosts,
             codeIntelligence = value.codeIntelligence,
             terminalSessions = value.terminalSessions,
+            outbound = value.outbound,
             messaging = value.messaging,
         )
         val obj = output.json.encodeToJsonElement(known, fields) as JsonObject
@@ -1574,6 +1585,26 @@ data class ExtensionTerminalSessionItem(
      * Optional concurrent session cap (default and hard limit 4 per extension).
      */
     @SerialName("max_sessions") val maxSessions: Int? = null,
+)
+
+/**
+ * A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program
+ * to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never
+ * sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or
+ * returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.
+ */
+@Serializable
+data class ExtensionOutboundItem(
+    val id: String = "",
+    /**
+     * Optional display name for the contribution; the extension id when absent.
+     */
+    val name: String? = null,
+    /**
+     * The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is
+     * OutboundSurface in outbound.schema.json.
+     */
+    val surfaces: List<String> = emptyList(),
 )
 
 /**
@@ -2692,8 +2723,9 @@ data class ExtensionAuthStatus(
 )
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill. A
- * value this app does not know decodes to Unknown with the raw value, and encodes back as it came.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill. A value this app does not know decodes to Unknown with the raw value, and encodes back as it
+ * came.
  */
 @Serializable(with = ExtensionAuthPromptKindSerializer::class)
 sealed interface ExtensionAuthPromptKind {
@@ -2702,17 +2734,19 @@ sealed interface ExtensionAuthPromptKind {
     data object DeviceCode : ExtensionAuthPromptKind { override val raw: String = "device_code" }
     data object Qr : ExtensionAuthPromptKind { override val raw: String = "qr" }
     data object LoopbackOauth : ExtensionAuthPromptKind { override val raw: String = "loopback_oauth" }
+    data object Oauth2 : ExtensionAuthPromptKind { override val raw: String = "oauth2" }
 
     /** A value this app does not know, kept as it came. */
     data class Unknown(override val raw: String) : ExtensionAuthPromptKind
 
     companion object {
-        val ALL: List<ExtensionAuthPromptKind> = listOf(ExtensionAuthPromptKind.DeviceCode, ExtensionAuthPromptKind.Qr, ExtensionAuthPromptKind.LoopbackOauth)
+        val ALL: List<ExtensionAuthPromptKind> = listOf(ExtensionAuthPromptKind.DeviceCode, ExtensionAuthPromptKind.Qr, ExtensionAuthPromptKind.LoopbackOauth, ExtensionAuthPromptKind.Oauth2)
 
         fun of(raw: String): ExtensionAuthPromptKind = when (raw) {
             "device_code" -> ExtensionAuthPromptKind.DeviceCode
             "qr" -> ExtensionAuthPromptKind.Qr
             "loopback_oauth" -> ExtensionAuthPromptKind.LoopbackOauth
+            "oauth2" -> ExtensionAuthPromptKind.Oauth2
             else -> ExtensionAuthPromptKind.Unknown(raw)
         }
     }
@@ -2733,8 +2767,8 @@ object ExtensionAuthPromptKindSerializer : KSerializer<ExtensionAuthPromptKind> 
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. It encodes as the
- * bare string.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. It encodes as the bare
+ * string.
  */
 @Serializable
 @JvmInline
@@ -2743,16 +2777,16 @@ value class ExtensionAuthPromptState(val raw: String) {
 }
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 @Serializable
 data class ExtensionAuthStepParams(
     val step: String = "",
     val values: Map<String, String>? = null,
     /**
-     * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-     * http://[::1]:<port>/...) for loopback_oauth.
+     * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+     * for loopback_oauth.
      */
     @SerialName("callback_url") val callbackUrl: String? = null,
 )
@@ -2768,19 +2802,20 @@ data class ExtensionAuthField(
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 @Serializable
 data class ExtensionAuthPrompt(
     val step: String? = null,
     val fields: List<ExtensionAuthField>? = null,
     /**
-     * Absent or empty: fields to fill; device_code; qr; loopback_oauth.
+     * Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2.
      */
     val kind: ExtensionAuthPromptKind? = null,
     val url: String? = null,
     /**
-     * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the
+     * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
      * authorization code.
      */
     val state: ExtensionAuthPromptState? = null,
@@ -3377,7 +3412,8 @@ object ExtensionErrorSource {
     const val MAC = "mac"
     const val WATCH = "watch"
     const val VISION = "vision"
-    val ALL = listOf("hub", "manager", "web", "android", "ios", "mac", "watch", "vision")
+    const val NODE = "node"
+    val ALL = listOf("hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node")
 }
 
 /**
@@ -3417,6 +3453,39 @@ data class ExtensionErrorFrame(
      * Persona's own code, not a library's or the system's.
      */
     @SerialName("in_app") val inApp: Boolean? = null,
+    /**
+     * A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the
+     * debug symbols symbolicates it.
+     */
+    val address: String? = null,
+)
+
+/**
+ * A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are
+ * found) and where it was loaded.
+ */
+@Serializable
+data class ExtensionErrorImage(
+    /**
+     * The image's file name, never a path.
+     */
+    val name: String? = null,
+    /**
+     * The image's build UUID (Mach-O LC_UUID), lowercase.
+     */
+    val uuid: String = "",
+    /**
+     * Where the image was loaded, lowercase hexadecimal.
+     */
+    val address: String = "",
+    /**
+     * The image's size in bytes, when known.
+     */
+    val size: Int? = null,
+    /**
+     * The CPU architecture, such as arm64e.
+     */
+    val arch: String? = null,
 )
 
 /**
@@ -3476,6 +3545,10 @@ data class ExtensionErrorReport(
      * It happened in an earlier run of the app and is sent now.
      */
     @SerialName("previous_launch") val previousLaunch: Boolean? = null,
+    /**
+     * The binary images the frames' addresses fall in, for symbolication.
+     */
+    val images: List<ExtensionErrorImage>? = null,
     /**
      * Set by the manager: reports with the same one are the same problem.
      */

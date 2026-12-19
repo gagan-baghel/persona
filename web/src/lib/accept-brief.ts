@@ -1,6 +1,7 @@
-import { api, ApiError, enc, isNetworkFailure } from "./api";
+import { ApiError, enc, isNetworkFailure } from "./api";
 import { answerTaken } from "./answer-taken";
-import { sameManager, stampedHeaders } from "./manager-choice";
+import { sameManager } from "./manager-choice";
+import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import { getState, putTodo, refreshTodos } from "./store";
 import { sayStillRunning } from "./still-running";
 import type { TodoStillRunning } from "./todo-view-wire";
@@ -26,12 +27,16 @@ function acceptGap(e: unknown): boolean {
  *  once, and a repeat of one it took is 409 (handled). The hub's own refusal (accept_not_taken, dialog_open, the store's
  *  503) is an answer and is never repeated. */
 async function postAccept(todoId: string, askedAt: string, answer?: AskAnswer, manager?: string): Promise<{ delivered?: string; still_running?: TodoStillRunning | null }> {
+  const encodedId = enc(todoId);
   for (let tries = 0; ; tries++) {
     try {
-      return await api<{ delivered?: string; still_running?: TodoStillRunning | null }>(`/todos/${enc(todoId)}/accept`, {
+      // Core twin first (#34278); the strict helper falls back to /todos only on a provable pre-handler absence.
+      // Explicit manager (or the list-stamped owner note) is required because /tasks writes select by request only.
+      const ownerHeaders = taskOwnerHeaders(encodedId, manager);
+      return await apiTaskTwin<{ delivered?: string; still_running?: TodoStillRunning | null }>(`/tasks/${encodedId}/accept`, `/todos/${encodedId}/accept`, {
         method: "POST",
         json: { asked_at: askedAt, ...answer },
-        headers: stampedHeaders(manager),
+        ...(ownerHeaders ? { headers: ownerHeaders } : {}),
       });
     } catch (e) {
       const wait = ACCEPT_RETRY_MS[tries];

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -126,8 +125,12 @@ func (s *Service) setInboxBulkTodos(ctx context.Context, action string, targets 
 	b := &s.inbox
 	b.mu.Lock()
 	if filter != nil {
+		visCfg, allowed, extVis := inboxcontext.BulkVisibility(ctx)
 		targets = nil
 		for _, it := range b.items {
+			if extVis && !inboxVisibilityAllowedLocked(b, it, visCfg, allowed) {
+				continue
+			}
 			if b.matchesBulkFilter(it, filter) {
 				if it.arrivedAfter(asOf) {
 					res.Skipped = append(res.Skipped, inboxBulkSkip{it.ID, bulkSkipChanged})
@@ -174,7 +177,7 @@ func (s *Service) setInboxBulkTodos(ctx context.Context, action string, targets 
 				}
 				w.close = true
 			} else {
-				it.reopen()
+				it.DoneAt, it.DoneBy = nil, ""
 			}
 			b.settleFiling(w)
 			writes = append(writes, w)
@@ -217,20 +220,42 @@ type inboxBulkUndo struct {
 	IDs    []string `json:"ids"`
 }
 
+func appendMissingSkips(dst *[]inboxBulkSkip, ids []string, order map[string]int) {
+	for _, id := range ids {
+		*dst = append(*dst, inboxBulkSkip{ID: id, Reason: bulkSkipMissing})
+	}
+	inboxcontext.OrderSkips(*dst, func(s inboxBulkSkip) string { return s.ID }, order)
+}
+
 func (s *Service) inboxBulkRoutes() {
-	s.handle("POST /api/v1/inbox/done", inboxreconcile.DoneHandler(s.inboxUp, func(w http.ResponseWriter, r *http.Request, raw []inboxreconcile.BulkTarget, done bool, now time.Time) {
-		apierr.WriteJSON(w, s.setInboxDoneBulk(r.Context(), toBulkTargets(raw), done, now))
+	s.handle("POST /api/v1/inbox/done", inboxreconcile.DoneHandler(s.inboxUp, func(
+		w http.ResponseWriter, r *http.Request, raw []inboxreconcile.BulkTarget, done bool, now time.Time,
+	) {
+		inboxcontext.ServeBulk(inboxVisGate(s), w, r, false, toBulkTargets(raw),
+			func(t inboxBulkTarget) string { return t.ID },
+			func(ctx context.Context, kept []inboxBulkTarget) (inboxBulkResult, error) {
+				return s.setInboxDoneBulk(ctx, kept, done, now), nil
+			}, func(out *inboxBulkResult, hidden []string, ord map[string]int) {
+				appendMissingSkips(&out.Skipped, hidden, ord)
+			})
 	}))
-	s.handle("POST /api/v1/inbox/bulk", inboxreconcile.BulkHandler(s.inboxUp, func(w http.ResponseWriter, r *http.Request, action string, raw []inboxreconcile.BulkTarget, rf *inboxreconcile.BulkFilter, asOf, now time.Time) {
-		res := s.setInboxBulk(r.Context(), action, toBulkTargets(raw), rf, asOf, now)
-		out := inboxBulkReply{Action: action, inboxBulkResult: res, IDs: make([]string, 0, len(res.Changed))}
-		for _, it := range res.Changed {
-			out.IDs = append(out.IDs, it.ID)
-		}
-		if action != bulkReopen && len(out.IDs) > 0 {
-			out.Undo = &inboxBulkUndo{Action: bulkReopen, IDs: out.IDs}
-		}
-		apierr.WriteJSON(w, out)
+	s.handle("POST /api/v1/inbox/bulk", inboxreconcile.BulkHandler(s.inboxUp, func(
+		w http.ResponseWriter, r *http.Request, action string, raw []inboxreconcile.BulkTarget,
+		rf *inboxreconcile.BulkFilter, asOf, now time.Time,
+	) {
+		inboxcontext.ServeBulk(inboxVisGate(s), w, r, rf != nil, toBulkTargets(raw),
+			func(t inboxBulkTarget) string { return t.ID },
+			func(ctx context.Context, kept []inboxBulkTarget) (inboxBulkReply, error) {
+				res := s.setInboxBulk(ctx, action, kept, rf, asOf, now)
+				ids, undoAction, undoIDs := inboxcontext.BuildBulkReply(action, bulkReopen, res.Changed, func(it InboxItem) string { return it.ID })
+				out := inboxBulkReply{Action: action, inboxBulkResult: res, IDs: ids}
+				if undoAction != "" {
+					out.Undo = &inboxBulkUndo{Action: undoAction, IDs: undoIDs}
+				}
+				return out, nil
+			}, func(out *inboxBulkReply, hidden []string, ord map[string]int) {
+				appendMissingSkips(&out.Skipped, hidden, ord)
+			})
 	}))
 }
 
@@ -322,7 +347,7 @@ func (s *Service) SyncInboxTaskLink(ctx context.Context, item assistantwire.Exte
 	var notify []assistantwire.InboxChangedItem
 	b.mu.Lock()
 	if it := b.items[string(item)]; it != nil {
-		delete(b.listMemo.kept, it.ID)
+		b.listMemo.forget(it.ID)
 		changed := false
 		if clearTask != "" {
 			if it.Agent != nil && it.Agent.TodoID == string(clearTask) {

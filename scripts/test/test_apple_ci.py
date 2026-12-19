@@ -2257,7 +2257,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
     def test_only_the_offline_test_build_uses_the_ci_compiler_settings(self):
         script = SCRIPT.read_text()
         settings = ("GCC_GENERATE_DEBUGGING_SYMBOLS=NO COMPILER_INDEX_STORE_ENABLE=NO\n"
-                    "    'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 150')")
+                    "    'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 100')")
         self.assertIn("  IOS_BUILD_SPEED=(" + settings, script)
         self.assertEqual(script.count('"${IOS_BUILD_SPEED[@]}"'), 1)
         build = script.index("ci_run 'Build iOS offline unit tests'")
@@ -2267,6 +2267,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         for path in ("apple/project.yml", "scripts/app/sim.sh", "scripts/release/release.sh"):
             text = (ROOT / path).read_text()
             self.assertNotIn("driver-batch-size-limit", text, path)
+            self.assertNotIn("driver-batch-count", text, path)
             self.assertNotIn("COMPILER_INDEX_STORE_ENABLE", text, path)
 
     def test_budgets_respect_pre_split_baseline_and_reviewed_unsigned_build_limit(self):

@@ -1129,7 +1129,7 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "server/internal/assistant/settings_alias_test.go": {
+    "server/internal/assistant/settings/integration/settings_alias_test.go": {
       "reason": "Baseline regression fixture or exact compatibility assertion for a persisted contract.",
       "tokens": [
         "jarvis_settings"
@@ -1713,10 +1713,27 @@
       "path_tokens": [],
       "external_refs": []
     },
+    "integrations/antigravity/test/queue-handoff.test.js": {
+      "reason": "Regression fixture verifies a mismatched legacy closing context tag is rejected from typed resources.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
     "integrations/runtime-sdk/lib/items.js": {
       "reason": "Runtime SDK content parser recognizes the legacy context block marker.",
       "tokens": [
         "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "integrations/traex/internal/traexstore/promptclass.go": {
+      "reason": "TRAE rollout prompt classifier recognizes legacy context block and resource markers.",
+      "tokens": [
+        "jarvis",
+        "jarvis-context"
       ],
       "path_tokens": [],
       "external_refs": []
@@ -1754,7 +1771,7 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "server/internal/assistant/notified_snapshot_test.go": {
+    "server/internal/assistant/notifylog/snapshot_list_test.go": {
       "reason": "The notified-snapshot title-injection test uses the previous product runtime context tag as a hostile fixture and asserts it stays inside the quoted snapshot structure.",
       "tokens": [
         "jarvis-context"

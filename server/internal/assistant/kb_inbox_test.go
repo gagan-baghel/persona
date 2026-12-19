@@ -28,7 +28,7 @@ type kbInboxFixture struct {
 
 func newKBInboxFixture(t *testing.T) *kbInboxFixture {
 	t.Helper()
-	s := newKBService(t, newFakeHub())
+	s := newKBService(t, func() *fakeHub { h := newFakeHub(); h.inbox = newFakeInbox(); return h }())
 	e := kbEng(t, s)
 	f := &kbInboxFixture{t: t, s: s, e: e, at: time.Now().Add(-2 * time.Hour).Truncate(time.Minute).UTC()}
 	f.chat = &kb.Chat{ID: kb.ChatID("larkx", "c1"), Source: "larkx", SourceID: "c1", Connector: "larkx", Kind: "group", Name: "Release group"}

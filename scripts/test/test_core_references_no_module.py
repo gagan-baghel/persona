@@ -133,7 +133,7 @@ class CoreReferencesNoModuleTests(unittest.TestCase):
 
     def test_scope_is_both_tiers_selected_by_tier(self):
         c = cp.Core()
-        for f in ("server/internal/hub/hub.go", "web/src/lib/model-config.ts", "web/src/views/chat/ChatView.tsx",
+        for f in ("server/internal/hub/hub.go", "web/src/lib/model-config.ts", "web/src/views/shell/chat/ChatView.tsx",
                   "web/src/App.tsx", "android/core/hub/src/main/kotlin/A.kt", "android/feature/agents/src/main/kotlin/A.kt",
                   "android/app/src/main/kotlin/A.kt"):
             self.assertTrue(in_scope(c, f), f)
@@ -144,14 +144,14 @@ class CoreReferencesNoModuleTests(unittest.TestCase):
     def test_a_panel_file_that_imports_a_module_is_reported(self):
         # Without selecting by tier these would be green: a panel file in web, in Android, and a headless web file.
         bad_web = 'import { Page } from "../../modules/health/page";\n'
-        found = scan(texts={"web/src/views/chat/ChatView.tsx": bad_web,
+        found = scan(texts={"web/src/views/shell/chat/ChatView.tsx": bad_web,
                             "web/src/lib/model-config.ts": bad_web,
                             "android/feature/agents/src/main/kotlin/A.kt": "import persona.module.voice.VoiceModule\n",
                             "android/app/src/main/java/persona/android/Modules.kt": "import persona.module.voice.VoiceModule\n",
                             "web/src/modules/lark/page.ts": bad_web,  # a module may reach its own files
                             "web/src/views/chat/ok.tsx": 'import { x } from "../../lib/model-config";\n'})
         self.assertEqual(sorted(l.split(":")[0] for l in found),
-                         ["android/feature/agents/src/main/kotlin/A.kt", "web/src/lib/model-config.ts", "web/src/views/chat/ChatView.tsx"])
+                         ["android/feature/agents/src/main/kotlin/A.kt", "web/src/lib/model-config.ts", "web/src/views/shell/chat/ChatView.tsx"])
 
     # The rules themselves, on sample text.
     def test_go_rule(self):

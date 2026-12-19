@@ -24,7 +24,7 @@ vi.mock("./reports", async (orig) => ({
   ...(await orig<typeof import("./reports")>()),
   startHealthConversation: () => (hub.started++, hub.start()),
 }));
-vi.mock("../../views/chat/ChatView", () => ({
+vi.mock("../../views/shell/chat/ChatView", () => ({
   ChatView: ({ mid, sid, headerActions, placeholder, landAt }: { mid: string; sid: string; headerActions?: React.ReactNode; placeholder?: string; landAt?: string }) => <div><p data-chat data-placeholder={placeholder} data-at={landAt}>{`${mid}/${sid}`}</p>{headerActions}</div>,
 }));
 

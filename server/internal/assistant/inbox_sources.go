@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -97,15 +98,25 @@ func (s *Service) inboxSourceOptions(ctx context.Context, lang i18n.Lang) ([]ass
 	return slices.SortedFunc(maps.Values(seen), assistantwire.CompareInboxSourceOptions), nil
 }
 
+func (s *Service) inboxPresence(r *http.Request) *assistantwire.InboxStoredSources {
+	stored, known := s.inboxStoredSources(r.Context())
+	if !known {
+		return nil
+	}
+	return &stored
+}
+
 // inboxStoredSources reports every built-in source the manager retains, not only the sources in the bounded list.
 // Memory covers changes not saved yet; the store also covers completed history memory no longer holds. A failed store
 // read makes the answer unknown, never an empty archive, so clients keep their previous source entries visible.
 func (s *Service) inboxStoredSources(ctx context.Context) (assistantwire.InboxStoredSources, bool) {
-	seen := map[string]bool{}
 	b := &s.inbox
 	b.mu.Lock()
-	for _, it := range b.items {
-		seen[it.Source] = true
+	out, cached := b.listMemo.current.Sources(len(b.items))
+	if !cached {
+		for _, it := range b.items {
+			inboxview.IncludeSource(&out, it.Source)
+		}
 	}
 	b.mu.Unlock()
 	if st := s.inboxDB(); st != nil {
@@ -115,16 +126,7 @@ func (s *Service) inboxStoredSources(ctx context.Context) (assistantwire.InboxSt
 			return assistantwire.InboxStoredSources{}, false
 		}
 		for _, source := range sources {
-			seen[source] = true
-		}
-	}
-	var out assistantwire.InboxStoredSources
-	for source := range seen {
-		switch source {
-		case "lark", "larkcli":
-			out.Lark = true
-		case "mail":
-			out.Mail = true
+			inboxview.IncludeSource(&out, source)
 		}
 	}
 	return out, true

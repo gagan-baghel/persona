@@ -218,6 +218,10 @@ type ModelCompleteParams struct {
 	Messages    []ModelMessage `json:"messages"`
 	// MaxTokens is the room for the answer (default 4096, at most 64000).
 	MaxTokens int `json:"max_tokens,omitempty"`
+	// Temperature optionally overrides sampling temperature (schema range 0..2).
+	// A pointer distinguishes an explicit 0 from an omitted field; the ai layer
+	// applies each protocol's own range and thinking-compatibility rules.
+	Temperature *float64 `json:"temperature,omitempty"`
 	// JSONSchema asks for a JSON value matching this schema: the result's json has it.
 	JSONSchema json.RawMessage `json:"json_schema,omitempty"`
 	// TimeoutSeconds bounds the whole call, a second try for json_schema included (default 120, at most 600).

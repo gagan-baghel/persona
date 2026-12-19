@@ -102,6 +102,9 @@ func TestCompactScheduleFollowupTags(t *testing.T) {
 }
 
 func TestCompactCallsAndAdvancedRoutes(t *testing.T) {
+	if err := ValidateCompactCall("agent_send", json.RawMessage(`{"machine":"local","session_id":"agent-1","text":"Rebase branch","effort":"low"}`)); err != nil {
+		t.Fatalf("compact agent_send with effort rejected: %v", err)
+	}
 	for _, tc := range []struct{ name, raw, alternate string }{
 		{"agent_send", `{"machine":"local","session_id":"agent-1","text":"Check status","wait_seconds":10}`, AdvancedSendTool},
 		{"schedule_followup", `{"at":"1h","prompt":"Check status","every":"1h"}`, "schedule_routine"},

@@ -15,7 +15,7 @@ const seen = vi.hoisted(() => ({
   fail: false, failNewAgent: false, failed: 0,
   sidebarFull: 0, sidebarRail: 0, panelLoads: 0, splitLoads: 0, trayLoads: 0, usageLoads: 0,
 }));
-vi.mock("./views/Palette", async () => {
+vi.mock("./views/shell/overlays/Palette", async () => {
   const { useEffect } = await import("react");
   return {
     Palette: ({ open }: { open: boolean }) => {
@@ -33,17 +33,17 @@ vi.mock("./views/NewAgent", () => ({
     return null;
   },
 }));
-vi.mock("./views/Sidebar", () => ({
+vi.mock("./views/shell/navigation/Sidebar", () => ({
   Sidebar: () => { seen.sidebarFull++; return null; },
   SidebarRail: () => { seen.sidebarRail++; return null; },
 }));
 vi.mock("./views/Home", () => ({ Home: () => null }));
-vi.mock("./views/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
-vi.mock("./views/SidePanel", () => {
+vi.mock("./views/shell/overlays/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
+vi.mock("./views/shell/overlays/SidePanel", () => {
   seen.panelLoads++;
   return { SidePanel: () => <aside data-panel-loaded /> };
 });
-vi.mock("./views/assistant/AssistantTrayContents", () => {
+vi.mock("./views/shell/overlays/AssistantTrayContents", () => {
   seen.trayLoads++;
   return { AssistantTrayContents: () => <section data-tray-loaded /> };
 });
@@ -51,12 +51,12 @@ vi.mock("./views/UsagePopover", () => {
   seen.usageLoads++;
   return { UsagePopover: ({ open }: { open: boolean }) => <div data-usage-loaded={open} /> };
 });
-vi.mock("./views/SplitStage", () => {
+vi.mock("./views/shell/overlays/SplitStage", () => {
   seen.splitLoads++;
   return { SplitStage: () => <section data-stage-loaded /> };
 });
-vi.mock("./views/ShortcutHelp", async load => {
-  const real = await load<typeof import("./views/ShortcutHelp")>();
+vi.mock("./views/shell/overlays/ShortcutHelp", async load => {
+  const real = await load<typeof import("./views/shell/overlays/ShortcutHelp")>();
   const { useEffect } = await import("react");
   const { useHelpOpen } = await import("./lib/shortcut-help");
   return { ...real, ShortcutHelp: () => {

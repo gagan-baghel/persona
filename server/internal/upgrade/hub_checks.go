@@ -281,10 +281,23 @@ func ClientCompatible() ClientCompatibility { return ClientCompatibility{"compat
 func ClientTooOld() ClientCompatibility     { return ClientCompatibility{"app_too_old"} }
 func HubTooOld() ClientCompatibility        { return ClientCompatibility{"hub_too_old"} }
 
+// ApplyAppBuildFloor reports whether the single MinAppBuild integer is compared
+// with a client's native build number. The native platforms number builds on
+// incompatible scales (iOS uses a 12-digit UTC timestamp, HarmonyOS a 7-digit
+// value, Android a 6-digit version code), so one integer floor cannot span
+// them until per-platform floors exist. Web serves the Hub-selected build and
+// the hub CLI reports no native build (it sends no app-build header); both are
+// exempt from the native build comparison. The protocol floor still applies.
+func ApplyAppBuildFloor(platform string) bool {
+	return !strings.EqualFold(strings.TrimSpace(platform), "web") &&
+		!strings.EqualFold(strings.TrimSpace(platform), "cli")
+}
+
 func (p HubPolicy) CheckClient(hubProtocol, build, clientProtocol, minHubProtocol int, applyAppBuildFloor bool) ClientCompatibility {
 	floors := p.rules.Client
 	switch {
-	// Web skips only the native build comparison. Either floor requires both declarations.
+	// Either floor requires both declarations; ApplyAppBuildFloor exempts Web
+	// and the CLI from the native build comparison.
 	case (floors.MinClientProtocol > 0 || floors.MinAppBuild > 0) && (clientProtocol <= 0 || minHubProtocol <= 0),
 		floors.MinClientProtocol > 0 && clientProtocol < floors.MinClientProtocol,
 		applyAppBuildFloor && floors.MinAppBuild > 0 && build < floors.MinAppBuild:

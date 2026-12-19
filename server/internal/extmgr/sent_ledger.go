@@ -105,9 +105,14 @@ func (h *Manager) recordSent(ctx context.Context, s connector.Sent) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if _, err := st.RecordSentAsUser(ctx, row); err != nil {
+	id, err := st.RecordSentAsUser(ctx, row)
+	if err != nil {
 		h.logf("sent ledger: %s: %v", s.Action, err)
+		return
 	}
+	row.ID = id
+	row.SettledSeq = id
+	h.notifySendFact(row, id)
 }
 
 // sentRow is the ledger's row for s: what the connector's arguments say of where it went and what it said, who asked
@@ -181,7 +186,9 @@ func sentRowWithConnector(s connector.Sent, trace *sentTrace, c connector.Connec
 			through["expires_at"] = p.Expires.UTC().Format(time.RFC3339)
 		}
 	}
+	eventID := outboundvoice.EnsureEventIDInMap(through, "")
 	row.LetThrough = mustJSON(through)
+	row.OutboundEventID = connectorwire.OutboundEventID(eventID)
 	row.OriginKind = connectorwire.SentOriginAPI
 	// A gated call is a conversation's tool call, its arguments the model's; a connector's card cannot edit them.
 	row.Authored = proto.SentAuthoredModel
@@ -454,6 +461,7 @@ func (ps *extensions) extensionSentRecord(ctx context.Context, id string, raw js
 	if v := shortValue(p.Setting); v != "" {
 		through["setting"] = v
 	}
+	eventID := outboundvoice.EnsureEventIDInMap(through, "")
 	summary := strings.TrimSpace(cleanText(p.Summary))
 	if summary == "" {
 		summary = strings.TrimSuffix(strings.TrimSpace(p.Contribution+": "+brief), ":")
@@ -462,7 +470,8 @@ func (ps *extensions) extensionSentRecord(ctx context.Context, id string, raw js
 	row := db.SentAsUser{At: time.Now(), Connector: p.Contribution, Action: sentRecordAction, Target: mustJSON(target),
 		Text: cutRunes(cleanText(*p.Text), connector.SentTextMost), Summary: cutRunes(strings.TrimSpace(summary), sentSummaryMost),
 		Origin: mustJSON(origin), LetThrough: mustJSON(through), MessageRef: proto.CleanMessageRef(p.MessageRef),
-		OriginKind: connectorwire.SentOriginAPI, Authored: authored, ToneCard: p.ToneCard}
+		OriginKind: connectorwire.SentOriginAPI, Authored: authored, ToneCard: p.ToneCard,
+		OutboundEventID: connectorwire.OutboundEventID(eventID)}
 	if p.ToneCardVersion != nil {
 		row.ToneCardVersion = *p.ToneCardVersion
 	}
@@ -482,9 +491,15 @@ func (ps *extensions) extensionSentRecord(ctx context.Context, id string, raw js
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if _, err := st.RecordSentAsUser(ctx, row); err != nil {
+	rowID, err := st.RecordSentAsUser(ctx, row)
+	if err != nil {
 		ps.logf("sent ledger: %s: %s: %v", id, p.Contribution, err)
 		return nil, errors.New("sent.record: the ledger could not be written")
+	}
+	if ps.h != nil {
+		row.ID = rowID
+		row.SettledSeq = rowID
+		ps.h.notifySendFact(row, rowID)
 	}
 	return struct{}{}, nil
 }
@@ -557,6 +572,13 @@ func (h *Manager) RecordNodeSent(ctx context.Context, machineID string, raw json
 	if !nodeSentWrite(method, path) || !strings.HasPrefix(path, "/") {
 		return nil, &rpc.Error{Code: "invalid_params", Message: "lark.sent: method and path must name a write or an Agent API side-effecting GET/HEAD"}
 	}
+	if p.LetThrough.Kind == proto.LarkThroughObserve {
+		if (method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch) ||
+			len(p.Path) > maxNodeDocObservePathBytes || !isNodeDocObservePath(p.Path) {
+			return nil, &rpc.Error{Code: "invalid_params", Message: "lark.sent: observe-only report requires a document route"}
+		}
+		return struct{}{}, nil
+	}
 	through, err := nodeLetThrough(p.LetThrough)
 	if err != nil {
 		return nil, &rpc.Error{Code: "invalid_params", Message: "lark.sent: " + err.Error()}
@@ -576,6 +598,7 @@ func (h *Manager) RecordNodeSent(ctx context.Context, machineID string, raw json
 	if p.LetThrough.Kind == proto.LarkThroughRule && h.isUserLarkRule(p.LetThrough.Rule) {
 		through["user_rule"] = true
 	}
+	nodeEventID := outboundvoice.EnsureEventIDInMap(through, "")
 	st, _ := h.store.(sentStore)
 	if st == nil {
 		return nil, &rpc.Error{Code: "no_database", Message: "lark.sent: no database, there is no ledger"}
@@ -595,7 +618,8 @@ func (h *Manager) RecordNodeSent(ctx context.Context, machineID string, raw json
 	row := db.SentAsUser{At: time.Now(), Connector: connector.Lark, Action: action, Target: mustJSON(target),
 		Text: cutRunes(cleanText(p.Text), connector.SentTextMost), Summary: cutRunes(action, sentSummaryMost),
 		Origin: mustJSON(origin), LetThrough: mustJSON(through),
-		OriginKind: connectorwire.SentOriginAPI, NodeID: wireids.MachineID(machineID)}
+		OriginKind: connectorwire.SentOriginAPI, NodeID: wireids.MachineID(machineID),
+		OutboundEventID: connectorwire.OutboundEventID(nodeEventID)}
 	if createsMessage(method, path) { // the answer's id is the message's only when the route made one
 		row.MessageRef = proto.CleanMessageRef(p.MessageRef)
 	}
@@ -671,10 +695,14 @@ func (h *Manager) RecordNodeSent(ctx context.Context, machineID string, raw json
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if _, err := st.RecordSentAsUser(ctx, row); err != nil {
+	rowID, err := st.RecordSentAsUser(ctx, row)
+	if err != nil {
 		h.logf("sent ledger: %s: %s: %v", machineID, action, err)
 		return nil, errors.New("lark.sent: the ledger could not be written")
 	}
+	row.ID = rowID
+	row.SettledSeq = rowID
+	h.notifySendFact(row, rowID)
 	return struct{}{}, nil
 }
 
@@ -825,6 +853,8 @@ func gatePathIDs(path string) map[string]string {
 
 // sentLedgerNow is the clock the prune reads (tests pin it).
 var sentLedgerNow = time.Now
+
+func newSentEventID() string { return outboundvoice.NewOutboundEventID() }
 
 // pruneSentLedger deletes the rows older than the days the ledger is kept (sent_ledger_days). The cut is counted in
 // UTC: in local time, N calendar days back across a DST change is N×24 h ± 1 h.

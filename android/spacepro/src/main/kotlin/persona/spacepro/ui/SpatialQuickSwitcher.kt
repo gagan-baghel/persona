@@ -88,6 +88,7 @@ sealed interface QuickSwitchTarget {
     data class AgentSession(val session: Session, val machineName: String) : QuickSwitchTarget
     data class Workbench(val destination: HubWebDestination) : QuickSwitchTarget
     data class RemoteScreen(val machine: Machine) : QuickSwitchTarget
+    data class StarredMessage(val snapshot: persona.core.contracts.api.StarredSnapshot) : QuickSwitchTarget
 }
 
 data class QuickSwitchEntry(
@@ -112,7 +113,7 @@ object SpatialQuickSwitcherModel {
         workbenchTitle: (HubWebDestination) -> String = { it.name },
     ): List<QuickSwitchEntry> {
         val entries = mutableListOf<QuickSwitchEntry>()
-        val machinesById = state.machines.associateBy(Machine::id)
+        val machinesById = state.machineById
         val actionable = state.actionableCountBySession
 
         val restorable = SpatialWorkspacePrefs.resolveAvailable(savedWorkspace, state)
@@ -139,9 +140,9 @@ object SpatialQuickSwitcherModel {
                 subtitle = subtitle,
                 target = QuickSwitchTarget.AgentSession(session, machineName),
                 badgeCount = actionable[session.key] ?: 0,
-                priority = when (session.foldedState) {
-                    AgentState.NeedsYou -> 1
-                    AgentState.Working -> 2
+                priority = when {
+                    state.isSessionNeedsYou(session) -> 1
+                    session.foldedState == AgentState.Working -> 2
                     else -> 4
                 },
             )
@@ -163,7 +164,7 @@ object SpatialQuickSwitcherModel {
             val count = when (dest) {
                 HubWebDestination.Inbox -> state.hubParity.openInboxCount
                 HubWebDestination.Todos -> state.hubParity.openTodosCount
-                HubWebDestination.Machines -> state.machines.count { it.online }
+                HubWebDestination.Machines -> state.onlineMachineCount
                 else -> 0
             }
             entries += QuickSwitchEntry(
@@ -176,13 +177,28 @@ object SpatialQuickSwitcherModel {
             )
         }
 
-        state.machines.filter { it.online }.forEach { machine ->
+        state.onlineMachines.forEach { machine ->
             entries += QuickSwitchEntry(
                 id = "screen:${machine.id}",
                 title = machine.displayName,
                 subtitle = machine.os.orEmpty(),
                 target = QuickSwitchTarget.RemoteScreen(machine),
                 priority = 7,
+            )
+        }
+
+        state.starredMessages.snapshots.forEach { star ->
+            val snippet = star.text.trim().replace('\n', ' ').take(96)
+            val title = listOfNotNull(
+                star.title.takeIf(String::isNotBlank),
+                star.speaker.takeIf(String::isNotBlank),
+            ).joinToString(" · ").ifBlank { snippet.take(40) }
+            entries += QuickSwitchEntry(
+                id = "star:${star.id ?: "${star.machineId}:${star.sessionId}:${star.itemId}"}",
+                title = title,
+                subtitle = snippet,
+                target = QuickSwitchTarget.StarredMessage(star),
+                priority = 5,
             )
         }
 
@@ -312,13 +328,14 @@ fun SpatialQuickSwitcherOverlay(
     val palette = LocalSpatialPalette.current
     val confirmHaptic = rememberSpatialConfirmHaptic()
     val playSound = rememberSpatialAudioFeedback()
-    var query by remember { mutableStateOf("") }
-    var highlightedIndex by remember { mutableIntStateOf(0) }
-    var remoteHits by remember { mutableStateOf<List<AssistantSearchResult>>(emptyList()) }
-    var remoteHitsQuery by remember { mutableStateOf("") }
+    val switcherHubGen = state.machineTelemetry.hubGeneration
+    var query by remember(switcherHubGen) { mutableStateOf("") }
+    var highlightedIndex by remember(switcherHubGen) { mutableIntStateOf(0) }
+    var remoteHits by remember(switcherHubGen) { mutableStateOf<List<AssistantSearchResult>>(emptyList()) }
+    var remoteHitsQuery by remember(switcherHubGen) { mutableStateOf("") }
     val queryFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(query, onSearchChats) {
+    LaunchedEffect(switcherHubGen, query, onSearchChats) {
         val searchFn = onSearchChats
         val trimmed = query.trim()
         remoteHits = emptyList()
@@ -591,6 +608,7 @@ private fun QuickSwitchRow(
         is QuickSwitchTarget.AgentSession -> R.drawable.ic_lucide_terminal
         is QuickSwitchTarget.Workbench -> hubWebDestinationIconRes(target.destination)
         is QuickSwitchTarget.RemoteScreen -> R.drawable.ic_spacepro_screen
+        is QuickSwitchTarget.StarredMessage -> R.drawable.ic_lucide_star_filled
     }
     val kindRes = when (entry.target) {
         is QuickSwitchTarget.RestoreWorkspace -> R.string.spacepro_quick_switcher_kind_workbench
@@ -600,6 +618,7 @@ private fun QuickSwitchRow(
         is QuickSwitchTarget.AgentSession -> R.string.spacepro_quick_switcher_kind_agent
         is QuickSwitchTarget.Workbench -> R.string.spacepro_quick_switcher_kind_workbench
         is QuickSwitchTarget.RemoteScreen -> R.string.spacepro_quick_switcher_kind_screen
+        is QuickSwitchTarget.StarredMessage -> R.string.spacepro_quick_switcher_kind_starred
     }
     val kind = stringResource(kindRes)
     Row(
@@ -609,7 +628,7 @@ private fun QuickSwitchRow(
             .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
             .background(if (selected) palette.selectedSurface else palette.readingInset)
             .spatialControlFocus()
-            .spatialHoverEffect()
+            .then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
             .clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { quickSwitchResult(entry, kind, selected) }
             .padding(horizontal = 16.dp, vertical = 12.dp),

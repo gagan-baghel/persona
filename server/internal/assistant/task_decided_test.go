@@ -101,7 +101,7 @@ func TestTaskDecidedVerifiedTerminationRetiresQueuedIdle(t *testing.T) {
 	if cur := todoNow(s, todo.ID); !cur.Cancelled() || cur.DoneAt == nil {
 		t.Fatalf("termination left task open: %+v", cur.Supervision)
 	}
-	if _, ok := s.digestEntryRecheck(t.Context(), g, "", true); ok {
+	if _, ok, _ := s.digestEntryRecheck(t.Context(), g, "", true); ok {
 		t.Fatal("queued idle survived termination")
 	}
 	if got := len(sentToAgent(f)); got != before {

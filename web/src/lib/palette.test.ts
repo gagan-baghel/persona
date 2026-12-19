@@ -161,12 +161,27 @@ describe("registered commands", () => {
   });
   it("turns the machine command into one per machine, with that machine's digit", () => {
     const ran: unknown[][] = [];
-    const list = appCommands({ ...base, machines: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }], run: (...a) => void ran.push(a) });
+    // Mod+1–9: the desktop app's and an installed window's default
+    const list = appCommands({ ...base, bindings: bindingsOf({ machine: "Mod+1-9" }), machines: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }], run: (...a) => void ran.push(a) });
     const machines = list.filter((c) => c.id.startsWith("app:machine:"));
     expect(machines.map((c) => [c.title, c.chord])).toEqual([["切换到电脑：Alpha", "Mod+1"], ["切换到电脑：Beta", "Mod+2"]]);
     machines[1]!.run();
     expect(ran).toEqual([["machine", 2]]);
     expect(list.some((c) => c.id === "app:machine")).toBe(false);
+  });
+  it("still lists one per machine where the command has no key (a browser tab's default, #23189)", () => {
+    const ran: unknown[][] = [];
+    const list = appCommands({ ...base, machines: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }], run: (...a) => void ran.push(a) });
+    expect(base.bindings.machine).toBe("");
+    const machines = list.filter((c) => c.id.startsWith("app:machine:"));
+    expect(machines.map((c) => [c.title, c.chord])).toEqual([["切换到电脑：Alpha", undefined], ["切换到电脑：Beta", undefined]]);
+    expect(machines.map((c) => commandKeys(c, "other"))).toEqual([[], []]);
+    machines[0]!.run();
+    expect(ran).toEqual([["machine", 1]]);
+    expect(list.some((c) => c.id === "app:machine")).toBe(false);
+    // and with the key the user gave it
+    const rebound = appCommands({ ...base, bindings: bindingsOf({ machine: "Mod+Alt+Shift+1-9" }), machines: [{ id: "a", name: "Alpha" }] });
+    expect(rebound.find((c) => c.id === "app:machine:1")!.chord).toBe("Mod+Alt+Shift+1");
   });
   it("puts commands without a shortcut after, as given", () => {
     const extra: PaletteCommand = { id: "app:new-agent", title: "新建 Agent", run: () => {} };

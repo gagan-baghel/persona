@@ -50,6 +50,12 @@ type Module struct {
 	host       Host
 	history    History
 	extensions *Binding
+
+	// Reconciliation is accessed only by the module loop and its sequential
+	// test calls, so it needs no separate lock.
+	reconcileLast time.Time
+	missingSince  map[string]time.Time
+	lastCoverage  string
 }
 
 func New(h Host, history History) Module { return Module{host: h, history: history} }
@@ -70,7 +76,7 @@ func muted(ctx context.Context, st Store) bool {
 	return err != nil || off
 }
 
-func (m Module) loop(ctx context.Context) {
+func (m *Module) loop(ctx context.Context) {
 	start := time.Now()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -95,11 +101,12 @@ func (m Module) loop(ctx context.Context) {
 	}
 }
 
-func (m Module) round(ctx context.Context, source string, now time.Time, grace bool) {
+func (m *Module) round(ctx context.Context, source string, now time.Time, grace bool) {
 	st := m.host.JobStore()
 	if st == nil || !m.host.JobReady(ctx) || st.SupervisedJobsWritable(ctx) != nil {
 		return
 	}
+	m.reconcileHistorySources(ctx, st, now, source != "")
 	jobs, err := st.DueSupervisedJobs(ctx, now, source)
 	if err != nil {
 		m.host.Logf("background job scan: %v", err)
@@ -207,7 +214,11 @@ func (m Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnap
 		} else {
 			j.ConsecutiveProbeErr = 0
 		}
-		j = modeladapt.Observe(j, s)
+		if grace {
+			j = modeladapt.ObserveStartup(j, s)
+		} else {
+			j = modeladapt.Observe(j, s)
+		}
 		if backoff != nil {
 			scheduleRetry(&j, backoff.RetryAfter())
 		}

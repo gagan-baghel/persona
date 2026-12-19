@@ -233,7 +233,7 @@ class SelectionRuleTests(unittest.TestCase):
                                  f"RUNTIME_PREFIXES key {key} leaked")
             for secret in ("GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY"):
                 self.assertNotIn(secret, built)
-            self.assertEqual(built["GOFLAGS"], ste.with_trimpath("-gcflags=all=-dwarf=false -ldflags=-w"))
+            self.assertEqual(built["GOFLAGS"], ste.with_trimpath("-gcflags=all=-dwarf=false -ldflags=-w -p=2"))
             self.assertEqual(built["GOWORK"], "off")
             self.assertEqual(built["LANG"], "C.UTF-8")
 
@@ -538,6 +538,10 @@ class MergeVerifyRepoTests(unittest.TestCase):
             "GIT_AUTHOR_EMAIL": "test@example.com",
             "GIT_COMMITTER_NAME": "Test User",
             "GIT_COMMITTER_EMAIL": "test@example.com",
+            "PERSONA_CI_HOST": "",
+            "PERSONA_CI_HOST_MARKER": str(self.root_tmp / "absent-ci-host-marker"),
+            "PERSONA_CI_SLOT": "",
+            "PERSONA_CI_TICKET": "",
         })
         self.git("init", "-q", "-b", "main")
         self.git("config", "commit.gpgSign", "false")

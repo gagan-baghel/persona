@@ -3,7 +3,8 @@
 // before (only Settings shows the list, to add one from).
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { errorText } from "../lib/api";
-import { addHub, here, hostOf, hubTitle, normalizeHubURL, removeHub, renameHub, restoreHub, type SavedHub } from "../lib/hubs";
+import { here, hostOf, hubTitle, type SavedHub } from "../lib/hubs";
+import { addHub, normalizeHubURL, removeHub, renameHub, restoreHub } from "../lib/hubs-manage";
 import { Button, Dialog, IconButton, toast, type ToastAction } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { Group, Pill, Row } from "./settings/SettingsParts";

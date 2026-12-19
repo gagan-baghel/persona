@@ -21,7 +21,7 @@ import type { Item, Session } from "../lib/types";
 import { NO_WORKFLOW_CALLS } from "../lib/workflows";
 import { ChatContext } from "../views/chat/chat-context";
 import { SegmentView } from "../views/chat/SegmentView";
-import { SessionRow } from "../views/Sidebar";
+import { SessionRow } from "../views/shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "../views/SidebarRowHover";
 import { OriginMark } from "./ChannelMark";
 

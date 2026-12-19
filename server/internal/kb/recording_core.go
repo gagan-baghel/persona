@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/recordingspeakers/recordingspeakersadapt"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -19,6 +20,71 @@ func RecordingCore(e *Engine) recordingwire.Core { return recordingCore{e} }
 
 type recordingCore struct{ e *Engine }
 
+// KBDoc exposes the domain-neutral coarse document store. It forwards one-for-one
+// to the engine's kbdoc use cases; a nil engine fails closed with
+// kbdoc.CodeUnavailable exactly as kbdocadapt.Adapter does. This thin in-package
+// forwarder exists because kb cannot import kb/kbdocadapt (that package imports
+// kb); it adds no state or logic of its own.
+func (c recordingCore) KBDoc() recordingwire.KBDocStore {
+	if c.e == nil {
+		return recordingKBDoc{}
+	}
+	return recordingKBDoc{docs: c.e.KBDoc()}
+}
+
+// recordingKBDoc adapts *KBDoc's CommitDomain name to the port's Commit and adds
+// the nil-engine guard. Every other method already matches the port signature.
+type recordingKBDoc struct{ docs *KBDoc }
+
+func (d recordingKBDoc) Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.CommitReceipt, error) {
+	if d.docs == nil {
+		return kbdoc.CommitReceipt{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.CommitDomain(ctx, c)
+}
+func (d recordingKBDoc) UpdateBook(ctx context.Context, id kbdoc.DomainID, p kbdoc.BookPatch) (int64, error) {
+	if d.docs == nil {
+		return 0, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.UpdateBook(ctx, id, p)
+}
+func (d recordingKBDoc) PutAsset(ctx context.Context, id kbdoc.DomainID, a kbdoc.AssetPut) (kbdoc.AssetRef, error) {
+	if d.docs == nil {
+		return kbdoc.AssetRef{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.PutAsset(ctx, id, a)
+}
+func (d recordingKBDoc) GetAsset(ctx context.Context, id kbdoc.DomainID, assetID kbdoc.AssetID, offset, max int64) (kbdoc.AssetChunk, error) {
+	if d.docs == nil {
+		return kbdoc.AssetChunk{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.GetAsset(ctx, id, assetID, offset, max)
+}
+func (d recordingKBDoc) ReadSnapshot(ctx context.Context, id kbdoc.DomainID, parts ...kbdoc.DocKind) (kbdoc.Snapshot, error) {
+	if d.docs == nil {
+		return kbdoc.Snapshot{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.ReadSnapshot(ctx, id, parts...)
+}
+func (d recordingKBDoc) ReadPart(ctx context.Context, id kbdoc.DomainID, kind kbdoc.DocKind) (kbdoc.DocPart, error) {
+	if d.docs == nil {
+		return kbdoc.DocPart{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.ReadPart(ctx, id, kind)
+}
+func (d recordingKBDoc) ReadBook(ctx context.Context, id kbdoc.DomainID, book kbdoc.BookName) (kbdoc.BookPatch, error) {
+	if d.docs == nil {
+		return kbdoc.BookPatch{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.ReadBook(ctx, id, book)
+}
+func (d recordingKBDoc) List(ctx context.Context, q kbdoc.ListQuery) (kbdoc.ListPage, error) {
+	if d.docs == nil {
+		return kbdoc.ListPage{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.List(ctx, q)
+}
+
 // The read group.
 
 func (c recordingCore) ReadOnly() bool       { return c.e.Store.ReadOnly() }
@@ -28,29 +94,9 @@ func (c recordingCore) Recording(id recordingwire.ID) (*Recording, bool) {
 }
 func (c recordingCore) Recordings() []*Recording          { return c.e.Store.Recordings() }
 func (c recordingCore) RecordingName(r *Recording) string { return c.e.recordingName(r) }
-func (c recordingCore) RecordingSnapshot(id recordingwire.ID) (recordingwire.Files, error) {
-	files, err := c.e.Store.recordingSnapshot(string(id))
-	return portFiles(files), err
-}
 func (c recordingCore) RecordSnapshot(id recordingwire.ID) (recordingwire.Files, *Meeting, HubTranscript, error) {
 	files, m, hub, err := c.e.Store.recordSnapshot(string(id))
 	return portFiles(files), m, hub, err
-}
-func (c recordingCore) ReadMinutes(id recordingwire.ID) (*Minutes, error) {
-	return c.e.Store.ReadMinutes(string(id))
-}
-func (c recordingCore) ReadRecap(id recordingwire.ID) (*DayRecap, error) {
-	return c.e.Store.readRecap(string(id))
-}
-func (c recordingCore) PhotoWords(p PhotoText, clipped bool) string { return photoWords(p, clipped) }
-func (c recordingCore) PhotoBook(id recordingwire.ID) (recordingwire.PhotoBook, error) {
-	return c.e.Store.readPhotos(string(id))
-}
-func (c recordingCore) ArtifactWords(a ArtifactText, clipped bool) string {
-	return artifactWords(a, clipped)
-}
-func (c recordingCore) ArtifactBook(id recordingwire.ID) (recordingwire.ArtifactBook, error) {
-	return c.e.Store.readArtifacts(string(id))
 }
 func (c recordingCore) Tombstoned(id recordingwire.ID) bool {
 	_, gone := c.e.Store.tombstones()[string(id)]
@@ -63,9 +109,6 @@ func (c recordingCore) Deleted() []recordingwire.ID {
 		out = append(out, recordingwire.ID(id))
 	}
 	return out
-}
-func (c recordingCore) RecordingFile(id recordingwire.ID, f recordingwire.File) ([]byte, error) {
-	return c.e.Store.recordingRead(string(id), string(f))
 }
 func (c recordingCore) RecordingDays() int { return c.e.RecordingDays() }
 func (c recordingCore) TranscriptionReady() bool {
@@ -102,9 +145,6 @@ func (c recordingCore) AttributeDebateSpeakers(in recordingwire.SpeakerDebatesAt
 }
 func (c recordingCore) ResolveDebateDisplays(in recordingwire.SpeakerDisplayInput) []recordingwire.SpeakerDisplayLabel {
 	return recordingspeakersadapt.ResolveDebateDisplays(in)
-}
-func (c recordingCore) RenderTranscript(r *Recording, segs []RecordingSegment) string {
-	return c.e.Store.renderTranscript(r, segs)
 }
 func (c recordingCore) CalendarItems(kind recordingwire.CalendarKind) []recordingwire.CalendarItem {
 	items := c.e.Store.Items(string(kind))
@@ -158,17 +198,8 @@ func (c recordingCore) PutMeta(r *Recording) error {
 func (c recordingCore) PutSummary(id recordingwire.ID, text string) error {
 	return c.e.Store.putSummary(KindRecording, string(id), text, false)
 }
-func (c recordingCore) BumpPhotosRev(id recordingwire.ID, start time.Time) error {
-	return c.e.Store.bumpPhotosRev(string(id), start)
-}
-func (c recordingCore) BumpArtifactsRev(id recordingwire.ID, start time.Time) error {
-	return c.e.Store.bumpArtifactsRev(string(id), start)
-}
 func (c recordingCore) PutPhotoBook(id recordingwire.ID, b *recordingwire.PhotoBook, start time.Time, zone *time.Location) error {
 	return c.e.Store.putPhotosLocked(string(id), b, start, zone)
-}
-func (c recordingCore) PutPhotoText(id recordingwire.ID, b *recordingwire.PhotoBook, start time.Time, zone *time.Location) (bool, error) {
-	return c.e.Store.putPhotosTextLocked(string(id), b, start, zone)
 }
 func (c recordingCore) PutArtifactBook(id recordingwire.ID, b *recordingwire.ArtifactBook, start time.Time, zone *time.Location) error {
 	return c.e.Store.putArtifactsLocked(string(id), b, start, zone)

@@ -76,6 +76,7 @@ from ui_governance import (discovery, integrity, native_host_guard, pages, polic
 
 GIT_TIMEOUT = 120  # seconds for one git command; a large change lists and reads its files in a few
 LS_TREE_CHUNK = 500  # paths per git ls-tree call, well under any command-line limit
+CAT_FILE_CHUNK = 500  # blobs per git cat-file --batch call, so a large diff never waits on one cold batch
 CONFLICT = object()  # a file the two sides change in ways a merge cannot combine
 # Literal paths, a package subtree and the placement script family. The trusted
 # checker reads this declaration from the proposed version without importing it.
@@ -275,18 +276,21 @@ class Repository:
         return found
 
     def _cat(self, oids):
-        """{oid: bytes} through one git cat-file --batch."""
+        """{oid: bytes} through git cat-file --batch calls in fixed-size chunks."""
         unique = list(dict.fromkeys(oids))
-        out = self.run(["cat-file", "--batch"], data="".join(oid + "\n" for oid in unique).encode())
-        contents, at = {}, 0
-        for oid in unique:
-            end = out.index(b"\n", at)
-            header = out[at:end].split()
-            if len(header) != 3 or header[1] != b"blob":
-                raise CheckError("changed ratchets: git cat-file could not read blob {0}".format(oid))
-            size = int(header[2])
-            contents[oid] = out[end + 1:end + 1 + size]
-            at = end + 1 + size + 1  # the content, then the newline cat-file adds after it
+        contents = {}
+        for start in range(0, len(unique), CAT_FILE_CHUNK):
+            chunk = unique[start:start + CAT_FILE_CHUNK]
+            out = self.run(["cat-file", "--batch"], data="".join(oid + "\n" for oid in chunk).encode())
+            at = 0
+            for oid in chunk:
+                end = out.index(b"\n", at)
+                header = out[at:end].split()
+                if len(header) != 3 or header[1] != b"blob":
+                    raise CheckError("changed ratchets: git cat-file could not read blob {0}".format(oid))
+                size = int(header[2])
+                contents[oid] = out[end + 1:end + 1 + size]
+                at = end + 1 + size + 1  # the content, then the newline cat-file adds after it
         return contents
 
     def merged(self, path, ancestor, ours, theirs):
@@ -695,6 +699,12 @@ def ui_governance_failures(change):
             if untouched:
                 before.update(change.repo.blobs(change.base, sorted(untouched)))
                 changed.update(ui_merged(change, untouched))
+            # A retirement record must prove its owning source is gone in the merge. Fetch every
+            # newly retired path on both sides so losses() can tell deletion (None) from absent input.
+            retired_paths = set(catalogs[-1].retirements_from(catalogs[0]))
+            if retired_paths:
+                before.update(change.repo.blobs(change.base, sorted(retired_paths)))
+                changed.update(ui_merged(change, sorted(retired_paths)))
             failures.extend(catalogs[0].losses(catalogs[1], before=before, after=changed))
             failures.extend(ui_move_failures(change, moves, owners))
             if moves and failures:

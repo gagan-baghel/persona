@@ -12,7 +12,7 @@ import {
   type UIPlacementEntry,
   type UIPlacementVisibility,
 } from "../../lib/ui-placements-wire";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import {
   CONVERSATION_CHROME_REGION,
   CONVERSATION_GOAL_BAR,

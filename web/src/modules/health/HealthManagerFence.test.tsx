@@ -49,7 +49,7 @@ vi.mock("../../lib/store", async (orig) => {
   };
 });
 
-vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => null }));
+vi.mock("../../views/shell/chat/ChatView", () => ({ ChatView: () => null }));
 
 import { resetManagerChoice, setRosterDefault, settleRosterDefault } from "../../lib/manager-choice";
 import { t } from "../../i18n";

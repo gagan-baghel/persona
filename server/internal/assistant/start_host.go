@@ -35,7 +35,7 @@ func (s *Service) startResolved(ctx context.Context, r assistantwire.ResolvedLau
 		Session proto.Session `json:"session"`
 	}
 	err := s.call(ctx, mid, DeviceSessionStart, params, &res)
-	if companionAway(err, companion) && params["permission_mode"] != "plan" {
+	if companionAway(err, companion) && params["permission_mode"] != "plan" && params["enforce_readonly"] != true {
 		delete(params, "host")
 		s.logf("startResolved: Antigravity companion offline on %s; retrying on default host", mid)
 		err = s.call(ctx, mid, DeviceSessionStart, params, &res)

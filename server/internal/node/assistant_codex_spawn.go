@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -39,7 +39,7 @@ func (n *Node) codexAppServerScript(name string) string {
 // codexShell runs the launcher with `codex` turned into `codex <its flags> app-server <ours>`: the launcher's
 // function sets what it sets (env, -c model_provider, -m …) exactly as when it starts the TUI.
 // Use alias-safe definitions and calls: zsh expands aliases while parsing the script.
-func codexShell(launcher string) string { return nodekit.CodexShell(launcher, "app-server") }
+func codexShell(launcher string) string { return codexstart.CodexShell(launcher, "app-server") }
 
 func (n *Node) spawnCodex(id, cwd, launcher string, resume, spare bool, options ...modelExecution) (*assistantProc, error) {
 	return n.spawnCodexWithMode(id, cwd, launcher, resume, spare, "", options...)
@@ -136,7 +136,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	var catalog string
 	if id != "" {
-		catalog = n.launchCatalog(context.Background(), id, cwd, "", false)
+		catalog = n.launchCatalog(context.Background(), id, cwd, "", false, false)
 	}
 	procOrigin := execution.Origin
 	if procOrigin == "" && !execution.OriginKnown && id != "" {
@@ -231,7 +231,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	n.processes.Register("", key, p)
 	n.mu.Unlock()
 	go n.watchCodexStderr(p, agent, key, stderr)
-	p.owner.Bind(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	go c.read(stdout)
 	go n.watchCodexExit(p, c, key, wait, releaseGates)
@@ -244,15 +244,13 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	// A new thread receives its session ID in c.start.
 	if id == "" {
-		digest := n.launchCatalog(ctx, p.id, cwd, "", false)
+		digest := n.launchCatalog(ctx, p.id, cwd, "", false, false)
 		p.mu.Lock()
 		p.catalogDigest = digest
 		p.mu.Unlock()
 	}
 	if !spare {
-		n.mu.Lock()
-		n.processes.Register(p.id, "", p)
-		n.mu.Unlock()
+		n.publishSession(p)
 		if agent == "codex" { // with its thread id, a new thread's too (write_boundary_starts.go)
 			n.recordWriteBoundaryStart(p.id, execution.IsMain, procOrigin == originInbox, writePolicy)
 		}
@@ -302,9 +300,7 @@ func (n *Node) watchCodexExit(p *assistantProc, c *codexConn, key string, wait f
 	forgetCodexLedger(c)
 	liveAssistants.Delete(p)
 	close(p.exited)
-	if n.keeper != nil {
-		n.keeper.forget(p) // kept by a handover while its group was being swept
-	}
+	n.retireAuthority(true, p, false) // kept by a handover while its group was being swept
 	if wasSpare || p.id == "" {
 		return
 	}

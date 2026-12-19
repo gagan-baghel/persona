@@ -18,7 +18,8 @@ import {
   triggerReviewDigest,
   type ReviewInviteSummary,
 } from "./review-client";
-import { matchReviewSnapshotForFile, resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
+import { matchReviewSnapshotForFile } from "./review-file-match";
+import { resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
 import ReviewShareDialog from "./ReviewShareDialog";
 
 function jsonResp(data: unknown, status = 200) {

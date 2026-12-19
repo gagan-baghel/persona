@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/inboxsend"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -23,23 +23,14 @@ import (
 // Server-side reply policy gates for Inbox owner drafts. The legacy Task 2 schema and the upstream compiled schema
 // share the same fresh visibility boundary, but each interprets only its own explicit configuration fields.
 
-// legacyReplyPolicyConfig identifies the original Task 2 policy schema. The upstream compiled schema and the legacy
-// schema are deliberately disjoint: a classifier category must never be interpreted under the other schema's routes.
+// legacyReplyPolicyConfig is the root forwarder of inboxsend.IsLegacyReplyPolicyConfig (#34788, Lane I1).
 func legacyReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	// Sources and RequireIndependentReview are shared with the compiled schema. Only fields unique to the original
-	// Task 2 schema select legacy routing; otherwise a compiled source scope or review requirement would disable itself.
-	return cfg != nil && (cfg.Routes != nil || cfg.UnknownMode != "")
+	return inboxsend.IsLegacyReplyPolicyConfig(cfg)
 }
 
+// replyPolicyConfigOf is the root forwarder of inboxsend.ReplyPolicyConfigOf (#34788, Lane I1).
 func replyPolicyConfigOf(input any) *assistantwire.InboxReplyPolicyConfig {
-	switch cfg := input.(type) {
-	case *assistantwire.InboxReplyPolicyConfig:
-		return cfg
-	case assistantwire.InboxReplyPolicyConfig:
-		return &cfg
-	default:
-		return nil
-	}
+	return inboxsend.ReplyPolicyConfigOf(input)
 }
 
 const (
@@ -51,45 +42,22 @@ const (
 
 var errReplyPolicyDenied = errCannotReply
 
-var replyPolicyCategories = map[string]bool{
-	"personal_transaction": true, "security_compliance": true, "approval_permission": true,
-	"decision_delegation": true, "technical_qa": true, "research": true, "alert_triage": true,
-	"ppe_deploy": true, "mr_precheck": true, "no_reply": true, "ordinary_coordination": true,
-	"logistical_followup": true, "acknowledgement": true, "other_owner_reply": true, "unknown": true,
-}
+// replyPolicyCategories and forcedReplyRoutes are the root aliases of the pure
+// legacy-schema tables that moved to inboxsend (#34788, Lanes I1/I2).
+var (
+	replyPolicyCategories = inboxsend.LegacyReplyPolicyCategories
+	forcedReplyRoutes     = inboxsend.ForcedLegacyReplyRoutes
+)
 
-var forcedReplyRoutes = map[string]string{
-	"personal_transaction": ReplyRouteOwnerOnly, "security_compliance": ReplyRouteOwnerOnly,
-	"approval_permission": ReplyRouteOwnerOnly, "decision_delegation": ReplyRouteOwnerOnly,
-	"technical_qa": ReplyRouteBot, "research": ReplyRouteBot, "alert_triage": ReplyRouteBot,
-	"ppe_deploy": ReplyRouteBot, "mr_precheck": ReplyRouteBot, "no_reply": ReplyRouteNoReply,
-	"unknown": ReplyRouteOwnerOnly, "": ReplyRouteOwnerOnly,
-}
-
+// validReplyRoute is the root forwarder of inboxsend.ValidLegacyReplyRoute (#34788, Lane I1).
 func validReplyRoute(route string) bool {
-	switch route {
-	case ReplyRouteOwnerDraft, ReplyRouteBot, ReplyRouteOwnerOnly, ReplyRouteNoReply:
-		return true
-	default:
-		return false
-	}
+	return inboxsend.ValidLegacyReplyRoute(route)
 }
 
-// validReplyPolicyConfig rejects the whole enabled specification, rather than letting one safe-looking category hide
-// a malformed route elsewhere. A disabled or absent policy is the legacy path and needs no validation here.
+// validReplyPolicyConfig is the root forwarder of
+// inboxsend.ValidLegacyReplyPolicyConfig (#34788, Lane I1).
 func validReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	if cfg == nil || !cfg.Enabled {
-		return true
-	}
-	if strings.TrimSpace(cfg.Revision) == "" || cfg.UnknownMode != "" && !validReplyRoute(cfg.UnknownMode) {
-		return false
-	}
-	for category, route := range cfg.Routes {
-		if !replyPolicyCategories[category] || !validReplyRoute(route) {
-			return false
-		}
-	}
-	return true
+	return inboxsend.ValidLegacyReplyPolicyConfig(cfg)
 }
 
 // replyPolicyApplies selects sources explicitly, or every source when an enabled policy has no source list. A disabled
@@ -121,7 +89,7 @@ func replyPolicyApplies(input any, source string) bool {
 }
 
 func replyPolicySourceUnion(groups ...[]string) []string {
-	return inboxcontext.ReplyPolicySourceUnion(groups...)
+	return inboxsend.ReplyPolicySourceUnion(groups...)
 }
 
 func replyPolicySourceSet(it *InboxItem) []string {
@@ -184,16 +152,7 @@ func replyRoute(category string, input any) string {
 		}
 		return route
 	}
-	if !validReplyPolicyConfig(cfg) || !replyPolicyCategories[category] {
-		return ReplyRouteOwnerOnly
-	}
-	if route, forced := forcedReplyRoutes[category]; forced {
-		return route
-	}
-	if route := cfg.Routes[category]; validReplyRoute(route) {
-		return route
-	}
-	return ReplyRouteOwnerOnly
+	return inboxsend.LegacyReplyRouteFor(category, cfg)
 }
 
 // replyPolicyContentVersion covers the exact text the classifier saw, not only the latest source version. Merges can
@@ -426,7 +385,7 @@ func snapshotReplyPolicy(g *InboxSuggestion, it *InboxItem, input any) {
 }
 
 func strictReplyPolicyCategory(raw string) (string, error) {
-	return inboxcontext.StrictReplyPolicyCategory(raw)
+	return inboxsend.StrictReplyPolicyCategory(raw)
 }
 
 // classifyReplyPolicyInput returns only a category. The server, not the model, maps it to a route. Independent review
@@ -742,7 +701,7 @@ type replyPolicySpec struct {
 	timeout                  time.Duration
 }
 
-func validReplyPolicyRoute(route string) bool { return inboxcontext.ValidReplyPolicyRoute(route) }
+func validReplyPolicyRoute(route string) bool { return inboxsend.ValidReplyPolicyRoute(route) }
 
 // compileReplyPolicy normalizes inbox.reply_policy and derives a deterministic effective policy revision.
 // Disabled or zero-value configuration returns an inactive spec so existing behavior stays byte-for-byte identical.
@@ -751,7 +710,7 @@ func compileReplyPolicy(input any) replyPolicySpec {
 	if cfg == nil || !cfg.Enabled || legacyReplyPolicyConfig(cfg) {
 		return replyPolicySpec{}
 	}
-	rev, cats, names, sources, rules, timeout := inboxcontext.CompileReplyPolicyFields(*cfg, DefaultReplyPolicyCategories(), defaultReplyPolicyTimeout)
+	rev, cats, names, sources, rules, timeout := inboxsend.CompileReplyPolicyFields(*cfg, DefaultReplyPolicyCategories(), defaultReplyPolicyTimeout)
 	return replyPolicySpec{
 		enabled:                  true,
 		revision:                 rev,
@@ -859,7 +818,7 @@ func replyPolicyItemWithInstruction(item replyPolicyItemData, instruction *Inbox
 }
 
 func strictReplyPolicyClassifierOutput(raw string) (category, reason string, err error) {
-	return inboxcontext.StrictReplyPolicyClassifierOutput(raw)
+	return inboxsend.StrictReplyPolicyClassifierOutput(raw)
 }
 
 // classifyReplyPolicy invokes the small-task classifier model to obtain a category name and maps it to a route

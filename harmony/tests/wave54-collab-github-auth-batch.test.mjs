@@ -106,6 +106,7 @@ registerHooks({
     }
     if (context.parentURL?.endsWith('.ets') && (
       specifier === '../core/OutboundSenders' ||
+      specifier === '../core/DriverDescriptor' ||
       specifier === '../core/ClientLocale' ||
       specifier === '../core/SupervisionFleet'
     )) {

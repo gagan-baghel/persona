@@ -36,19 +36,21 @@ func init() {
 }
 
 type nodeConn struct {
-	routeMu      sync.RWMutex
-	path         *nodePath
-	via, trigger string
-	routeRev     uint64
-	routeStarted time.Time
-	switching    bool
-	pipeNow      atomic.Pointer[nodePipe]
-	ctx          context.Context
-	peer         *rpc.Peer
-	info         proto.NodeInfo
-	served       chan error
-	cancel       context.CancelFunc
-	restarting   atomic.Bool
+	routeMu       sync.RWMutex
+	path          *nodePath
+	via, trigger  string
+	routeRev      uint64
+	routeStarted  time.Time
+	switching     bool
+	pipeNow       atomic.Pointer[nodePipe]
+	ctx           context.Context
+	peer          *rpc.Peer
+	info          proto.NodeInfo
+	served        chan error
+	cancel        context.CancelFunc
+	connEpoch     uint64
+	restarting    atomic.Bool
+	resumeExpired atomic.Bool
 }
 
 func (c *nodeConn) pipe() *nodePipe            { return c.pipeNow.Load() }
@@ -196,7 +198,7 @@ func (m *Machine) run(ctx context.Context) {
 			m.noteFrameFailure(err)
 		}
 		// Peer.Close preserves the first cause: a later reconnect cannot hide a real failure.
-		m.d.pathEnded(connPath, true, err, routeLasted, planned || conn.restarting.Load() || errors.Is(conn.peer.Err(), errReconnect))
+		m.d.pathEndedWithResume(connPath, true, err, routeLasted, planned || conn.restarting.Load() || errors.Is(conn.peer.Err(), errReconnect), conn.resumeExpired.Load())
 		conn.close()
 		m.eventRetire.Lock()
 		m.detach(err, planned)
@@ -270,7 +272,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	for _, rm := range devicewire.ReadCallMethods() {
 		peer.Cancels[rm] = true
 	}
-	c := &nodeConn{path: p, via: via, ctx: cctx, peer: peer, served: make(chan error, 1), cancel: cancel}
+	c := &nodeConn{path: p, via: via, ctx: cctx, peer: peer, served: make(chan error, 1), cancel: cancel, connEpoch: m.connEpoch.Add(1)}
 	c.pipeNow.Store(l)
 	peer.OnClose = func(err error, inflight []string) { _, v := c.route(); m.logCutOff(v, err, inflight) }
 	peer.OnLost = func(err error) { m.resumeConn(c, err) }
@@ -297,7 +299,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	}
 	peer.OnEvent = func(event string, params json.RawMessage) {
 		if event != nodeproto.EventRestarting {
-			m.dispatchPeerEvent(peer, event, params)
+			m.dispatchPeerEventWithEpoch(peer, c.connEpoch, event, params)
 			return
 		}
 		c.restarting.Store(true)
@@ -380,17 +382,37 @@ func (m *Machine) watchSessionOnce(ctx context.Context, peer *rpc.Peer, id strin
 	return err
 }
 func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
+	releaseResync, acqErr := m.d.acquireResync(ctx, c.peer)
+	if acqErr != nil {
+		if perr := c.peer.Err(); perr != nil {
+			return perr
+		}
+		return acqErr
+	}
+	resyncReleased := false
+	finishResync := func() {
+		if !resyncReleased {
+			resyncReleased = true
+			releaseResync()
+		}
+	}
+	defer finishResync()
+	m.loadRoutePins(ctx)
+	epoch := c.connEpoch
+	if epoch == 0 {
+		epoch = m.connEpoch.Add(1)
+	}
+	m.d.metrics.onConnect(m.cfg.ID, epoch)
 	c.routeMu.Lock()
 	if c.routeStarted.IsZero() {
 		c.routeStarted = time.Now()
 	}
 	p, via, rev := c.path, c.via, c.routeRev
 	m.d.pathConnected(p)
-	m.loadRoutePins(ctx)
 	launchersReady, listed, now := make(chan struct{}), make(chan struct{}), time.Now().UTC()
 	m.mu.Lock()
 	m.peer, m.info, m.online, m.err, m.lastSeen, m.connectedAt = c.peer, c.info, true, "", now, now
-	m.launchersReady, m.sessionsListed, m.sessionsReady = launchersReady, false, listed
+	m.launchersReady, m.sessionsListed, m.initialListDone, m.sessionsComplete, m.sessionsReady = launchersReady, false, false, false, listed
 	m.sessionsUnforwarded = false
 	m.reloadUntil, m.herdrAsked, m.via, m.path = time.Time{}, time.Time{}, via, ""
 	m.active, m.transport, m.uid, m.routeRev = p, via, c.info.MachineUID, rev
@@ -461,7 +483,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 		lcancel()
 		listedOK := err == nil
 		if listedOK {
-			m.acceptSessionsList(snap, list.Sessions, true)
+			m.acceptSessionsListWithCompleteness(snap, list.Sessions, !list.Incomplete, true)
 			m.notePersonaFilterCounts(list.PersonaFilter)
 			updates = true
 		} else if ctx.Err() == nil {
@@ -474,6 +496,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 		close(launchersReady)
 		rewatch = nil
 	}
+	finishResync()
 	close(listed)
 	m.firstTried()
 	if updates {
@@ -583,7 +606,7 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 
 		m.mu.Lock()
 		samePeer := m.peer == peer
-		alreadyListed := m.sessionsListed
+		alreadyListed := m.initialListDone
 		m.mu.Unlock()
 		if !samePeer {
 			return
@@ -605,7 +628,7 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 		if !listedOK {
 			m.mu.Lock()
 			samePeer = m.peer == peer
-			alreadyListed = m.sessionsListed
+			alreadyListed = m.initialListDone
 			m.mu.Unlock()
 			if !samePeer {
 				return
@@ -618,7 +641,7 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 				list, err := buswire.Call(lctx, peer, devicewire.SessionsListMethod, buswire.None{})
 				lcancel()
 				if err == nil {
-					m.acceptSessionsList(snapshot, list.Sessions, true)
+					m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
 					m.notePersonaFilterCounts(list.PersonaFilter)
 					listedOK = true
 					m.d.logf("[%s] retried initial sessions.list succeeded (%d session(s))", m.cfg.ID, len(list.Sessions))

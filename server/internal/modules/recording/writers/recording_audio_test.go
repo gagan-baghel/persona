@@ -4,12 +4,14 @@ import (
 	"errors"
 	"sync"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 func TestAudioGapLimit(t *testing.T) {
 	const pastMax = 1e20
-	if got := gapsTo([][2]float64{{0, 1}}, pastMax); got != float64(MaxAudioSeconds) {
-		t.Fatalf("gapsTo(pastMax) = %v, want %v", got, float64(MaxAudioSeconds))
+	if got := recordingwire.AudioGapsTo([][2]float64{{0, 1}}, pastMax); got != float64(MaxAudioSeconds) {
+		t.Fatalf("recordingwire.AudioGapsTo(pastMax) = %v, want %v", got, float64(MaxAudioSeconds))
 	}
 }
 

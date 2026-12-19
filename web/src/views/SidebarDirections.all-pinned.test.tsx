@@ -14,7 +14,7 @@ import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
 import { resetManagerChoice } from "../lib/manager-choice";
 import { connect, flushPushes, getState, refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { resolveSidebarDirections, sidebarConversations, SidebarDirectionsSection } from "./SidebarDirections";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -376,7 +376,7 @@ describe("a brief item", () => {
     draw(item());
     const btn = [...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
     await clickAccept(btn);
-    expect(api).toHaveBeenCalledWith("/todos/todo_v1/accept", { method: "POST", json: { asked_at: ASKED } });
+    expect(api).toHaveBeenCalledWith("/tasks/todo_v1/accept", { method: "POST", json: { asked_at: ASKED } });
     expect(host.querySelector("[data-brief-accepted=accepted]")?.textContent).toBe("已验收");
     expect([...host.querySelectorAll("button")].some((b) => b.textContent === "通过")).toBe(false);
   });
@@ -459,7 +459,7 @@ describe("a brief item", () => {
     try {
       draw({ ...item(), conversation });
       await clickAccept([...rows("accept")[0].querySelectorAll("button")].find((b) => b.textContent === t("assistant-brief.accept"))!);
-      expect(api).toHaveBeenCalledWith("/todos/todo_v1/accept", {
+      expect(api).toHaveBeenCalledWith("/tasks/todo_v1/accept", {
         method: "POST", headers: { "X-Persona-Manager": "other" }, json: { asked_at: ASKED },
       });
     } finally {
@@ -505,7 +505,7 @@ describe("a brief item", () => {
     expect(decide.textContent).toContain("推荐：先灰度 10%");
     const take = [...decide.querySelectorAll("button")].find((b) => b.textContent === "采用推荐")!;
     await clickAccept(take);
-    expect(api).toHaveBeenCalledWith("/todos/todo_d1/accept", { method: "POST", json: { asked_at: ASKED } });
+    expect(api).toHaveBeenCalledWith("/tasks/todo_d1/accept", { method: "POST", json: { asked_at: ASKED } });
     expect(decide.querySelector("[data-brief-accepted=accepted]")?.textContent).toBe("已采用推荐方案");
     expect(none.textContent).toContain("用哪个库");
     expect([...none.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["打开"]); // a historical snapshot cannot finish a newer run
@@ -524,7 +524,7 @@ describe("a brief item", () => {
     expect(neutral.querySelector("[data-brief-verdict]")?.textContent).toBe("✅ 做完了：请验收结果");
     const pass = [...merged.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
     await clickAccept(pass);
-    expect(api).toHaveBeenCalledWith("/todos/todo_m1/accept", { method: "POST", json: { asked_at: ASKED } });
+    expect(api).toHaveBeenCalledWith("/tasks/todo_m1/accept", { method: "POST", json: { asked_at: ASKED } });
   });
 
   it("offers direct completion in live Pending even without a recommendation", () => {
@@ -582,7 +582,7 @@ describe("a brief item", () => {
     api.mockImplementationOnce(() => new Promise(() => {}));
     const buttons = [...rows("accept")[0].querySelectorAll("button")];
     act(() => { buttons[2].click(); buttons[1].click(); });
-    await vi.waitFor(() => expect(api.mock.calls).toEqual([["/todos/todo_finish/accept", { method: "POST", json: { asked_at: ASKED } }]]));
+    await vi.waitFor(() => expect(api.mock.calls).toEqual([["/tasks/todo_finish/accept", { method: "POST", json: { asked_at: ASKED } }]]));
     expect(buttons[1].disabled).toBe(true);
   });
 
@@ -723,7 +723,7 @@ describe("NeedsYouBody open acceptance ask", () => {
     expect(wrap.textContent).toContain("✅ 做完了：请验收");
     const pass = [...wrap.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
     await clickAccept(pass);
-    expect(api).toHaveBeenCalledWith("/todos/todo_lazy_ask/accept", { method: "POST", json: { asked_at: ASKED } });
+    expect(api).toHaveBeenCalledWith("/tasks/todo_lazy_ask/accept", { method: "POST", json: { asked_at: ASKED } });
     expect(wrap.querySelector("[data-brief-accepted=accepted]")?.textContent).toBe("已验收");
   });
 });

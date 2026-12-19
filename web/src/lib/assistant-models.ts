@@ -13,7 +13,7 @@ import { conversationKey, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, 
 import { effortOfModel, LAUNCHER_DEFAULT_MODEL_ID } from "./launcher-model-reads";
 import type { LauncherDefault, UnavailableLauncher } from "./launcher-models";
 import { resolveAgyEffortVariant } from "./model-variant-groups";
-import { providerTitle } from "./provider-names";
+import { providerTitle } from "./provider-titles";
 import { AUTO_EFFORT, currentModelRow, defaultRunsName, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
 import { speedId, startSpeedTier } from "./session-speed";
 import type { ModelPick, Session } from "./types";
@@ -153,12 +153,12 @@ function configuredAgentOf(
   return { known: false };
 }
 
-/** A confirmed Main-chat-setting mismatch: both launchers are known and their agent kinds differ. An unloaded list,
+/** A confirmed default mismatch: both launchers are known and their agent kinds differ. An unloaded list,
  *  an unknown default, another launcher of the same kind, or a conversation's own pick changes nothing. */
 export function mainChatAgentMismatch(c: AssistantChat, info: AssistantLaunchers | undefined): MainChatAgentMismatch | undefined {
   const s = c.session;
   const actualLauncher = s ? sessionActualLauncher(s) : undefined;
-  if (!s || !c.isMain || !actualLauncher || !info || assistantPick(c)) return undefined;
+  if (!s || !(c.followsDefault ?? c.isMain) || !actualLauncher || !info || assistantPick(c)) return undefined;
   const configuredLauncher = (c.def === undefined ? info.def : c.def)?.provider || c.config;
   if (!configuredLauncher || canonicalLauncher(configuredLauncher) === canonicalLauncher(actualLauncher)) return undefined;
   const configured = findAssistantLauncher(info, configuredLauncher);

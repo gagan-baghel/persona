@@ -1083,8 +1083,12 @@ test('committed_to_seq stays anchored during projected tail and clears monotonic
   )
   writeFileSync(nativeFile, JSON.stringify(snapshot))
   db.exec('UPDATE conversation_summaries SET step_count = 6')
-  await until('graduation rotates history', async () => (await node.peer.call('session.items', { session_id: SESSION })).history !== idle.history)
+  await until('graduation clears committed_to_seq', async () => {
+    const page = await node.peer.call('session.items', { session_id: SESSION })
+    return page.committed_to_seq === undefined && page.to_seq === 6
+  })
   const graduated = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(graduated.history, idle.history)
   assert.equal(graduated.committed_to_seq, undefined)
   assert.ok(graduated.to_seq >= projected.committed_to_seq)
 

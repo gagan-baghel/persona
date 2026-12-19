@@ -34,4 +34,9 @@
     <string name="chat_local_image_denied">无权限访问</string>
     <string name="chat_local_image_unreadable">无法解析该图片</string>
     <string name="chat_local_image_open_file">打开文件</string>
+    <string name="chat_composer_long_image_badge">已切成 %1$d 张</string>
+    <string name="chat_attach_photo_sliced">%1$s，已切成 %2$d 张</string>
+    <string name="chat_composer_long_image_note">（长图按顺序切成 %1$d 张）</string>
+    <string name="chat_composer_long_image_note_partial">（长图按顺序切成 %1$d 张，只附上了前 %2$d 张）</string>
+    <string name="chat_composer_long_image_partial">长图太长，一条消息放不下：只会发送 %2$d 张中的前 %1$d 张。</string>
 </resources>

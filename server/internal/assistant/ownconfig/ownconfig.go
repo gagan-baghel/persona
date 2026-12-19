@@ -108,6 +108,8 @@ type Config struct {
 		// ProjectsExistingOnly: when true, automatic compression only attaches activity to existing projects and never
 		// creates new projects on the fly (#21812).
 		ProjectsExistingOnly bool `json:"projects_existing_only,omitempty"`
+		// AliasExpand enables .lexicon.json alias OR groups in kb_search; default false.
+		AliasExpand bool `json:"alias_expand,omitempty"`
 	} `json:"kb"`
 	AI *aiwire.Config `json:"ai"`
 	// Inbox: of it the hello carried the models and the AI twin's machine, each replaced only when it is there (the
@@ -283,7 +285,7 @@ func (c Config) Over(h assistantwire.Hello) assistantwire.Hello {
 	if k := c.KB; k != nil {
 		h.KB = &assistantwire.KBSettings{Off: k.Enabled != nil && !*k.Enabled, ReadOnly: k.ReadOnly, TextDays: k.TextDays,
 			AttachmentDays: k.AttachmentDays, TrashDays: k.TrashDays, SelectDays: k.SelectDays, ExtraDirs: k.ExtraDirs, RemoteFolders: k.RemoteFolders, AttachmentDaysBySource: positiveDays(k.AttachmentDaysBySource), History: k.History,
-			LarkMinutes: k.LarkMinutes, ImportProvider: k.ImportProvider, ProjectsExistingOnly: k.ProjectsExistingOnly}
+			LarkMinutes: k.LarkMinutes, ImportProvider: k.ImportProvider, ProjectsExistingOnly: k.ProjectsExistingOnly, AliasExpand: k.AliasExpand}
 		h.Models.KBAI = k.AI
 	}
 	if c.AI != nil {

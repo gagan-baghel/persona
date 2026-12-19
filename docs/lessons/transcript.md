@@ -317,6 +317,8 @@ A view that fetches once per id cannot recover when the store puts the same id b
 
 ## A rollout line is told by its own top-level type (#3159)
 
+- Open UTF-8 exports with `utf-8-sig` so the decoder consumes an optional byte order mark at the start of each file.
+  Otherwise the JSON parser rejects the first record, losing version metadata or leaving a line-one fixture empty (#35034).
 - A transcript directory named `[a]` selected its sibling `a` in both diagnostics. Escape each literal root before
   appending a glob pattern, including directories returned by a previous glob. Keep the filename patterns intact (#34439).
 - The Assistant token report lost a whole rollout when an empty or damaged line preceded its session metadata.
@@ -524,6 +526,17 @@ after the input. The CLI shows `⚠ <message>` and `Error ID: <conversation>-<st
 503 capacity retries are exported as `API error (attempt N)` steps. A turn with nothing after its input is therefore not
 proof that the model returned nothing: read the screen's `Error ID` block before calling it empty, and accept it only for
 the pane's own conversation and an index after the input.
+
+## Antigravity's live steps and its export do not line up step for step (#35542)
+
+While a turn runs, the companion builds its steps from ACP updates: each thought run, text run and tool call becomes a
+`PLANNER_RESPONSE` of its own, and a tool call gets a synthetic `live_call_<turn>_<n>` id. The export can keep a whole
+model response in one step (`thinking`, `content` and `tool_calls` together) and names the call `call_<line>_<n>`.
+When the export replaces the live steps, match tool calls by pairing each live id with exactly one exported id, never
+by the literal id. A step the export merged, or one only it has, moves every later item to another slot: that is a
+real divergence, and the history token has to rotate. The rotation log names both kinds
+(`field=kind kinds=<shown>/<exported>`): `tool_use/tool_result` points at a merged step, `…/thinking` at thinking only
+the export has, `…/notice` at a system message the live turn did not show.
 
 ## Fold range reads carry the source history generation (#22899)
 

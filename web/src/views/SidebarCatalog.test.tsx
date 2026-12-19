@@ -21,7 +21,7 @@ import { getState, refresh, reset, upsertSession } from "../lib/store";
 import { credentialOwner, setToken } from "../lib/api";
 import { refreshWorkspaceCatalog, workspaceTarget, type HostWorkspace } from "../lib/workspace-catalog";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar, AgentsList } from "./Sidebar";
+import { Sidebar, AgentsList } from "./shell/navigation/Sidebar";
 import { t } from "../i18n";
 import type { WorkspaceTreeActions } from "./SidebarTree";
 import { defaultManager } from "../lib/manager-choice";

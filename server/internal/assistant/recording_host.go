@@ -7,11 +7,11 @@ package assistant
 import (
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -64,26 +64,19 @@ func (s *Service) attendeeRow(ctx context.Context, machine, id string) (proto.Se
 // turnSettling: machine's session's last turn ended less than its push's delay ago (and a little more) and is still
 // followed: its push and the hooks of its end are decided against the session as it is then, so a batch waits.
 func (s *Service) turnSettling(machine, id string, now time.Time) bool {
-	ended, ok := s.turnsBook().endedAt(machine + "/" + id)
+	ended, ok := s.turnsBook().EndedAt(machine + "/" + id)
 	return ok && now.Sub(ended) < s.notifyTimings().doneDelay()+15*time.Second
-}
-
-// endedAt is when the session's followed turn ended; false when none is followed or it has not ended.
-func (t *turnTracker) endedAt(key string) (time.Time, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if tr := t.turns[key]; tr != nil && !tr.endedAt.IsZero() {
-		return tr.endedAt, true
-	}
-	return time.Time{}, false
 }
 
 // kbOwnerLanguage is the owner's language (kb.Engine.OwnerLanguage): what the minutes, summary and recap of a
 // recording that says no language of its own are written in.
 func (s *Service) kbOwnerLanguage() i18n.Lang { return s.lang(s.runCtx()) }
 
-// recordingHost is the core as the recording module reaches it (recordinghost.Host).
-type recordingHost struct{ s *Service }
+// recordingHost is the core as the recording module reaches it (recordinghost.Host), with the resident book's SessionPort embedded.
+type recordingHost struct {
+	s *Service
+	meetingbook.Port
+}
 
 var _ recordinghost.Host = recordingHost{}
 
@@ -93,21 +86,6 @@ func (h recordingHost) RunCtx() context.Context                    { return h.s.
 func (h recordingHost) Hello(ctx context.Context) Hello            { return h.s.hello(ctx) }
 func (h recordingHost) Event(ctx context.Context, ev map[string]any) {
 	h.s.event(ctx, ev)
-}
-func (h recordingHost) Timings() (map[string]time.Duration, map[string][]time.Duration) {
-	o := &h.s.recOpts
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if len(o.timings) == 0 && len(o.lists) == 0 {
-		return nil, nil
-	}
-	return maps.Clone(o.timings), maps.Clone(o.lists)
-}
-func (h recordingHost) FeedClock() (func() time.Time, func(time.Duration, func()) func() bool) {
-	o := &h.s.recOpts
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.now, o.after
 }
 func (h recordingHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }
 func (h recordingHost) AppLang(ctx context.Context, lang string) i18n.Lang {
@@ -120,15 +98,16 @@ func (h recordingHost) MainSession(ctx context.Context) (machine, session string
 	set := h.s.settings(ctx)
 	return set.MachineID, set.Main
 }
-func (h recordingHost) MeetingGlossary(ctx context.Context) []string {
-	return meetingGlossaryOf(h.s.settings(ctx))
-}
-func (h recordingHost) MeetingGuard(ctx context.Context) (quiet, limit time.Duration, autoEnd bool) {
+func (h recordingHost) MeetingPolicy(ctx context.Context) recordingwire.MeetingPolicy {
 	v := h.s.settings(ctx)
-	return time.Duration(meetingQuietMinutesOf(v)) * time.Minute, time.Duration(meetingLimitMinutesOf(v)) * time.Minute, meetingQuietAutoEndOf(v)
-}
-func (h recordingHost) MeetingRoomWebRead(ctx context.Context) bool {
-	return meetingRoomWebReadOf(h.s.settings(ctx))
+	return recordingwire.MeetingPolicy{
+		Glossary:           meetingGlossaryOf(v),
+		GuardQuiet:         time.Duration(meetingQuietMinutesOf(v)) * time.Minute,
+		GuardLimit:         time.Duration(meetingLimitMinutesOf(v)) * time.Minute,
+		GuardAutoEnd:       meetingQuietAutoEndOf(v),
+		RoomWebRead:        meetingRoomWebReadOf(v),
+		SpeakerTurnsImport: h.s.speakerTurnsImport.Load(),
+	}
 }
 func (h recordingHost) RoomWorkTools() []recordinghost.RoomWorkTool {
 	return meetingtools.RoomWorkTools()
@@ -144,7 +123,6 @@ func (h recordingHost) MeetingStore(ctx context.Context) (recordingwire.MeetingS
 func (h recordingHost) KBWake()                             { h.s.knowledge.Wake() }
 func (h recordingHost) KBReadOnly(ctx context.Context) bool { return h.s.knowledge.ReadOnly(ctx) }
 func (h recordingHost) KBConnected() bool                   { return h.s.knowledge.Connected() }
-func (h recordingHost) SpeakerTurnsImport() bool            { return h.s.speakerTurnsImport.Load() }
 
 // Setting and PutSetting read and write the manager's settings rows; without a store none is read or written.
 func (h recordingHost) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -267,17 +245,6 @@ func (h recordingHost) LastSeq(ctx context.Context, machine, sid string) int {
 	return h.s.lastSeq(ctx, machine, sid)
 }
 
-func (h recordingHost) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
-	return h.s.guestOf(ctx, machine, session)
-}
-func (h recordingHost) RoomOf(ctx context.Context, machine, session string) (string, bool, error) {
-	return h.s.roomOf(ctx, machine, session)
-}
-func (h recordingHost) GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error {
-	return h.s.guestSetRoom(ctx, machine, id, recording, tools...)
-}
-func (h recordingHost) GuestDrop(ctx context.Context, id string) error { return h.s.guestDrop(ctx, id) }
-func (h recordingHost) IsRoom(session string) bool                     { return h.s.isRoom(session) }
 func (h recordingHost) ConversationOrigins() (map[string]recordinghost.Origin, bool) {
 	m, ok := h.s.conversationOrigins()
 	if !ok {
@@ -341,10 +308,6 @@ func (h recordingHost) DeleteSpaceRecording(w http.ResponseWriter, r *http.Reque
 }
 func (h recordingHost) SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string) {
 	return h.s.spaceRecordingStates(ctx)
-}
-
-func (h recordingHost) DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return decodeLargeBody(w, r, v, limit)
 }
 
 // todosOfRecap names a day recap's action items to ActionTodos (the module's todosOfRecap).

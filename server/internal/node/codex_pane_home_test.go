@@ -351,3 +351,23 @@ func TestHerdrFollowsCodexInPlaceRewriteAndLegacyHookBinary(t *testing.T) {
 		t.Fatalf("pane did not follow rewrite to %s; agents=%v", childID, n.agents)
 	}
 }
+
+// A switch from Claude Code starts Codex in the pane that session ran in, and the pane stays bound to it until the new
+// thread shows (#34362). The lists in between must not take that Claude id for the pane's Codex thread: registered as
+// one, it was at once an id of both products, blocked for good, so the earlier session could never be read again.
+func TestCodexPaneStillBoundToAClaudeSessionIsNotItsThread(t *testing.T) {
+	for _, pane := range []string{"w1:p1", "orca:tab1"} {
+		n := remoteTestNode(t)
+		const claudeID = "aaaa0000-0000-4000-8000-0000000c1a0d"
+		n.mu.Lock()
+		n.panes, n.paths = map[string]string{pane: claudeID}, map[string]string{claudeID: filepath.Join(n.home, ".claude", "projects", "-code", claudeID+".jsonl")}
+		n.mu.Unlock()
+		n.setAgentsAt([]host.Agent{{Agent: "codex", PaneID: pane, Cwd: n.home, AgentStatus: proto.StatusIdle}}, 0, nil)
+		if _, listed := n.agent(claudeID); listed || n.codexBlocked(claudeID) {
+			t.Fatalf("pane %s: the Claude session it is still bound to became its Codex thread (listed %v) and a blocked id", pane, listed)
+		}
+		if _, known := n.codexSource(claudeID); known {
+			t.Fatalf("pane %s: a Codex thread was made up from the Claude session id", pane)
+		}
+	}
+}

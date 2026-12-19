@@ -85,7 +85,7 @@ func TestClaudeStatusBlockedRequestsPreventRecovery(t *testing.T) {
 			t.Cleanup(func() { leave() })
 		},
 		"plugin permission": func(n *Node) {
-			n.ccPlugins.perms = map[ccPluginPermID]*ccPluginPerm{{sessionID: sidA}: {sessionID: sidA}}
+			n.ccPlugins.seedActivePermForTest(sidA)
 		},
 		"allow dialog":  func(n *Node) { n.allowed.m = map[string]*allowWatch{sidA: {head: "Permission required"}} },
 		"cached dialog": func(n *Node) { n.dialogs.m = map[string]*paneDialog{"w1:p1": {at: now, head: "Choose an option"}} },
@@ -232,9 +232,9 @@ func TestSameLiveIgnoresWhenItWasRead(t *testing.T) {
 // connection whose session.live pushes come back on the channel.
 func liveNode(t *testing.T, agent map[string]any, screen string) (*Node, *fakeHerdr, <-chan json.RawMessage) {
 	t.Helper()
-	old := liveEvery
-	liveEvery = 20 * time.Millisecond
-	t.Cleanup(func() { liveEvery = old })
+	old := liveEveryNanos.Load()
+	liveEveryNanos.Store(int64(20 * time.Millisecond))
+	t.Cleanup(func() { liveEveryNanos.Store(old) })
 	n, f, _ := herdrNode(t)
 	seedAgents(t, n, f, agent)
 	f.setScreen("w1:p1", screen)
@@ -259,7 +259,7 @@ func startLive(t *testing.T, n *Node) (stop func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		tk := time.NewTicker(liveEvery)
+		tk := time.NewTicker(liveEvery())
 		defer tk.Stop()
 		for {
 			select {
@@ -433,8 +433,8 @@ func TestWatchLiveClearsRetry(t *testing.T) {
 // Retry support keeps the existing watched-session read: one-second cadence, a three-second read timeout, and 60
 // visible lines. It needs no other screen-reading loop.
 func TestWatchLiveRetryKeepsReadBounds(t *testing.T) {
-	if liveEvery != time.Second || liveReadTimeout != 3*time.Second || liveLines != 60 {
-		t.Fatalf("live bounds: every %v, timeout %v, lines %d", liveEvery, liveReadTimeout, liveLines)
+	if liveEvery() != time.Second || liveReadTimeout != 3*time.Second || liveLines != 60 {
+		t.Fatalf("live bounds: every %v, timeout %v, lines %d", liveEvery(), liveReadTimeout, liveLines)
 	}
 	n, f, pushes := liveNode(t, workingClaude(), boxed("✻ API Error · retrying in 1s · attempt 1/10"))
 	f.reset()
@@ -509,9 +509,9 @@ func TestWatchStartsAndEndsLive(t *testing.T) {
 
 // A working Claude in the Herdr app (herdr-core, plain-text screens) gets its status line too (#3904).
 func TestWatchLiveOnHerdrCore(t *testing.T) {
-	old := liveEvery
-	liveEvery = 20 * time.Millisecond
-	t.Cleanup(func() { liveEvery = old })
+	old := liveEveryNanos.Load()
+	liveEveryNanos.Store(int64(20 * time.Millisecond))
+	t.Cleanup(func() { liveEveryNanos.Store(old) })
 	n, _, hc, home := hcNode(t)
 	writeTranscript(t, home, hcCwd, sidA, time.Now().Add(-time.Minute), `{"type":"custom-title","customTitle":"x"}`)
 	writeClaudePID(t, home, 4242, sidA)

@@ -126,8 +126,10 @@ func summaryHash(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// dueForDistill are the sources with something new, most relevant first.
+// dueForDistill are the sources with something new, most relevant first. A project distilled to the end of its
+// timeline less than the pacing's distill_cooldown ago waits (pacing.go); its new lines go into the pass after.
 func (e *Engine) dueForDistill(now time.Time) []distillSource {
+	pace := e.pacing()
 	var out []distillSource
 	s := e.Store
 	projects := s.Projects()
@@ -151,7 +153,7 @@ func (e *Engine) dueForDistill(now time.Time) []distillSource {
 		}
 		// Use the scan's original mtime even if counting the lines settled the timeline into a new zone.
 		quiet := now.Sub(info.ModTime()) >= distillQuiet
-		if fresh >= distillBatch || quiet || mark.At.IsZero() {
+		if (fresh >= distillBatch || quiet || mark.At.IsZero()) && pace.distillDue(mark, now) {
 			out = append(out, distillSource{KindProject, p.Slug, p.Relevance})
 		}
 	}

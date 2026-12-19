@@ -217,6 +217,7 @@ type healthBook struct {
 	rev               uint64                                        // the latest LauncherHealth.rev given
 	Repairs           map[string]*machineRepair                     `json:"-"` // by broken machine
 	online            map[string]bool                               // reachable at the last look
+	reconnectPending  map[string]bool                               // reconnected since last round (< HealthTick restarts)
 	checking          map[string]bool                               // machines being checked now
 	wake              chan struct{}                                 // new recovery deadlines to consider before the next round
 
@@ -317,36 +318,24 @@ func (s *Component) ResolveHealthTarget(ctx context.Context, machine, name strin
 	}
 	stored := s.StoredLaunchers(ctx)
 	caps := s.RuntimeCaps(ctx)
-	var apiMatch *StoredLauncher
+	var match *StoredLauncher
 	for i := range stored {
-		l := stored[i]
-		if l.Name != name {
+		if stored[i].Name != name {
 			continue
 		}
-		if l.Kind == "api" {
-			cp := l
-			apiMatch = &cp
-			continue
-		}
-		ch := cmp.Or(l.Channel, l.Name)
-		return healthTarget{
-			channel:     ch,
-			channelKind: proto.ChannelManaged,
-			launcher:    l.Name,
-			runtime:     l.AgentType(),
-			protocol:    managedProtocol(l.ManagedLauncher, caps),
-			multiProto:  l.Channel != "",
+		match = &stored[i]
+		if stored[i].Kind != "api" {
+			break
 		}
 	}
-	if apiMatch != nil {
-		ch := cmp.Or(apiMatch.Channel, apiMatch.Name)
+	if match != nil {
 		return healthTarget{
-			channel:     ch,
+			channel:     cmp.Or(match.Channel, match.Name),
 			channelKind: proto.ChannelManaged,
-			launcher:    apiMatch.Name,
-			runtime:     apiMatch.AgentType(),
-			protocol:    managedProtocol(apiMatch.ManagedLauncher, caps),
-			multiProto:  apiMatch.Channel != "",
+			launcher:    match.Name,
+			runtime:     match.AgentType(),
+			protocol:    managedProtocol(match.ManagedLauncher, caps),
+			multiProto:  match.Channel != "",
 		}
 	}
 	if catalog, ok := s.channelCatalog(ctx); ok {
@@ -367,27 +356,19 @@ func (s *Component) ResolveHealthTarget(ctx context.Context, machine, name strin
 
 // healthRecordLocked finds the canonical record for (machine, name), falling back to legacy keys (b.mu held).
 func (b *healthBook) RecordFor(machine, name string, target healthTarget) (*LauncherHealth, string) {
+	var keys [6]string
+	n := 0
 	if target.channel != "" {
-		if k := ChannelHealthKey(machine, target.channel); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
+		keys[n], n = ChannelHealthKey(machine, target.channel), n+1
 	}
 	if name != "" {
-		if k := ChannelHealthKey(machine, name); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
-		if k := HealthKey(machine, name); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
-		if k := ChannelHealthKey(machine, proto.ShellChannel(name)); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
+		keys[n], keys[n+1], keys[n+2], n = ChannelHealthKey(machine, name), HealthKey(machine, name), ChannelHealthKey(machine, proto.ShellChannel(name)), n+3
 	}
 	if target.launcher != "" && target.launcher != name {
-		if k := HealthKey(machine, target.launcher); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
-		if k := ChannelHealthKey(machine, proto.ShellChannel(target.launcher)); b.Recs[k] != nil {
+		keys[n], keys[n+1], n = HealthKey(machine, target.launcher), ChannelHealthKey(machine, proto.ShellChannel(target.launcher)), n+2
+	}
+	for _, k := range keys[:n] {
+		if b.Recs[k] != nil {
 			return b.Recs[k], k
 		}
 	}
@@ -984,6 +965,7 @@ func (c *Component) pruneRemovedMachinesLocked(ctx context.Context, inv healthDe
 		delete(b.RecheckAt, key)
 		delete(b.RecheckAt, HealthKey(r.Machine, r.Launcher))
 		delete(b.online, r.Machine)
+		delete(b.reconnectPending, r.Machine)
 		removed++
 	}
 	for machine := range b.Repairs {
@@ -1402,6 +1384,13 @@ func launcherErrorKind(f startfailure.Fact) string {
 	return startfailure.KindString(f)
 }
 
+func IsIncompatibleRuntimeError(text string) bool {
+	low := strings.ToLower(text)
+	return strings.Contains(low, "is not compatible with this persona") ||
+		(strings.Contains(low, "no longer serves") && strings.Contains(low, "on its language server")) ||
+		strings.Contains(low, "agy_incompatible")
+}
+
 // ClassifyLauncherError retains the launcher-only vocabulary for checks,
 // turns and existing retry callers. Start reports carry richer evidence.
 func ClassifyLauncherError(text string) string {
@@ -1412,11 +1401,11 @@ func isTransientRateLimitError(text string) bool {
 	return startfailure.Classify(startfailure.ObserveLauncher(text)).Is(startfailure.KindRateLimited())
 }
 
-// codedLauncherErrorKinds is the compatibility contract for task retry
-// suggestions. New health records use the complete start fact above.
+// Task retry suggestions still use these codes. New health records use the full start fact above.
 var codedLauncherErrorKinds = map[string]string{
 	proto.CodeCodexNotLoggedIn:  ErrKindAuth, // Codex opened on its sign-in screen (node/codex_start.go)
 	proto.CodeClaudeNotLoggedIn: ErrKindAuth, // Claude's pre-start auth probe authoritatively reported signed out (node/claude_start_signin.go)
+	proto.CodeAgyNotLoggedIn:    ErrKindAuth, // Antigravity refused start or session/resume before execution as signed out (#33481)
 	// The bounded agy work-agent wait expired after the tab and command were dispatched and the agent never
 	// registered (#24107): the agy launcher/runtime failed on this computer (e.g. its embedded runtime package is
 	// missing), a launcher-specific timeout rather than a pre-run request refusal.

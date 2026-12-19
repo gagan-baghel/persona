@@ -39,6 +39,23 @@ WEB_TS = ROOT / "web/node_modules/typescript/lib/typescript.js"
 ANCHOR = '<ChatHeaderActions actions={toolbar} />'
 HEADER = 'function Header() { return <header>' + ANCHOR + '</header>; }'
 
+CHAT_DIR = "web/src/views/chat/"
+SHELL_CHAT_DIR = "web/src/views/shell/chat/"
+# 6C-2B1 and 6C-2B2 moved the composer/status and the remaining conversation/stream/export hosts under
+# views/shell/chat; only ordinary helpers and co-located tests stay in views/chat.
+SHELL_CHAT_HOSTS = frozenset({
+    "ForwardHost.tsx", "ReplyBar.tsx", "Composer.tsx", "ComposerPanel.tsx", "ComposerPinnedTool.tsx",
+    "CollapsibleComposer.tsx", "AgentStatusLine.tsx", "RefinedAgentStatusLine.tsx", "RunningStatusBar.tsx",
+    "StoppedAgentLine.tsx", "ReadOnlyAgentLine.tsx", "ContextRestartNotice.tsx", "QueueStrip.tsx", "QueuePanel.tsx",
+    "ChatView.tsx", "ConversationFrame.tsx", "ChatHeaderActions.tsx", "LeaderTimelineBar.tsx", "Messages.tsx",
+    "MessageStream.tsx", "message-action-model.ts", "message-display-mode.ts", "SelectionMenu.tsx", "Picking.tsx",
+    "share-image.ts", "ExportDialog.tsx", "ExportImage.tsx", "MessageActions.tsx",
+})
+
+
+def chat_host_path(file):
+    return (SHELL_CHAT_DIR if file in SHELL_CHAT_HOSTS else CHAT_DIR) + file
+
 
 def go(first, second=0, note=False):
     """A Go test file: first fixed sleeps in TestFirst, second in TestSecond, far enough apart to merge separately."""
@@ -1111,7 +1128,7 @@ class CoreUIGovernanceTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_global_entries_stay_in_the_shell_even_for_exempt_pages(self):
         app = "web/src/App.tsx"
-        host = "web/src/views/assistant/IncomingCallHost.tsx"
+        host = "web/src/views/shell/overlays/IncomingCallHost.tsx"
         page = "web/src/pages/mail/Report.tsx"
         exempt = "web/src/views/reports/Detail.tsx"
 
@@ -1145,7 +1162,6 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_composer_hosts_reject_unplaced_tools_and_lost_essential_paths(self):
-        chat = "web/src/views/chat/"
         edits = {
             "Composer.tsx": ("disabled={!canSend}", "disabled={hidden || !canSend}"),
             "ComposerPinnedTool.tsx": ("<Icon name={icon}", "<ExtraTool /><Icon name={icon}"),
@@ -1159,30 +1175,31 @@ class CoreUIGovernanceTests(CommandCase):
         def seed():
             self.seed_header()
             for file in edits:
-                self.write(chat + file, (ROOT / (chat + file)).read_text(encoding="utf-8"))
+                path = chat_host_path(file)
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
 
         self.on_main(seed)
         self.git("merge", "-q", "main")
-        self.edit(chat + "ComposerPinnedTool.tsx", "title={label}", 'title="Attach"')
-        self.edit(chat + "AgentStatusLine.tsx", "gap-1 whitespace-nowrap", "gap-2 whitespace-nowrap")
-        self.edit(chat + "RunningStatusBar.tsx", "<span>{stopLabel}</span>", "<strong>{stopLabel}</strong>")
-        self.edit(chat + "StoppedAgentLine.tsx", 'icon="terminal"', 'title="Open" icon="terminal"')
+        self.edit(chat_host_path("ComposerPinnedTool.tsx"), "title={label}", 'title="Attach"')
+        self.edit(chat_host_path("AgentStatusLine.tsx"), "gap-1 whitespace-nowrap", "gap-2 whitespace-nowrap")
+        self.edit(chat_host_path("RunningStatusBar.tsx"), "<span>{stopLabel}</span>", "<strong>{stopLabel}</strong>")
+        self.edit(chat_host_path("StoppedAgentLine.tsx"), 'icon="terminal"', 'title="Open" icon="terminal"')
         self.commit("Keep projected tools and change only copy and styling")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
         for file, (old, new) in edits.items():
-            self.edit(chat + file, old, new)
+            self.edit(chat_host_path(file), old, new)
         self.commit("Add bare tools and gate essential controls on optional visibility")
         code, _, error = self.ui()
         self.assertEqual(code, 1, error)
         for file in edits:
-            self.assertIn(chat + file + ":", error)
+            self.assertIn(chat_host_path(file) + ":", error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_message_display_mode_requires_projected_switches_and_history(self):
-        chat = "web/src/views/chat/"
-        model, bar, reader = (chat + name for name in (
-            "message-display-mode.ts", "LeaderTimelineBar.tsx", "ReadOnlyChatView.tsx"))
+        model, bar = (SHELL_CHAT_DIR + name for name in (
+            "message-display-mode.ts", "LeaderTimelineBar.tsx"))
+        reader = CHAT_DIR + "ReadOnlyChatView.tsx"
 
         def seed():
             self.seed_header()
@@ -1209,7 +1226,6 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_message_actions_keep_projection_and_reject_bare_entries(self):
-        chat = "web/src/views/chat/"
         edits = {
             "MessageActions.tsx": ("placements={footerPlacements}", "placements={undefined}"),
             "ReplyBar.tsx": ("items.push(...pickActions);", 'items.push({key: "extra", onSelect: run});'),
@@ -1224,28 +1240,29 @@ class CoreUIGovernanceTests(CommandCase):
         def seed():
             self.seed_header()
             for file in edits:
-                self.write(chat + file, (ROOT / (chat + file)).read_text(encoding="utf-8"))
+                path = chat_host_path(file)
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
 
         self.on_main(seed)
         self.git("merge", "-q", "main")
-        self.edit(chat + "Picking.tsx", "gap-2 rounded", "gap-3 rounded")
-        self.edit(chat + "SelectionMenu.tsx", "label: row.label", "label: format(row.label)")
-        self.edit(chat + "ExportDialog.tsx", '{text("intro")}', '<span>{text("description")}</span>')
-        self.edit(chat + "ExportImage.tsx", 'data-testid="export-pick-in-chat"', 'title="Select messages"')
+        self.edit(chat_host_path("Picking.tsx"), "gap-2 rounded", "gap-3 rounded")
+        self.edit(chat_host_path("SelectionMenu.tsx"), "label: row.label", "label: format(row.label)")
+        self.edit(chat_host_path("ExportDialog.tsx"), '{text("intro")}', '<span>{text("description")}</span>')
+        self.edit(chat_host_path("ExportImage.tsx"), 'data-testid="export-pick-in-chat"', 'title="Select messages"')
         self.commit("Keep the managed actions and adjust spacing, copy and layout")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
         for file, (old, new) in edits.items():
-            self.edit(chat + file, old, new)
+            self.edit(chat_host_path(file), old, new)
         self.commit("Try bare menu and export actions and unfiltered selection lists")
         code, _, error = self.ui()
         self.assertEqual(code, 1, error)
         for file in edits:
-            self.assertTrue(any(line.startswith(chat + file + ":") for line in error.splitlines()), error)
+            self.assertTrue(any(line.startswith(chat_host_path(file) + ":") for line in error.splitlines()), error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_message_stream_and_body_keep_features_out_of_markdown_edits(self):
-        stream = "web/src/views/chat/MessageStream.tsx"
+        stream = "web/src/views/shell/chat/MessageStream.tsx"
         body = "web/src/ui/MessageBody.tsx"
         markdown = "web/src/ui/Markdown.tsx"
         anchors = {
@@ -1277,7 +1294,7 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_conversation_banners_require_a_hidden_projected_entry(self):
-        frame = "web/src/views/chat/ConversationFrame.tsx"
+        frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
         page = HEADER + 'const page = <div><Header />%s<div data-chat-pane /></div>;'
         banner = '<LeaderTimelineBar data-ui-placement="core/conversation.leader-timeline" />'
@@ -1310,10 +1327,10 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_banner_id_import_must_match_the_projected_chrome_entry(self):
-        frame = "web/src/views/chat/ConversationFrame.tsx"
+        frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
         banner = '{chromePlacements.showLeaderTimeline && <LeaderTimelineBar data-ui-placement={timeline} />}'
-        source = 'import { CONVERSATION_LEADER_TIMELINE as timeline } from "./conversation-chrome-placements";'
+        source = 'import { CONVERSATION_LEADER_TIMELINE as timeline } from "../../chat/conversation-chrome-placements";'
 
         def seed():
             for path in (web.CHROME, placement.parity.WEB):
@@ -1366,7 +1383,7 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_shipped_conversation_banner_hosts_reject_bare_siblings_but_allow_copy_and_style(self):
-        frame = "web/src/views/chat/ConversationFrame.tsx"
+        frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         anchors = {frame: "{relation}", HEADER_PATH: "{!embedded && banner}"}
 
         def seed():
@@ -1391,9 +1408,9 @@ class CoreUIGovernanceTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_conversation_row_marks_in_the_merge_tree(self):
         hosts = {
-            "web/src/views/ConversationRowDecorations.tsx": 'function renderConversationRowDecorations() { return <>%s</> }',
-            "web/src/views/SidebarRows.tsx": 'function SessionRow() { const link = <RowTag>{title}%s</RowTag>; return link }',
-            "web/src/views/assistant/AllChatsPopover.tsx":
+            "web/src/views/shell/navigation/ConversationRowDecorations.tsx": 'function renderConversationRowDecorations() { return <>%s</> }',
+            "web/src/views/shell/navigation/SidebarRows.tsx": 'function SessionRow() { const link = <RowTag>{title}%s</RowTag>; return link }',
+            "web/src/views/shell/navigation/AllChatsPopover.tsx":
                 'function AllChatsPopover() { return <a role="option">{title}%s</a> }',
         }
         binding = "web/src/views/sidebar-placements.ts"
@@ -1403,8 +1420,8 @@ class CoreUIGovernanceTests(CommandCase):
 
         def render(content):
             for path, row in hosts.items():
-                prefix = ".." if "/assistant/" in path else "."
-                self.write(path, f'import {{ {placement_id} }} from "{prefix}/sidebar-placements";\n' + row % content)
+                # Every host now lives in views/shell/navigation; the shared binding is views/.
+                self.write(path, f'import {{ {placement_id} }} from "../../sidebar-placements";\n' + row % content)
 
         def seed():
             for path in (binding, placement.parity.WEB):
@@ -1430,7 +1447,7 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_registered_text_marks_keep_their_binding_and_visibility(self):
-        path = "web/src/views/SidebarRows.tsx"
+        path = "web/src/views/shell/navigation/SidebarRows.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")
 
         def seed():
@@ -1456,9 +1473,9 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_moved_row_mark_must_still_import_the_sidebar_placement(self):
-        old = "web/src/views/assistant/AllChatsPopover.tsx"
-        new = "web/src/views/assistant/history/AllChatsPopover.tsx"
-        source = '''import { NAV_CONVERSATION_ROW_DIRECTION_BADGE as mark } from "../sidebar-placements";
+        old = "web/src/views/shell/navigation/AllChatsPopover.tsx"
+        new = "web/src/views/shell/navigation/history/AllChatsPopover.tsx"
+        source = '''import { NAV_CONVERSATION_ROW_DIRECTION_BADGE as mark } from "../../sidebar-placements";
             function AllChatsPopover() {
               return <a role="option">{visible && <span data-ui-placement={mark}><Icon /></span>}</a>
             }'''
@@ -1467,7 +1484,7 @@ class CoreUIGovernanceTests(CommandCase):
             self.write(old, source)
             for path in (web.SIDEBAR, placement.parity.WEB):
                 self.write(path, (ROOT / path).read_text(encoding="utf-8"))
-            self.write("web/src/views/assistant/sidebar-placements.ts",
+            self.write("web/src/views/shell/sidebar-placements.ts",
                        'export const NAV_CONVERSATION_ROW_DIRECTION_BADGE = "unrelated";')
 
         self.on_main(seed)
@@ -1476,7 +1493,7 @@ class CoreUIGovernanceTests(CommandCase):
         data["migrations"] = [{"from": old, "to": new}]
         self.write(slots.PATH, json.dumps(data))
         (self.repo / old).unlink()
-        self.write(new, source.replace("../sidebar-placements", "../../sidebar-placements"))
+        self.write(new, source.replace("../../sidebar-placements", "../../../sidebar-placements"))
         self.commit("Move the conversation renderer and update its relative import")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
@@ -1615,9 +1632,9 @@ class CoreUIGovernanceTests(CommandCase):
         swift = native.VIEWS + "Assistant/"
         call = "{renderConversationRowDecorations("
         cases = {
-            "web/src/views/ConversationRowDecorations.tsx": ("rowDisplay.directionBadge && ", ""),
-            "web/src/views/SidebarRows.tsx": (call, "<PrioritySignal />" + call),
-            "web/src/views/assistant/AllChatsPopover.tsx": (call, "<PrioritySignal />" + call),
+            "web/src/views/shell/navigation/ConversationRowDecorations.tsx": ("rowDisplay.directionBadge && ", ""),
+            "web/src/views/shell/navigation/SidebarRows.tsx": (call, "<PrioritySignal />" + call),
+            "web/src/views/shell/navigation/AllChatsPopover.tsx": (call, "<PrioritySignal />" + call),
             swift + "AssistantSidebar.swift": ("if directionMarkVisible {", "if isDirection {"),
             swift + "AutoConversationsView.swift":
                 ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
@@ -2490,6 +2507,63 @@ class CoreUIGovernanceTests(CommandCase):
             return result
 
 
+class SlotRetirementLedgerTests(CommandCase):
+    """End-to-end fail-closed behavior of the managed-slot retirement ledger (#34278)."""
+
+    RET_PATH = "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoCalendar.kt"
+    RET_OTHER = "android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt"
+
+    def ui(self):
+        return self.run_main("--head", "change", "--ui-only")
+
+    def _catalog(self, rows, retirements=None):
+        data = {"slots": rows}
+        if retirements is not None:
+            data["retirements"] = retirements
+        return json.dumps(data)
+
+    def _row(self, path, roles):
+        return {"client": "android", "surface": "task-toolbar", "adapter": "compose",
+                "binding": {path: roles}}
+
+    def _record(self):
+        return {"path": self.RET_PATH,
+                "slots": [{"client": "android", "surface": "task-toolbar", "adapter": "compose",
+                           "role": "bindings", "symbol": "CalendarOptionsButton"}],
+                "reason": "Unreachable legacy calendar removed after the tasks kernel migration (#34278).",
+                "issue": "#34278"}
+
+    def _seed(self, retirements=None):
+        base = self._catalog([self._row(self.RET_PATH, {"bindings": ["CalendarOptionsButton"]}),
+                              self._row(self.RET_OTHER, {"builders": ["TodosScreen"]})], retirements)
+
+        def install():
+            self.write(slots.PATH, base)
+            self.write(self.RET_PATH, "private fun CalendarOptionsButton() {}\n")
+            self.write(self.RET_OTHER, "fun TodosScreen() {}\n")
+
+        self.on_main(install)
+        self.git("merge", "-q", "main")
+
+    def test_deleted_host_with_valid_ledger_passes_the_cli(self):
+        self._seed()
+        self.write(slots.PATH, self._catalog(
+            [self._row(self.RET_OTHER, {"builders": ["TodosScreen"]})], [self._record()]))
+        (self.repo / self.RET_PATH).unlink()
+        self.commit("Delete the dead calendar host with a retirement record")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+
+    def test_live_host_with_ledger_is_rejected_by_the_cli(self):
+        self._seed()
+        self.write(slots.PATH, self._catalog(
+            [self._row(self.RET_OTHER, {"builders": ["TodosScreen"]})], [self._record()]))
+        self.commit("Drop the slot but keep the calendar source")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("source still exists in the merge", error)
+
+
 class RenamesCommandTests(unittest.TestCase):
     def repo(self):
         return changed_ratchets.Repository(tempfile.mkdtemp(prefix="renames-"))
@@ -2537,6 +2611,100 @@ class MainTests(CommandCase):
         code, _, err = self.run_main("--head", "change")
         self.assertEqual(code, 2)
         self.assertIn("not valid JSON", err)
+
+
+class OwnershipClassificationTests(unittest.TestCase):
+    """Ownership must ignore unrelated Go classification drift but stay fail-closed on client lines (#34903)."""
+
+    FIXTURE = """
+module voice
+go server/internal/assistant/swarmboard core
+go server/internal/voice/... voice
+go server/internal/modules/*/... *
+apple apple/Persona/Views/Voice voice
+web web/src/views/chat core
+web web/src/views/voice voice
+gradle :app core
+gradle :module:voice voice
+harmony harmony/entry/src/main/ets/platform core
+"""
+
+    def test_duplicate_go_lines_are_ignored_while_client_paths_still_classify(self):
+        text = self.FIXTURE + "go server/internal/assistant/swarmboard core\n"
+        owners = discovery.Ownership(text)  # a duplicate Go line must not raise
+        self.assertTrue(owners.internal("web/src/views/voice/Chat.tsx"))
+        self.assertFalse(owners.internal("web/src/views/chat/Chat.tsx"))
+        self.assertTrue(owners.internal("apple/Persona/Views/Voice/VoiceView.swift"))
+        self.assertTrue(owners.internal("android/module/voice/src/main/kotlin/Voice.kt"))
+        self.assertFalse(owners.internal("harmony/entry/src/main/ets/platform/Index.ets"))
+
+    def test_duplicate_client_lines_still_fail_closed(self):
+        for line in ("web web/src/views/chat core", "gradle :app core",
+                     "apple apple/Persona/Views/Voice voice",
+                     "harmony harmony/entry/src/main/ets/platform core"):
+            with self.subTest(line=line):
+                with self.assertRaises(ValueError):
+                    discovery.Ownership(self.FIXTURE + line + "\n")
+
+    def test_malformed_client_line_still_fails_closed(self):
+        with self.assertRaises(ValueError):
+            discovery.Ownership(self.FIXTURE + "web web/src/views/broken\n")
+
+    def test_client_error_line_numbers_keep_pointing_at_the_original_file(self):
+        text = "module voice\n" + "go server/internal/ignored core\n" * 3 + "web web/src/views/x\n"
+        with self.assertRaisesRegex(ValueError, r"line 5"):
+            discovery.Ownership(text)
+
+
+class CatFileChunkTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = changed_ratchets.Repository(tempfile.mkdtemp(prefix="cat-chunk-"))
+        self.addCleanup(shutil.rmtree, self.repo.root, ignore_errors=True)
+
+    def _batch_response(self, batch):
+        out = bytearray()
+        for oid in batch:
+            payload = b"blob-" + oid.encode("ascii")
+            out += f"{oid} blob {len(payload)}\n".encode("ascii") + payload + b"\n"
+        return bytes(out)
+
+    def test_more_than_one_chunk_is_read_in_batches_and_aggregated(self):
+        count = changed_ratchets.CAT_FILE_CHUNK + 3
+        oids = ["{:040x}".format(i + 1) for i in range(count)]
+        batches = []
+
+        def fake_run(args, data=None):
+            self.assertEqual(["cat-file", "--batch"], args)
+            batch = data.decode("ascii").split()
+            batches.append(batch)
+            return self._batch_response(batch)
+
+        with mock.patch.object(self.repo, "run", side_effect=fake_run):
+            contents = self.repo._cat(oids)
+
+        self.assertEqual([changed_ratchets.CAT_FILE_CHUNK, 3], [len(batch) for batch in batches])
+        self.assertEqual(count, len(contents))
+        for oid in oids:
+            self.assertEqual(b"blob-" + oid.encode("ascii"), contents[oid])
+
+    def test_empty_oids_makes_no_git_call(self):
+        with mock.patch.object(self.repo, "run") as run:
+            self.assertEqual({}, self.repo._cat([]))
+        run.assert_not_called()
+
+    def test_duplicate_oids_are_read_once(self):
+        oid = "{:040x}".format(1)
+        with mock.patch.object(self.repo, "run", return_value=self._batch_response([oid])) as run:
+            contents = self.repo._cat([oid, oid])
+        self.assertEqual({oid: b"blob-" + oid.encode("ascii")}, contents)
+        self.assertEqual(1, run.call_count)
+
+    def test_a_missing_blob_keeps_the_check_error(self):
+        oid = "{:040x}".format(2)
+        with mock.patch.object(self.repo, "run", return_value=f"{oid} missing\n".encode("ascii")):
+            with self.assertRaises(changed_ratchets.CheckError) as caught:
+                self.repo._cat([oid])
+        self.assertIn("git cat-file could not read blob " + oid, str(caught.exception))
 
 
 if __name__ == "__main__":

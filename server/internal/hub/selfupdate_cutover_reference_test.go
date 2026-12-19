@@ -451,7 +451,7 @@ func drillPublisher(t *testing.T, includeHub bool, compressed []byte, digest str
 	file := update.File{Name: "personad-linux-" + runtime.GOARCH + ".gz", Size: int64(len(compressed)),
 		SHA256: fmt.Sprintf("%x", sha256.Sum256(compressed)), BinarySHA256: digest}
 	file.Served = update.ThisEdition.Served(file.Name)
-	m := update.Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit, Protocol: proto.Protocol,
+	m := update.Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit, Protocol: proto.Protocol, MinClientProtocol: proto.MinClientProtocol,
 		Edition: update.ThisEdition.Marker(), Released: time.Now().UTC(), HubPreflight: json.RawMessage(requirements),
 		Files: map[string]update.File{"linux-" + runtime.GOARCH: file}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

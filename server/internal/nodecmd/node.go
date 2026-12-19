@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -15,16 +14,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
+	"github.com/nwverse/persona/server/internal/agentexec/terminaldetectors"
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/errreport/nodeerrors"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/node/modelrunreg"
-	"github.com/nwverse/persona/server/internal/node/tailcatnode"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 	"github.com/nwverse/persona/server/internal/sysmon"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/tunnel"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -130,23 +133,29 @@ func residentSigner(program string) nodeupdate.Signer {
 	return s
 }
 
+// residentLogger is the resident's own process logger, over the package log's writer: nodeerrors.Report made that its
+// report tee (over the rotating log file under the macOS service, else stderr), so this logger's error lines (tailcat,
+// a node update, a reload) become error reports like the rest of the node's.
+func residentLogger() *log.Logger { return log.New(log.Writer(), "", log.LstdFlags) }
+
 // runResident is `personad node --attach`: it serves local/SSH relays and optional tailcat connections.
 // Deployment and update requests drain idle work before exec retains the Unix listener and run lock.
 // supervised describes an external supervisor other than systemd or launchd (nodeupdate.Options): a container's entry
 // script, or persona-link's scheduled-task supervisor on Windows, where there is no exec and the supervisor starts the
 // new program instead.
 func runResident(ctx context.Context, b Build, supervised, macService bool) error {
-	logOut := io.Writer(os.Stderr)
 	if macService {
 		rotLog, err := initMacServiceResident()
 		if err != nil {
 			return err
 		}
 		defer rotLog.Close()
-		logOut = rotLog
 		log.SetOutput(rotLog)
 		defer log.SetOutput(os.Stderr)
 	}
+	nodeerrors.Report(b.Version) // its error lines become error reports for the manager (internal/errreport/nodeerrors)
+	// OTLP export when the environment (or a hub.json here) names a Collector; it never waits on one (internal/telemetry).
+	defer telemetry.StartNode(b.Version, telemetry.HubBlock(identity.HomeDir()), log.Printf).Stop()
 	stop := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -198,7 +207,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 		return files.Exec(updater.Executable(), os.Args, os.Environ())
 	}
 	node.SetResident(b.Program, b.Version)
-	logger := log.New(logOut, "", log.LstdFlags)
+	logger := residentLogger()
 	stopIdleSleepHold := node.StartIdleSleepHold(ctx, logger)
 	defer stopIdleSleepHold()
 	// Before anything is served: runners an earlier node process handed over are kept for the first connection to take
@@ -209,7 +218,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	node.StartClaudePlugin(ctx, logger) // keeps the Persona plugin for Claude Code installed (node/claudeplugin.go)
 	tctx, tstop := context.WithCancel(context.Background())
 	defer tstop()
-	conns, stopped, err := tailcatnode.ServeTailcat(tctx, logger, askTailcatRestart)
+	conns, stopped, err := netdiag.ServeTailcat(tctx, logger, askTailcatRestart)
 	if err != nil {
 		logger.Printf("tailcat: %v (serving relays over ssh only)", err)
 	}
@@ -264,11 +273,26 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	// shared by every connection's Node; the adapters stay stateless and receive the
 	// per-connection Node on each request.
 	driverRegistry := modelrunreg.NewRegistry()
+	// The four built-in terminal family detectors share the same process-level
+	// registry. Registration is fixed and unique, so a failure is a programming
+	// error; the arbitrator reads this Detectors table at scan time.
+	if err := terminaldetectors.RegisterBuiltinTerminalDetectors(driverRegistry); err != nil {
+		return fmt.Errorf("register builtin terminal detectors: %w", err)
+	}
+	// The four built-in driver descriptors own their canonical keys as
+	// built-in slots, so a relay runtime claiming the same family is arbitrated
+	// to the built-in instead of overwriting it (W7-2c).
+	if err := builtin.Register(driverRegistry); err != nil {
+		return fmt.Errorf("register builtin driver descriptors: %w", err)
+	}
 	runtimeHost := node.NewRuntimeHost(b.Version, dataDir, local.RuntimePath)
+	// Share the process registry so hello'd extension runtimes bridge into the
+	// same dynamic tables the Node and model.run resolve (W7-2c).
+	runtimeHost.SetDriverRegistry(driverRegistry)
 	configureResidentRuntimeHost(runtimeHost, handoverPipe)
 	runtimeHost.EnableAutoCompanions()
 	err = node.AttachWithTransport(ctx, func() (*node.Node, error) {
-		n, err := node.New(b.Version, bindMachineProbes)
+		n, err := node.New(b.Version, bindMachineProbes, bindTelemetryRelay)
 		if err == nil {
 			n.SetUpdater(updater)
 			n.SetResidentReload(reload)
@@ -464,7 +488,7 @@ func runNodeTailcat(ctx context.Context, args []string) error {
 		if err := noExtraArgs("tailcat addr", args[1:]); err != nil {
 			exitNodeUsage(err)
 		}
-		addr, err := tailcatnode.TailcatAddr()
+		addr, err := netdiag.TailcatAddr()
 		if err != nil {
 			return err
 		}
@@ -555,7 +579,7 @@ func runSysmon(ctx context.Context, n int) {
 	began := time.Now()
 	var took, health time.Duration
 	home, _ := os.UserHomeDir()
-	paths := node.HealthPaths(home, identity.DataDir(home), nil)
+	paths := netdiag.HealthPaths(home, identity.DataDir(home), nil)
 	taken := sysmonSamples(ctx, n, 10*time.Second, func() {
 		t := time.Now()
 		s := c.Sample(t)

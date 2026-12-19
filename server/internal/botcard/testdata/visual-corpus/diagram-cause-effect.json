@@ -1,0 +1,40 @@
+{
+  "title": "交付延误因果链",
+  "fallback": "交付延误由三条主因汇合而成：供应商晚到 3 天、产能缺口 12%、质检返工 40 单；三者都指向工期压缩与测试不足，最终表现为线上缺陷和交付延期。飞书端展示文字结论，因果图在 Web 端渲染。",
+  "sections": [
+    {
+      "title": "因果分析",
+      "items": [
+        {
+          "type": "markdown",
+          "text": "三个原因通过同一收敛路径影响交付：**来料延迟**挤占装配窗口，**产能不足**使排产无法补回，**质检返工**进一步消耗工期。优先锁定供应商交期并预留缓冲，是切断主链的杠杆点。"
+        },
+        {
+          "type": "diagram",
+          "alt": "因果流程图：供应商延迟、产能不足、质检返工三个原因汇合到工期压缩，再导致交付延误。",
+          "view_box": [0, 0, 420, 220],
+          "aspect": "wide",
+          "nodes": [
+            {"kind": "rect", "x": 16, "y": 18, "w": 118, "h": 32, "rx": 6, "fill_tone": "caution"},
+            {"kind": "text", "x": 75, "y": 39, "text": "供应商延迟", "text_anchor": "middle"},
+            {"kind": "rect", "x": 16, "y": 94, "w": 118, "h": 32, "rx": 6, "fill_tone": "caution"},
+            {"kind": "text", "x": 75, "y": 115, "text": "产能不足", "text_anchor": "middle"},
+            {"kind": "rect", "x": 16, "y": 170, "w": 118, "h": 32, "rx": 6, "fill_tone": "caution"},
+            {"kind": "text", "x": 75, "y": 191, "text": "质检返工", "text_anchor": "middle"},
+            {"kind": "line", "x": 134, "y": 34, "x2": 250, "y2": 34, "stroke_color": "gray", "stroke_width": 1.5},
+            {"kind": "line", "x": 134, "y": 110, "x2": 250, "y2": 110, "stroke_color": "gray", "stroke_width": 1.5},
+            {"kind": "line", "x": 134, "y": 186, "x2": 250, "y2": 186, "stroke_color": "gray", "stroke_width": 1.5},
+            {"kind": "text", "x": 192, "y": 27, "text": "晚到 3 天", "text_anchor": "middle", "fill_color": "gray"},
+            {"kind": "text", "x": 192, "y": 103, "text": "缺口 12%", "text_anchor": "middle", "fill_color": "gray"},
+            {"kind": "text", "x": 192, "y": 179, "text": "返工 40 单", "text_anchor": "middle", "fill_color": "gray"},
+            {"kind": "line", "x": 250, "y": 34, "x2": 250, "y2": 186, "stroke_color": "gray", "stroke_width": 2},
+            {"kind": "line", "x": 250, "y": 110, "x2": 318, "y2": 110, "stroke_color": "red", "stroke_width": 2},
+            {"kind": "path", "d": "M318 103 L328 110 L318 117 Z", "fill_color": "red"},
+            {"kind": "rect", "x": 328, "y": 92, "w": 82, "h": 36, "rx": 6, "fill_tone": "danger"},
+            {"kind": "text", "x": 369, "y": 115, "text": "交付延误", "text_anchor": "middle"}
+          ]
+        }
+      ]
+    }
+  ]
+}

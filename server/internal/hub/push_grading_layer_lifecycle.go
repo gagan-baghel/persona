@@ -203,7 +203,7 @@ func (h *Hub) handlePutPushGradingLayer(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := cfg.validate(true); err != nil {
+	if err := cfg.Validate(true); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

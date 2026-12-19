@@ -143,11 +143,7 @@ func TestExpandEventRoundTripAfterRestart(t *testing.T) {
 		{true, toolSetSupervise},
 		{false, ""},
 	} {
-		query, _ := json.Marshal(map[string]any{"assistant": tc.assistant, "session_id": "conv1", "tool_set": tc.toolSet})
-		discovery, handled, err := s.NodeRequest(ctx, "server", "mcp.tools", query)
-		if err != nil || !handled {
-			t.Fatalf("event tool discovery: handled=%v, %v", handled, err)
-		}
+		discovery := privacyRequest(t, s, "server", "mcp.tools", map[string]any{"assistant": tc.assistant, "session_id": "conv1", "tool_set": tc.toolSet})
 		list, _ := json.Marshal(discovery)
 		var received assistantwire.MCPToolsReply
 		if err := json.Unmarshal(list, &received); err != nil {

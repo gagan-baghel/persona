@@ -1117,6 +1117,11 @@ data class TodoAskAnswer(
      * they are, and kept with its decisions.
      */
     val text: String? = null,
+    /**
+     * With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
+     * existing session cannot continue. Does not switch a live or resumed session.
+     */
+    @SerialName("successor_runtime") val successorRuntime: String? = null,
     val outcome: String? = null,
     /**
      * With outcome undo: the receipt the decline answered.

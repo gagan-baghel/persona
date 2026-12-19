@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/assistant/approvalexplain"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -23,7 +23,7 @@ var defaultApprovalMirrorTools = settings.DefaultApprovalMirrorTools()
 // is not a way to route read-only confirmations.
 var defaultApprovalMirrorReadTools = map[string]bool{
 	"Read": true, "Glob": true, "Grep": true, "WebFetch": true, "WebSearch": true,
-	"inbox_suggest": true, "kb_get": true, "kb_list": true, "kb_search": true,
+	"inbox_suggest": true, "kb_get": true, "kb_graph": true, "kb_list": true, "kb_search": true,
 	"lark_chats": true, "lark_messages": true, "lark_search": true,
 	"larkcli_chats": true, "larkcli_messages": true, "larkcli_search": true,
 }
@@ -255,7 +255,7 @@ func (s *Service) approvalExplanationInput(ctx context.Context, id string, creat
 }
 
 func (s *Service) approvalExplanationRoute() {
-	s.handle(assistantwire.RouteApprovalExplanation, approvalexplain.Handler(fullRole, s.approvalExplanationInput,
+	s.handle(assistantwire.RouteApprovalExplanation, cardpolicy.Handler(fullRole, s.approvalExplanationInput,
 		func(ctx context.Context, req ai.Request, out any) error {
 			client, _, err := s.models().ResolveDirectPurposeClientFailFast(ctx, "inbox.triage", "approval_explanation")
 			if err != nil {

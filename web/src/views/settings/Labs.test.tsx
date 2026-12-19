@@ -21,6 +21,7 @@ import { getState, reset as resetStore } from "../../lib/store";
 import * as placementsClient from "../../lib/ui-placements-client";
 import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
 import { CONVERSATION_CHROME_REGION, CONVERSATION_LEADER_TIMELINE, CONVERSATION_NAV_RAIL } from "../chat/conversation-chrome-placements";
+import { ONLINE_MEETINGS, ONLINE_MEETINGS_REGION } from "../meetings/online-meetings-placements";
 import { MEETING_AUTO_JOIN, MEETING_AUTO_JOIN_REGION } from "./integrations/meeting-auto-join-placements";
 import { SEARCH_INDEX } from "./search";
 import { LabsDialog, LabsSettings, type LabsModule } from "./Labs";
@@ -92,9 +93,9 @@ describe("Settings › Labs", () => {
       ["kb-topic-tree"],
       ["assistant-collaboration-workspace", "assistant-covered-by-task", "review-report"],
       ["assistant-agents-highlights", "terminal", "terminal-local-output"],
-      ["meeting-auto-join", "health-main-chat", "health-workspace", "health-dashboard", "assistant-health-strength-atlas"],
+      ["meeting-auto-join", "online-meetings", "health-main-chat", "health-workspace", "health-dashboard", "assistant-health-strength-atlas"],
     ]);
-    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(31);
+    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(32);
     expect(host.querySelectorAll("[data-configuration] h2")).toHaveLength(0);
     expect([...host.querySelectorAll("[data-configuration] h3")].map((heading) => heading.textContent)).toEqual([
       t("settings-labs.visual_answers_group"),
@@ -106,7 +107,7 @@ describe("Settings › Labs", () => {
     }
 
     const disclosures = [...host.querySelectorAll<HTMLElement>("[data-configuration-details]")];
-    expect(disclosures).toHaveLength(35);
+    expect(disclosures).toHaveLength(36);
     expect(disclosures.every((item) => item.querySelector('button[aria-expanded="false"]'))).toBe(true);
     expect(host.querySelector("details, [data-configuration] dl")).toBeNull();
     act(() => disclosures.forEach((item) => item.querySelector("button")!.click()));
@@ -249,10 +250,10 @@ describe("Settings › Labs", () => {
     }
   });
 
-  it("explains Labs and that each item states its own scope, and shows the terminal renderer under Agents", async () => {
+  it("starts with the labs when the assistant has no feature channel, and shows the terminal renderer under Agents", async () => {
     await render();
-    expect(host.textContent).toContain(t("settings-labs.intro"));
-    expect(host.textContent).toContain(t("settings-labs.scope_note"));
+    expect(host.querySelector("[data-feature-channel]")).toBeNull();
+    expect(host.querySelector('[data-settings-group="labs"]')).not.toBeNull();
     expect(host.querySelector('#labs-category-agents [data-configuration="terminal"]')).not.toBeNull();
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer"));
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer_hint"));
@@ -1175,6 +1176,65 @@ describe("Settings › Labs", () => {
     await settle();
     expect(toggle().disabled).toBe(true);
     expect(lab.textContent).toContain(t("settings-labs.meeting_auto_join_unsupported"));
+  });
+
+  it("turns the Meetings page's Online meetings card on and off through its own hidden placement", async () => {
+    const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+    const region_id = uIPlacementRegionID(ONLINE_MEETINGS_REGION);
+    const id = uIPlacementID(ONLINE_MEETINGS);
+    const baseline = [{ scope: uIPlacementScope("global"), region_id, entries: [{ id, visibility: "hidden" as const, binding: { hosts: ["web"] } }] }];
+    let snapshot: placementsClient.PublicPlacements = {
+      layout: { owner, revision: uIPlacementRevision("rev-1"), baseline: [], overrides: [] },
+      recommendation: { digest: "digest-meetings", baseline },
+    };
+    const listeners = new Set<() => void>();
+    vi.spyOn(placementsClient, "publicPlacementsSnapshot").mockImplementation(() => snapshot);
+    vi.spyOn(placementsClient, "publicPlacementsReadOnly").mockReturnValue(undefined);
+    vi.spyOn(placementsClient, "subscribePublicUIPlacements").mockImplementation((fn) => {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    });
+    const patch = vi.spyOn(placementsClient, "patchPublicUIPlacements").mockImplementation(async ({ operations }) => {
+      const op = operations.find((o) => o.op === "set_visibility");
+      const visibility = op && op.op === "set_visibility" ? op.visibility : "hidden";
+      const revision = uIPlacementRevision(visibility === "pinned" ? "rev-2" : "rev-3");
+      snapshot = {
+        ...snapshot,
+        layout: { ...snapshot.layout, revision, baseline, overrides: [{ scope: uIPlacementScope("web:regular"), region_id, entries: [{ id, visibility }] }] },
+      };
+      listeners.forEach((fn) => fn());
+      return { status: "saved", revision };
+    });
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
+
+    const lab = host.querySelector<HTMLElement>('[data-settings-group="online-meetings-lab"]')!;
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    // off on a fresh install and after an upgrade: the card starts hidden
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await click(toggle());
+    expect(patch.mock.calls[0][0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: uIPlacementRevision("rev-1"),
+        recommendation_digest: "digest-meetings",
+        confirmed: [{ target: { region_id, id }, leaf: "binding" }],
+      },
+      { op: "set_visibility", target: { region_id, id }, visibility: "pinned" },
+    ]);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.length).toBe(0);
+    await click(toggle());
+    expect(patch.mock.calls[1][0].operations).toEqual([{ op: "set_visibility", target: { region_id, id }, visibility: "hidden" }]);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+
+    // a Persona server whose catalog has no such card: the switch is off and says why
+    snapshot = { layout: { owner, revision: uIPlacementRevision("rev-old"), baseline: [], overrides: [] }, recommendation: { digest: "old", baseline: [] } };
+    await act(async () => { listeners.forEach((fn) => fn()); });
+    await settle();
+    expect(toggle().disabled).toBe(true);
+    expect(lab.textContent).toContain(t("settings-labs.online_meetings_unsupported"));
   });
 });
 

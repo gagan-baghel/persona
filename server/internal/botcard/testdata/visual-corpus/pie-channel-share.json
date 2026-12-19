@@ -1,0 +1,24 @@
+{
+  "title": "流量来源占比",
+  "fallback": "本月流量中自然搜索占 42%，直接访问 26%，社交推荐 20%，邮件与其他合计 12%；自然搜索仍是第一大来源。",
+  "sections": [
+    {
+      "items": [
+        {
+          "type": "chart",
+          "kind": "pie",
+          "title": "访问来源构成",
+          "series": [
+            {"name": "流量来源", "points": [
+              {"label": "自然搜索", "value": 42},
+              {"label": "直接访问", "value": 26},
+              {"label": "社交推荐", "value": 20},
+              {"label": "邮件", "value": 8},
+              {"label": "其他", "value": 4}
+            ]}
+          ]
+        }
+      ]
+    }
+  ]
+}

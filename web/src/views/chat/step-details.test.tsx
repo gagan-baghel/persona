@@ -345,7 +345,7 @@ describe("cut full_size recovery in user bubbles, thinking, notices, and copy", 
       await flush();
       expect(getContexts("m/s").at(-1)?.text).toBe("全部的输出\n第二行");
 
-      const { SelectMessageText } = await import("./ReplyBar");
+      const { SelectMessageText } = await import("../shell/chat/ReplyBar");
       await act(async () => root.render(
         <SelectMessageText open onClose={() => {}} text="前缀" load={async () => {
           const it = await (await import("../../lib/api")).fullItem("m", "s", "sel#0");

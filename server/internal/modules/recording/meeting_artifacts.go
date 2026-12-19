@@ -77,7 +77,7 @@ func (s *Recordings) roomArtifacts(ctx context.Context, store roomStore, id stri
 		a := m.art
 		var images []proto.Image
 		if a.HasImage {
-			mime, data, err := store.artifactImage(id, a.N)
+			mime, data, err := store.artifactImage(ctx, id, a.N)
 			if err != nil {
 				if !errors.Is(err, recordingwire.ErrArtifactNotFound) {
 					s.logf("meeting %s: artifact %d image: %v", short(id), a.N, err)

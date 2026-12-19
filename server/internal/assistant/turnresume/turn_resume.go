@@ -192,12 +192,13 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 		_, _ = ledger.FinishTurnExecution(ctx, t.Machine, t.Session, t.ClientMsgID, t.ClaimToken, db.TurnCancelled, db.TurnClaimEpoch)
 		return
 	}
+	notifyChannel := !transcript.IsSystemTurnID(t.ClientMsgID)
 	if len(t.ConfigFingerprint) == 32 && string(t.ConfigFingerprint) != string(turnConfigFingerprint(conv)) {
-		c.manual(ctx, t, "execution configuration changed since the interrupted turn")
+		c.manual(ctx, t, "execution configuration changed since the interrupted turn", notifyChannel)
 		return
 	}
-	if active.Engine != "claude" && active.Launcher != "claude" {
-		c.manual(ctx, t, "only Claude transcripts are supported")
+	if proto.AssistantEngineKind(active.Engine) == "" && proto.AssistantEngineKind(active.Launcher) == "" {
+		c.manual(ctx, t, "unsupported assistant engine", notifyChannel)
 		return
 	}
 	var execution proto.AssistantExecution
@@ -209,7 +210,11 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 		switch execution.State {
 		case proto.ExecutionRunning, proto.ExecutionStarting, proto.ExecutionUnknown:
 			return
-		case proto.ExecutionStopped, proto.ExecutionOffline:
+		case proto.ExecutionOffline:
+			if execution.Source == "runtime" {
+				return // runtime companion (e.g. AGY) is still reconnecting; wait for next scan without burning budget
+			}
+		case proto.ExecutionStopped:
 		default:
 			return
 		}
@@ -218,12 +223,15 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 	if !pageOK {
 		return
 	}
-	var boundary transcript.TurnResumeBoundary
-	var reason transcript.TurnResumeReason
-	if t.State == db.TurnResuming {
-		boundary, reason = transcript.AssessTurnResumeSettled(pageItems, t.ClientMsgID, int(t.CheckpointSeq), t.OwnerTextHash)
-	} else {
-		boundary, reason = transcript.AssessTurnResume(pageItems, hasMore, t.ClientMsgID, t.OwnerTextHash)
+	assess := func(items []proto.Item) (transcript.TurnResumeBoundary, transcript.TurnResumeReason) {
+		if t.State == db.TurnResuming {
+			return transcript.AssessTurnResumeSettled(items, t.ClientMsgID, int(t.CheckpointSeq), t.OwnerTextHash)
+		}
+		return transcript.AssessTurnResume(items, hasMore, t.ClientMsgID, t.OwnerTextHash)
+	}
+	boundary, reason := assess(pageItems)
+	if reason == transcript.TurnResumeNoOwner && len(t.OwnerTextHash) == 32 && c.hydrateTruncatedUserItems(ctx, active.MachineID, active.SessionID, pageItems) {
+		boundary, reason = assess(pageItems)
 	}
 	switch reason {
 	case transcript.TurnResumeAlreadyAnswered:
@@ -239,19 +247,25 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 			// live process; a running/starting continuation is left for the turn-end
 			// settlement and the next scan.
 			if resumeStallManual(execution.State, time.Since(t.UpdatedAt)) {
-				c.manual(ctx, t, "continuation ended without a final answer")
+				// The ordinary continuation was already sent and the channel read
+				// layer spans it as the same turn; its watcher settles the topic.
+				c.manual(ctx, t, "continuation ended without a final answer", false)
 			}
 			return
 		}
+	case transcript.TurnResumeStopped:
+		// The owner stopped the turn; the channel watcher sends the stop ending.
+		c.manual(ctx, t, string(reason), false)
+		return
 	case transcript.TurnResumeUnsafeTool,
-		transcript.TurnResumeNoOwner, transcript.TurnResumeBadBoundary, transcript.TurnResumeStopped:
-		c.manual(ctx, t, string(reason))
+		transcript.TurnResumeNoOwner, transcript.TurnResumeBadBoundary:
+		c.manual(ctx, t, string(reason), notifyChannel)
 		return
 	default:
 		return // truncated/cut page or an unclassified state: retry on the next scan, do not burn the budget
 	}
 	if boundary.LastItemID() == "" || boundary.LastSeq() <= 0 {
-		c.manual(ctx, t, "missing checkpoint identity")
+		c.manual(ctx, t, "missing checkpoint identity", notifyChannel)
 		return
 	}
 	publicLastItemID := active.ItemID(boundary.LastItemID())
@@ -285,17 +299,17 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 		Interrupted: true,
 		Dangling:    dangling,
 	})
+	// The continuation is one ordinary, fully-tooled manager message sent through
+	// the normal once-only send path. The node resumes the existing transcript
+	// with every tool; calls that already have a recorded result stay in history
+	// and are not re-executed. The unique turn-resume: id is recognized by the
+	// channel read layer as the same turn's continuation, so the waiting Feishu/
+	// Lark run keeps spanning it and posts the final answer to the original topic.
+	continuationID := transcript.AutoResumeClientIDPrefix + token
 	params := map[string]any{
-		"session_id":          t.Session,
-		"text":                resumeText,
-		"is_main":             false,
-		"answer_again_after":  publicLastItemID,
-		"owner_client_msg_id": t.ClientMsgID,
-		"owner_text_hash":     t.OwnerTextHash,
-		"checkpoint_seq":      boundary.LastSeq(),
-		"claim_token":         token,
-		"once_id":             "turn-resume-" + token,
-		"resume_kind":         "interrupted",
+		"session_id":    t.Session,
+		"text":          resumeText,
+		"client_msg_id": continuationID,
 	}
 	if active.Launcher != "" {
 		params["launcher"] = active.Launcher
@@ -305,17 +319,25 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 	}
 	if active.Model != "" {
 		params["model"] = active.Model
-		params["effort"] = active.Effort
+		if active.Effort != "" {
+			params["effort"] = active.Effort
+		}
 	}
-	callErr := c.host.Call(ctx, t.Machine, assistantwire.DeviceAssistantResumeTurn, params, nil)
+	// Re-check the durable fence immediately before the one send: a newer owner
+	// message or Stop after the claim cancels the continuation.
+	if ok, err := ledger.TurnResumeDispatchCurrent(ctx, fence, token); err != nil || !ok {
+		c.host.Logf("turn resume %s: dispatch fence lost before send (ok=%v err=%v)", shortID(t.Session), ok, err)
+		return
+	}
+	callErr := c.host.Call(ctx, t.Machine, assistantwire.DeviceSessionSendOnce, params, nil)
 	if callErr != nil {
 		// An uncertain transport error may still have reached the node. The claim
 		// is never retried automatically; terminal reconciliation decides whether
 		// the continuation produced an answer.
-		c.host.Logf("turn resume %s: dispatch failed: %v", shortID(t.Session), callErr)
+		c.host.Logf("turn resume %s: continuation send failed: %v", shortID(t.Session), callErr)
 		return
 	}
-	c.host.Logf("turn resume %s: dispatched one continuation after %d verified tool calls", shortID(t.Session), boundary.ToolCalls())
+	c.host.Logf("turn resume %s: sent one tooled continuation after %d verified tool calls", shortID(t.Session), boundary.ToolCalls())
 }
 
 func (c *Component) SettleLedger(ctx context.Context, machine, physicalSession string, failed bool) {
@@ -324,9 +346,39 @@ func (c *Component) SettleLedger(ctx context.Context, machine, physicalSession s
 	if ledger == nil || st == nil {
 		return
 	}
-	roots, err := st.LogicalConversations(ctx)
-	if err != nil {
-		return
+	var roots []db.LogicalConversation
+	// A session-ending callback knows the physical node identity. Use its unique segment mapping when the store
+	// provides it instead of loading every logical conversation just to find this one.
+	if physical, ok := st.(interface {
+		LogicalConversationForPhysicalSession(context.Context, string, string) (*db.LogicalConversation, error)
+	}); ok {
+		conv, err := physical.LogicalConversationForPhysicalSession(ctx, machine, physicalSession)
+		if err != nil {
+			return
+		}
+		if conv != nil {
+			active, ok := conv.Active()
+			if !ok || !c.host.SameMachine(active.MachineID, machine) || active.SessionID != physicalSession {
+				conv = nil // stale/alias mapping: let the full index resolve the physical session below
+			}
+		}
+		if conv != nil {
+			roots = []db.LogicalConversation{*conv}
+		} else {
+			// The callback's physical machine may be an absorbed alias. The full index's SameMachine check below
+			// still resolves that case, so only a definite mapping hit avoids the legacy scan.
+			loaded, err := st.LogicalConversations(ctx)
+			if err != nil {
+				return
+			}
+			roots = loaded
+		}
+	} else {
+		loaded, err := st.LogicalConversations(ctx)
+		if err != nil {
+			return
+		}
+		roots = loaded
 	}
 	for _, conv := range roots {
 		if conv.Deleted {
@@ -350,7 +402,9 @@ func (c *Component) SettleLedger(ctx context.Context, machine, physicalSession s
 				continue
 			}
 			if failed {
-				c.manual(ctx, t, "continuation failed without a verified final answer")
+				// The continuation was already sent and the channel read layer
+				// spans it as the same turn; its watcher reports the failed end.
+				c.manual(ctx, t, "continuation failed without a verified final answer", false)
 				continue
 			}
 			c.RecoverOne(ctx, t)
@@ -359,7 +413,11 @@ func (c *Component) SettleLedger(ctx context.Context, machine, physicalSession s
 	}
 }
 
-func (c *Component) manual(ctx context.Context, t db.TurnExecution, reason string) {
+// manual settles the turn as needing a human. notify asks this package to post
+// one visible interruption notice to the originating channel topic when the
+// turn can never be auto-resumed. Owner stops and a continuation already sent
+// rely on the channel watcher's own ending, so they pass notify=false.
+func (c *Component) manual(ctx context.Context, t db.TurnExecution, reason string, notify bool) {
 	if t.State == db.TurnNeedsManual {
 		return
 	}
@@ -368,6 +426,9 @@ func (c *Component) manual(ctx context.Context, t db.TurnExecution, reason strin
 		return
 	}
 	c.host.Logf("turn resume %s: needs manual continuation: %s", shortID(t.Session), reason)
+	if notify {
+		c.notifyInterruptedChannel(ctx, t)
+	}
 }
 
 func randomTurnToken() string {
@@ -413,6 +474,38 @@ func turnConfigFingerprint(c *db.LogicalConversation) []byte {
 }
 
 func shortID(id string) string { return textfmt.Short(id) }
+
+const maxHydrateUserItems = 4
+
+// hydrateTruncatedUserItems loads full text for at most maxHydrateUserItems
+// clipped user items (such as long scheduled or inbox prompts without a
+// client_msg_id) so hash matching can verify them accurately.
+func (c *Component) hydrateTruncatedUserItems(ctx context.Context, machineID, physicalSession string, items []proto.Item) bool {
+	hydrated := false
+	checked := 0
+	for i := len(items) - 1; i >= 0 && checked < maxHydrateUserItems; i-- {
+		it := items[i]
+		if it.Role != "user" || it.Kind != proto.KindText || it.ClientMsgID != "" || it.FullSize <= 0 || it.ID == "" {
+			continue
+		}
+		checked++
+		raw, err := c.host.ReadOnlyPhysical(ctx, machineID, "session.item", map[string]any{
+			"session_id": physicalSession,
+			"id":         it.ID,
+		})
+		if err != nil {
+			continue
+		}
+		var full proto.Item
+		if json.Unmarshal(raw, &full) != nil || full.Text == "" {
+			continue
+		}
+		items[i].Text = full.Text
+		items[i].FullSize = 0
+		hydrated = true
+	}
+	return hydrated
+}
 
 // DispatchValid reports whether the carried dispatch matches the active segment
 // and epoch and still holds its durable claim fence.

@@ -23,7 +23,7 @@ const { setToken } = await import("../../lib/api");
 const { overlayDepth } = await import("../../lib/back-close");
 const { closePanel, getPanel, openPanel } = await import("../../lib/panel");
 const { getState } = await import("../../lib/store");
-const { SidePanel } = await import("../SidePanel");
+const { SidePanel } = await import("../shell/overlays/SidePanel");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;

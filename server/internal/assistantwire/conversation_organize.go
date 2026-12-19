@@ -1,6 +1,12 @@
 package assistantwire
 
-import "github.com/nwverse/persona/server/internal/wireids"
+import (
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // The routes of Organize chats (#32854): a proposal of groups for the recent Persona chats, which writes nothing, and
 // one write that applies a whole group plan, the proposal or Undo's return to the groups from before it.
@@ -17,13 +23,41 @@ func init() {
 // manager's into the hello feature of the same name, which the clients wait for before offering Organize chats.
 const CapabilityConversationOrganize = "conversation_organize"
 
-// ConversationOrganizeHours are the windows Organize chats offers, in hours.
-var ConversationOrganizeHours = []int{6, 12, 24}
+// ConversationOrganizeWindow is how many hours back Organize chats looks, as a JSON number of hours: one of
+// ConversationOrganizeWindows. Any other number, a newer client's included, decodes to
+// ConversationOrganizeWindowUnknown (the zero value), which the route refuses (#33538).
+type ConversationOrganizeWindow int
 
-// ConversationOrganizeRequest is RouteConversationOrganize's body: how many hours back to look, one of
-// ConversationOrganizeHours.
+const (
+	ConversationOrganizeWindowUnknown ConversationOrganizeWindow = 0
+	ConversationOrganizeWindow6h      ConversationOrganizeWindow = 6
+	ConversationOrganizeWindow12h     ConversationOrganizeWindow = 12
+	ConversationOrganizeWindow24h     ConversationOrganizeWindow = 24
+)
+
+// ConversationOrganizeWindows are the windows Organize chats offers.
+var ConversationOrganizeWindows = []ConversationOrganizeWindow{ConversationOrganizeWindow6h, ConversationOrganizeWindow12h, ConversationOrganizeWindow24h}
+
+// UnmarshalJSON reads a number of hours; one Organize chats does not offer is the unknown window. A value that is not
+// a whole number is an error.
+func (w *ConversationOrganizeWindow) UnmarshalJSON(raw []byte) error {
+	var hours int
+	if err := json.Unmarshal(raw, &hours); err != nil {
+		return err
+	}
+	*w = ConversationOrganizeWindowUnknown
+	if v := ConversationOrganizeWindow(hours); slices.Contains(ConversationOrganizeWindows, v) {
+		*w = v
+	}
+	return nil
+}
+
+// Duration is the window as a duration: zero for the unknown window.
+func (w ConversationOrganizeWindow) Duration() time.Duration { return time.Duration(w) * time.Hour }
+
+// ConversationOrganizeRequest is RouteConversationOrganize's body: how many hours back to look.
 type ConversationOrganizeRequest struct {
-	Hours int `json:"hours"`
+	Hours ConversationOrganizeWindow `json:"hours"`
 }
 
 // ConversationOrganizeProposal answers RouteConversationOrganize. Considered counts the chats it looked at: the ones
@@ -32,7 +66,7 @@ type ConversationOrganizeRequest struct {
 // chats to organize is an empty Groups with Considered saying how many there were. Nothing is saved until a client
 // applies it with RouteConversationGroupsApply.
 type ConversationOrganizeProposal struct {
-	Hours      int                         `json:"hours"`
+	Hours      ConversationOrganizeWindow  `json:"hours"`
 	Considered int                         `json:"considered"`
 	Groups     []ConversationOrganizeGroup `json:"groups"`
 }

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 )
 
 type cursorState struct {
@@ -14,12 +16,12 @@ type cursorState struct {
 	mu     sync.Mutex
 	root   string
 	at     time.Time
-	titles map[string]cursorTitleEntry
-	order  []cursorChat // newest first
-	byID   map[string]cursorChat
+	titles map[string]cursor.ECursorTitleEntry
+	order  []cursor.ECursorChat // newest first
+	byID   map[string]cursor.ECursorChat
 
 	smu   sync.Mutex
-	snaps map[string]*cursorSnapshot
+	snaps map[string]*cursor.ECursorSnapshot
 	lru   []string
 
 	wmu     sync.Mutex
@@ -31,14 +33,14 @@ type cursorState struct {
 
 type cursorPanes struct {
 	mu       sync.Mutex
-	reports  map[string]cursorPaneReport // pane -> what its hooks last said
-	launches map[string]cursorLaunch     // pane -> Persona's last start there
-	guesses  map[string]cursorGuess      // pane -> its last guess
-	procs    map[string]cursorProcProbe  // pane -> its foreground pid's open-file probe
-	paths    map[string]string           // uuid -> transcript path
-	missing  map[string]time.Time        // uuid -> when its transcript was last looked for in vain
-	tails    map[string]cursorTail       // transcript path -> its tail
-	linked   map[string]string           // cursor-cli-<uuid> -> the pane row that runs it, from the last list
+	reports  map[string]cursor.ECursorPaneReport // pane -> what its hooks last said
+	launches map[string]cursor.ECursorLaunch     // pane -> Persona's last start there
+	guesses  map[string]cursor.ECursorGuess      // pane -> its last guess
+	procs    map[string]cursor.ECursorProcProbe  // pane -> its foreground pid's open-file probe
+	paths    map[string]string                   // uuid -> transcript path
+	missing  map[string]time.Time                // uuid -> when its transcript was last looked for in vain
+	tails    map[string]cursor.ECursorTail       // transcript path -> its tail
+	linked   map[string]string                   // cursor-cli-<uuid> -> the pane row that runs it, from the last list
 }
 
 func (c *cursorPanes) hasLaunch(pane string) bool {
@@ -58,15 +60,15 @@ func (c *cursorPanes) linkedIDs() map[string]bool {
 	return out
 }
 
-func (c *cursorPanes) report(pane string) (cursorPaneReport, bool) {
+func (c *cursorPanes) report(pane string) (cursor.ECursorPaneReport, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	r, ok := c.reports[pane]
 	if !ok || r.Conversation() == "" {
-		return cursorPaneReport{}, false
+		return cursor.ECursorPaneReport{}, false
 	}
 	if l, ok := c.launches[pane]; ok && r.At().Before(l.At()) {
-		return cursorPaneReport{}, false
+		return cursor.ECursorPaneReport{}, false
 	}
 	return r, true
 }
@@ -83,7 +85,7 @@ type cursorACPBridgeState struct {
 	done        chan struct{}
 	instance    string
 	defaultMode string
-	active      *cursorACPBridge
+	active      *cursor.ECursorACPBridge
 }
 
 type cursorAsks struct {

@@ -157,6 +157,10 @@
       "value": "ハブのマシンのPersonaを更新すると、見守っている内容をここで確認・管理できます。"
     },
     {
+      "name": "assistant_watches_match_kinds",
+      "value": "イベント種別：{value}"
+    },
+    {
       "name": "assistant_watches_match_from",
       "value": "送信元：{value}"
     },

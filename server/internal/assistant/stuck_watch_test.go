@@ -537,7 +537,7 @@ func TestUserCheckSuppressesQueuedAndFreshStuck(t *testing.T) {
 			}
 			setState(reviewUserCheck)
 			for _, g := range signals {
-				if _, ok := s.digestEntryRecheck(t.Context(), g, "", true); ok {
+				if _, ok, _ := s.digestEntryRecheck(t.Context(), g, "", true); ok {
 					t.Fatalf("%s survived user verification", g.Kind)
 				}
 			}
@@ -571,5 +571,98 @@ func TestFailedStartRetryDiscardsQueuedFailureAndStuck(t *testing.T) {
 	}
 	if s.stuckSignalHolds(t.Context(), superviseSignal{Todo: todo.ID, Kind: sigStuck, Key: key}) {
 		t.Fatal("old stuck survived retry")
+	}
+}
+
+func r3Deadline(t *testing.T, mode string) (*Service, Todo, time.Time) {
+	s, f, todo := plannedTask(t, nil)
+	t0 := time.Now().UTC()
+	at, old := t0.Add(70*time.Minute), t0.Add(-time.Hour).Truncate(time.Minute)
+	longTurn(s, f, "working", "")
+	setTodoDue(t, s, todo.ID, old)
+	p, i, err := s.currentPlanAssignmentIn(t.Context(), todoNow(s, todo.ID), nil)
+	mustDo(t, err)
+	if p == nil || i < 0 {
+		t.Fatal("no current plan task")
+	}
+	mustDo(t, s.patchPlanTask(t.Context(), p.ID, i, func(pt *PlanTask) { pt.Due, pt.DueSource = old.Format(time.RFC3339), dueAuto }))
+	if mode == "reassign" {
+		f.setSessions("box", proto.Session{SessionID: longAgent, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusOffline})
+		_, err := s.toolTaskPlan(t.Context(), "conv1", continuesArgs(todo.ID))
+		mustDo(t, err)
+		fresh := roundAgentOn(t, s, todo.ID, longAgent)
+		f.setSessions("box", proto.Session{SessionID: fresh, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: t0})
+		s.taskWorking(t.Context(), "box", fresh, startRow{})
+		waitFor(t, "replacement start to settle", func() bool { return !s.taskStartOnWay(todo.ID) })
+	} else {
+		s.todos.mu.Lock()
+		for k := range s.todos.todos[todo.ID].Agents {
+			s.todos.todos[todo.ID].Agents[k].LinkedAt = t0.Add(-8 * time.Hour)
+		}
+		s.todos.mu.Unlock()
+		if mode == "resume" {
+			_, _, _ = s.updateSupervision(t.Context(), todo.ID, func(v *Supervision) bool { v.ResumedAt = &t0; return true })
+		}
+	}
+	_, _, err = s.updateSupervision(t.Context(), todo.ID, func(v *Supervision) bool {
+		until := at.Add(30 * time.Minute)
+		v.QuietSince, v.QuietUntil = &t0, &until
+		return true
+	})
+	mustDo(t, err)
+	return s, todo, at
+}
+func r3Check(t *testing.T, mode string) {
+	s, todo, at := r3Deadline(t, mode)
+	for _, g := range s.stuckWatch(t.Context(), at, nil) {
+		if g.Todo == todo.ID && (strings.HasPrefix(g.Key, stuckOverdue+"@") || strings.HasPrefix(g.Key, stuckNoProgress+"@")) {
+			t.Fatal(mode + " reset missing")
+		}
+	}
+}
+func TestStuckWatchReassignViaTaskPlanRestartsHubDeadline(t *testing.T) { r3Check(t, "reassign") }
+func TestStuckWatchResumeRestartsHubDeadline(t *testing.T)              { r3Check(t, "resume") }
+func TestQuietWindowWiringChain(t *testing.T) {
+	s, f := newQuietService(t)
+	now := time.Now().UTC()
+	c := proto.Session{SessionID: "qchain01", MachineID: "box", State: proto.StateWorking, Status: proto.StatusWorking, UpdatedAt: now}
+	f.setSessions("box", c)
+	_, err := runJSON(t, s, "conv1", "agent_supervise", map[string]any{"machine": "box", "session_id": "qchain01", "expect_minutes": 30})
+	mustDo(t, err)
+	id := onlyTodo(s).ID
+	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "build", "quiet_until": now.Add(90 * time.Minute).Format(time.RFC3339)})
+	_, err = s.reportToSupervisor(t.Context(), "box", "qchain01", raw, now)
+	mustDo(t, err)
+	q := todoNow(s, id)
+	if q.Supervision.QuietUntil == nil || q.Supervision.QuietSince == nil {
+		t.Fatal("M5")
+	}
+	c.UpdatedAt = now.Add(-3 * time.Hour)
+	for _, g := range watchSignals(q, []proto.Session{c}, now) {
+		if g.Kind == sigStalled {
+			t.Fatalf("M3 %+v", g)
+		}
+	}
+	u, si := now.Add(90*time.Minute), now.Add(-30*time.Minute)
+	qt := Todo{ID: "tq", Supervision: &Supervision{ExpectMinutes: 30, QuietUntil: &u, QuietSince: &si}}
+	for _, off := range []int{-60, -12, -9, -6, -3, 0} {
+		at := now.Add(time.Duration(off) * time.Minute)
+		if _, told := s.noProgressSignal(qt, spinning(at, 0), at); told {
+			t.Fatal("M4")
+		}
+	}
+	s.startSupervisionRound(t.Context(), id)
+	if z := todoNow(s, id).Supervision; z.QuietUntil != nil || z.QuietSince != nil {
+		t.Fatal("M6")
+	}
+	_, _, err = s.updateSupervision(t.Context(), id, func(v *Supervision) bool {
+		su, uu := now.Add(-10*time.Minute), now.Add(time.Hour)
+		v.State, v.Round, v.QuietSince, v.QuietUntil = reviewPending, 1, &su, &uu
+		return true
+	})
+	mustDo(t, err)
+	s.supervisedWorking(t.Context(), todoNow(s, id))
+	if z := todoNow(s, id).Supervision; z.QuietUntil != nil || z.QuietSince != nil {
+		t.Fatal("M7")
 	}
 }

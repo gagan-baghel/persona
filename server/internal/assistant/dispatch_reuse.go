@@ -38,16 +38,16 @@ func (e dispatchOverlap) certaintyOrDefault() assistantwire.PlanOverlapCertainty
 // keeps the #18725 contract: a distinct_from declaration can separate a writable follow-up from a read-only look
 // while the plan is drawn; the read-only scope gate is enforced again at start/dispatch.
 func (s *Service) checkDispatchReuse(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
-	return s.checkDispatchReuseAt(ctx, self, "", 0, task, request, false)
+	return s.checkDispatchReuseAt(ctx, self, "", 0, task, request, false, false)
 }
 
 // checkDispatchReuseForStart is the execution-time gate: a bare distinct_from reason cannot waive the read-only
 // scope gate once an Agent is actually started or a plan Start is resolved (#29999).
 func (s *Service) checkDispatchReuseForStart(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
-	return s.checkDispatchReuseAt(ctx, self, "", 0, task, request, true)
+	return s.checkDispatchReuseAt(ctx, self, "", 0, task, request, true, false)
 }
 
-func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID string, taskIndex int, task PlanTask, request *BriefRequest, strictReadonly bool) error {
+func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID string, taskIndex int, task PlanTask, request *BriefRequest, strictReadonly, background bool) error {
 	if task.Skipped || task.ReuseTodo != "" || strings.TrimSpace(task.Continues) != "" || self == "" {
 		return nil
 	}
@@ -91,10 +91,10 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 			continue
 		}
 		certainty := assistantwire.PlanOverlapCertaintySuspected
-		if sameTitle && todo.DoneAt == nil && sameOriginOrDirection(self, task, todo) && s.effectiveScopeMatches(ctx, self, task, todo) {
+		if sameTitle && todo.DoneAt == nil && dispatchmatch.SameOriginOrDirection(self, task.DirectionID, todo.Origin, todo.DirectionID) && s.effectiveScopeMatches(ctx, self, task, todo) {
 			certainty = assistantwire.PlanOverlapCertaintyConfirmed
 		}
-		if err := s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, false, certainty, false, strictReadonly); err != nil {
+		if err := s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, false, certainty, false, strictReadonly, excludePlanID != ""); err != nil {
 			if firstOverlap == nil {
 				firstOverlap = err
 			}
@@ -175,13 +175,13 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	} else {
 		// Several IDs can be mentioned for context. Still check whether the proposed work overlaps a task.
 		var found bool
-		todo, found = s.similarDispatch(ctx, task, request, eligible)
+		todo, found = s.similarDispatch(ctx, task, request, eligible, background)
 		if !found {
 			return nil
 		}
 		similar = true
 	}
-	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, similar, certainty, hardIdentity, strictReadonly)
+	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, similar, certainty, hardIdentity, strictReadonly, excludePlanID != "")
 }
 
 func distinctReasonMap(task PlanTask) map[string]string {
@@ -192,14 +192,14 @@ func distinctReasonMap(task PlanTask) map[string]string {
 	return reasons
 }
 
-func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string, taskIndex int, task PlanTask, todo Todo, similar bool, certainty assistantwire.PlanOverlapCertainty, hardIdentity bool, strictReadonly bool) error {
+func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string, taskIndex int, task PlanTask, todo Todo, similar bool, certainty assistantwire.PlanOverlapCertainty, hardIdentity, strictReadonly, fromPlan bool) error {
 	reasons := distinctReasonMap(task)
 	readonlyMismatch := s.todoStages(ctx)[todo.ID].Readonly && !task.Readonly
 	// At execution/Start time the read-only scope gate is stronger than a bare distinct_from declaration (#29999).
-	// An owner Start passes via override wording, or for a closed read-only task covered by distinct_from (#32128).
-	// Planning keeps the #18725 contract and re-runs this gate when the plan starts.
+	// Owner Start passes via override or closed distinct_from (#32128); a closed task_plan also passes with owner decision.
 	if strictReadonly && readonlyMismatch {
-		if dispatchmatch.ReadonlyGateSatisfied(todo.ID, todo.DoneAt != nil, reasons, ownerStarts(ctx), ownerOverlapOverrideReason) {
+		_, approved := s.readonlyWriteApproval(ctx, todo.ID)
+		if dispatchmatch.ReadonlyGateSatisfied(todo.ID, todo.DoneAt != nil, reasons, ownerStarts(ctx), ownerOverlapOverrideReason) || dispatchmatch.ReadonlyClosedApproved(todo.ID, todo.closedForGood(), fromPlan, approved, reasons) {
 			return nil
 		}
 		return dispatchOverlap{error: i18n.Err(dispatchmatch.ReadonlyOverlapErrorKey(todo.DoneAt != nil), i18n.Args{"todo": todo.ID}),
@@ -218,8 +218,7 @@ func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string
 	if similar {
 		match = "has high overlap with this dispatch"
 	}
-	err := dispatchmatch.ExistingTodoError(todo.ID, todo.Title, match, target, canSend,
-		dispatchmatch.Missing([]string{todo.ID}, reasons))
+	err := dispatchmatch.ExistingTodoErrorForState(todo.ID, todo.Title, match, target, canSend, todo.DoneAt != nil, dispatchmatch.Missing([]string{todo.ID}, reasons))
 	return dispatchOverlap{
 		error:        err,
 		todoID:       todo.ID,

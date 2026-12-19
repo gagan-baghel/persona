@@ -33,7 +33,7 @@ import { momentLabel, upcoming, type Task } from "../../lib/routines";
 import { refreshAssistant, useStore } from "../../lib/store";
 import { Button, cx, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { Disclosure, Group, Pill, Row, settingsFieldClass, settingsInputClass, Switch, SettingMetaBadge } from "../settings/SettingsParts";
+import { Disclosure, Group, Pill, Row, settingsFieldClass, settingsInputClass, Switch, SettingMetaBadge } from "./SettingsParts";
 import { MeetingGlossaryRow, MeetingServiceRow } from "./MeetingTranscriptionRows";
 import { SettingsChapter } from "./SettingsToc";
 import { SkillsGroup } from "./Skills";
@@ -199,6 +199,8 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
   /** Hours an idle Agent Persona started runs before Persona stops it (#4754, docs/integrations/engines.md "Agents run
    *  in a terminal"); its terminal stays. 0 is never, at most 8760; unset from a hub before it. */
   idle_close_hours?: number;
+  /** Minutes a done Agent with no remaining work stays before a guarded stop; 0 disables this tier. */
+  done_close_minutes?: number;
   /** How many bytes of a memory extension's always-in-context entries every chat carries (docs/assistant/health.md
    *  "Budgets"): 4096 (4 KB, the default), 8192 (8 KB) or 16384 (16 KB); unset from a hub before it. */
   memory_extension_standing_bytes?: number;
@@ -213,6 +215,8 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
 const MAX_ARCHIVE_DAYS = 3650;
 /** `idle_close_hours`' upper bound, the hub's (assistant/tasks_idle.go). */
 const MAX_IDLE_HOURS = 8760;
+/** `done_close_minutes`' upper bound, one year in minutes. */
+const MAX_DONE_MINUTES = 525600;
 
 /** `memory_extension_standing_bytes`' values (bytes), in the picker's order; the hub refuses any other. */
 const STANDING_MEMORY_BYTES = [4096, 8192, 16384] as const;
@@ -949,16 +953,16 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
 
   const [agentsBusy, setAgentsBusy] = useState(false);
   // One field of the Agents group (#3617, #3618, #4293, #5082, #12492): shown as chosen at once, taken back with the reason when the hub refuses.
-  const setAgents = async (patch: { agent_tasks: boolean } | { close_ended_terminals: boolean } | { inbox_signals: boolean } | { inbox_todo_forward: boolean } | { main_supervises_own_tasks: boolean } | { archive_closed_days: number } | { idle_close_hours: number }) => {
+  const setAgents = async (patch: { agent_tasks: boolean } | { close_ended_terminals: boolean } | { inbox_signals: boolean } | { inbox_todo_forward: boolean } | { main_supervises_own_tasks: boolean } | { archive_closed_days: number } | { idle_close_hours: number } | { done_close_minutes: number }) => {
     const before = info;
     setAgentsBusy(true);
     setInfo((i) => (i ? { ...i, ...patch } : i));
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
       // what the hub saved, when it says
-      setInfo((i) => (i ? { ...i, agent_tasks: r.agent_tasks ?? i.agent_tasks, close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals, inbox_signals: r.inbox_signals ?? i.inbox_signals, inbox_todo_forward: r.inbox_todo_forward ?? i.inbox_todo_forward, main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks, archive_closed_days: r.archive_closed_days ?? i.archive_closed_days, idle_close_hours: r.idle_close_hours ?? i.idle_close_hours } : i));
+      setInfo((i) => (i ? { ...i, agent_tasks: r.agent_tasks ?? i.agent_tasks, close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals, inbox_signals: r.inbox_signals ?? i.inbox_signals, inbox_todo_forward: r.inbox_todo_forward ?? i.inbox_todo_forward, main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks, archive_closed_days: r.archive_closed_days ?? i.archive_closed_days, idle_close_hours: r.idle_close_hours ?? i.idle_close_hours, done_close_minutes: r.done_close_minutes ?? i.done_close_minutes } : i));
     } catch (e) {
-      setInfo((i) => (i && before ? { ...i, agent_tasks: before.agent_tasks, close_ended_terminals: before.close_ended_terminals, inbox_signals: before.inbox_signals, inbox_todo_forward: before.inbox_todo_forward, main_supervises_own_tasks: before.main_supervises_own_tasks, archive_closed_days: before.archive_closed_days, idle_close_hours: before.idle_close_hours } : i));
+      setInfo((i) => (i && before ? { ...i, agent_tasks: before.agent_tasks, close_ended_terminals: before.close_ended_terminals, inbox_signals: before.inbox_signals, inbox_todo_forward: before.inbox_todo_forward, main_supervises_own_tasks: before.main_supervises_own_tasks, archive_closed_days: before.archive_closed_days, idle_close_hours: before.idle_close_hours, done_close_minutes: before.done_close_minutes } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setAgentsBusy(false);
@@ -1244,7 +1248,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
       )}
 
       {/* Everyday Agent follow-up and retention. Internal supervision and orchestration controls live below in Advanced automation. */}
-      {(supportsAgentAutoNaming(info) || typeof info?.agent_tasks === "boolean" || typeof info?.close_ended_terminals === "boolean" || agentCardSupervision !== undefined || typeof info?.inbox_signals === "boolean" || typeof info?.inbox_todo_forward === "boolean" || typeof info?.idle_close_hours === "number" || typeof info?.archive_closed_days === "number") && info && (
+      {(supportsAgentAutoNaming(info) || typeof info?.agent_tasks === "boolean" || typeof info?.close_ended_terminals === "boolean" || agentCardSupervision !== undefined || typeof info?.inbox_signals === "boolean" || typeof info?.inbox_todo_forward === "boolean" || typeof info?.idle_close_hours === "number" || typeof info?.done_close_minutes === "number" || typeof info?.archive_closed_days === "number") && info && (
         <Group anchor="agents" title={t("settings-assistantsettings.agents_title")}>
           {supportsAgentAutoNaming(info) && <AgentAutoNaming info={info} manager={manager} owner={owner}
             onSaved={(patch) => setInfo((current) => current ? { ...current, ...patch } : current)} />}
@@ -1312,6 +1316,12 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
             <Row label={t("settings-assistantsettings.idle_close")} hint={t("settings-assistantsettings.idle_close_hint")} wrapHint>
               <IntegerSettingField value={info.idle_close_hours} max={MAX_IDLE_HOURS} disabled={agentsBusy} label={t("settings-assistantsettings.idle_close")} onCommit={(hours) => void setAgents({ idle_close_hours: hours })} />
               <span className="whitespace-nowrap">{t("settings-assistantsettings.idle_close_unit")}</span>
+            </Row>
+          )}
+          {typeof info.done_close_minutes === "number" && (
+            <Row label={t("settings-assistantsettings.done_close")} hint={t("settings-assistantsettings.done_close_hint")} wrapHint>
+              <IntegerSettingField value={info.done_close_minutes} max={MAX_DONE_MINUTES} disabled={agentsBusy} label={t("settings-assistantsettings.done_close")} onCommit={(minutes) => void setAgents({ done_close_minutes: minutes })} />
+              <span className="whitespace-nowrap">{t("settings-assistantsettings.done_close_unit")}</span>
             </Row>
           )}
           {typeof info.archive_closed_days === "number" && (

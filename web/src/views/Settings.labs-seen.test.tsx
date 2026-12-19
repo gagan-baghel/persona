@@ -12,7 +12,7 @@ import { MANAGER_HEADER, setRosterDefault } from "../lib/manager-choice";
 import { connect, getState, refreshAssistant, reset } from "../lib/store";
 import type { AssistantInfo } from "../lib/types";
 import { SettingsV2Shell as Settings } from "./settings-v2/SettingsV2Shell";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {

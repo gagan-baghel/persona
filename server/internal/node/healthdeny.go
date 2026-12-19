@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/localpath"
 )
 
 // healthDenyRules are the permission rules that keep an assistant conversation off the files of the spaces it is not
@@ -135,14 +136,4 @@ func healthReportRules(cwd string) []string {
 }
 
 // sameDir: a and b are the same directory (as they resolve), or the same path when either cannot be read.
-func sameDir(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	x, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	y, err := os.Stat(b)
-	return err == nil && os.SameFile(x, y)
-}
+func sameDir(a, b string) bool { return localpath.SameDir(a, b) }

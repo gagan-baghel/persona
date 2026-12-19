@@ -42,6 +42,31 @@ func (h *Hub) sessionModes(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeErr(w, http.StatusNotFound, errDeleteUnknown)
 		return
 	}
+	queue, cancelQueue := false, false
+	for field, dst := range map[string]*bool{"queue": &queue, "cancel_queued_model": &cancelQueue} {
+		if v, exists := p[field]; exists {
+			value, ok := v.(bool)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, errors.New(field+" must be a boolean"))
+				return
+			}
+			*dst = value
+		}
+	}
+	if queue || cancelQueue {
+		for field := range p {
+			if field == "queue" && queue && !cancelQueue || field == "cancel_queued_model" && cancelQueue && !queue ||
+				queue && !cancelQueue && (field == "model" || field == "effort") {
+				continue
+			}
+			writeErr(w, http.StatusBadRequest, i18n.Err("model-queue.separate_request"))
+			return
+		}
+		if !m.announces(nodeproto.ModelQueue) {
+			writeCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.T(h.requestLang(r), "rpc-errors.node_outdated"), nil)
+			return
+		}
+	}
 	// Keep speed separate from session.modes, which older nodes ignore unknown fields in.
 	if tier, exists := p["service_tier"]; exists {
 		if value, ok := tier.(string); !ok || value == "" || len(p) != 1 {

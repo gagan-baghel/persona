@@ -1365,14 +1365,18 @@ public nonisolated struct TodoAskAnswer: Codable, Hashable, Sendable {
     /// The owner's own words answering a decision, at most 4000 characters (400 beyond): sent to the to-do's Agent as
     /// they are, and kept with its decisions.
     public var text: String?
+    /// With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
+    /// existing session cannot continue. Does not switch a live or resumed session.
+    public var successorRuntime: String?
     public var outcome: String?
     /// With outcome undo: the receipt the decline answered.
     public var receipt: String?
 
-    public init(option: String? = nil, response: String? = nil, text: String? = nil, outcome: String? = nil, receipt: String? = nil) {
+    public init(option: String? = nil, response: String? = nil, text: String? = nil, successorRuntime: String? = nil, outcome: String? = nil, receipt: String? = nil) {
         self.option = option
         self.response = response
         self.text = text
+        self.successorRuntime = successorRuntime
         self.outcome = outcome
         self.receipt = receipt
     }
@@ -1381,6 +1385,7 @@ public nonisolated struct TodoAskAnswer: Codable, Hashable, Sendable {
         case option
         case response
         case text
+        case successorRuntime = "successor_runtime"
         case outcome
         case receipt
     }
@@ -1390,6 +1395,7 @@ public nonisolated struct TodoAskAnswer: Codable, Hashable, Sendable {
         self.option = try? c.decodeIfPresent(String.self, forKey: .option)
         self.response = try? c.decodeIfPresent(String.self, forKey: .response)
         self.text = try? c.decodeIfPresent(String.self, forKey: .text)
+        self.successorRuntime = try? c.decodeIfPresent(String.self, forKey: .successorRuntime)
         self.outcome = try? c.decodeIfPresent(String.self, forKey: .outcome)
         self.receipt = try? c.decodeIfPresent(String.self, forKey: .receipt)
     }

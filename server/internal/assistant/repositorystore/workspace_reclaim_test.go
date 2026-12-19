@@ -15,27 +15,21 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	ctx := t.Context()
 	const todo, op = "backend", "op_delivery"
 	set, err := st.TodoRepositories(ctx, todo)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireWorkspaceOK(t, err)
 	identity := set.Repositories[0].SourceSnapshot.Identity
 	links := repositorywire.LinksInput{ExpectedRevision: &set.Revision}
 	for number, role := range map[string]string{"1": "delivery", "2": "reference", "3": "delivery"} {
 		links.Links = append(links.Links, repositorywire.LinkInput{URL: identity.CanonicalURL + "/pull/" + number, Role: role})
 	}
-	if _, err := st.SetTodoRepositoryLinks(ctx, todo, "web", links); err != nil {
-		t.Fatal(err)
-	}
+	_, err = st.SetTodoRepositoryLinks(ctx, todo, "web", links)
+	requireWorkspaceOK(t, err)
 	backendPlan(t, st, op, nil)
 	r, err := st.BeginTaskWorkspace(ctx, todo, op, "assistant")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireWorkspaceOK(t, err)
 	// The delivery evidence survives even if preparation was interrupted.
 	r.State = "failed"
-	if r, err = st.SaveTaskWorkspaceResult(ctx, todo, op, r.Revision, *r); err != nil {
-		t.Fatal(err)
-	}
+	r, err = st.SaveTaskWorkspaceResult(ctx, todo, op, r.Revision, *r)
+	requireWorkspaceOK(t, err)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	proof := taskworkspace.MergeProof{Repository: identity, PRURL: identity.CanonicalURL + "/pull/1",
 		HeadOID: repositorywire.CommitOID(strings.Repeat("1", 40)), ResultOID: repositorywire.CommitOID(strings.Repeat("2", 40)), MergedAt: now.Add(-time.Minute)}
@@ -52,16 +46,13 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 		t.Fatalf("record delivery: %v %v", changed, err)
 	}
 	setting := taskworkspace.RetentionSetting{Since: now.Add(-time.Hour), Override: "immediate"}
-	if err := st.PutSetting(ctx, taskworkspace.RetentionSettingKey, setting); err != nil {
-		t.Fatal(err)
-	}
+	requireWorkspaceOK(t, st.PutSetting(ctx, taskworkspace.RetentionSettingKey, setting))
 	window := taskworkspace.ReclaimWindow{Setting: setting, Cutoff: now}
 	if rows, err := st.ReclaimCandidates(ctx, "assistant", window); len(rows) != 0 || err != nil {
 		t.Fatalf("a delivery merge made an open task eligible: %+v %v", rows, err)
 	}
-	if _, err := st.UpdateTodo(ctx, todo, nil, nil, new(true), now); err != nil {
-		t.Fatal(err)
-	}
+	_, err = st.UpdateTodo(ctx, todo, nil, nil, new(true), now)
+	requireWorkspaceOK(t, err)
 	candidate := func() taskworkspace.ReclaimCandidate {
 		t.Helper()
 		rows, err := st.ReclaimCandidates(ctx, "assistant", window)
@@ -89,18 +80,14 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 		reply := *claimed
 		reply.NodeOperationID, reply.ReclaimAttempt = op, claimed.ReclaimClaim.Attempt
 		reply.Error = taskworkspace.Failure("worktree_dirty", "reclaim", op, "web", "")
-		if err := st.SaveWorkspaceReclaim(ctx, candidate(), reply); err != nil {
-			t.Fatal(err)
-		}
+		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, candidate(), reply))
 	}
 	claim(proof)
-	if _, err := st.SetTodoRepositoryLinkRole(ctx, todo, proof.PRURL, "reference"); err != nil {
-		t.Fatal(err)
-	}
+	_, err = st.SetTodoRepositoryLinkRole(ctx, todo, proof.PRURL, "reference")
+	requireWorkspaceOK(t, err)
 	claim()
-	if _, err := st.SetTodoRepositoryLinkRole(ctx, todo, proof.PRURL, "delivery"); err != nil {
-		t.Fatal(err)
-	}
+	_, err = st.SetTodoRepositoryLinkRole(ctx, todo, proof.PRURL, "delivery")
+	requireWorkspaceOK(t, err)
 	conflict := proof
 	conflict.HeadOID = repositorywire.CommitOID(strings.Repeat("3", 40))
 	if changed, err := st.SaveWorkspaceDeliveryMerge(ctx, "assistant", todo, conflict); err != nil || !changed {
@@ -109,5 +96,53 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	claim()
 	if saved, _ := candidate().Snapshot(); len(saved.DeliveryMerges) != 2 || saved.DeliveryMerges[0].HeadOID != proof.HeadOID || saved.ReclaimError == nil || saved.ReclaimError.Code != "worktree_dirty" {
 		t.Fatalf("merge history or refusal lost: %+v", saved)
+	}
+}
+
+func TestReclaimDeadLetterStopsAutomaticCandidates(t *testing.T) {
+	st := backendDB(t)
+	ctx := t.Context()
+	const todo, op = "backend", "op_blocked"
+	backendPlan(t, st, op, nil)
+	r, err := st.BeginTaskWorkspace(ctx, todo, op, "assistant")
+	requireWorkspaceOK(t, err)
+	r.State = "failed"
+	_, err = st.SaveTaskWorkspaceResult(ctx, todo, op, r.Revision, *r)
+	requireWorkspaceOK(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = st.UpdateTodo(ctx, todo, nil, nil, new(true), now)
+	requireWorkspaceOK(t, err)
+	window := taskworkspace.ReclaimWindow{Setting: taskworkspace.RetentionSetting{Since: now.Add(-time.Hour)}, Cutoff: now}
+	requireWorkspaceOK(t, st.PutSetting(ctx, taskworkspace.RetentionSettingKey, window.Setting))
+	candidate := func() taskworkspace.ReclaimCandidate {
+		t.Helper()
+		rows, err := st.ReclaimCandidates(ctx, "assistant", window)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("expected automatic candidate: %v %v", rows, err)
+		}
+		return rows[0]
+	}
+	for range 10 {
+		skip := taskworkspace.Record{Error: taskworkspace.Failure("node_unavailable", "inspect", op, "web", "checkout")}
+		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, candidate(), skip))
+	}
+	if saved, _ := candidate().Snapshot(); saved.ReclaimFailures != nil {
+		t.Fatal("unclaimed offline skips consumed the retry budget")
+	}
+	for i := 0; i < 8; i++ {
+		claimed, _, err := st.ClaimWorkspaceReclaim(ctx, candidate(), window)
+		requireWorkspaceOK(t, err)
+		reply := *claimed
+		reply.NodeOperationID, reply.ReclaimAttempt = op, claimed.ReclaimClaim.Attempt
+		reply.Error = taskworkspace.Failure("inspection_failed", "reclaim", op, "web", "checkout")
+		reply.Error.Reason = "output_limit"
+		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, candidate(), reply))
+	}
+	if rows, err := st.ReclaimCandidates(ctx, "assistant", window); err != nil || len(rows) != 0 {
+		t.Fatalf("scheduled dead letter: %v %v", rows, err)
+	}
+	saved, err := st.TaskWorkspace(ctx, todo, op)
+	if err != nil || saved == nil || !saved.ReclaimPaused(now) || saved.ReclaimError == nil || saved.ReclaimError.Reason != "output_limit" || saved.ReclaimError.Path != "checkout" {
+		t.Fatalf("lost dead letter: %+v %v", saved, err)
 	}
 }

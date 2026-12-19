@@ -2265,11 +2265,7 @@ func TestT3CodeSteerFallbacksAndDuplicateSafety(t *testing.T) {
 		})
 	}
 
-	definiteCases := []struct {
-		name    string
-		code    string
-		message string
-	}{
+	definiteCases := []struct{ name, code, message string }{
 		{name: "archived thread does not fall back or mark unknown", code: "thread_not_sendable", message: "Thread thr-1 is archived and cannot receive messages."},
 		{name: "missing thread does not fall back or mark unknown", code: "thread_not_found", message: "The thread was not found."},
 	}
@@ -2288,8 +2284,9 @@ func TestT3CodeSteerFallbacksAndDuplicateSafety(t *testing.T) {
 				"session_id": "t3code-thr-1", "text": "refused msg", "steer": true,
 				"client_msg_id": fmt.Sprintf("def-%d", i),
 			})
-			if err == nil || maybeDelivered(err) {
-				t.Fatalf("err = %v, want definite non-unknown refusal", err)
+			var re *rpc.Error // a definite refusal says nothing was delivered, in T3 Code's code and words (#35240)
+			if !errors.As(err, &re) || re.Code != code || deliveredOf(re) != "none" || !strings.Contains(re.Message, msg) {
+				t.Fatalf("err = %v, want a definite refusal: code %q, delivered none, message containing %q", err, code, msg)
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()

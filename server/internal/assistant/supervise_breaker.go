@@ -255,10 +255,7 @@ func (s *Service) todoStateProgressed(todoID string, snap allStoppedSnapshot) bo
 	if len(t.Supervision.Reviews) != snap.reviewLen || t.Supervision.state(t) != snap.state {
 		return true
 	}
-	if !snap.updatedAt.IsZero() && t.Supervision.UpdatedAt.After(snap.updatedAt) {
-		return true
-	}
-	return false
+	return !snap.updatedAt.IsZero() && t.Supervision.UpdatedAt.After(snap.updatedAt)
 }
 
 // finalizeBackgroundRoundLocked settles the active background supervision round; r.mu is held.

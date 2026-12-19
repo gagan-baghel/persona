@@ -322,13 +322,14 @@
       ]
     },
     "NodePermissions": {
-      "description": "What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy permissions.",
+      "description": "What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy permissions, or to register agents through the computer's runtime socket.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "network": {"type": "array", "items": {"$ref": "#/$defs/Host"}},
         "files": {"type": "boolean"},
-        "macos_privacy": {"type": "boolean"}
+        "macos_privacy": {"type": "boolean"},
+        "agent_runtimes": {"type": "boolean", "description": "Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an extension-namespaced runtime id and cannot claim a built-in family."}
       }
     },
     "SecretSpec": {
@@ -480,6 +481,7 @@
         "cloud_hosts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CloudHostItem"}},
         "code_intelligence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CodeIntelligenceItem"}},
         "terminal_sessions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TerminalSessionItem"}},
+        "outbound": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/OutboundItem"}},
         "messaging": {"type": "array", "minItems": 1, "items": {"$ref": "messaging.schema.json#/$defs/MessagingItem"}}
       }
     },
@@ -969,6 +971,24 @@
         "max_sessions": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Optional concurrent session cap (default and hard limit 4 per extension)."}
       },
       "required": ["id"]
+    },
+    "OutboundItem": {
+      "description": "A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Optional display name for the contribution; the extension id when absent."},
+        "surfaces": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {"type": "string", "enum": ["message", "document"]},
+          "description": "The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface in outbound.schema.json."
+        }
+      },
+      "required": ["id", "surfaces"]
     },
     "MemorySourceItem": {
       "description": "The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub decides which entries reach which scene (a conversation's standing context, a recall, a dispatched task, the Inbox's helper). Needs the program to speak the protocol; one per extension. Once declared, the hub stops delivering the extension's own text outlets (its assistant instructions, project context, Inbox context and its connectors' read tools in the assistant's conversations) directly.",

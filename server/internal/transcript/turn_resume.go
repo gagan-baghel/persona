@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -86,6 +87,30 @@ func AssessTurnResumeSettled(items []proto.Item, ownerID string, checkpointSeq i
 	return assessTurnResume(items, ownerID, ownerHash, true, checkpointSeq)
 }
 
+// AutoResumeClientIDPrefix marks the ordinary "continue" message the one-shot
+// restart recovery sends into the conversation. It is not an owner delivery:
+// the transcript assessment treats it as the fenced continuation, and channel
+// watchers re-point their run at this id so the answer returns to the original
+// topic.
+const AutoResumeClientIDPrefix = "turn-resume:"
+
+// IsAutoResumeContinuationID reports whether id names the recovery's own
+// continuation message rather than an owner input.
+func IsAutoResumeContinuationID(id string) bool {
+	return strings.HasPrefix(id, AutoResumeClientIDPrefix)
+}
+
+// SystemTurnClientIDPrefix marks a manager-initiated (non-owner) turn in the
+// durable turn execution ledger: supervision, scheduled runs, inbox
+// auto-processing, and inter-conversation relays.
+const SystemTurnClientIDPrefix = "sys-turn:"
+
+// IsSystemTurnID reports whether id names a recorded manager-initiated turn
+// rather than a foreground owner input.
+func IsSystemTurnID(id string) bool {
+	return strings.HasPrefix(id, SystemTurnClientIDPrefix)
+}
+
 // TurnResumeDanglingCall identifies one tool_use whose result is absent. Fields stay
 // unexported so the verdict adds no exported record to the frozen transcript package;
 // the assistant layer reads it through the accessors.
@@ -111,30 +136,47 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 	if len(items) == 0 || ownerID == "" {
 		return out, TurnResumeTruncated
 	}
+	systemTurn := IsSystemTurnID(ownerID)
+	rawID := ownerID
+	if systemTurn {
+		rawID = strings.TrimPrefix(ownerID, SystemTurnClientIDPrefix)
+	}
 	ownerIndex := -1
 	for i, it := range items {
 		if it.Role != "user" || it.Kind != proto.KindText {
 			continue
 		}
-		if it.ClientMsgID == ownerID {
+		if rawID != "" && it.ClientMsgID == rawID {
 			ownerIndex = i
 			break
 		}
-		if len(wantHash) == 32 && it.ClientMsgID == "" && it.FullSize == 0 {
-			digest := sha256.Sum256([]byte(it.Text))
-			if string(digest[:]) == string(wantHash) {
-				ownerIndex = i
-				break
-			}
+		if systemTurn && rawID != "" && prompts.RelayMessageID(it.Text) == rawID {
+			ownerIndex = i
+			break
+		}
+		if len(wantHash) == 32 && it.ClientMsgID == "" && it.FullSize == 0 && matchesTurnTextHash(it.Text, wantHash) {
+			ownerIndex = i
+			break
 		}
 	}
 	if ownerIndex < 0 {
 		return out, TurnResumeNoOwner
 	}
 	owner := items[ownerIndex]
-	if owner.Queued || owner.Withdrawn || owner.From != "" || owner.Injected != nil ||
-		prompts.ItemSource(owner) != nil || prompts.ParseInjected(owner.Text) != nil {
+	if owner.Queued || owner.Withdrawn {
 		return out, TurnResumeNoOwner
+	}
+	if !systemTurn {
+		if owner.From != "" || owner.Injected != nil ||
+			prompts.ItemSource(owner) != nil || prompts.ParseInjected(owner.Text) != nil {
+			return out, TurnResumeNoOwner
+		}
+	} else if in := prompts.ParseInjected(owner.Text); in != nil && in.State == "answer_again" {
+		return out, TurnResumeNoOwner
+	}
+	if isNonResumableTurnCommand(owner.Text) {
+		out.hasFinalAnswer = true
+		return out, TurnResumeAlreadyAnswered
 	}
 	out.ownerSeq, out.ownerItemID = owner.Seq, owner.ID
 	// The checkpoint is the last durable item of the owner's own segment, initialized to the
@@ -142,6 +184,7 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 	out.lastSeq, out.lastItemID = owner.Seq, owner.ID
 	uses := make(map[string]proto.Item)
 	results := make(map[string]proto.Item)
+	contUses := make(map[string]proto.Item)
 	phase := phaseOwner
 	inOwnerOpening := true
 	continuationPrompts := 0
@@ -157,7 +200,7 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 		if it.Role == "user" && it.ToolUseID == "" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			injected := prompts.ParseInjected(it.Text)
 			if injected != nil && injected.State == "answer_again" && it.Seq > checkpointSeq &&
-				it.ClientMsgID == "" && !it.Queued {
+				(it.ClientMsgID == "" || IsAutoResumeContinuationID(it.ClientMsgID)) && !it.Queued {
 				inOwnerOpening = false
 				if !settled {
 					// A continuation prompt already exists but this is the pre-dispatch
@@ -174,12 +217,15 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 			// A different authenticated owner delivery is the one transcript-level
 			// preemption. The durable control row is the primary fence; this is the
 			// matching in-transcript check.
-			if it.ClientMsgID != "" && it.ClientMsgID != ownerID {
+			if it.ClientMsgID != "" && it.ClientMsgID != rawID {
 				return out, TurnResumeNewInput
 			}
 			if phase == phaseOwner && inOwnerOpening && isSameOwnerPromptPart(owner, it) {
 				out.lastSeq, out.lastItemID = it.Seq, it.ID
 				continue
+			}
+			if systemTurn && isPlainHumanFollowup(it) {
+				return out, TurnResumeNewInput
 			}
 			inOwnerOpening = false
 			// Any other user line (supervisor report, system notice, context snapshot,
@@ -211,16 +257,31 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 					return out, TurnResumeBadBoundary
 				}
 				results[it.ToolUseID] = it
+				if use, ok := uses[it.ToolUseID]; ok {
+					if name, _ := supervisionToolCall(use); silentSupervisionFinish(name, it) {
+						ownerAnswered = true
+					}
+				}
 			}
 			out.lastSeq, out.lastItemID = it.Seq, it.ID
 			if isFinalResumeAnswer(it) {
 				ownerAnswered = true
 			}
 		case phaseContinuation:
-			if it.Kind == proto.KindToolUse && settled && it.Seq > checkpointSeq {
-				// The fenced continuation runs with every tool denied; a new tool call after
-				// the checkpoint means the fence was bypassed.
-				return out, TurnResumeUnsafeTool
+			// The automatic continuation is an ordinary fully-tooled turn (the
+			// owner asked to keep every tool available), so tool calls after the
+			// checkpoint are expected rather than a fence bypass.
+			switch it.Kind {
+			case proto.KindToolUse:
+				if it.ToolUseID != "" {
+					contUses[it.ToolUseID] = it
+				}
+			case proto.KindToolResult:
+				if use, ok := contUses[it.ToolUseID]; ok {
+					if name, _ := supervisionToolCall(use); silentSupervisionFinish(name, it) {
+						continuationAnswered = true
+					}
+				}
 			}
 			if isFinalResumeAnswer(it) {
 				continuationAnswered = true
@@ -317,4 +378,45 @@ func canonicalAutoResumeToolName(name string) string {
 func isPlaceholderText(text string) bool {
 	trimmed := strings.TrimSpace(text)
 	return trimmed == "" || trimmed == "..." || trimmed == "…" || trimmed == "No response requested."
+}
+
+func matchesTurnTextHash(text string, wantHash []byte) bool {
+	digest := sha256.Sum256([]byte(text))
+	if string(digest[:]) == string(wantHash) {
+		return true
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == text {
+		return false
+	}
+	digest = sha256.Sum256([]byte(trimmed))
+	return string(digest[:]) == string(wantHash)
+}
+
+func isNonResumableTurnCommand(text string) bool {
+	if _, end := compat.FindLeadingContextBlocks(text); end > 0 {
+		text = text[end:]
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	cmd := strings.Fields(trimmed)[0]
+	switch strings.ToLower(cmd) {
+	case "/compact", "/clear", "/exit", "/quit":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPlainHumanFollowup(it proto.Item) bool {
+	if it.Queued || it.Withdrawn || it.Wake || it.From != "" || it.Injected != nil ||
+		prompts.ItemSource(it) != nil || prompts.ParseInjected(it.Text) != nil {
+		return false
+	}
+	if it.Kind == proto.KindImage {
+		return true
+	}
+	return strings.TrimSpace(compat.StripSnapshotBlocks(it.Text)) != ""
 }

@@ -2,9 +2,9 @@ package lark
 
 import (
 	"context"
-	"errors"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -39,28 +39,11 @@ func runTo(ext map[string]string) feishuTarget {
 // threadRoutes tries the to-do's active agent, its opening or asking conversation, then the main conversation.
 // It skips targets that are disabled or unavailable. If no route is available, it returns the last failure.
 func (s core) threadRoutes(ctx context.Context, todoID string, f FeishuFeatures) ([]botTarget, error) {
-	tried := append(s.h.ThreadRouteCandidates(ctx, todoID), botTarget{Kind: targetMain})
 	l := s.botLang(ctx)
-	var out []botTarget
-	var last error
-	for _, c := range tried {
-		if err := s.botAllowed(l, f, c); err != nil {
-			last = err
-			continue
-		}
-		if c.Kind == targetPersona && !s.h.SessionExists(ctx, "", c.SessionID) {
-			continue // A to-do outlives the conversation that opened it.
-		}
-		if _, err := s.h.ResolveTarget(ctx, c); err != nil {
-			last = err
-			continue
-		}
-		out = append(out, c)
-	}
-	if len(out) == 0 && last == nil {
-		last = errors.New(i18n.T(l, "assistant-feishu.no_assistant_machine"))
-	}
-	return out, last
+	return botcard.SelectThreadRoutes(l, append(s.h.ThreadRouteCandidates(ctx, todoID), botTarget{Kind: targetMain}),
+		func(c botTarget) error { return s.botAllowed(l, f, c) },
+		func(sid string) bool { return s.h.SessionExists(ctx, "", sid) },
+		func(c botTarget) error { _, err := s.h.ResolveTarget(ctx, c); return err })
 }
 
 const (

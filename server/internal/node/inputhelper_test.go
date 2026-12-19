@@ -2,8 +2,10 @@ package node
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,29 +15,82 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/node/screenport"
 )
+
+// swap replaces a package var for the test and restores it on cleanup; many staying node tests share it.
+func swap[T any](t *testing.T, v *T, to T) {
+	t.Helper()
+	old := *v
+	*v = to
+	t.Cleanup(func() { *v = old })
+}
+
+// mustErr fails the test with err when it is non-nil, keeping setup blocks to one call.
+func mustErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testScreenShareWrap is the set-aware parser fake: present only while screen-share is on, mirroring screenport.InputWrapFor.
+func testScreenShareWrap(s moduleswitch.Set) screenport.InputWrap {
+	if s.On("screen-share") {
+		return func(c net.Conn, _ screenport.InputSink) net.Conn { return c }
+	}
+	return nil
+}
+
+// Wire constants mirror nodescreen.rfbinput's RFB record parser; raw records hand the core Input session without importing the module.
+const (
+	testInputRecordType    = 200
+	testInputRecordVersion = 1
+	testInputRecordSize    = 16
+	testInputKindHello     = 0
+	testInputKindScroll    = 1
+)
+
+// record builds one 16-byte pixel-scroll record with the same wire layout the module parser decodes.
+func record(kind, phase, momentum uint8, dy, dx float32) []byte {
+	b := []byte{testInputRecordType, testInputRecordVersion, kind, phase, momentum, 0, 0, 0}
+	b = binary.BigEndian.AppendUint32(b, math.Float32bits(dy))
+	return binary.BigEndian.AppendUint32(b, math.Float32bits(dx))
+}
+
+// fakeSigner signs by writing a marker into the bundle, as codesign's signature does.
+type fakeSigner struct {
+	signs atomic.Int32
+	fail  error
+}
+
+func (f *fakeSigner) Sign(_ context.Context, path string) error {
+	f.signs.Add(1)
+	if f.fail != nil {
+		return f.fail
+	}
+	return os.WriteFile(filepath.Join(path, "Contents", "signed"), []byte("yes"), 0o644)
+}
+
+func (f *fakeSigner) Meets(_ context.Context, path string) bool {
+	_, err := os.Stat(filepath.Join(path, "Contents", "signed"))
+	return err == nil
+}
 
 // fakeInputBundle makes a minimal Persona Input.app in dir: its executable and Info.plist, as Persona Link installs.
 func fakeInputBundle(t *testing.T, dir, bundleID, code string) string {
 	t.Helper()
 	app := filepath.Join(dir, inputHelperName)
-	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte(code), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plist := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + bundleID + `</string></dict></plist>`
-	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755))
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte(code), 0o755))
+	plist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + bundleID + `</string></dict></plist>`
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644))
 	return app
 }
 
-// inputWorld is a Mac with Persona Input installed whose permission is `permission`: what was launched (asks), how
-// often the helper was started, and the helpers' ends of their sockets.
+// inputWorld is a Mac with Persona Input installed at `permission`, tracking launches, starts and helper sockets.
 type inputWorld struct {
 	inputs   *screenInputs
 	app      string
@@ -53,14 +108,14 @@ func newInputWorld(t *testing.T, permission string) *inputWorld {
 	w.signed.Store(true)
 	bin := t.TempDir()
 	w.app = fakeInputBundle(t, t.TempDir(), "com.example.persona.link.input", "v1")
-	swap(t, &screenCopyDir, func() string { return bin })
+	swap(t, &screenport.HelperCopyDir, func() string { return bin })
 	swap(t, &inputHelperSource, func() string { w.mu.Lock(); defer w.mu.Unlock(); return w.app })
 	swap(t, &inputHelpers, &inputResolver{})
-	swap(t, &inputAsks, &askRecord{file: func() string { return filepath.Join(bin, "Persona Input.asked") }})
-	swap(t, &screenSigner, func(string) (helperSigner, error) { return nil, nil })
+	swap(t, &inputAsks, screenport.NewAskRecord(func() string { return filepath.Join(bin, "Persona Input.asked") }))
+	swap(t, &screenport.SignMacHelper, func(string) (screenport.HelperSigner, error) { return nil, nil })
 	swap(t, &inputPermissions, &inputPermissionCache{ttl: time.Minute})
 	swap(t, &inputPreflight, func(context.Context, string) string { return "post_event: " + permission })
-	swap(t, &screenLaunch, func(_ context.Context, helper string, args ...string) error {
+	swap(t, &screenport.LaunchHelper, func(_ context.Context, helper string, args ...string) error {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.launched = append(w.launched, append([]string{filepath.Base(helper)}, args...))
@@ -80,6 +135,10 @@ func newInputWorld(t *testing.T, permission string) *inputWorld {
 		return node, true, nil
 	})
 	w.inputs = &screenInputs{logf: t.Logf, signed: func(string) bool { return w.signed.Load() }}
+	// Unconditional parser so status/permission tests stay focused under a tag-cut build with no registered port.
+	swap(t, &inputWrapFor, func(moduleswitch.Set) screenport.InputWrap {
+		return func(c net.Conn, _ screenport.InputSink) net.Conn { return c }
+	})
 	return w
 }
 
@@ -110,8 +169,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// helloNow is hello with its work done before it returns: hello runs start on a goroutine of its own, so a test
-// checking that nothing happened runs start itself instead of waiting a fixed time for it.
+// helloNow runs hello's start synchronously: hello starts on a goroutine, so a no-start check calls start itself.
 func helloNow(s *inputSession) {
 	s.mu.Lock()
 	if s.started || s.closed {
@@ -123,40 +181,38 @@ func helloNow(s *inputSession) {
 	s.start()
 }
 
-// With the permission, hello starts the helper once; the stream's records reach it as they came, in order; the
-// stream's end ends it and frees its place.
+// With permission, hello starts the helper once; records reach it in order and stream end frees its place.
 func TestHelloStartsPersonaInputAndRecordsReachIt(t *testing.T) {
 	w := newInputWorld(t, "granted")
 	s := &inputSession{inputs: w.inputs, pair: "K"}
-	first := record(inputKindScroll, 1, 0, -3, 0)
-	if s.scroll(first) {
+	first := record(testInputKindScroll, 1, 0, -3, 0)
+	if s.Scroll(first) {
 		t.Fatal("a record before hello went to no helper and must fall back")
 	}
-	s.hello()
-	eventually(t, "the helper takes records", func() bool { return s.scroll(first) })
-	s.hello() // again: nothing more
-	second := record(inputKindScroll, 2, 0, -4.5, 1)
-	if !s.scroll(second) {
+	s.Hello()
+	eventually(t, "the helper takes records", func() bool { return s.Scroll(first) })
+	s.Hello() // again: nothing more
+	second := record(testInputKindScroll, 2, 0, -4.5, 1)
+	if !s.Scroll(second) {
 		t.Fatal("the second record was not taken")
 	}
 	w.mu.Lock()
 	helper := w.helpers[0]
 	w.mu.Unlock()
-	got := make([]byte, 2*inputRecordSize)
-	if _, err := io.ReadFull(helper, got); err != nil {
-		t.Fatal(err)
-	}
+	got := make([]byte, 2*testInputRecordSize)
+	_, err := io.ReadFull(helper, got)
+	mustErr(t, err)
 	if string(got) != string(first)+string(second) {
 		t.Fatalf("the helper got %x", got)
 	}
 	if n := w.starts.Load(); n != 1 {
 		t.Fatalf("started %d times, want once", n)
 	}
-	s.close()
+	s.Close()
 	if _, err := helper.Read(make([]byte, 1)); err == nil {
 		t.Fatal("the helper's socket is still open after the stream ended")
 	}
-	if s.scroll(second) {
+	if s.Scroll(second) {
 		t.Fatal("a record after the end was taken")
 	}
 	if w.inputs.count() != 0 {
@@ -167,8 +223,7 @@ func TestHelloStartsPersonaInputAndRecordsReachIt(t *testing.T) {
 	}
 }
 
-// Without the permission, hello asks macOS once for this helper version (the window shows on the Mac; only the user
-// answers it), records fall back to notches, and the statuses say it was asked. A new helper version asks once more.
+// Without permission hello asks macOS once per helper version, records fall back to notches, and a new version asks again.
 func TestWithoutThePermissionHelloAsksOncePerVersion(t *testing.T) {
 	w := newInputWorld(t, "missing")
 	ctx := context.Background()
@@ -176,12 +231,12 @@ func TestWithoutThePermissionHelloAsksOncePerVersion(t *testing.T) {
 		t.Fatalf("before asking: %+v", st)
 	}
 	s := &inputSession{inputs: w.inputs, pair: "K"}
-	s.hello()
+	s.Hello()
 	eventually(t, "macOS asked", func() bool { return len(w.asks()) == 1 })
 	if got := strings.Join(w.asks()[0], " "); got != inputHelperName+" --request-permission" {
 		t.Fatalf("launched %q", got)
 	}
-	if s.scroll(record(inputKindScroll, 2, 0, 1, 0)) {
+	if s.Scroll(record(testInputKindScroll, 2, 0, 1, 0)) {
 		t.Fatal("a record was taken without the permission")
 	}
 	if st := screenInputStatus(ctx); st == nil || !st.Asked {
@@ -198,12 +253,11 @@ func TestWithoutThePermissionHelloAsksOncePerVersion(t *testing.T) {
 	w.app = app
 	w.mu.Unlock()
 	third := &inputSession{inputs: w.inputs, pair: "M"}
-	third.hello()
+	third.Hello()
 	eventually(t, "the new version asked once more", func() bool { return len(w.asks()) == 2 })
 }
 
-// Nothing before the stream signed in to Screen Sharing; a helper that says it may not post is let go, and the next
-// status asks it again; never more than inputHelpersMost helpers at once.
+// Unsigned streams start nothing; a helper that may not post is released and re-asked; at most inputHelpersMost run.
 func TestPersonaInputOnlyForASignedInStreamAndWithinItsCount(t *testing.T) {
 	w := newInputWorld(t, "granted")
 	w.signed.Store(false)
@@ -224,7 +278,7 @@ func TestPersonaInputOnlyForASignedInStreamAndWithinItsCount(t *testing.T) {
 	if n := w.starts.Load(); n != 1 {
 		t.Fatalf("started %d times, want once", n)
 	}
-	if s.scroll(record(inputKindScroll, 2, 0, 1, 0)) || w.inputs.count() != 0 {
+	if s.Scroll(record(testInputKindScroll, 2, 0, 1, 0)) || w.inputs.count() != 0 {
 		t.Fatalf("a helper that said missing took a record, or still counts (%d)", w.inputs.count())
 	}
 	before := preflights.Load()
@@ -246,7 +300,7 @@ func TestPersonaInputOnlyForASignedInStreamAndWithinItsCount(t *testing.T) {
 		t.Fatalf("started %d (one earlier), %d running; want two more, %d running", n, w.inputs.count(), inputHelpersMost)
 	}
 	for _, s := range sessions {
-		s.close()
+		s.Close()
 	}
 	if w.inputs.count() != 0 {
 		t.Fatalf("%d still running", w.inputs.count())
@@ -268,8 +322,28 @@ func TestParseInputPreflight(t *testing.T) {
 	}
 }
 
-// With this Mac's node signing setting the node runs its own signed copy, made again when Persona Link installs
-// another helper, never signing the installed one in place.
+// TestScreenInputStatusFollowsTheInputWrapSwitch pins P2 #1: the InputWrap port gates screen_input; off set or nil lookup hides it.
+func TestScreenInputStatusFollowsTheInputWrapSwitch(t *testing.T) {
+	newInputWorld(t, "granted")
+	ctx := context.Background()
+	t.Cleanup(func() { hubModules.Store(nil) })
+	swap(t, &inputWrapFor, testScreenShareWrap)
+	hubModules.Store(nil)
+	if screenInputStatus(ctx) == nil {
+		t.Fatal("default on hid screen_input")
+	}
+	off := moduleswitch.Off("screen-share")
+	hubModules.Store(&off)
+	if screenInputStatus(ctx) != nil {
+		t.Fatal("runtime off still advertised screen_input")
+	}
+	swap(t, &inputWrapFor, func(moduleswitch.Set) screenport.InputWrap { return nil }) // tag-cut build
+	if screenInputStatus(ctx) != nil {
+		t.Fatal("tag-cut build still advertised screen_input")
+	}
+}
+
+// With node signing on, the node runs its own signed copy, remade when Persona Link updates the helper, never signing in place.
 func TestTheSignedInputCopy(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("copies with ditto and reads the bundle id with plutil, both macOS")
@@ -279,8 +353,8 @@ func TestTheSignedInputCopy(t *testing.T) {
 	signer := &fakeSigner{}
 	var signedAs string
 	swap(t, &inputHelperSource, func() string { return app })
-	swap(t, &screenCopyDir, func() string { return copies })
-	swap(t, &screenSigner, func(id string) (helperSigner, error) { signedAs = id; return signer, nil })
+	swap(t, &screenport.HelperCopyDir, func() string { return copies })
+	swap(t, &screenport.SignMacHelper, func(id string) (screenport.HelperSigner, error) { signedAs = id; return signer, nil })
 	r := &inputResolver{}
 	ctx := context.Background()
 	logf := func(string, ...any) {}
@@ -291,16 +365,12 @@ func TestTheSignedInputCopy(t *testing.T) {
 	if got, _ := (&inputResolver{}).current(ctx, logf); got != want || signer.signs.Load() != 1 {
 		t.Fatalf("after a restart: %q, signed %d times", got, signer.signs.Load())
 	}
-	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v2"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v2"), 0o755))
 	if got, _ := r.current(ctx, logf); got != want || signer.signs.Load() != 2 {
 		t.Fatalf("after an update: %q, signed %d times", got, signer.signs.Load())
 	}
 	signer.fail = errors.New("errSecInternalComponent")
-	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v3"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(filepath.Join(app, "Contents", "MacOS", inputHelperExec), []byte("v3"), 0o755))
 	if got, _ := r.current(ctx, logf); got != app {
 		t.Fatalf("signing failed: %q, want the installed helper", got)
 	}
@@ -311,9 +381,9 @@ func TestOfficialSignedInputHelperSkipsCopy(t *testing.T) {
 	copies := t.TempDir()
 	signer := &fakeSigner{}
 	swap(t, &inputHelperSource, func() string { return app })
-	swap(t, &screenCopyDir, func() string { return copies })
-	swap(t, &screenSigner, func(string) (helperSigner, error) { return signer, nil })
-	swap(t, &inputOfficialSigned, func(context.Context, string) bool { return true })
+	swap(t, &screenport.HelperCopyDir, func() string { return copies })
+	swap(t, &screenport.SignMacHelper, func(string) (screenport.HelperSigner, error) { return signer, nil })
+	swap(t, &screenport.OfficialSigned, func(context.Context, string) bool { return true })
 
 	r := &inputResolver{}
 	got, stamp := r.current(context.Background(), func(string, ...any) {})
@@ -328,31 +398,48 @@ func TestOfficialSignedInputHelperSkipsCopy(t *testing.T) {
 	}
 }
 
-// wrap reads only paired streams; the record path end to end: a signed-in paired stream, hello, then a scroll that
-// reaches the helper and never Screen Sharing.
-func TestAPairedStreamsScrollsReachTheHelper(t *testing.T) {
+// wrap routes only paired streams through the InputWrap port with *inputSession as InputSink; without a wrapper it passes
+// through untouched. Byte-level parsing lives in nodescreen; here we pin core wiring.
+func TestScreenInputsWrapRoutesThroughTheInputWrapPort(t *testing.T) {
 	w := newInputWorld(t, "granted")
 	plain, _ := net.Pipe()
 	if got := w.inputs.wrap("", plain); got != plain {
 		t.Fatal("an unpaired stream was wrapped")
 	}
-	s := &screenSide{}
-	c := w.inputs.wrap("K", s).(*rfbInputConn)
-	signIn(t, c, s, rfbSecAppleDH, 128)
-	_, _ = c.Write(record(inputKindHello, 0, 0, 0, 0))
+
+	// No module wrapper: passthrough.
+	swap(t, &inputWrapFor, func(moduleswitch.Set) screenport.InputWrap { return nil })
+	if got := w.inputs.wrap("K", plain); got != plain {
+		t.Fatal("a stream without the module wrapper was not passed through")
+	}
+
+	// A wrapper receives the connection and an InputSink backed by this screenInputs/pair session.
+	wrapped, _ := net.Pipe()
+	var gotSink screenport.InputSink
+	var gotPair string
+	swap(t, &inputWrapFor, func(moduleswitch.Set) screenport.InputWrap {
+		return func(c net.Conn, sink screenport.InputSink) net.Conn {
+			gotSink = sink
+			gotPair = "K"
+			return wrapped
+		}
+	})
+	if got := w.inputs.wrap("K", plain); got != wrapped {
+		t.Fatal("wrap did not return the module wrapper's connection")
+	}
+	if gotSink == nil {
+		t.Fatal("the module wrapper got no InputSink")
+	}
+	sess, ok := gotSink.(*inputSession)
+	if !ok || sess.inputs != w.inputs || sess.pair != gotPair {
+		t.Fatalf("sink = %#v, want the pair's *inputSession", gotSink)
+	}
+	// The sink implements the port and drives the same lifecycle the parser calls.
+	if gotSink.Scroll(record(testInputKindScroll, 1, 0, -7, 0)) {
+		t.Fatal("a record before hello must not be queued")
+	}
+	gotSink.Hello()
 	eventually(t, "the helper started", func() bool { return w.inputs.count() == 1 })
-	rec := record(inputKindScroll, 1, 0, -7, 0)
-	_, _ = c.Write(rec)
-	w.mu.Lock()
-	helper := w.helpers[0]
-	w.mu.Unlock()
-	got := make([]byte, inputRecordSize)
-	if _, err := io.ReadFull(helper, got); err != nil || string(got) != string(rec) {
-		t.Fatalf("the helper got %x, %v", got, err)
-	}
-	if len(s.got()) != 0 {
-		t.Fatalf("Screen Sharing got %x", s.got())
-	}
-	_ = c.Close()
+	gotSink.Close()
 	eventually(t, "the helper let go", func() bool { return w.inputs.count() == 0 })
 }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../../lib/api";
-import { cardDismissed, cardFiled, cardSent, draftHeaders, field, later, useFeed, type FeedItem } from "../../lib/feed";
+import { cardDismissed, cardFiled, cardSent, draftHeaders, feedItemManager, field, later, useFeed, type FeedItem } from "../../lib/feed";
 import { dismissMessage, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-actions";
 import { loadRoutedItem, useInbox } from "../../lib/inbox";
 import { MANAGER_HEADER, sameManager } from "../../lib/manager-choice";
@@ -53,13 +53,15 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
   const headingId = useId();
   const itemId = item.ref;
   const source = field(item, "source");
-  const inboxMatches = useInbox((s) => s.items.filter((x) => x.id === itemId));
+  // A legacy draft with no manager can still infer the owner from a unique list match.
+  const lookupOwner = !resolved && !!itemId && !sessionManager && !feedItemManager(item);
+  const inboxMatches = useInbox((s) => lookupOwner && s.fullPending ? [] : s.items.filter((x) => x.id === itemId), lookupOwner);
   const fallbackManager = sessionManager ?? (inboxMatches.length === 1 ? inboxMatches[0].manager : undefined);
   const senderHeaders = draftHeaders(item, fallbackManager);
   const manager = senderHeaders[MANAGER_HEADER];
-  const routedItem = useInbox((s) => s.history.find((x) => x.id === itemId && sameManager(x.manager, manager)));
+  const routedItem = useInbox((s) => s.history.find((x) => x.id === itemId && sameManager(x.manager, manager)), false);
   const inboxItem = inboxMatches.find((x) => sameManager(x.manager, manager)) ?? routedItem;
-  const inboxLoaded = useInbox((s) => s.loaded);
+  const inboxLoaded = useInbox((s) => !lookupOwner || (s.loaded && !s.fullPending), false);
   useEffect(() => {
     if (itemId && inboxLoaded && !resolved && !inboxItem) void loadRoutedItem(itemId, manager);
   }, [itemId, inboxLoaded, resolved, inboxItem, manager]);

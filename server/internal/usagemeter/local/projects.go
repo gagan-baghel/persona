@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/claudediscovery"
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ExpandClaudeDir preserves parent components until symlinks have been resolved.
 func ExpandClaudeDir(home, dir string) string {
-	if home != "" && len(dir) > 1 && dir[0] == '~' && os.IsPathSeparator(dir[1]) && claudediscovery.DirHasParent(dir) {
+	if home != "" && len(dir) > 1 && dir[0] == '~' && os.IsPathSeparator(dir[1]) && mcpcatalog.DirHasParent(dir) {
 		return strings.TrimSuffix(home, string(filepath.Separator)) + dir[1:]
 	}
 	return proto.ExpandHome(dir, home)

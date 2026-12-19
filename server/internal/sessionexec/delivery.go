@@ -1,6 +1,7 @@
 package sessionexec
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -18,7 +19,7 @@ const (
 // Replace records a late failure of an accepted, queued input. Readers of
 // the original receipt keep an immutable result.
 func (l *Deliveries) Replace(id string, err error) {
-	r := &Receipt{at: time.Now(), done: make(chan struct{}), err: err}
+	r := &Receipt{at: time.Now(), done: make(chan struct{}), ttl: sentTTL, err: err}
 	close(r.done)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -28,18 +29,51 @@ func (l *Deliveries) Replace(id string, err error) {
 	l.sent[id] = r
 }
 
-// Deliveries remembers the client_msg_id of recent sends (10 minutes) so a retry is not typed twice.
+// QueueReceipt describes a successful send. Its zero value did not enter a queue.
+type QueueReceipt struct {
+	queued, durable bool
+}
+
+type queueReceiptKey struct{}
+
+// WithQueueReceipt captures the receiving queue's guarantee for one send.
+func WithQueueReceipt(ctx context.Context) (context.Context, *QueueReceipt) {
+	q := new(QueueReceipt)
+	return context.WithValue(ctx, queueReceiptKey{}, q), q
+}
+
+// WithQueuedFlag exposes only the waiting flag to session.send callers.
+func WithQueuedFlag(ctx context.Context) (context.Context, *bool) {
+	ctx, q := WithQueueReceipt(ctx)
+	return ctx, &q.queued
+}
+
+// MarkQueued records a hold. Only a queue with a persisted, replayable input can opt in to durability.
+func MarkQueued(ctx context.Context, durable bool) {
+	if q, ok := ctx.Value(queueReceiptKey{}).(*QueueReceipt); ok {
+		*q = QueueReceipt{queued: true, durable: durable}
+	}
+}
+
+func (q QueueReceipt) Queued() bool  { return q.queued }
+func (q QueueReceipt) Durable() bool { return q.queued && q.durable }
+
+// Deliveries remembers recent sends so a retry is not typed twice.
 type Deliveries struct {
 	mu   sync.Mutex
 	sent map[string]*Receipt
 }
 
 type Receipt struct {
-	at   time.Time
-	done chan struct{}
-	err  error
+	at    time.Time
+	done  chan struct{}
+	queue QueueReceipt
+	ttl   time.Duration
+	err   error
 }
 
+// Span multiple ten-minute relay confirmation windows without extending ordinary client receipts.
+const relayTTL = 30 * time.Minute
 const sentTTL = 10 * time.Minute
 
 // Once runs send for a client_msg_id at most once: a retry waits for a send in flight and returns its outcome, or
@@ -67,6 +101,16 @@ func (l *Deliveries) Completed(id string) (*Receipt, bool) {
 
 // OnceReplacing allows an echo-checked retry to supersede only the specific ambiguous attempt it checked.
 func (l *Deliveries) OnceReplacing(id string, previous *Receipt, send func() error) error {
+	_, err := l.once(id, previous, sentTTL, func() (QueueReceipt, error) { return QueueReceipt{}, send() })
+	return err
+}
+
+// OnceQueued returns the original receipt even when another caller performed the send.
+func (l *Deliveries) OnceQueued(id string, send func() (QueueReceipt, error)) (QueueReceipt, error) {
+	return l.once(id, nil, relayTTL, send)
+}
+
+func (l *Deliveries) once(id string, previous *Receipt, ttl time.Duration, send func() (QueueReceipt, error)) (QueueReceipt, error) {
 	if id == "" {
 		return send()
 	}
@@ -75,7 +119,7 @@ func (l *Deliveries) OnceReplacing(id string, previous *Receipt, send func() err
 		l.sent = map[string]*Receipt{}
 	}
 	for k, r := range l.sent {
-		if time.Since(r.at) > sentTTL && (k != id || previous == nil) {
+		if time.Since(r.at) > r.ttl && (k != id || previous == nil) {
 			select {
 			case <-r.done:
 				delete(l.sent, k)
@@ -86,26 +130,38 @@ func (l *Deliveries) OnceReplacing(id string, previous *Receipt, send func() err
 	if r := l.sent[id]; r != nil && r != previous {
 		l.mu.Unlock()
 		<-r.done
-		return r.err
+		return r.queue, r.err
 	}
-	r := &Receipt{at: time.Now(), done: make(chan struct{})}
+	r := &Receipt{at: time.Now(), done: make(chan struct{}), ttl: ttl}
 	l.sent[id] = r
 	l.mu.Unlock()
-	r.err = send()
-	if r.err != nil && !MaybeDelivered(r.err) {
-		l.mu.Lock()
-		if l.sent[id] == r {
-			var e *rpc.Error
-			if previous != nil && errors.As(r.err, &e) && e.Code == proto.CodeEchoUnconfirmed {
+	r.queue, r.err = send()
+	if r.err != nil {
+		var e *rpc.Error
+		if previous != nil && errors.As(r.err, &e) && e.Code == proto.CodeEchoUnconfirmed {
+			l.mu.Lock()
+			if l.sent[id] == r {
 				l.sent[id] = previous // the recheck declined before replacing the ambiguous attempt
-			} else {
+			}
+			l.mu.Unlock()
+		} else if ConfirmedNotDelivered(r.err) {
+			l.mu.Lock()
+			if l.sent[id] == r {
 				delete(l.sent, id)
 			}
+			l.mu.Unlock()
+		} else if !MaybeDelivered(r.err) {
+			r.err = Uncertain(r.err)
 		}
-		l.mu.Unlock()
 	}
 	close(r.done)
-	return r.err
+	return r.queue, r.err
+}
+
+// ConfirmedNotDelivered reports whether err explicitly states that nothing reached the runtime.
+func ConfirmedNotDelivered(err error) bool {
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code != "" && DeliveredOf(re) == DeliveredNone
 }
 
 // Uncertain marks a failure while typing into the pane: the message may have arrived. A refusal (nothing delivered)
@@ -114,8 +170,7 @@ func Uncertain(err error) error {
 	if err == nil {
 		return nil
 	}
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code != "" && DeliveredOf(re) == DeliveredNone {
+	if ConfirmedNotDelivered(err) {
 		return err
 	}
 	b, _ := json.Marshal(struct {

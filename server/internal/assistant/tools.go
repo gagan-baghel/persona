@@ -30,14 +30,20 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
+	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
@@ -51,6 +57,7 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -110,7 +117,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if ownerReplyApprovalOn(cfg) {
 		tools = append(tools, toolsNamed([]string{ownerActionPrepareTool})...)
 	}
-	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"})...)
+	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack", "kb_graph", "kb_relations"})...)
 	tools = append(tools, toolsNamed(toolfold.TaskKernelToolNames)...)
 	if s.urgentcall().On(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
@@ -135,7 +142,7 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	} else if aside {
 		ctx = asideSourceContext(ctx, call.SessionID, parent, call.Name, call.Arguments)
 		call.SessionID = parent
-		return s.Tool(ctx, call)
+		return s.logicalHistory().Tool(ctx, call)
 	}
 	call.Name = compat.MCPToolIdentity(call.Name)
 	scene, err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, call.Name, true)
@@ -170,7 +177,7 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	case "persona_settings":
 		return s.toolPersonaSettings(ctx, call, args) // settings_tool.go
 	case exttools.DiscoverTool:
-		if !s.extensionDiscoveryCaller(ctx, call.MachineID, call.SessionID) || s.callerRestrictions(ctx, s.canonical(call.MachineID), call.SessionID) != (callerRestrictions{}) {
+		if !s.ownerTurnCaller(ctx, call.MachineID, call.SessionID) {
 			return exttools.NotOfferedResult(call.Name)
 		}
 		reader, _ := s.ext.(exttools.TaskOfferReader)
@@ -229,34 +236,37 @@ func (s *Service) appTool(ctx context.Context, app string, call ToolCall, args j
 
 func (s *Service) runTool(ctx context.Context, machine, self, name string, args json.RawMessage) (res string, err error) {
 	defer func() { s.tasks.sendFailures.ObserveToolCall(self, name, args, res, err, time.Now()) }()
+	defer func() { res = s.directionIdleReceiptHint(ctx, self, name, args, res, err) }() // #33595 A
 	if slices.Contains(healthToolNames, name) && s.agentCallerSpace(ctx, machine, self) != SpaceHealth {
 		return "", errors.New(name + " is only available in a known Health conversation")
 	}
 	// What is said in a space stays there (docs/assistant/health.md "How directories and memory are isolated"): a space
 	// whose policy says so writes nothing to the knowledge base, nor changes or starts what is imported into it
 	// (kb_history_status only reads).
-	if name == "kb_update" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
+	if name == "kb_update" || name == "kb_relations" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
 		if err := s.borrow().KBWrite(ctx, self); err != nil { // a turn that holds a private space's borrow (#29609)
 			return "", err
 		}
 		if space, _ := s.selfSpace(ctx, self); s.trackPolicy(ctx, space).NoKBWrite {
-			if space == SpaceHealth {
-				return "", errors.New("the health space doesn't write the knowledge base: health information stays in its conversations and memory")
-			}
-			return "", errors.New("this space doesn't write the knowledge base: what is said here stays in its conversations and memory")
+			return "", sceneuse.FormatKBWriteDeny(space, s.trackUse(ctx, space))
 		}
 	}
 	// The NoKBWrite guard above still refuses the three writes first.
 	if slices.Contains(knowledgeuihost.Tools(s.moduleSwitch), name) {
 		return s.knowledge.HistoryTool(ctx, name, args)
 	}
+	if requestrole.MarksNotOwner(name) { // what a conversation not the owner's asks of these is not the owner's either
+		notOwner, known := s.notOwnerSession(ctx, machine, self)
+		if !known && name != "kb_update" { // unknown: what it opens or schedules could not be noted; kb_update is not the owner's
+			return "", i18n.Err("assistant-aside.source_unverified")
+		}
+		ctx = requestrole.WithNotOwner(ctx, notOwner || !known)
+	}
 	switch name {
 	case checkpointfork.ToolName:
 		return s.checkpointFork().Tool(ctx, machine, self, args)
 	case "decision_record", "decisions_query":
 		return s.toolEntries(ctx, machine, self, name, args)
-	case "rulebook_read":
-		return s.rulebooks().ToolRead(ctx, machine, self, args, time.Now()) // rulebooks/rulebook_tool.go
 	case spacereview.ToolName: // an isolated space's conversations only, opt-in (spacereview)
 		return spacereview.New(secondOpinionHost{s: s}).Call(ctx, machine, self, args)
 	case spaceStateTool: // a space track's conversations only (track_space_md.go)
@@ -306,6 +316,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "task_decided":
 		return s.toolTaskDecided(ctx, machine, self, args) // task_decided.go
 	case "task_review":
+		if norm, err := reqbody.FoldIDAlias(args, "todo_id", "id"); err == nil {
+			args = norm
+		}
 		res, err := s.toolTaskReview(ctx, self, args) // supervise_review.go
 		if err == nil {
 			var a struct {
@@ -347,15 +360,19 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", errors.New("remote knowledge folders are only available in private sessions")
 		}
 		return s.knowledge.FolderTool(ctx, name, args)
-	case "kb_search", "kb_list", "kb_get", "kb_update":
-		// What kb_update writes carries its own categories (info_use.go exitPolicy): a sensitive text is not written
-		// either, judged once the update is valid and about to be written.
-		ctx = withKBWriteCheck(ctx, func(text string) error {
-			if space, _ := s.selfSpace(ctx, self); s.exitPolicy(ctx, text, self, space).NoKBWrite {
-				return errors.New("this isn't written to the knowledge base: it carries sensitive information, which stays in " +
-					"its conversation and memory. Nothing was saved")
-			}
-			return nil
+	case "kb_search", "kb_list", "kb_get", "kb_update", "kb_graph", "kb_relations":
+		space, spaceKnown := s.selfSpace(ctx, self)
+		_, guest, guestErr := s.guestOf(ctx, machine, self)
+		policy := s.trackPolicy(ctx, space)
+		ctx = kbrel.WithCaller(ctx, kbrel.Caller{Space: space, Known: spaceKnown && guestErr == nil, Guest: guest || guestErr != nil, NoKBWrite: policy.NoKBWrite,
+			SpaceDenyMainRead: func(target string) bool { return s.trackPolicy(ctx, target).DenyMainRead }})
+		// What kb_update writes is checked for plaintext credentials and track kb_write rules; known sensitive topic
+		// categories are allowed and returned so kb_update marks the stored entry for use-side gating. On tagging
+		// timeout or failure, mark info unknown so EvaluateKBWrite fails closed rather than storing untagged text.
+		ctx = kbtools.WithWriteInspect(ctx, func(text string) ([]string, error) {
+			cats, known := infoTagOf(s).KBWriteTag(ctx, text, self, space, s.infoTagExitBudget(ctx), !s.noInfoTag)
+			info := infoUse{Categories: cats, Known: known, SourceTrack: space, Rules: s.trackRules(ctx, space)}
+			return sceneuse.EvaluateKBWrite(usageTables, info, outboundscan.CredentialKinds(text))
 		})
 		return s.toolKB(ctx, name, args)
 	case "interaction_answer":
@@ -604,6 +621,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			Machine                      string                `json:"machine"`
 			SessionID                    string                `json:"session_id"`
 			Text                         string                `json:"text"`
+			Effort                       string                `json:"effort"`
 			Message                      json.RawMessage       `json:"message"`
 			InboxItem                    string                `json:"inbox_item"`
 			// DismissNotice: close a notice that Enter only closes (no options) before sending; any other dialog
@@ -626,6 +644,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if err := json.Unmarshal(args, &a); err != nil {
 			return "", fmt.Errorf("arguments: %w", err)
+		}
+		if a.Effort, err = agentwait.ValidateEffortValue(a.Effort); err != nil {
+			return "", err
+		}
+		if a.Effort != "" && a.CommunicationScope != nil {
+			return "", errors.New("effort cannot be combined with communication_scope")
 		}
 		if strings.TrimSpace(a.Text) == "" && len(a.Message) != 0 {
 			var message string
@@ -688,6 +712,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if strings.TrimSpace(a.Text) == "" {
 			return "", fmt.Errorf("text is empty")
 		}
+		if a.Effort != "" {
+			if self != "" && !s.custodyAuthorize(ctx, machine, self, am.ID, c.SessionID, runSpace(c), custody.ActionModes()).Allows() {
+				return "", errors.New("effort on agent_send requires main, space lead, or supervisor custody; use agent_modes instead")
+			}
+			if err := agentwait.ValidateSendEffort(c, agentLabel(c), am.Name, a.Effort, a.Resume, stoppedAgent(c), exitText(a.Text)); err != nil {
+				return "", err
+			}
+		}
 		var handoff *preparedHandoff
 		if a.Handoff != nil {
 			if a.Task != nil || a.Resume || c.Status == proto.StatusOffline || stoppedAgent(c) || exitText(a.Text) {
@@ -700,9 +732,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		resume := ""
 		// A same-session resume onto the agent's own still-open to-do (#13192): non-empty only while the link is
-		var resumeUndo resumeTodoUndo
-		var pendingReopenTodo Todo
-		needsReopen := false
+		var resumeUndo, pendingReopenTodo, needsReopen = resumeTodoUndo{}, Todo{}, false
 		rollbackResume := func() {
 			if resumeUndo.todoID != "" {
 				s.rollbackResumeState(context.WithoutCancel(ctx), resumeUndo)
@@ -728,6 +758,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			if a.Task != nil && strings.TrimSpace(a.ResumeTodoID) != "" {
 				return "", errors.New("task and todo_id are alternatives: task adopts the agent as a new task, todo_id resumes it onto its existing to-do")
+			}
+			if _, err := s.placeStart(ctx, &PlanTask{Machine: am.ID, Cwd: c.Cwd, Launcher: c.Launcher, noRecommendation: true}, placementPreflight); err != nil {
+				return "", err
 			}
 			if strings.TrimSpace(a.ResumeTodoID) != "" {
 				todo, _, reopen, err := s.checkResumeTodo(ctx, self, am, c, a.ResumeTodoID)
@@ -799,6 +832,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 		}
 		summary := agentLabel(c) + " · " + am.Name + "\n\n" + a.Text
+		if a.Effort != "" {
+			summary = fmt.Sprintf("%s · %s [effort: %s]\n\n%s", agentLabel(c), am.Name, a.Effort, a.Text)
+		}
 		if resume != "" { // the phone says it resumes the agent, and why
 			summary = s.resumeNote(ctx, c, am, resume) + "\n\n" + a.Text
 		}
@@ -872,11 +908,31 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			rollbackResume()
 			return "", errors.New("the Agent's workspace or privacy space changed; nothing was sent")
 		}
+		if a.Effort != "" {
+			if self != "" && !s.custodyAuthorize(ctx, machine, self, am.ID, c.SessionID, runSpace(c), custody.ActionModes()).Allows() {
+				rollbackResume()
+				return "", errors.New("the Agent's custody changed while permission was pending; nothing was sent")
+			}
+			if err := agentwait.ValidateSendEffort(c, agentLabel(c), am.Name, a.Effort, a.Resume, stoppedAgent(c), exitText(a.Text)); err != nil {
+				rollbackResume()
+				return "", err
+			}
+		}
 		if source.InboxItem != "" {
 			if err := s.checkExistingTaskInbox(self, source, inboxTodo); err != nil {
 				rollbackResume()
 				return "", fmt.Errorf("%w; nothing was sent", err)
 			}
+		}
+		// Every check and the final address lookup passed; hold the fixed machine's memory only from here, so a
+		// rejected resume and its approval wait leave no startup reservation.
+		if resume != "" {
+			release, err := s.placeStart(ctx, &PlanTask{Machine: am.ID, Cwd: c.Cwd, Launcher: c.Launcher, noRecommendation: true}, placementReserve)
+			if err != nil {
+				rollbackResume()
+				return "", err
+			}
+			defer release()
 		}
 		var task *handedTask
 		if a.Task != nil {
@@ -944,24 +1000,92 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				Deliverables: handoff.Deliverables, OpenRisks: handoff.OpenRisks,
 			})
 		}
-		// The user's attachments, copied to the agent's computer when it is another one: the text ends with them, the
-		// pictures in the <attached_images> block a picture sent straight to the agent ends with (#2437).
+		priorEffort, priorPending := agentwait.PriorEffortSnapshot(c)
+		effortNote, effortMutated, effortQueued := "", false, false
+		pollEffortTarget := func(pctx context.Context) (proto.Session, error) {
+			_, cur, perr := s.findAgentFor(pctx, machine, self, am.ID, c.SessionID, custody.ActionSend())
+			return cur, perr
+		}
+		revalidateEffortTarget := func(rctx context.Context) error {
+			am, c, err = s.findAgentFor(rctx, machine, self, am.ID, c.SessionID, custody.ActionSend())
+			if err != nil {
+				return err
+			}
+			if c.Assistant || c.SourceKind != "" && (c.Capabilities == nil || !c.Capabilities.Send) || stoppedAgent(c) || c.Status == proto.StatusOffline {
+				return errors.New("the Agent changed while updating effort; nothing was sent")
+			}
+			if err = s.externalSessionRefusal(rctx, self, am, c); err != nil {
+				return err
+			}
+			if self != "" && !s.custodyAuthorize(rctx, machine, self, am.ID, c.SessionID, runSpace(c), custody.ActionModes()).Allows() {
+				return errors.New("the Agent's custody changed while updating effort; nothing was sent")
+			}
+			if (ownedFollowUp && !s.ownedAgentFollowUp(rctx, machine, self, am, c)) || (internalDelegation && !ownedFollowUp && !s.sameOwnerInternalAgentSend(rctx, machine, self, am, c)) {
+				return errors.New("the Agent's supervision, workspace, or privacy space changed while updating effort; nothing was sent")
+			}
+			return nil
+		}
+		compensateEffort := func(sendErr error, unknown bool) error {
+			if !effortMutated || sendErr == nil {
+				return sendErr
+			}
+			latest := c
+			if cur, curErr := pollEffortTarget(context.WithoutCancel(ctx)); curErr == nil {
+				latest = cur
+			}
+			return agentwait.CompensateSendEffort(ctx, func(callCtx context.Context, p map[string]any, out any) error {
+				return s.call(callCtx, am.ID, DeviceSessionModes, p, out)
+			}, latest, priorEffort, priorPending, a.Effort, effortQueued, stoppedAgent(latest), sendErr, unknown)
+		}
+		if agentwait.NeedsEffortApply(c, a.Effort) {
+			mctx, mcancel := context.WithTimeout(ctx, agentModesWait)
+			effortNote, effortMutated, effortQueued, err = agentwait.ApplySendEffort(mctx, func(callCtx context.Context, p map[string]any, out any) error {
+				return s.call(callCtx, am.ID, DeviceSessionModes, p, out)
+			}, c, agentLabel(c), am.Name, a.Effort)
+			mcancel()
+			if err != nil {
+				rollbackResume()
+				return "", task.sendFailed(ctx, s, err)
+			}
+			if effortMutated {
+				s.logf("agent_send %s on %s: effort %s (from %s)", short(c.SessionID), am.ID, a.Effort, short(self))
+				if effortQueued {
+					settled, werr := agentwait.WaitPendingEffort(ctx, pollEffortTarget, stoppedAgent, a.Effort, agentwait.EffortPendingWait, agentwait.EffortPendingPoll)
+					if werr == nil {
+						effortQueued = false
+						werr = agentwait.CheckSettledEffort(settled, a.Effort)
+					}
+					if werr != nil {
+						rollbackResume()
+						return "", task.sendFailed(ctx, s, compensateEffort(werr, false))
+					}
+					effortNote = fmt.Sprintf(" Effort set to %s.", a.Effort)
+				}
+				if err = revalidateEffortTarget(ctx); err != nil {
+					rollbackResume()
+					return "", task.sendFailed(ctx, s, compensateEffort(err, false))
+				}
+			}
+		}
+		// Copy attachments to the target computer when remote; images end in <attached_images> (#2437).
 		params := sendParams(c.SessionID, text, a.DismissNotice)
-		params["steer"] = true // agent_send interjections steer a running turn mid-turn instead of waiting in a local queue
+		if a.Effort == "" {
+			params["steer"] = true
+		} else {
+			params["wait_for_effort"] = true // hold send until any pending effort switch lands
+		}
 		params["message_source"] = prompts.SentSource(self, text)
 		if me, ok := s.session(ctx, machine, self); ok {
 			// who wrote it: an outside Claude's inbox and the card of a message it holds name them (#25790, #25941, #16407)
 			params["relay_from"], params["relay_from_machine"], params["relay_from_session"], params["relay_from_runtime"] = agentLabel(me), cmp.Or(machine, me.MachineID), self, models.KindName(me.Agent)
 		}
+		// Every agent_send carries a route id: without one its transcript line looks like unmarked local typing.
 		inputID := ""
-		switch {
-		case handoff != nil:
+		nextSendID := func() string { inputID = agentwait.FormatSendMsgID(wait > 0, randomHex(16)); return inputID }
+		if handoff != nil {
 			inputID = handoff.ID
-		case wait > 0:
-			inputID = "wait_" + randomHex(16)
-		default:
-			// Every agent_send carries a route id: without one its transcript line looks like unmarked local typing.
-			inputID = "asend_" + randomHex(16)
+		} else {
+			nextSendID()
 		}
 		params["client_msg_id"] = inputID
 		var handed handedAttachments
@@ -972,6 +1096,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		sending, _ := params["text"].(string)
 		sentAt := time.Now()
 		finish := func(sendCtx context.Context, receipt string) (string, error) {
+			receipt += effortNote
 			s.clearSpawnedDone(am.ID, c.SessionID)
 			receipt, err := persistInbox(sendCtx, receipt)
 			if err != nil {
@@ -1009,7 +1134,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			defer cancel()
 			note, err := s.noteAgentSend(lctx, self, am.ID, c.SessionID, "", sending) // more from its task's conversation reopens an accepted task (#6726, #7539)
 			if err != nil {
-				return "", task.sendFailed(ctx, s, err)
+				return "", task.sendFailed(ctx, s, compensateEffort(err, false))
 			}
 			if !note.reopens() && handoff == nil {
 				lctx = ctx
@@ -1026,6 +1151,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			var sent agentSendReply
 			if handoff != nil {
 				err = s.sendTaskHandoff(lctx, handoff, params, &sent)
+			} else if a.Effort != "" {
+				err = agentwait.SendWithEffortWait(lctx, pollEffortTarget, revalidateEffortTarget, func(sctx context.Context, p map[string]any) error {
+					sent = agentSendReply{}
+					return s.call(sctx, am.ID, DeviceSessionSend, p, &sent)
+				}, nextSendID, func(e error) bool { return !sendUnknown(e) && northstar.ErrCode(e) == proto.CodeEffortChangePending }, stoppedAgent, a.Effort, params, agentwait.EffortPendingWait, agentwait.EffortPendingPoll)
 			} else {
 				err = s.call(lctx, am.ID, DeviceSessionSend, params, &sent)
 			}
@@ -1035,9 +1165,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			if err != nil {
 				if northstar.ErrCode(err) == proto.CodeCompactFailed && !sendUnknown(err) {
-					return "", task.sendFailed(ctx, s, compactFailed(c, am, err, false))
+					return "", task.sendFailed(ctx, s, compensateEffort(compactFailed(c, am, err, false), false))
 				}
-				return "", task.sendFailed(ctx, s, err)
+				return "", task.sendFailed(ctx, s, compensateEffort(err, sendUnknown(err)))
 			}
 			if handoff != nil {
 				return finish(lctx, fmt.Sprintf("Handoff %s confirmed for %s. It is waiting for %s to report the result.",
@@ -1129,18 +1259,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		a.Pool = strings.TrimSpace(a.Pool)
 		var rolePipeline *assistantwire.RolePipelineStartRequest
+		var preview *assistantwire.RolePipeline
 		if a.RolePipeline != nil && a.RolePipeline.Enabled && s.rolePipelineOn(ctx) {
-			in, enabled := rolepipeline.StartRequest(a.RolePipeline, s.collaborationRoles(ctx))
-			if enabled {
-				preview, err := rolepipeline.Normalize("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
-				if err != nil {
-					return "", fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
-				}
-				if preview.Stages[0].PersonalAgent != nil {
-					return "", errors.New("use a task plan or the task pipeline to start with a personal Agent; no terminal was started")
-				}
-				a.Prompt = preview.Stages[0].Prompt
-				rolePipeline = &in
+			rolePipeline, preview, err = rolepipeline.PreviewDirect(&a.AgentStartInput, s.collaborationRoles(ctx), maxReworkRoundsOf(s.settings(ctx)), time.Now())
+			if err != nil {
+				return "", err
 			}
 		}
 		origin := s.callerOrigin(ctx, self)
@@ -1349,7 +1472,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Pool != "" {
 			params["require_launcher"] = true // as fitted above: the node does not swap the pool's launcher either
 		}
-		prompt := s.withRoleInstruction(ctx, fit.Agent, a.Prompt, tierChoice)
+		prompt := a.Prompt
+		if preview != nil {
+			prompt = rolepipeline.StageMessage(preview, 0, string(s.lang(ctx)), "", prompt)
+		}
+		prompt = s.withRoleInstruction(ctx, fit.Agent, prompt, tierChoice)
 		if a.Ultracode {
 			params["ultracode"] = true
 		}
@@ -1565,7 +1692,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				err = start()
 			}
 		}
-		if companionAway(err, companion) {
+		if companionAway(err, companion) && params["permission_mode"] != "plan" && params["enforce_readonly"] != true {
 			// The companion went away before the start reached it: nothing ran, and it starts in the default host instead.
 			delete(params, "host")
 			s.logf("agent_start: the Antigravity companion is not connected on %s; starting in its default host", am.ID)
@@ -1632,8 +1759,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	if slices.Contains(toolfold.TaskKernelToolNames, name) {
 		return s.toolKernelTask(ctx, machine, self, name, args)
 	}
-	if s.kernel != nil { // the components' tools (kernel/seam): owner_messages, home_terminal_read (owner_agent_words.go)
-		if out, ok, err := s.kernel.RunTool(ctx, name, args); ok {
+	if s.kernel != nil { // the components' tools (kernel/seam): owner_messages, home_terminal_read, rulebook_read; tag the runTool caller tuple
+		if out, ok, err := s.kernel.RunTool(platform.WithToolCaller(ctx, machine, self), name, args); ok {
 			return out, err
 		}
 	}
@@ -2271,43 +2398,54 @@ func (s *Service) machineByName(ctx context.Context, id string) (Device, bool) {
 	return machineNamed(s.devices(ctx), id)
 }
 
-// machineNamed is machineByName in a machine list already read.
+// machineNamed is machineByName in a machine list already read. Empty and ambiguous queries match nothing.
 func machineNamed(devices []Device, id string) (Device, bool) {
-	for _, m := range devices {
-		if m.ID == id {
-			return m, true
-		}
-	}
-	for _, m := range devices {
-		if strings.EqualFold(m.Name, id) || strings.EqualFold(m.SSHHost, id) {
-			return m, true
-		}
-	}
-	return Device{}, false
+	return assistantwire.FindMachine(devices, id)
 }
 
 func (s *Service) machineIDs(ctx context.Context) string {
-	devices := s.devices(ctx)
-	ids := make([]string, 0, len(devices))
-	for _, m := range devices {
-		ids = append(ids, m.ID)
-	}
-	return strings.Join(ids, ", ")
+	return assistantwire.MachineIDs(s.devices(ctx))
 }
 
 // agentCallerSpace uses the calling conversation on its own machine. Calls without
 // a snapshot use only the node-attested launch directory, if available.
 func (s *Service) agentCallerSpace(ctx context.Context, machine, self string) string {
+	space, _ := s.callerSpaceKnown(ctx, machine, self, false)
+	return space
+}
+
+// callerSpaceKnown is agentCallerSpace and whether it could be told: a space seat's, its session's or an attested cwd's;
+// with notice, an offline logical placeholder with no space is told by its noted space alone (#35196).
+func (s *Service) callerSpaceKnown(ctx context.Context, machine, self string, notice bool) (string, bool) {
 	if seat, _ := s.activeSupervisor(ctx, self); seat.IsSpace() {
-		return seat.Space
+		return seat.Space, true
 	}
 	if self != "" && machine != "" {
 		if c, ok := s.callerSpaceSession(ctx, machine, self); ok {
-			return runSpace(c) // a space's subdirectories count for the tools' access boundary
+			if notice && runSpace(c) == "" && s.logicalHistory().IsLogicalOfflineRow(c) {
+				return s.logicalHistory().LogicalRowSpace(ctx, c) // unknown without one
+			}
+			return runSpace(c), true // a space's subdirectories count for the tools' access boundary
 		}
-		return runSpace(proto.Session{Cwd: s.callerCwd(ctx, machine, self)})
+		cwd := s.callerCwd(ctx, machine, self)
+		return runSpace(proto.Session{Cwd: cwd}), cwd != ""
 	}
-	return ""
+	return "", false
+}
+
+// noticePrivate: lead's notice in space slug is masked; with none (a direction seat), its conversation's, unknown private.
+func (s *Service) noticePrivate(ctx context.Context, slug, lead string) bool {
+	if slug != "" {
+		return s.privateSupervisor(ctx, slug)
+	}
+	machine, id := s.directionMachineNow(ctx, lead), lead
+	if d := s.directionOf(lead); d != nil && d.Outside != nil { // no conversation: its outside session's, main with none
+		if machine, id = d.Outside.MachineID, d.Outside.SessionID; id == "" {
+			return false
+		}
+	}
+	space, known := s.callerSpaceKnown(ctx, machine, id, true)
+	return !known || s.privateSupervisor(ctx, space)
 }
 
 // findAgent resolves a full id, prefix, or exact session alias without a specific caller scope (for internal manager
@@ -2941,20 +3079,6 @@ func agentsListLabel(c proto.Session) string {
 		return "被停下了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
 	}
 	return "中断了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
-}
-
-// kbWriteCheckKey carries what a knowledge-base write from a conversation is checked against (withKBWriteCheck).
-type kbWriteCheckKey struct{}
-
-// withKBWriteCheck gives toolKB the check of the words a kb_update writes, for the conversation that calls it.
-func withKBWriteCheck(ctx context.Context, check func(text string) error) context.Context {
-	return context.WithValue(ctx, kbWriteCheckKey{}, check)
-}
-
-// kbWriteCheckOf is the check withKBWriteCheck gave ctx, nil for none.
-func kbWriteCheckOf(ctx context.Context) func(text string) error {
-	check, _ := ctx.Value(kbWriteCheckKey{}).(func(text string) error)
-	return check
 }
 
 var healthToolNames = []string{healthhost.Tool, healthhost.StrengthTool}

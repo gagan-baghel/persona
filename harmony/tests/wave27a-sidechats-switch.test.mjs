@@ -449,6 +449,80 @@ test('AssistantModelSwitchLogic and controller handle /model, /switch, segments,
   ctrl.dispose();
 });
 
+test('AssistantModelSwitch copies launcher driver descriptors and passes session/target descriptors to engine comparison', async () => {
+  const mockRepo = {
+    async call(path) {
+      if (path.startsWith('/api/v1/machines/m1/launchers?')) {
+        return {
+          launchers: [
+            { name: 'claude', display_name: 'Claude Code', agent: 'claude', source: 'builtin' },
+            {
+              name: 'codex-custom-wrap', display_name: 'Codex Wrapper', agent: 'codex-custom-wrap',
+              source: 'zshrc',
+              driver: { family: 'codex', display_name: 'Codex', aliases: ['codex-custom-wrap'] }
+            },
+            {
+              name: 'acme-bot', display_name: 'Acme Bot Launcher', agent: 'acme/bot', source: 'zshrc',
+              driver: { family: 'acme/bot', ext_id: 'acme', display_name: 'Acme Bot' }
+            }
+          ],
+          default: { provider: 'claude', model: 'claude-sonnet-4-6' }
+        };
+      }
+      if (path.includes('/models?')) return { models: [] };
+      if (path.includes('/segments')) return { enabled: false, epoch: 1 };
+      return {};
+    }
+  };
+  const convRow = ResourceRow.from({
+    id: 'conv-d', session_id: 'conv-d', machine_id: 'm1', title: 'D', main: true, assistant: true,
+    launcher: 'claude', agent: 'claude', capabilities: { read: true, send: true }
+  }, 'conversation');
+  const mockClient = {
+    connected: true, demo: false, viewerRole: 'full', features: [],
+    profile: { id: 'hub', manager: 'mgr' }, mainId: 'conv-d', mainMachineId: 'm1', sidebarConfig: '{}',
+    selected: convRow, conversations: [convRow], sessions: [], decision: undefined,
+    scope: () => 'hub/mgr', connectionGeneration: () => 1, target: () => 't',
+    canCompose: () => true, operationBlocked: () => false,
+    refresh: async () => {}, loadChat: async () => {}, repo: () => mockRepo
+  };
+
+  const ctrl = new AssistantModelSwitchController();
+  await ctrl.load(mockClient, convRow, false);
+
+  // parseLauncherOption must copy raw.driver through the catalog parser.
+  const wrapper = ctrl.launchers.find((l) => l.name === 'codex-custom-wrap');
+  const acme = ctrl.launchers.find((l) => l.name === 'acme-bot');
+  assert.ok(wrapper, 'wrapper launcher parsed');
+  assert.ok(acme, 'acme launcher parsed');
+  assert.equal(wrapper.driver?.family, 'codex');
+  // Unknown families collapse to the unknown enum, but presentation/ext fields survive.
+  assert.equal(acme.driver?.ext_id, 'acme');
+  assert.equal(acme.driver?.display_name, 'Acme Bot');
+
+  // otherEngineDisplay must use the target descriptor title, not the raw agent.
+  assert.equal(ctrl.otherEngineDisplay(acme), 'Acme Bot');
+  assert.equal(ctrl.otherEngineDisplay(wrapper), 'Codex');
+
+  // A plain Claude session vs the descriptor-codex wrapper is a different engine;
+  // without the target descriptor the wrapper id would not resolve and the guard
+  // would (wrongly) report "not other engine".
+  assert.equal(ctrl.isOtherEngineLauncher(convRow, wrapper), true);
+  assert.equal(ctrl.isOtherEngineLauncher(convRow, acme), true);
+  assert.equal(ctrl.isOtherEngineLauncher(convRow, ctrl.launchers.find((l) => l.name === 'claude')), false);
+
+  // Session descriptor is passed too: a wrapper session whose raw id is unknown
+  // resolves to its declared codex family and matches the codex target.
+  const wrapperSession = ResourceRow.from({
+    id: 'conv-w', session_id: 'conv-w', machine_id: 'm1', title: 'W',
+    launcher: 'codex-custom-wrap', agent: 'codex-custom-wrap',
+    driver: { family: 'codex', display_name: 'Codex' },
+    capabilities: { read: true, send: true }
+  }, 'conversation');
+  assert.equal(ctrl.isOtherEngineLauncher(wrapperSession, wrapper), false);
+  ctrl.dispose();
+});
+
 test('EngineSwitch parses handoffs, splits A->B->A stretches, marks ModelChangeDivider, and EngineStretchesLoader loads legs', async () => {
   const rowA = {
     group: 'g', manager: 'mgr', machine: 'm1', sessionId: 's-new',

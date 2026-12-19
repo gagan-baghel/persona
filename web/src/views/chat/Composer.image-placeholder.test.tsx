@@ -10,7 +10,7 @@ import { uploadAttachment } from "../../lib/file-ops";
 import { setPublishedImageLimits } from "../../lib/image-limits";
 import { t } from "../../i18n";
 import { toast } from "../../ui/atoms";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 type ScaleResult = { mime: string; data: string } | null;
 const pendingReads: { file: File; resolve: (result: ScaleResult) => void; reject: (error: Error) => void }[] = [];
@@ -410,7 +410,7 @@ describe("Composer image pipeline preloading", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: FreshComposer } = await import("./Composer");
+      const { Composer: FreshComposer } = await import("../shell/chat/Composer");
       await act(async () => { root.render(<FreshComposer draftKey="preload-focus" placeholder="" onSend={async () => true} />); });
       expect(overlayLoads).toBe(0);
       expect(scaleLoads).toBe(0);
@@ -442,7 +442,7 @@ describe("Composer image pipeline preloading", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: FreshComposer } = await import("./Composer");
+      const { Composer: FreshComposer } = await import("../shell/chat/Composer");
       await act(async () => { root.render(<FreshComposer draftKey="preload-drag" placeholder="" onSend={async () => true} />); });
       expect(overlayLoads).toBe(0);
       expect(scaleLoads).toBe(0);
@@ -481,7 +481,7 @@ describe("Composer image pipeline preloading", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: FreshComposer } = await import("./Composer");
+      const { Composer: FreshComposer } = await import("../shell/chat/Composer");
       await act(async () => { root.render(<FreshComposer draftKey="preload-cold" placeholder="" onSend={async () => true} />); });
 
       triggerEntry("paste", [imageFile("cold.png")]);

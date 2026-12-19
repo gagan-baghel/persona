@@ -25,7 +25,7 @@ const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, erro
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { Header } = await import("./ChatView");
+const { Header } = await import("../shell/chat/ChatView");
 const { getState, reset } = await import("../../lib/store");
 const { closePanel, getPanel } = await import("../../lib/panel");
 const { openAgentMore } = await import("../../test/agent-menu");

@@ -14,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
@@ -145,11 +144,7 @@ func TestTaskDispatchPreparesWorkspaceOnNode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(database.Close)
+			database := managerDB(t)
 			st := repositorystore.New(database)
 			h := newWorkspaceTestHarness(t, st)
 			setHub(h.s, workspaceCallDeadlineHub(h.f, func(ctx context.Context, call DeviceCall) {
@@ -544,11 +539,7 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(database.Close)
+			database := managerDB(t)
 			st := repositorystore.New(database)
 			h := newWorkspaceTestHarness(t, st)
 			destination := "box"

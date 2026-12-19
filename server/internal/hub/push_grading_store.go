@@ -89,7 +89,7 @@ func readPushGradingSnapshot(ctx context.Context, store Store) (pushGradingSnaps
 		if err != nil {
 			return pushGradingSnapshot{}, fmt.Errorf("read push grading base: %w", err)
 		}
-		if err := base.validate(false); err != nil {
+		if err := base.Validate(false); err != nil {
 			return pushGradingSnapshot{}, err
 		}
 		snapshot.Base = &base
@@ -102,7 +102,7 @@ func readPushGradingSnapshot(ctx context.Context, store Store) (pushGradingSnaps
 		if !validPushGradingOwner(layer.Manager, layer.Source) || layer.Revision < 1 || layer.UpdatedAt.IsZero() {
 			return pushGradingSnapshot{}, errors.New("read push grading layer: invalid ownership metadata")
 		}
-		if err := layer.Config.validate(true); err != nil {
+		if err := layer.Config.Validate(true); err != nil {
 			return pushGradingSnapshot{}, err
 		}
 		snapshot.Layer = &layer
@@ -124,7 +124,7 @@ func writePushGradingLayer(ctx context.Context, store Store, layer pushGradingLa
 		return pushGradingLayer{}, errors.New("push grading layer has no authenticated owner")
 	}
 	layer.Manager = strings.TrimSpace(layer.Manager)
-	if err := layer.Config.validate(true); err != nil {
+	if err := layer.Config.Validate(true); err != nil {
 		return pushGradingLayer{}, err
 	}
 	// The database increments this on a same-owner renewal. Starting at one also
@@ -194,7 +194,7 @@ func writePushGradingBase(ctx context.Context, store Store, base pushGradingConf
 	if err != nil {
 		return err
 	}
-	if err := base.validate(false); err != nil {
+	if err := base.Validate(false); err != nil {
 		return err
 	}
 	return storeAPI.PutPushGradingBase(ctx, pushGradingBaseSettingKey, pushGradingLayerSettingKey, gradingSwitchSettingKey, base)

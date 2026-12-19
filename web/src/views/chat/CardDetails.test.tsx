@@ -149,4 +149,19 @@ describe("a card's long text (#24195)", () => {
     expect(controls).toBeTruthy();
     expect(document.getElementById(controls!)?.querySelector("[data-test-rows]")).not.toBeNull();
   });
+
+  it("aligns the Details disclosure with compact padding and honors explicit leading margin overrides", () => {
+    act(() => root.render(<>
+      <CardDetails id="ix3:plain" title="Plain" testId="plain-details"><p>body</p></CardDetails>
+      <CardDetails id="ix3:inline" title="Inline" testId="inline-details" className="ml-0"><p>body</p></CardDetails>
+    </>));
+    const plain = host.querySelector<HTMLButtonElement>('[data-testid="plain-details"]')!.className.split(/\s+/);
+    expect(plain).toContain("-ml-2");
+    expect(plain).toContain("pl-1.5");
+    expect(plain).toContain("pr-2");
+    expect(plain).not.toContain("px-3");
+    const inline = host.querySelector<HTMLButtonElement>('[data-testid="inline-details"]')!.className.split(/\s+/);
+    expect(inline).toContain("ml-0");
+    expect(inline).not.toContain("-ml-2");
+  });
 });

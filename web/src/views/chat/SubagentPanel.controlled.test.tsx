@@ -40,7 +40,7 @@ vi.mock("../../ui/atoms", async (orig) => {
   const actual = await orig<typeof import("../../ui/atoms")>();
   return { ...actual, toast: mocks.toast };
 });
-vi.mock("./ChatView", () => ({
+vi.mock("../shell/chat/ChatView", () => ({
   ChatView: (props: { mid: string; sid: string; embedded?: boolean }) => {
     mocks.chatView(props);
     return <div data-default-chat-view={`${props.mid}/${props.sid}`} />;

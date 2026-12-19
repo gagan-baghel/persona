@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
@@ -22,6 +23,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/admissionapi"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel/featurechanneladapt"
+	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -30,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	"github.com/nwverse/persona/server/internal/assistant/todo/radar"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -214,10 +219,6 @@ type Settings struct {
 	AutopullReplenishIdleDirections *bool `json:"autopull_replenish_idle_directions,omitempty"`
 	// PrioritizeOwnerRequests is opt-in (nil/false by default): elevates hub-verified owner-requested to-dos without an explicit override (#26979).
 	PrioritizeOwnerRequests *bool `json:"prioritize_owner_requests,omitempty"`
-	// CoveredByTask is opt-in (nil/false by default): lets a supervisor record that remaining work is covered by
-	// another open, actively worked task via task_review's covered_by_todo_id (#31238). Off keeps the historical
-	// follow-up / internal-date-park paths unchanged.
-	CoveredByTask *bool `json:"covered_by_task,omitempty"`
 	// RecordingDays is the old single retention of recordings (#3235): read as RecordingAudioDays while that is unset,
 	// and a write of it sets RecordingAudioDays (#16412).
 	RecordingDays *int `json:"recording_days,omitempty"`
@@ -313,30 +314,14 @@ type Settings struct {
 	attentionDigest *int
 	// IntegrationsV2 retains the saved Labs preference for a downgrade (#14802).
 	IntegrationsV2 *bool `json:"integrations_v2,omitempty"`
-	// AgentsHighlights enables the experimental Agents Highlights tab (#18803). nil is off (the default).
-	AgentsHighlights *bool `json:"agents_highlights,omitempty"`
-	// TimelineHighlights enables experimental important-turn markers on the chat timeline (#18813). nil is off (the default).
-	TimelineHighlights *bool `json:"timeline_highlights,omitempty"`
-	ReadableWorkRows   *bool `json:"readable_work_rows,omitempty"`
-	// CollaborationRoles opts this assistant into collaboration roles and compact handoff (#26447).
-	CollaborationRoles *bool `json:"collaboration_roles,omitempty"`
-	// WorkspaceCheckpointRewind enables the Labs trial of atomic workspace and conversation rewind from a turn's
-	// hidden-Git-ref checkpoint (default off).
-	WorkspaceCheckpointRewind *bool `json:"workspace_checkpoint_rewind,omitempty"`
+	// Record holds the feature channel and the Labs trials whose choice is a manager setting outside UILabs (#34178).
+	featurechanneladapt.Record
 	// CollaborationRoleCatalog is the retired parallel role catalog (#32131). The live roles of /model-roles are
 	// the one source now (docs/assistant/collaboration-roles.md); this field stays only so an N-1 settings
 	// document decodes and is written back without error or data loss. Nothing reads it as a role source.
 	CollaborationRoleCatalog []assistantwire.CollaborationRoleConfig `json:"collaboration_role_catalog,omitempty"`
 	VisualAnswersDensity     string                                  `json:"visual_answers_density,omitempty"`
-	IntelligentUIV1          *bool                                   `json:"intelligent_ui_v1,omitempty"`
-	VisualAnswersLane2B      *bool                                   `json:"visual_answers_lane2b,omitempty"`
-	// WorktreeBuildCache opts into reusing warm Cargo target/ build caches across Git worktrees (#26264). nil is off (the default).
-	WorktreeBuildCache *bool `json:"worktree_build_cache,omitempty"`
-	// HealthStrengthAtlas enables the experimental exercise reference and muscle maps. Nil is off.
-	HealthStrengthAtlas *bool `json:"health_strength_atlas,omitempty"`
-	// SidebarDerivedNav enables the 3-tab Assistant sidebar and derived work navigation across clients (#25221). nil is off (the default).
-	SidebarDerivedNav     *bool `json:"sidebar_derived_nav,omitempty"`
-	VisualEvidenceAnyPath *bool `json:"visual_evidence_any_path,omitempty"` // owner-gated arbitrary host image paths; default off
+	VisualEvidenceAnyPath    *bool                                   `json:"visual_evidence_any_path,omitempty"` // owner-gated arbitrary host image paths; default off
 	// Preserve all four historical choices for peers that read this setting.
 	// The rendered section has an independent hard cap of 4096 bytes.
 	MemoryExtensionStandingBytes *int `json:"memory_extension_standing_bytes,omitempty"`
@@ -414,6 +399,14 @@ type Settings struct {
 	AgentAutoNamingMax *int `json:"agent_auto_naming_max,omitempty"`
 	// AgentAutoNamingIntervalHours enables refresh after new output; nil or zero is off.
 	AgentAutoNamingIntervalHours *int `json:"agent_auto_naming_interval_hours,omitempty"`
+
+	// InboxTriageEnabled is the Inbox AI sorting, judging and recheck switch. nil is on.
+	InboxTriageEnabled *bool `json:"inbox_triage_enabled,omitempty"`
+	// InboxTranslateEnabled is the automatic Inbox translation pass. nil is on; manual translation is unaffected.
+	InboxTranslateEnabled *bool `json:"inbox_translate_enabled,omitempty"`
+	// SchedulesPaused stops automatic due-task dispatch while keeping the stored schedule and its state. nil is off.
+	SchedulesPaused *bool `json:"schedules_paused,omitempty"`
+
 	// InboxSignals: new Inbox messages the judge links to a supervised task reach its supervisor as the signal inbox
 	// (#4293, supervise_inbox.go). nil is off (the default): each one is a supervisor turn.
 	InboxSignals *bool `json:"inbox_signals,omitempty"`
@@ -430,8 +423,15 @@ type Settings struct {
 	// Sources page's switch for it.
 	InboxPost *bool `json:"inbox_post,omitempty"`
 	// IdleCloseHours: an agent Persona started that has been idle this many hours with nothing going on is closed
-	// (tasks_idle.go); 0 turns it off, nil is 12 (the default).
+	// (tasks_idle.go); 0 turns the ordinary idle tier off, nil is 12 (the default).
 	IdleCloseHours *int `json:"idle_close_hours,omitempty"`
+	// DoneCloseMinutes: a done/idle Agent session with explicit completed work evidence may close after this many
+	// quiet minutes when no active open-to-do hold remains; 0 turns the completed tier off, nil is 30 (the default).
+	DoneCloseMinutes *int `json:"done_close_minutes,omitempty"`
+	// DirectionIdleHours: a direction lead whose round left nothing that will wake it is told once in the receipt
+	// (A), and after this many idle hours the main conversation gets one direction_idle line without a push (B,
+	// #33595); 0 turns the notice off, nil is 3 (the default).
+	DirectionIdleHours *int `json:"direction_idle_hours,omitempty"`
 	// ArchiveClosedDays: a closed session idle this many days, on no to-do or only on done ones, is archived by itself
 	// (agent_archive_auto.go, #3618); 0 turns it off, nil is 3 (the default).
 	ArchiveClosedDays *int `json:"archive_closed_days,omitempty"`
@@ -549,6 +549,8 @@ type Settings struct {
 	StaleTodoEnabled *bool `json:"stale_todo_enabled,omitempty"`
 	// StaleTodoAfterMinutes is the first no-next-step supervisor threshold (#25853). Nil uses 1440 minutes.
 	StaleTodoAfterMinutes *int `json:"stale_todo_after_minutes,omitempty"`
+	// StaleTodoUnstartedAfterMinutes is the earlier no-due-date threshold; nil uses 360 minutes.
+	StaleTodoUnstartedAfterMinutes *int `json:"stale_todo_unstarted_after_minutes,omitempty"`
 	// StaleTodoBriefAfterMinutes and StaleTodoOwnerAfterMinutes are the briefing and owner-escalation levels.
 	// Defaults are 4320 (72h) and 10080 (7d); the complete ladder must be ordered and within 1–10080.
 	StaleTodoBriefAfterMinutes *int `json:"stale_todo_brief_after_minutes,omitempty"`
@@ -805,10 +807,15 @@ func (v Settings) hasTaskWorkspaceSettings() bool {
 		v.todosV2DigestWindowMinutes() != todosV2DefaultDigestWindowMinutes || v.todosV2QuietHours() != ""
 }
 
-func (v Settings) restartAutoResumeOn() bool  { return settings.BoolOn(v.RestartAutoResume) }
-func (v Settings) agentsHighlightsOn() bool   { return settings.BoolOn(v.AgentsHighlights) }
-func (v Settings) timelineHighlightsOn() bool { return settings.BoolOn(v.TimelineHighlights) }
-func (v Settings) collaborationRolesOn() bool { return settings.BoolOn(v.CollaborationRoles) }
+func (v Settings) restartAutoResumeOn() bool { return settings.BoolOn(v.RestartAutoResume) }
+func (v Settings) collaborationRolesOn() bool {
+	return v.on(featurechannel.FeatureCollaborationRoles())
+}
+
+// on says whether feature f is on for this manager on its channel, as if every module ran: a read needing one checks it.
+func (v Settings) on(f featurechannel.Feature) bool {
+	return featurechanneladapt.FromSettings(v.Channel(), v.UILabs, v.Record, featurechannel.ModuleHealth()).On(f)
+}
 
 // promptContextDedupOn groups supervision entries and leaves About me out of compaction recovery: when saved on, or
 // under autonomous (autonomy.PromptSlimSetting).
@@ -853,7 +860,7 @@ func (s *Service) autoApproveReversibleSettings(ctx context.Context, v Settings)
 // workspaceCheckpointRewindOn is the Labs trial of atomic workspace and conversation rewind, off until the owner
 // turns it on.
 func (v Settings) workspaceCheckpointRewindOn() bool {
-	return v.WorkspaceCheckpointRewind != nil && *v.WorkspaceCheckpointRewind
+	return v.on(featurechannel.FeatureWorkspaceCheckpointRewind())
 }
 
 // labsPreference distinguishes an omitted Labs preference from an explicit opt-out.
@@ -962,6 +969,34 @@ func (s *Service) notes(ctx context.Context) string {
 }
 
 func quietOn(v *bool) bool { return v == nil || *v }
+
+func inboxTriageEnabledOf(v Settings) bool    { return quietOn(v.InboxTriageEnabled) }
+func inboxTranslateEnabledOf(v Settings) bool { return quietOn(v.InboxTranslateEnabled) }
+func schedulesPausedOf(v Settings) bool       { return v.SchedulesPaused != nil && *v.SchedulesPaused }
+
+// inboxTriagePurpose covers Sorting's own legacy purpose and each of its Inbox operations. Drafts, translation and
+// Agent naming are separate actions and do not follow the inbox triage switch.
+func inboxTriagePurpose(purpose string) bool {
+	return purpose == purposeTriage || purpose == purposeJudge || strings.HasPrefix(purpose, "inbox.triage.")
+}
+
+type inboxTriageCallKey struct{}
+
+func withInboxTriageCall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inboxTriageCallKey{}, true)
+}
+
+// inboxTriageModelAllowed keeps the shared legacy purpose available to todo categorization and changelog summaries;
+// only the Inbox's own wrappers mark that use. The operation-specific purposes belong only to the Inbox.
+func inboxTriageModelAllowed(ctx context.Context, v Settings, purpose string) bool {
+	if !inboxTriagePurpose(purpose) {
+		return true
+	}
+	if purpose == purposeTriage && ctx.Value(inboxTriageCallKey{}) == nil {
+		return true
+	}
+	return inboxTriageEnabledOf(v)
+}
 
 // mainTasksQuiet: a task opened from the main conversation now is quiet (main_tasks_quiet, on by default).
 func (s *Service) mainTasksQuiet(ctx context.Context) bool {
@@ -1216,12 +1251,12 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 	v := s.effective(ctx, saved)
 	p := &Profile{MachineID: v.MachineID, Main: v.Main, MainMachineID: v.MainMachineID, Launcher: v.Launcher, Timezone: v.Timezone,
 		ExtensionOwners: s.extensionOwners(ctx), Attention: s.attentionProfile(ctx),
-		SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn()}
+		SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(), BackgroundSupervisor: &v.BackgroundSupervisor, PinnedConversations: assistantwire.ConversationPinIDs(v.PinnedConversations)}
 	if tasks != nil && todos != nil {
 		if placed, err := s.directionKeep(ctx, v); err != nil {
 			s.logf("assistant: keep: %v", err)
 		} else if convs, ok := s.spaceKeep(ctx, v); ok {
-			rows, _, err := s.logicalIndex()
+			rows, _, err := s.logicalHistory().LogicalIndex()
 			if err != nil {
 				return p
 			}
@@ -1230,7 +1265,7 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 				return p
 			}
 			var canon func(string) string
-			if d := s.physicalDevices(); d != nil {
+			if d := s.logicalHistory().PhysicalDevices(); d != nil {
 				canon = d.Canonical
 			}
 			p.Keep = logicalrow.ResolveKeep(keptSessions(v, tasks, todos.Links, s.leadSessions(ctx, v), convs, placed), rows, s.isArchived, canon)
@@ -1324,6 +1359,7 @@ func stateDirOn(home, dataDir, name string) string {
 
 type assistantView struct {
 	assistantwire.UILabs
+	assistantwire.FeatureChannels
 	Sidebar *assistantwire.Sidebar `json:"sidebar,omitempty"`
 	assistantwire.TodoReadMetadata
 	MachineHandoffs           bool                    `json:"machine_handoffs,omitempty"`
@@ -1453,8 +1489,10 @@ type assistantView struct {
 	DictationTranscriptionMode      string `json:"dictation_transcription_mode"`
 	DictationTranscriptionExtension string `json:"dictation_transcription_extension"`
 	DictationTranscriptionReady     bool   `json:"dictation_transcription_ready"`
-	// IdleCloseHours is in effect (0: off).
+	// IdleCloseHours is in effect (0: ordinary idle tier off).
 	IdleCloseHours int `json:"idle_close_hours"`
+	// DoneCloseMinutes is in effect (0: completed-session tier off).
+	DoneCloseMinutes int `json:"done_close_minutes"`
 	// ArchiveClosedDays is in effect (0: off).
 	ArchiveClosedDays int `json:"archive_closed_days"`
 	// ReviewSamplePercent is in effect (100: every finished task waits for task_review).
@@ -1493,6 +1531,11 @@ type assistantView struct {
 	AgentAutoNaming              bool   `json:"agent_auto_naming"`
 	AgentAutoNamingMax           int    `json:"agent_auto_naming_max"`
 	AgentAutoNamingIntervalHours int    `json:"agent_auto_naming_interval_hours"`
+
+	InboxTriageEnabled    bool `json:"inbox_triage_enabled"`
+	InboxTranslateEnabled bool `json:"inbox_translate_enabled"`
+	SchedulesPaused       bool `json:"schedules_paused"`
+
 	// InboxSignals is in effect, like DoneNeedsDelivery.
 	InboxSignals bool `json:"inbox_signals"`
 	// InboxTodoForward is in effect, like InboxSignals (#12492).
@@ -1511,6 +1554,7 @@ type assistantView struct {
 	SupervisionDedupWindowMinutes  int  `json:"supervision_dedup_window_minutes"`
 	StaleTodoEnabled               bool `json:"stale_todo_enabled"`
 	StaleTodoAfterMinutes          int  `json:"stale_todo_after_minutes"`
+	StaleTodoUnstartedAfterMinutes int  `json:"stale_todo_unstarted_after_minutes"`
 	StaleTodoBriefAfterMinutes     int  `json:"stale_todo_brief_after_minutes"`
 	StaleTodoOwnerAfterMinutes     int  `json:"stale_todo_owner_after_minutes"`
 	// QuestionTimeoutMinutes is in effect: 0 when off.
@@ -1581,7 +1625,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 	rotation := idleAutoRotateOf(v)
 	policy := supervisionDigestPolicyOf(v)
 	staleThresholds := staleTodoThresholdsOf(v)
-	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), ConversationGroupsConditional: convtags.GroupWritesSupported(s.store()), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(),
+	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), ConversationGroupsConditional: convtags.GroupWritesSupported(s.store()), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(), FeatureChannels: featurechanneladapt.Channels(v.UILabs, v.Record, s.healthOn()),
 		InternalFleetAutonomy:         s.hello(ctx).Assistant.InternalFleetAutonomy,
 		TodoReadMetadata:              todoReadMetadataOf(v),
 		ApprovalPlainExplain:          v.ApprovalPlainExplain != nil && *v.ApprovalPlainExplain,
@@ -1609,7 +1653,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		TaskWorkspacePreference:         s.taskWorkspacePreference(ctx),
 		WorkspaceCleanupRetention:       s.managedWorkspace().Retention(ctx),
 		ReadonlyMode:                    readonlyModeOf(v),
-		ExtensionInstructionsMode:       settings.NormalizeExtensionInstructionsMode(v.ExtensionInstructionsMode),
+		ExtensionInstructionsMode:       instprep.NormalizeExtensionInstructionsMode(v.ExtensionInstructionsMode),
 		OrchestrationPolicy:             orchestrationPolicyOf(v),
 		OrchestrationPolicyNotice:       s.modelLedRetiredNotice(),
 		MaxReworkRounds:                 maxReworkRoundsOf(v),
@@ -1636,18 +1680,18 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		TodosV2FoldChildren:             v.todosV2FoldChildrenOn(),
 		TodosV2QuietHours:               v.todosV2QuietHours(),
 		TodosV2DigestWindowMinutes:      v.todosV2DigestWindowMinutes(),
-		AgentsHighlights:                v.agentsHighlightsOn(),
+		AgentsHighlights:                v.on(featurechannel.FeatureAgentsHighlights()),
 		UILabs:                          v.UILabs,
-		TimelineHighlights:              v.timelineHighlightsOn(),
-		ReadableWorkRows:                settings.BoolOn(v.ReadableWorkRows),
+		TimelineHighlights:              v.on(featurechannel.FeatureTimelineHighlights()),
+		ReadableWorkRows:                v.on(featurechannel.FeatureReadableWorkRows()),
 		CollaborationRoles:              v.collaborationRolesOn(),
 		WorkspaceCheckpointRewind:       v.workspaceCheckpointRewindOn(),
 		VisualAnswersDensity:            settings.VisualAnswersDensityMode(v.VisualAnswersDensity),
-		IntelligentUIV1:                 settings.BoolOn(v.IntelligentUIV1),
-		VisualAnswersLane2B:             settings.BoolOn(v.VisualAnswersLane2B),
-		WorktreeBuildCache:              settings.BoolOn(v.WorktreeBuildCache),
+		IntelligentUIV1:                 v.on(featurechannel.FeatureIntelligentUIV1()),
+		VisualAnswersLane2B:             v.on(featurechannel.FeatureVisualAnswersLane2B()),
+		WorktreeBuildCache:              v.on(featurechannel.FeatureWorktreeBuildCache()),
 		HealthStrengthAtlas:             s.healthStrengthAtlasView(v),
-		SidebarDerivedNav:               settings.BoolOn(v.SidebarDerivedNav),
+		SidebarDerivedNav:               v.on(featurechannel.FeatureSidebarDerivedNav()),
 		MemoryExtensionStandingBytes:    v.memoryExtensionStandingBytes(),
 		MemoryEntityNonMain:             s.memoryEntityNonMainOn(ctx),
 		MemoryApplicability:             s.memoryApplicabilityOn(ctx),
@@ -1655,7 +1699,8 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		LabsSeen:                        append([]string{}, v.LabsSeen...),
 		RecentTaskChats:                 v.RecentTaskChats != nil && *v.RecentTaskChats,
 		DeliveryGate:                    deliveryGateOf(v),
-		DoneNeedsDelivery:               deliveryGateOf(v) == deliveryGateLive, IdleCloseHours: int(s.idleCloseAfter(ctx) / time.Hour),
+		DoneNeedsDelivery:               deliveryGateOf(v) == deliveryGateLive, IdleCloseHours: int(idleclose.IdleAfter(v.IdleCloseHours) / time.Hour),
+		DoneCloseMinutes:               int(idleclose.DoneAfter(v.DoneCloseMinutes) / time.Minute),
 		ArchiveClosedDays:              int(s.archiveClosedAfter(ctx) / (24 * time.Hour)),
 		ReviewSamplePercent:            s.reviewSamplePercent(ctx),
 		InterjectBackground:            v.InterjectBackground != nil && *v.InterjectBackground,
@@ -1680,6 +1725,9 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		AgentAutoNaming:                quietOn(v.AgentAutoNaming),
 		AgentAutoNamingMax:             agentNamingLimit(v),
 		AgentAutoNamingIntervalHours:   agentNamingInterval(v),
+		InboxTriageEnabled:             inboxTriageEnabledOf(v),
+		InboxTranslateEnabled:          inboxTranslateEnabledOf(v),
+		SchedulesPaused:                schedulesPausedOf(v),
 		InboxSignals:                   v.InboxSignals != nil && *v.InboxSignals,
 		InboxTodoForward:               v.InboxTodoForward != nil && *v.InboxTodoForward,
 		PREventsRouteToAgent:           autonomy.BoolSetting(v.OrchestrationPolicy, "assistant.pr_events_route_to_agent", v.PREventsRouteToAgent),
@@ -1690,6 +1738,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		SupervisionDedupWindowMinutes:  supervisionDedupWindowMinutesOf(v),
 		StaleTodoEnabled:               staleTodoEnabled(v),
 		StaleTodoAfterMinutes:          int(staleThresholds.Supervisor / time.Minute),
+		StaleTodoUnstartedAfterMinutes: int(radar.EarlyThreshold(v.StaleTodoUnstartedAfterMinutes) / time.Minute),
 		StaleTodoBriefAfterMinutes:     int(staleThresholds.Brief / time.Minute),
 		StaleTodoOwnerAfterMinutes:     int(staleThresholds.Owner / time.Minute),
 		QuestionTimeoutMinutes:         questionTimeoutMinutesOf(v),
@@ -1780,13 +1829,13 @@ func (s *Service) appendMachineConversations(ctx context.Context, convs []proto.
 		if c.LogicalPlaceholder && s.fleetOn() {
 			return c.Space, true
 		}
-		return s.conversationRowSpace(ctx, c)
+		return s.logicalHistory().ConversationRowSpace(ctx, c)
 	})
 }
 
 func (s *Service) appendExtraViewConversations(ctx context.Context, v Settings, withArchived bool, convs []proto.Session) []proto.Session {
 	appendConv := func(machine string, c proto.Session) {
-		convs = sidebar.Append(convs, []proto.Session{c}, machine, "", withArchived, func(c proto.Session) (string, bool) { return s.conversationRowSpace(ctx, c) })
+		convs = sidebar.Append(convs, []proto.Session{c}, machine, "", withArchived, func(c proto.Session) (string, bool) { return s.logicalHistory().ConversationRowSpace(ctx, c) })
 	}
 	if v.MainMachineID != "" && !s.sameMachine(v.MainMachineID, v.MachineID) {
 		if c, ok := s.session(ctx, v.MainMachineID, v.Main); ok && c.Assistant {
@@ -1857,7 +1906,7 @@ func (s *Service) profileRoutes() {
 		}
 		out, topicsAvailable, topicsErr := s.viewWithSettingsAndTopics(ctx, s.effective(ctx, cfg), archived == "1" || archived == "true", !isExt, space)
 		out.ConversationPinCapabilities = caps
-		if !isExt && fullRole(r) && space == SpaceHealth && out.HealthMainChat == assistantwire.LabOn {
+		if !isExt && fullRole(r) && space == SpaceHealth && featurechanneladapt.FromSettings(out.Channel(), out.Settings.UILabs, out.Record, featurechannel.ModuleHealth()).On(featurechannel.FeatureHealthMainChat()) {
 			out.Conversations, out.MainSessionID = s.healthTell().ProjectMainChat(ctx, out.Conversations, s.Session)
 		}
 		membership.Apply(out.Conversations, out.Manager, s.sameMachine)

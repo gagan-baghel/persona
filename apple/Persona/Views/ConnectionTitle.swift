@@ -67,20 +67,39 @@ extension View {
     /// The connection details as a small popover from the view (the spinner title).
     func connectionDetails(_ shown: Binding<Bool>) -> some View {
         popover(isPresented: shown) {
-            ConnectionDetails().presentationCompactAdaptation(.popover)
+            ConnectionDetails(onClose: { shown.wrappedValue = false }).presentationCompactAdaptation(.popover)
         }
     }
 }
 
 /// Why the title says what it says, since when, and Retry Now: what used to be a banner over the list.
 struct ConnectionDetails: View {
+    enum CompatRecoveryDestination: Equatable {
+        case hubUpdateSettings
+        case hubConnectionSettings
+        case hubWebSettings(URL)
+    }
+
+    struct CompatRecovery: Equatable {
+        var guidance: String
+        var primaryTitle: String
+        var primaryDestination: CompatRecoveryDestination
+        var primaryAccessibilityID: String
+        var secondaryTitle: String?
+        var secondaryDestination: CompatRecoveryDestination?
+        var secondaryAccessibilityID: String?
+    }
+
+    var onClose: () -> Void = {}
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     @State private var pairing = false
 
     var body: some View {
         let status = model.connection
         // What the title says; once it is back to normal, the live state (already connected again, or not yet shown).
         let phase = status.shown == .online ? status.phase : status.shown
+        let recovery = Self.compatRecovery(for: phase, hubURL: model.config?.url)
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             // Taller than the screen (many addresses, large text): it scrolls instead of being cut off (#11390).
             ScrollView {
@@ -107,6 +126,37 @@ struct ConnectionDetails: View {
                         .foregroundStyle(.secondary)
                     }
                     if let group = model.hub?.group { ConnectionAddresses(group: group) }
+                    if let recovery {
+                        Text(recovery.guidance)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("connection.compatGuidance")
+                        Button {
+                            recover(recovery.primaryDestination)
+                        } label: {
+                            Text(recovery.primaryTitle)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .themedButton(prominent: true)
+                        .padding(.top, Theme.Space.xxs)
+                        .accessibilityIdentifier(recovery.primaryAccessibilityID)
+                        if let secondaryTitle = recovery.secondaryTitle, let secondaryDestination = recovery.secondaryDestination {
+                            Button {
+                                recover(secondaryDestination)
+                            } label: {
+                                Text(secondaryTitle)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .themedButton()
+                            .padding(.top, Theme.Space.xxs)
+                            .accessibilityIdentifier(recovery.secondaryAccessibilityID ?? "connection.compatSecondary")
+                        }
+                    }
                     if phase == .rejected {
                         Button {
                             Haptics.tap()
@@ -127,8 +177,9 @@ struct ConnectionDetails: View {
                         } label: {
                             Text("Retry Now [Connection Title 77c30e]").lineLimit(1).frame(maxWidth: .infinity)
                         }
-                        .themedButton(prominent: phase != .rejected)
+                        .themedButton(prominent: phase != .rejected && recovery == nil)
                         .padding(.top, Theme.Space.xxs)
+                        .accessibilityIdentifier("connection.retry")
                     }
                 }
                 .padding(Theme.Space.l)
@@ -137,6 +188,74 @@ struct ConnectionDetails: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .sheet(isPresented: $pairing) { PairView() }
+    }
+
+    private func recover(_ destination: CompatRecoveryDestination) {
+        Haptics.tap()
+        onClose()
+        switch destination {
+        case .hubUpdateSettings:
+            Task { @MainActor in
+                await Task.yield()
+                model.settingsPath = NavigationPath([SettingsPage.hub])
+                model.showSettings()
+            }
+        case .hubConnectionSettings:
+            Task { @MainActor in
+                await Task.yield()
+                model.settingsPath = NavigationPath([SettingsPage.hubs])
+                model.showSettings()
+            }
+        case .hubWebSettings(let url):
+            openURL(url)
+        }
+    }
+
+    static func hubWebSettingsURL(from base: URL?) -> URL? {
+        guard let base,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            return nil
+        }
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if !path.hasSuffix("/settings") {
+            path += "/settings"
+        }
+        components.path = path
+        components.query = nil
+        components.fragment = nil
+        return components.url
+    }
+
+    static func compatRecovery(for phase: ConnectionStatus.Phase, hubURL: URL?) -> CompatRecovery? {
+        switch phase {
+        case .hubTooOld:
+            let webSettingsURL = hubWebSettingsURL(from: hubURL)
+            return CompatRecovery(
+                guidance: String(localized: "Update the Persona server in Settings › Server Update, in a browser at /settings, or on the server machine, then retry."),
+                primaryTitle: String(localized: "Open Server Update"),
+                primaryDestination: .hubUpdateSettings,
+                primaryAccessibilityID: "connection.openHubUpdate",
+                secondaryTitle: webSettingsURL == nil ? nil : String(localized: "Open Server in Browser"),
+                secondaryDestination: webSettingsURL.map { .hubWebSettings($0) },
+                secondaryAccessibilityID: webSettingsURL == nil ? nil : "connection.openHubWebSettings"
+            )
+        case .appTooOld:
+            return CompatRecovery(
+                guidance: String(localized: "Install the latest Persona app from the App Store or TestFlight, then tap Retry Now. You can also switch servers in Connection Settings."),
+                primaryTitle: String(localized: "Manage or Switch Server"),
+                primaryDestination: .hubConnectionSettings,
+                primaryAccessibilityID: "connection.openHubSettings",
+                secondaryTitle: nil,
+                secondaryDestination: nil,
+                secondaryAccessibilityID: nil
+            )
+        case .online, .waitingForNetwork, .connecting, .updating, .rejected:
+            return nil
+        }
     }
 
     /// The hub-level group's tunnel, when its hub has one: the in-app one or the local proxy while it carries the

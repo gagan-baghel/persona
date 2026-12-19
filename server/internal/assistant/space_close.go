@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/spaceclose"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -59,9 +60,9 @@ func (h spaceCloseHost) ArchivedInventory(ctx context.Context, machine string) (
 	return h.s.archivedInventory(ctx, machine)
 }
 
-func (h spaceCloseHost) AgentArchiveBusy(row proto.Session) bool { return agentArchiveBusy(row) }
+func (h spaceCloseHost) AgentArchiveBusy(row proto.Session) bool { return archiveread.ArchiveBusy(row) }
 
-func (h spaceCloseHost) AgentCloseBusy(row proto.Session) bool { return agentCloseBusy(row) }
+func (h spaceCloseHost) AgentCloseBusy(row proto.Session) bool { return archiveread.CloseBusy(row) }
 
 func (h spaceCloseHost) ArchiveAndClose(ctx context.Context, machine, id string) (outcome, reasonKey, detail string, err error) {
 	res, err := h.s.archiveAndCloseAgentSession(ctx, machine, id)

@@ -1,6 +1,6 @@
 {
   "default_at": "{time} まで返答がなければおすすめを採用",
-  "default_never": "自動では採用されません",
+  "default_never": "回答するまで、どの案も選ばれません。",
   "cost": "待つ場合の影響：{cost}",
   "separator": " · ",
   "leads_to": "：{leads}",

@@ -15,14 +15,7 @@ import (
 // largeInventory is a service whose computer "box" holds 8200 sessions, the main conversation "session-00000" among
 // them.
 func largeInventory() *Service {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, _, d := boxInventory()
 	list := make([]proto.Session, 8200)
 	for i := range list {
 		list[i] = proto.Session{SessionID: fmt.Sprintf("session-%05d", i), Cwd: "/code/example", Agent: "claude",

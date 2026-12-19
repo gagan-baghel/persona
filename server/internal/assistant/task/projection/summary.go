@@ -17,14 +17,17 @@ import (
 func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view assistantwire.TodoSummary,
 	wait *assistantwire.TodoWait, gate bool,
 ) assistantwire.TaskSummary {
+	phase := phaseOf(facts, view)
 	task := assistantwire.TaskSummary{
 		ID: assistantwire.TaskID(facts.ID), Manager: manager, Title: assistantwire.TaskTitle(facts.Title),
-		UpdatedAt: facts.UpdatedAt.UTC(), Phase: phaseOf(facts, view),
-		CreatedAt: utcTime(facts.CreatedAt), DoneAt: utcPtr(facts.DoneAt), CancelledAt: utcPtr(facts.CancelledAt),
+		UpdatedAt: facts.UpdatedAt.UTC(), Phase: phase,
+		CreatedAt: utcTime(facts.CreatedAt), DoneAt: utcPtr(facts.DoneAt), CancelledAt: utcPtr(cancelledAtOf(facts, phase)),
 		DueAt: utcPtr(facts.DueAt), Project: facts.Project,
 		EffectiveDirectionID:   wireids.ConversationID(facts.EffectiveDirectionID),
 		EffectiveDirectionName: facts.EffectiveDirectionName,
 		AskPending:             facts.Ask != nil,
+		Quiet:                  facts.Quiet,
+		Priority:               priorityOf(facts.Priority),
 	}
 	switch task.Phase {
 	case assistantwire.CoreTaskPhaseWaiting:
@@ -60,6 +63,44 @@ func utcPtr(at *time.Time) time.Time {
 		return time.Time{}
 	}
 	return at.UTC()
+}
+
+// cancelledAtOf normalizes the cancellation timestamp the same boundary rule formatTodo applies: a cancellation whose
+// own marker time was never stored (the legacy done_by=cancelled or review-verdict rows) takes the closed row's
+// done_at, so the flat Core summary and the wide to-do/detail reads carry one cancelled_at for the same cancelled task.
+func cancelledAtOf(facts *todoview.Facts, phase assistantwire.CoreTaskPhase) *time.Time {
+	return cancelledAtValue(facts.CancelledAt, facts.DoneAt, phase == assistantwire.CoreTaskPhaseCancelled)
+}
+
+// cancelledAtValue is the shared cancellation boundary normalization behind both TaskSummary and the committed
+// TaskWritten receipt: the stored marker wins; a cancelled row without its own marker borrows the closed row's done_at;
+// an open row yields nil.
+func cancelledAtValue(marked, doneAt *time.Time, cancelled bool) *time.Time {
+	if marked != nil {
+		return marked
+	}
+	if cancelled {
+		return doneAt
+	}
+	return nil
+}
+
+// priorityOf maps the stored todos.priority vocabulary to the closed CoreTaskPriority set. The column constraint
+// allows only the empty string (the normal default), "high" and "low"; tododir.Priority additionally accepts the
+// explicit alias "normal" and folds it to the empty string, but a historical or raw row may still carry "normal".
+// The empty default and any value outside the closed set return the zero value so the optional field is omitted; a
+// dirty value is never forged into a known priority (clients keep and count unknown values on decode instead).
+func priorityOf(raw string) assistantwire.CoreTaskPriority {
+	switch raw {
+	case "high":
+		return assistantwire.CoreTaskPriorityHigh
+	case "normal":
+		return assistantwire.CoreTaskPriorityNormal
+	case "low":
+		return assistantwire.CoreTaskPriorityLow
+	default:
+		return ""
+	}
 }
 
 // idleOf says why an idle task is idle, so a client does not call work an Agent already did "not started" (#24266):

@@ -122,6 +122,21 @@ func (a *CardAction) Str(key string) string {
 // Form returns a form field: a string, or the picks of a multi-select joined with ", ".
 func (a *CardAction) Form(key string) string { return anyString(a.Action.FormValue[key]) }
 
+// AcceptInFlightKey is the dedup key for an accept/verification press: the accepted interaction id when present,
+// else the card message. It lives with CardAction so the lark module's production line budget stays frozen.
+func AcceptInFlightKey(a *CardAction) string {
+	if a == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(a.Str("id")); id != "" {
+		return "accept:id:" + id
+	}
+	if mid := strings.TrimSpace(a.Context.MessageID); mid != "" {
+		return "accept:mid:" + mid
+	}
+	return ""
+}
+
 func anyString(v any) string {
 	switch x := v.(type) {
 	case string:

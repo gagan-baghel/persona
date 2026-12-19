@@ -294,7 +294,7 @@ func (s *Service) externalInboxGate(ctx context.Context, store externalInboxStor
 		it = b.items[id]
 		if it == nil {
 			b.stored(&row)
-			b.items[id] = &row
+			b.publishItem(id, &row)
 			it = &row
 		}
 	}
@@ -307,7 +307,7 @@ func (s *Service) externalInboxGate(ctx context.Context, store externalInboxStor
 	if manual { // The owner explicitly asked to forward the selected snapshot.
 		return TierAction, nil
 	}
-	if !slices.Equal(it.ExternalPath, work.Path) || mutedBy(b.mutes, it) != nil {
+	if !slices.Equal(it.ExternalPath, work.Path) || b.mutedBy(it) != nil {
 		return TierNoise, nil
 	}
 	if !it.open() {

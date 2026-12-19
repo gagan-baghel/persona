@@ -172,6 +172,9 @@ export function PaneTerminal({
   useEffect(() => {
     if (feed) feed.cwd = dir;
   }, [feed, dir]);
+  useLayoutEffect(() => {
+    feed?.setShown?.(panelShown && live);
+  }, [feed, panelShown, live]);
   useEffect(() => {
     if (!onFeed || !feed) return;
     onFeed(feed);

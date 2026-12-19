@@ -466,7 +466,7 @@
         "rule": "Never missing: a bubble the hub accepted may only go when its transcript copy shows",
         "found": "Reading the web chat page: its own sending bubbles go 30 seconds after sending at the next change of the transcript, whether or not the copy came",
         "code": {
-          "web": "web/src/views/chat/ChatView.tsx pending",
+          "web": "web/src/views/shell/chat/ChatView.tsx pending",
           "ios": "AppModel.settleSend",
           "android": "OutboxMessageSender"
         }

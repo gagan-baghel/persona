@@ -8,9 +8,9 @@ import { sendDraft, splitQuotes, setQuotes } from "../../lib/drafts";
 import { closePanel, getPanel } from "../../lib/panel";
 import { preloadCommentBar } from "../chat/CommentBarOverlay";
 import { preloadCommentsPopover } from "../chat/CommentCard";
-import { Composer, type Outgoing } from "../chat/Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 import { QuoteStack } from "../chat/Quote";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { FileViewerPanel } from "./FileViewer";
 import { DiffLines } from "./files/DiffLines";
 

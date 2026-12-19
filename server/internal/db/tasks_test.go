@@ -751,3 +751,90 @@ func TestOpenTaskPlans(t *testing.T) {
 		t.Fatalf("open plans: %v", ids)
 	}
 }
+
+func TestTaskPlansHasQueueAndSourceVersion(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	id := fmt.Sprintf("plan_has_queue_%d", time.Now().UnixNano())
+	todoID := id + "_todo"
+	oldAt := at.Add(-48 * time.Hour)
+
+	if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+		ID: id, Conversation: id, Tasks: json.RawMessage(`[{"title":"plain","todo_id":"` + todoID + `"}]`),
+		State: "started", CreatedAt: oldAt, UpdatedAt: oldAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkHasQueue := func(want *bool) {
+		t.Helper()
+		var got *bool
+		if err := d.pool.QueryRow(ctx, `SELECT has_queue FROM task_plans WHERE id = $1`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Fatalf("has_queue = %v, want %v", got, want)
+		}
+	}
+	bFalse, bTrue := false, true
+	checkHasQueue(&bFalse)
+
+	v1, err := d.TodoListSourceVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Again, err := d.TodoListSourceVersion(ctx)
+	if err != nil || v1Again != v1 {
+		t.Fatalf("unchanged TodoListSourceVersion = %q (err=%v), want %q", v1Again, err, v1)
+	}
+
+	// EditStartedPlanTask adding a queue sets has_queue = true.
+	if _, changed, err := d.EditStartedPlanTask(ctx, id, 0, func(json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"title":"queued","todo_id":"` + todoID + `","queue":{"key":"start"}}`), nil
+	}); err != nil || !changed {
+		t.Fatalf("EditStartedPlanTask add queue: changed=%v err=%v", changed, err)
+	}
+	checkHasQueue(&bTrue)
+	if forTodo, err := d.TaskPlansQueuedForTodo(ctx, todoID); err != nil || len(forTodo) != 1 || forTodo[0].ID != id {
+		t.Fatalf("TaskPlansQueuedForTodo = %+v, %v", forTodo, err)
+	}
+	v2, err := d.TodoListSourceVersion(ctx)
+	if err != nil || v2 == v1 {
+		t.Fatalf("TodoListSourceVersion did not change after task_plans update: %q vs %q (err=%v)", v2, v1, err)
+	}
+
+	// Clearing the queue resets has_queue back to false.
+	if _, changed, err := d.EditStartedPlanTask(ctx, id, 0, func(json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"title":"cleared","todo_id":"` + todoID + `"}`), nil
+	}); err != nil || !changed {
+		t.Fatalf("EditStartedPlanTask clear queue: changed=%v err=%v", changed, err)
+	}
+	checkHasQueue(&bFalse)
+	if forTodo, err := d.TaskPlansQueuedForTodo(ctx, todoID); err != nil || len(forTodo) != 0 {
+		t.Fatalf("TaskPlansQueuedForTodo after clear = %+v, %v", forTodo, err)
+	}
+
+	// N-1 writer leaving has_queue NULL must still be found by TaskPlansQueued and TaskPlansQueuedForTodo.
+	n1ID := id + "_n1"
+	n1Todo := id + "_n1_todo"
+	if _, err := d.pool.Exec(ctx, `INSERT INTO task_plans (id, conversation, tasks, state, created_at, updated_at)
+		VALUES ($1, $2, $3, 'started', $4, $4)`,
+		n1ID, n1ID, json.RawMessage(`[{"title":"n1","todo_id":"`+n1Todo+`","queue":{"key":"start"}}]`), oldAt); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.TaskPlansQueued(ctx, at.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.ID == n1ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("TaskPlansQueued missed N-1 NULL has_queue plan %s", n1ID)
+	}
+	if forTodo, err := d.TaskPlansQueuedForTodo(ctx, n1Todo); err != nil || len(forTodo) != 1 || forTodo[0].ID != n1ID {
+		t.Fatalf("TaskPlansQueuedForTodo missed N-1 plan: %+v, %v", forTodo, err)
+	}
+}

@@ -6,7 +6,7 @@ import type { Session } from "../lib/types";
 import type { ArchiveCloseActions, NoticeTone } from "./AgentMenus";
 import type { MenuItem } from "../ui/menu-model";
 import { isPanelMenuItem } from "./chat/fixed-chat-placements";
-import { CONVERSATION_TASKS, isHeaderPlacementID } from "./chat/conversation-header-placements";
+import { CONVERSATION_NEW_SEGMENT, CONVERSATION_TASKS, isHeaderPlacementID } from "./chat/conversation-header-placements";
 
 // DESIGN_SYSTEM §3.4: an Agent's menu is one inventory in sections (#13396; the user's 2026-12-11 "sectioned, every
 // item listed, in a tidy order"). The frequent actions come first; then this conversation (Share… first, #26515), what
@@ -133,15 +133,16 @@ function developerMenuItem(developerItems: MenuItem[]): MenuItem | null {
     : null;
 }
 
-const MAIN_CONTEXT_KEYS = new Set(["compact", "clear", "newmain"]);
+const CONTEXT_KEYS = new Set(["compact", CONVERSATION_NEW_SEGMENT, "clear", "newmain"]);
 
-/** Group main-chat sidebar menu context controls + prior mains under Context and copy actions under Developer (#30048).
+/** Group sidebar context controls and any prior mains under Context, and main chat copies under Developer (#30048).
  *  Pinned placement entries remain top-level without duplication. */
 export function groupMainSidebarMenu(
   items: readonly MenuItem[],
   pinnedKeys: ReadonlySet<string>,
   priorMains: readonly MenuItem[],
   priorMainsLoading = false,
+  groupDeveloper = true,
 ): MenuItem[] {
   const contextControls: MenuItem[] = [];
   const developerItems: MenuItem[] = [];
@@ -150,12 +151,12 @@ export function groupMainSidebarMenu(
   let developerSlot = -1;
 
   for (const item of items) {
-    if (MAIN_CONTEXT_KEYS.has(item.key) && !pinnedKeys.has(item.key)) {
+    if (CONTEXT_KEYS.has(item.key) && !pinnedKeys.has(item.key)) {
       if (contextSlot < 0) contextSlot = out.length;
       contextControls.push({ ...item, divider: false });
       continue;
     }
-    if (item.key === "copy" && !pinnedKeys.has(item.key)) {
+    if (groupDeveloper && item.key === "copy" && !pinnedKeys.has(item.key)) {
       if (developerSlot < 0) developerSlot = out.length;
       developerItems.push(item);
       continue;

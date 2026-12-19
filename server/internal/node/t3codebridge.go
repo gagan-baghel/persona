@@ -122,7 +122,7 @@ func (rh *RuntimeHost) setT3CodeBridge(on bool) {
 		rh.stopT3CodeBridge("the engine is not T3 Code any more")
 		return
 	}
-	b := &rh.t3code
+	b := rh.t3code()
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
 	b.mu.Lock()
@@ -130,49 +130,30 @@ func (rh *RuntimeHost) setT3CodeBridge(on bool) {
 	if b.cancel != nil {
 		return
 	}
-	base := rh.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := rh.bridgeContext()
 	done := make(chan struct{})
 	b.cancel, b.done, b.status = cancel, done, ""
 	go rh.t3codeBridgeLoop(ctx, done)
 }
 
 func (rh *RuntimeHost) stopT3CodeBridge(reason string) {
-	b := &rh.t3code
-	b.lifecycleMu.Lock()
-	defer b.lifecycleMu.Unlock()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.cancel == nil {
-		return
-	}
-	b.cancel()
-	b.cancel = nil
-	done := b.done
-	b.mu.Unlock()
-	<-done
-	b.mu.Lock()
-	if reason != "" {
-		rh.logger.Printf("t3code bridge: stopped (%s)", reason)
-	}
+	b := rh.t3code()
+	rh.stopEngineBridge("t3code", &b.lifecycleMu, &b.mu, &b.cancel, &b.done, reason)
 }
 
 func (rh *RuntimeHost) t3codeBridgeStatus() string {
-	rh.t3code.mu.Lock()
-	defer rh.t3code.mu.Unlock()
-	if rh.t3code.cancel == nil {
+	rh.t3code().mu.Lock()
+	defer rh.t3code().mu.Unlock()
+	if rh.t3code().cancel == nil {
 		return ""
 	}
-	return rh.t3code.status
+	return rh.t3code().status
 }
 
 func (rh *RuntimeHost) setT3CodeStatus(s string) {
-	rh.t3code.mu.Lock()
-	rh.t3code.status = s
-	rh.t3code.mu.Unlock()
+	rh.t3code().mu.Lock()
+	rh.t3code().status = s
+	rh.t3code().mu.Unlock()
 }
 
 func (rh *RuntimeHost) t3codeBridgeLoop(ctx context.Context, done chan struct{}) {
@@ -221,7 +202,7 @@ func (rh *RuntimeHost) runT3CodeBridge(ctx context.Context, st t3code.ServerStat
 	defer cancel()
 	hostEnd, bridgeEnd := net.Pipe()
 	go func() {
-		rh.serveConn(ctx, hostEnd, "")
+		rh.serveConn(ctx, hostEnd, "", "")
 		cancel()
 	}()
 	b := t3code.NewBridge(t3code.NewMCP(st.MCPEndpoint(), token), bridgeEnd, rh.logger.Printf,

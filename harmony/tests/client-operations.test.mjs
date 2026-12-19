@@ -16,10 +16,10 @@ registerHooks({
     if (context.parentURL?.endsWith('/ClientModel.ets') && specifier === '../core/Markdown')
       return {url:new URL('../core/Markdown.ts',context.parentURL).href,shortCircuit:true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
-    if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation' || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
+    if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && (specifier === './BotmuxPresentation' || specifier === './UnreadQuietRules') || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/FeedCacheSync', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', '../core/HubDictationWire', '../core/UnreadQuietRules', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/InterjectionPlacement', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return {url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true};
       }
@@ -41,7 +41,7 @@ registerHooks({
     }
     if((context.parentURL?.endsWith('/SessionArchive.ets') || context.parentURL?.endsWith('/SessionRelations.ets')||context.parentURL?.endsWith('/NavigationContext.ets')||context.parentURL?.endsWith('/ChatDraftStore.ets')||context.parentURL?.endsWith('/Compatibility.ets'))&&specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('/QuestionWorkspace.ets') && specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
-    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('/AgentAttention.ets') || context.parentURL?.endsWith('/AgentViews.ets') || context.parentURL?.endsWith('/InteractionDecision.ets')&&specifier.startsWith('.'))return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
     return next(specifier, context);
   },
@@ -3065,6 +3065,42 @@ test('Codex takeover uses a fresh plan, confirms an active turn, and never sends
   }
 });
 
+test('generic takeover stays fail-closed for descriptor driver kind until the driver transport lands', async () => {
+  const {model} = fixture();
+  const row = model.selected;
+  const calls = [];
+  model.repository.call = async (path, method) => { calls.push([path, method]); return {}; };
+
+  // A descriptor-declared generic driver takeover must not be advertised through
+  // the Codex-only takeOverSession() transport (W7-2 adds the driver route).
+  row.raw = JSON.stringify({
+    agent: 'acme/bot',
+    driver: { family: 'acme/bot', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
+  assert.equal(model.takeoverCanResume(), false);
+  assert.equal(await model.takeOverSession(false, async () => true, () => true), undefined);
+  assert.deepEqual(calls, []);
+
+  // The wired Codex transport remains advertised and usable.
+  row.raw = JSON.stringify({
+    agent: 'codex', source_kind: 'codex_history',
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), true);
+  assert.equal(model.takeoverCanResume(), true);
+
+  // A descriptor explicitly kinded driver but supported via the codex family is
+  // still not routed through the generic Codex offer unless kind is codex.
+  row.raw = JSON.stringify({
+    agent: 'codex',
+    driver: { family: 'codex', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
+});
+
 test('the Codex start catalog exposes a named default and forwards the exact chosen ID', async () => {
   const {HubRepository} = await import('../entry/src/main/ets/models/HubRepository.ets');
   const {SessionModelCatalog} = await import('../entry/src/main/ets/models/Wire.ets');
@@ -3354,7 +3390,7 @@ test('opening an unseen session marks it seen optimistically via WS seen frame w
   await model.select(unread);
   assert.equal(model.sessions[0].state, 'idle', 'optimistic local update clears unread immediately');
   assert.equal(unread.state, 'unread', 'caller row remains immutable');
-  assert.deepEqual(wsFrames, [{ type: 'seen', machine_id: 'm1', session_id: 's-ws' }]);
+  assert.deepEqual(wsFrames, [{ type: 'seen', machine_id: 'm1', session_id: 's-ws', observed_at: '2026-12-01T00:00:00Z' }]);
   assert.equal(httpCalls.length, 0, 'WS send avoids immediate duplicate HTTP POST');
 
   // When WS send returns false, falls back immediately to POST /api/v1/sessions/{machine}/{session}/seen.
@@ -3373,7 +3409,7 @@ test('opening an unseen session marks it seen optimistically via WS seen frame w
   model.sessions = [jf];
   await model.select(jf);
   assert.equal(model.sessions[0].data().work.just_finished, false, 'optimistic update clears just_finished');
-  assert.deepEqual(httpCalls, [{ path: '/api/v1/sessions/m1/s-http/seen', method: 'POST', body: {} }]);
+  assert.deepEqual(httpCalls, [{ path: '/api/v1/sessions/m1/s-http/seen', method: 'POST', body: { observed_at: '2026-12-01T00:00:00Z' } }]);
   model.clearPendingSeen();
 });
 
@@ -3648,4 +3684,170 @@ test('W1b operationBlocked matches an unresolved /todos journal record against t
   assert.equal(model.operationBlocked('/api/v1/tasks/t99/accept'), false);
   assert.equal(model.operationBlocked('/api/v1/sessions/m/s/other'), false);
   assert.equal(model.operationBlocked('/api/v1/todos'), false);
+});
+
+test('Wave 63 R2: quiet PUT mutual lock, missing-field ack rollback, and 404 cache invalidation', async () => {
+  const model = createClient();
+  const cache = new Map();
+  model.profile = new HubProfile('w63-hub');
+  model.profile.hubId = 'local';
+  model.profile.manager = 'work';
+  model.connected = true;
+  model.demo = false;
+  model.generation = 1;
+  model.local = {
+    get: async (k) => cache.get(k) || '',
+    put: async (k, v) => { cache.set(k, v); },
+    remove: async (k) => { cache.delete(k); }
+  };
+  let resolveQuiet;
+  let putCalls = 0;
+  let nextResp = new Promise((r) => { resolveQuiet = r; });
+  model.repository = {
+    transport: { send: () => false },
+    call: async (path, method) => {
+      if (path === '/api/v1/agents/display-settings' && method === 'PUT') {
+        putCalls++;
+        return nextResp;
+      }
+      if (path === '/api/v1/agents/display-settings') {
+        throw new HttpFailure(404, 'not_found');
+      }
+      return {};
+    }
+  };
+  model.refresh = async () => {};
+
+  // Mutual exclusion: broad-hide PUT is rejected while quiet PUT is in flight; busy flag releases cleanly.
+  const quietP = model.setHideBackgroundUnread(true);
+  assert.equal(model.unreadQuietSaving, true);
+  assert.equal(await model.setHideAgentIntroducedUnread(true), false);
+  assert.equal(putCalls, 1);
+
+  // Older Hub returns 200 OK omitting hide_background_unread -> rolls back, marks unsupported, returns false.
+  resolveQuiet({});
+  assert.equal(await quietP, false);
+  assert.equal(model.unreadQuietSaving, false);
+  assert.equal(model.hideBackgroundUnread, false);
+  assert.equal(model.hideBackgroundUnreadSupported, false);
+
+  // Supported state -> refreshAgentsDisplay 404 overwrites persisted cache with '{}'.
+  const displayKey = model.agentsDisplayKey('w63-hub');
+  model.hideBackgroundUnreadSupported = true;
+  model.hideBackgroundUnread = true;
+  await model.persistAgentsDisplayCache('w63-hub');
+  assert.ok(cache.get(displayKey)?.includes('hide_background_unread'));
+  await model.refreshAgentsDisplay(model.repository, model.connectionGeneration(), model.scope());
+  assert.equal(model.hideBackgroundUnreadSupported, false);
+  assert.equal(cache.get(displayKey), '{}');
+
+  // R3 (Astra R2-P2-05) & R4 (Astra R3-P2-02): raw wire ack rejects lossy normalized echoes & verifies cache.
+  nextResp = { unread_quiet_prefixes: [] };
+  assert.equal(await model.setUnreadQuietPrefixes(['Build:']), false);
+  assert.deepEqual(model.unreadQuietPrefixes, []);
+  assert.equal(model.unreadQuietPrefixesSupported, true);
+  assert.deepEqual(JSON.parse(cache.get(displayKey)).unread_quiet_prefixes, []);
+
+  nextResp = { unread_quiet_prefixes: ['Build:', 123] };
+  assert.equal(await model.setUnreadQuietPrefixes(['Build:']), false);
+  assert.deepEqual(model.unreadQuietPrefixes, ['Build:']);
+  assert.deepEqual(JSON.parse(cache.get(displayKey)).unread_quiet_prefixes, ['Build:']);
+
+  nextResp = { unread_settle_hours: 24.4 };
+  assert.equal(await model.setUnreadSettleHours(24), false);
+  assert.equal(model.unreadSettleHours, 24);
+  assert.equal(JSON.parse(cache.get(displayKey)).unread_settle_hours, 24);
+
+  nextResp = { unread_settle_hours: -1 };
+  assert.equal(await model.setUnreadSettleHours(0), false);
+  assert.equal(model.unreadSettleHours, 0);
+  assert.equal(JSON.parse(cache.get(displayKey)).unread_settle_hours, 0);
+
+  nextResp = { unread_quiet_origins: ['unknown_origin'] };
+  assert.equal(await model.setUnreadQuietOrigins([]), false);
+  assert.deepEqual(model.unreadQuietOrigins, []);
+  assert.deepEqual(JSON.parse(cache.get(displayKey)).unread_quiet_origins, []);
+
+  nextResp = { hide_background_unread: false };
+  assert.equal(await model.setHideBackgroundUnread(true), false);
+  assert.equal(model.hideBackgroundUnread, false);
+  assert.equal(JSON.parse(cache.get(displayKey)).hide_background_unread, false);
+
+  // Unknown origin is rejected without issuing a PUT.
+  const callsBeforeOrigin = putCalls;
+  assert.equal(await model.setUnreadQuietOrigins(['unknown_origin']), false);
+  assert.equal(putCalls, callsBeforeOrigin);
+
+  // markSessionSeenOnOpen: individually tracked fake timers assert exact 4000ms delay, cancellation, and T2 skip.
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const fakeTimers = [];
+  let nextTimerId = 1;
+  let httpSeenCalls = 0;
+  let refreshed = 0;
+  let resolveRefreshDone;
+  let refreshDone = new Promise((r) => { resolveRefreshDone = r; });
+  globalThis.setTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    fakeTimers.push({ id, fn, delay, cleared: false });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const entry = fakeTimers.find((t) => t.id === id);
+    if (entry) entry.cleared = true;
+  };
+  try {
+    model.repository.transport = { send: () => true };
+    model.repository.call = async (path, method) => {
+      if (path.endsWith('/seen') && method === 'POST') {
+        httpSeenCalls++;
+        return { ok: true, recorded: false };
+      }
+      return {};
+    };
+    model.refresh = async () => { refreshed++; resolveRefreshDone(); };
+    const t1Row = new ResourceRow();
+    t1Row.kind = 'session';
+    t1Row.machine = 'm1';
+    t1Row.session = 's1';
+    t1Row.id = 's1';
+    t1Row.state = 'unread';
+    t1Row.raw = JSON.stringify({ machine_id: 'm1', session_id: 's1', state: 'unread', updated_at: '2026-12-19T06:00:00Z' });
+    model.sessions = [t1Row];
+    model.markSessionSeenOnOpen(t1Row);
+    const firstTimer = fakeTimers[0];
+    assert.equal(firstTimer.delay, 4000);
+
+    // Replacing open cancels prior timer.
+    model.sessions = [t1Row];
+    model.markSessionSeenOnOpen(t1Row);
+    assert.equal(firstTimer.cleared, true);
+    const secondTimer = fakeTimers[1];
+    assert.equal(secondTimer.delay, 4000);
+
+    const t2Row = new ResourceRow();
+    t2Row.kind = 'session';
+    t2Row.machine = 'm1';
+    t2Row.session = 's1';
+    t2Row.id = 's1';
+    t2Row.state = 'unread';
+    t2Row.raw = JSON.stringify({ machine_id: 'm1', session_id: 's1', state: 'unread', updated_at: '2026-12-19T06:05:00Z' });
+    model.sessions = [t2Row];
+    secondTimer.fn();
+    assert.equal(httpSeenCalls, 0, 'stale T1 HTTP fallback must be skipped after T2 arrives');
+
+    // When no T2 arrived and HTTP /seen returns recorded: false, client refreshes deterministically.
+    refreshDone = new Promise((r) => { resolveRefreshDone = r; });
+    model.sessions = [t1Row];
+    model.markSessionSeenOnOpen(t1Row);
+    const thirdTimer = fakeTimers[2];
+    assert.equal(thirdTimer.delay, 4000);
+    thirdTimer.fn();
+    await refreshDone;
+    assert.equal(httpSeenCalls, 1);
+    assert.equal(refreshed, 1);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
 });

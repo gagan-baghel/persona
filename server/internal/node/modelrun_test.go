@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
@@ -719,6 +720,20 @@ func TestModelRunRejectsUnsupportedAgent(t *testing.T) {
 	}
 }
 
+// A launcher the discovery evidence names as a family outside the closed set is
+// a typed miss: model.run refuses before it starts anything and never silently
+// downgrades the unknown name to the Claude default driver.
+func TestModelRunRejectsUnknownFamilyTyped(t *testing.T) {
+	fakeModelRunCLIHome(t, "grok", "grok", "echo should-not-run\n")
+	_, err := runModel(t, proto.ModelRunParams{Launcher: "grok", Prompt: "ping"})
+	if err == nil || !strings.Contains(err.Error(), "can't answer these requests") {
+		t.Fatalf("expected unknown-family guidance refusal, got: %v", err)
+	}
+	if !errors.Is(err, agentexec.ErrUnknownLauncher) {
+		t.Fatalf("refusal must wrap the typed agentexec.ErrUnknownLauncher, got: %v", err)
+	}
+}
+
 // Regression test (#12043 P2): structured NDJSON stdout events whose model text contains "authentication required" or
 // "waiting for authentication" must never trigger early interactive-auth cancellation; once a complete SUCCESS result
 // has been emitted, it also wins deterministically even if a subsequent non-JSON diagnostic triggers early auth cancel.
@@ -894,10 +909,10 @@ printf '\n'
 		n, _ := runtimeNode(t)
 		n.home = home
 		const builtinInst = "builtin-agy-test-1"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = builtinInst
-		n.runtimeHost.agy.bin = fakeAgyBin
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = builtinInst
+		n.runtimeHost.agy().bin = fakeAgyBin
+		n.runtimeHost.agy().mu.Unlock()
 
 		dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
@@ -1165,9 +1180,9 @@ printf '\n'
 
 	n, _ := runtimeNode(t)
 	n.home = home
-	n.runtimeHost.agy.mu.Lock()
-	n.runtimeHost.agy.bin = fakeAgyBin
-	n.runtimeHost.agy.mu.Unlock()
+	n.runtimeHost.agy().mu.Lock()
+	n.runtimeHost.agy().bin = fakeAgyBin
+	n.runtimeHost.agy().mu.Unlock()
 
 	reset := func(mode string) {
 		_ = os.Remove(argvLog)

@@ -94,7 +94,9 @@ internal fun SshTunnelSection(form: SshTunnelForm, actions: SshTunnelActions) {
             Text(text = stringResource(R.string.spacepro_ssh_title), style = spatialBodyStyle(), color = PicoTheme.colorScheme.labelPrimary)
             Spacer(modifier = Modifier.weight(1f))
             Text(text = summary(form), style = spatialMetaStyle(), color = PicoTheme.colorScheme.labelSecondary, maxLines = 1)
-            Box(modifier = Modifier.rotate(if (open) 90f else 0f)) { SpatialLeadingIcon(R.drawable.ic_spacepro_arrow_right) }
+            Box(modifier = Modifier.rotate(if (open) 90f else 0f)) {
+                SpatialLeadingIcon(R.drawable.ic_spacepro_arrow_right, tint = PicoTheme.colorScheme.labelSecondary)
+            }
         }
         if (!open) return@Column
         Column(

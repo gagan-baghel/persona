@@ -54,6 +54,19 @@ func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external Exte
 	if !ok {
 		return syntax
 	}
+	// Node-local dispatch can propagate a validated literal `cd` through the
+	// ordered segments. Card/remote scopes (no local filesystem) keep the
+	// historical per-segment evaluation against the supplied cwd.
+	if policy.local() && containsCDSegment(segments) {
+		if verdict, handled := policy.evaluateCDChain(segments, line, cwd, external); handled {
+			return verdict
+		}
+	}
+	return policy.evaluateSegments(segments, cwd, external)
+}
+
+// evaluateSegments evaluates every flattened segment against one cwd.
+func (policy scope) evaluateSegments(segments [][]string, cwd string, external ExternalClassifier) Verdict {
 	for _, w := range segments {
 		if external != nil {
 			if handled, allowed := external(w[0], w[1:], cwd); handled {
@@ -74,6 +87,15 @@ func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external Exte
 		}
 	}
 	return Verdict{Allowed: true}
+}
+
+func containsCDSegment(segments [][]string) bool {
+	for _, w := range segments {
+		if len(w) > 0 && w[0] == "cd" {
+			return true
+		}
+	}
+	return false
 }
 
 // matchesLongFlagPrefix reports whether flag (without any =value suffix) is an unambiguous

@@ -46,7 +46,7 @@ let root: Root;
 let reads: string[];
 let store: typeof import("../lib/store");
 let gate: typeof import("../lib/first-screen-gate");
-let sidebar: typeof import("./Sidebar");
+let sidebar: typeof import("./shell/navigation/Sidebar");
 let i18n: typeof import("../i18n");
 let answerTail: (() => void) | undefined;
 let tailPending: Promise<void> | undefined;
@@ -142,7 +142,7 @@ beforeAll(async () => {
     import("../lib/store"),
     import("../lib/first-screen-gate"),
     import("../lib/agents-display"),
-    import("./Sidebar"),
+    import("./shell/navigation/Sidebar"),
     import("../App"),
   ]);
 }, 60_000);
@@ -156,7 +156,7 @@ beforeEach(async () => {
   i18n = await import("../i18n");
   await i18n.initI18n(i18n.SOURCE_LANG);
   [store, gate, sidebar] = await Promise.all([
-    import("../lib/store"), import("../lib/first-screen-gate"), import("./Sidebar"),
+    import("../lib/store"), import("../lib/first-screen-gate"), import("./shell/navigation/Sidebar"),
   ]);
   const { seedAgentsDisplay } = await import("../lib/agents-display");
   seedAgentsDisplay(agentsDisplay);

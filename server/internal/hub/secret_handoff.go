@@ -254,14 +254,14 @@ func (h *Hub) refuseHandoff(w http.ResponseWriter, r *http.Request, ix proto.Int
 	case p.ID != "":
 		actor = "non_device"
 	}
-	detail := map[string]any{"interaction_id": rowText(ix.ID, 128), "machine_id": rowText(ix.MachineID, 128),
-		"session_id": rowText(ix.SessionID, 128), "role": p.Role, "reason": why}
+	detail := map[string]any{"interaction_id": proto.BoundedListText(ix.ID, 128), "machine_id": proto.BoundedListText(ix.MachineID, 128),
+		"session_id": proto.BoundedListText(ix.SessionID, 128), "role": p.Role, "reason": why}
 	if p.Name != "" && p.registeredDevice && p.Role != roleExtension && p.Extension == "" && p.PairHash == "" {
-		detail["device_name"] = rowText(p.Name, 128)
+		detail["device_name"] = proto.BoundedListText(p.Name, 128)
 	}
 	defer writeErrCode(w, http.StatusForbidden, proto.CodeSecretHandoffElsewhere,
 		errors.New(i18n.T(h.requestLang(r), "hub-secret_handoff.approve_elsewhere")))
-	key := rowText(ix.ID, 128) + "\x00" + rowText(actor, 160) + "\x00" + why
+	key := proto.BoundedListText(ix.ID, 128) + "\x00" + proto.BoundedListText(actor, 160) + "\x00" + why
 	if !h.handoffRecorded.first(key, time.Now()) {
 		return // recorded lately
 	}
@@ -301,7 +301,7 @@ func handoffProviders(ix proto.Interaction) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, v := range in.Variables {
-		prov := rowText(v.Provider, 128)
+		prov := proto.BoundedListText(v.Provider, 128)
 		if prov == "" || seen[prov] {
 			continue
 		}

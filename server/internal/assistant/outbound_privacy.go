@@ -135,5 +135,3 @@ func sanitizeOwnerDenyNote(raw string) string {
 // The names the files #19908's lane owns read the outbound text checks by, each forwarding to outboundtext so that
 // those files compile unchanged: they go once those files can name the package themselves.
 type parsedOutboundMessage = outboundtext.Message // self_check.go
-
-func isUnsafeOutboundBidiRune(r rune) bool { return outboundtext.IsUnsafeBidiRune(r) } // supervise_drift.go

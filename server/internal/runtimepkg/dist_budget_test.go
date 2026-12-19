@@ -709,7 +709,74 @@ func TestDistBudget(t *testing.T) {
 	// Keeping the last OpenCode session list when a read of opencode.db fails, in the companion and the plugin host
 	// (`integrations/opencode/lib/{companion,db,opencode}.js`, #34549), adds 230 B packed (524,350 B -> 524,580 B,
 	// exact measured size with Go 1.27.1).
-	const budget = 524_580
+	// Passing a per-process ANTIGRAVITY_SERVER_CSRF_TOKEN and X-Codeium-Csrf-Token header for agy 1.6.0 native RPCs
+	// (`integrations/antigravity/lib/acp.js`, #34579) adds 89 B packed on top of main after #34557
+	// (525,888 B -> 525,977 B, exact measured size).
+	// Letting ordinary Assistant/direction Antigravity queues keep a recoverable resume fingerprint
+	// across companion restarts (safe env/channel fingerprint plus legacy missing-key migration),
+	// while inbox/guest and real authority/content drift still require Edit. Merged normally onto
+	// the latest main (which already carries #34579); the merged tree with this fix measures
+	// 526,290 B packed, the exact ceiling below (Go 1.27.1).
+	// Bounding cold-worker MCP discovery replacement with a generation budget/cooldown and enlarging the
+	// cold-start receipt/backoff windows (`integrations/antigravity/lib/acp.js`, cold discovery incident
+	// 2026-12-18) adds 369 B packed (526,290 B -> 526,659 B, exact measured size, Go 1.27.1).
+	// Follow-up to #34537 after its ma-review P0/P1 findings and the live context/write-generation
+	// review lock: accept both the original six-element and #34537 seven-element fingerprints, keep
+	// the enqueue review classification, and let an explicit owner Send Now clear opaque historical
+	// review/keyless markers only when the Node's persisted write-boundary record proves off;
+	// orchestrator overrides and active/unknown boundaries stay review-gated. The runtime.js state
+	// machine grows the packed tree 526,290 B -> 526,882 B (exact measured ceiling, Go 1.27.1).
+	// After #34785 landed on main, both Antigravity deltas coexist in one packed tree; the merged
+	// tree (cold discovery replacement/window change plus the Send-Now queue state machine) measures
+	// 527,250 B packed, the exact ceiling below (Go 1.27.1).
+	// Redacted Antigravity queue rejection and deduplicated reconciliation logs (#35019) add
+	// 714 B packed (526,868 B -> 527,582 B, exact measured ceiling, Go 1.27.1).
+	// Antigravity verifies transcoded JPEG receipts and tracks shifted dispatches (#34999).
+	// Main measured 527,578 B. This adds 205 B for an exact ceiling of 527,783 B (Go 1.27.1).
+	// Paseo reads timelines in bounded pages (tail/before for a whole read, after until caught up), retrying a
+	// page Paseo cannot send with fewer entries (#35026). Main measured 527,783 B; this adds 859 B for an exact
+	// ceiling of 528,642 B.
+	// Bounded cold MCP discovery replacement widens cold-start window (#34899). Main measured 528,642 B -> 529,064 B.
+	// Antigravity enforced read-only gates companion sessions via runtime-sdk caps, hello readonly_sandbox,
+	// isolated ACP pool scope, and local write/dispatch guards (#34995). Main measured 529,064 B; this adds
+	// 3,372 B for an exact measured ceiling of 532,436 B.
+	// ARK review follow-up for #34785 (F2/F3): resolve the write-boundary seed through the shared
+	// state dir (PERSONA_HOME) and commit resume-key migrations atomically only after the whole queue
+	// validates. Exact combined ceiling 532,558 B as measured by CI (Go 1.27); the local Go 1.24
+	// toolchain packs the same tree at 532,504 B, which stays under the ceiling.
+	// Sanitizing pre-execution Antigravity sign-in refusals in integrations/antigravity/lib/runtime.js
+	// (#33481) adds 115 B packed (532,558 B -> 532,673 B, exact measured size with Go 1.27.1).
+	// The Antigravity foreground timeout changes (#35207) bring main to 533,085 B packed (Go 1.27.1).
+	// Journaled supervision relays, rollback-compatible receipts and separate client and relay
+	// send keys (#33163) add 617 B packed (533,085 B -> 533,702 B, exact measured size).
+	// Preserving the `:s<scope>` suffix in `AgyAcpPool.rekeyAuth` (`integrations/antigravity/src/pool.js`, #35259)
+	// adds 14 B packed (533,702 B -> 533,716 B, exact measured size).
+	// Preserving truncated Antigravity `agy models` Google/refresh-token sign-in detection and rethrowing
+	// sign-out/timeout errors from `recycleForModel` (`integrations/antigravity/lib/{models,runtime}.js`, #34438)
+	// adds 147 B packed (533,716 B -> 533,863 B, exact measured size).
+	// Preserving live-to-export step identities across whole-second CLI timestamp shifts and branched rewrites
+	// (`integrations/antigravity/lib/{map,runtime}.js`) adds 2,308 B packed (533,863 B -> 536,171 B, exact measured size).
+	// Keeping Antigravity workers alive on quota exhaustion (#19409) saves 104 B against
+	// main at bb8890cf02 (533,986 B -> 533,882 B packed with Go 1.27.1).
+	// The cap was subsequently overtaken by upstream Antigravity growth (#31478/#35333):
+	// pristine latest main packs 534,748 B with Go 1.27.1.
+	// The cross-client cold-replacement generation ledger (ma-review P2 follow-up to #34899) coexists
+	// with the #35225 receipt-inode/retry-on-replacement cold recovery in the same packed acp.js; the
+	// merged tree measures 535,634 B packed (Go 1.27.1).
+	// The #35225 ma-review follow-up keeps the warm-reconnect receipt inode on recovery retries and records
+	// the stale cause so the in-request retry stays cold-only; the packed tree measures 535,759 B.
+	// Resetting the Antigravity media-guard budget per USER_INPUT turn / CHECKPOINT compaction via a bounded
+	// transcript tail scan, adding remaining/file byte counts, and deduplicating same-batch denial boilerplate
+	// (`integrations/antigravity/{src,lib}/media-guard.js`, #35445) adds 884 B packed (535,759 B -> 536,643 B).
+	// The #35467 fractional-timeout floor (`integrations/runtime-sdk/lib/wire.js`, merged 20d61bed54) landed
+	// after that accounting and its PR-time check ran on the older 535,759 ceiling merge ref, so the combined
+	// main tree is 536,647 B packed with Go 1.27.1 (measured at eebb87e55a + 20d61bed54 and at current main,
+	// repeated -count=1). Exact combined ceiling; no headroom added (#35520).
+	// Preserving manual Antigravity renames across ACP session_info_update and companion restarts (including
+	// native/terminal-started sessions via .persona-title with ensureBrainDir, whitespace/size normalization,
+	// O_NONBLOCK reads, and title_manual/title_source provenance in `integrations/antigravity/lib/{runtime,session-state}.js`)
+	// adds 373 B packed (536,647 B -> 537,020 B, exact measured size).
+	const budget = 537_020
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

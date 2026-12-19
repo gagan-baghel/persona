@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -22,6 +23,55 @@ func TestHoldForSession(t *testing.T) {
 	row.Status = proto.StatusBlocked
 	if !HoldForSession(&row, false, true) || HoldForSession(&row, true, false) {
 		t.Fatal("a blocked request should hold only its continuation")
+	}
+
+	now := time.Date(2026, 12, 17, 16, 0, 0, 0, time.UTC)
+	future := now.Add(24 * time.Hour)
+	held := map[string]time.Duration{}
+	limited := proto.Session{
+		Status:            proto.StatusIdle,
+		TurnError:         "⚠ Individual quota reached. Resets in 24h.",
+		TurnErrorKind:     proto.TurnErrorUsageLimit,
+		TurnErrorResetsAt: &future,
+	}
+	if !HoldForSessionInto(held, "conv1", &limited, true, false, now) {
+		t.Fatal("supervision should be held while stopped on an active usage limit")
+	}
+	if got, want := held["conv1"], future.Add(usagelimit.ResumeGrace).Sub(now); got != want {
+		t.Fatalf("held retry wait = %v, want %v", got, want)
+	}
+	if HoldForSessionAt(&limited, false, false, now) {
+		t.Fatal("usage limit hold should apply to supervision deliveries only")
+	}
+	if HoldForSessionAt(&limited, true, false, future.Add(usagelimit.ResumeGrace)) {
+		t.Fatal("supervision should resume once usage-limit reset grace elapses")
+	}
+
+	working := limited
+	working.Status = proto.StatusWorking
+	if HoldForSessionAt(&working, true, false, now) {
+		t.Fatal("active working turn must not be treated as stopped on usage_limit")
+	}
+
+	unknownReset := proto.Session{
+		Status:        proto.StatusIdle,
+		TurnError:     "⚠ Individual quota reached.",
+		TurnErrorKind: proto.TurnErrorUsageLimit,
+	}
+	held = map[string]time.Duration{}
+	if !HoldForSessionInto(held, "conv-unknown", &unknownReset, true, false, now) {
+		t.Fatal("usage limit without reset timestamp must still hold supervision")
+	}
+	if got := held["conv-unknown"]; got != UsageLimitUnknownRecheck {
+		t.Fatalf("unknown reset retry wait = %v, want %v", got, UsageLimitUnknownRecheck)
+	}
+	shorter := time.Minute
+	held["conv-unknown"] = shorter
+	if !HoldForSessionInto(held, "conv-unknown", &unknownReset, true, false, now) {
+		t.Fatal("usage limit without reset timestamp must hold supervision with existing wait")
+	}
+	if got := held["conv-unknown"]; got != shorter {
+		t.Fatalf("unknown reset overwrote shorter wait: got %v, want %v", got, shorter)
 	}
 }
 

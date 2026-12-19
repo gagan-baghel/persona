@@ -255,6 +255,7 @@ type Page struct {
 	ToSeq          *int         `json:"to_seq,omitempty"`
 	CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
 	HasMore        *bool        `json:"has_more,omitempty"`
+	NextBeforeSeq  int          `json:"next_before_seq,omitempty"`
 	MoreAfter      bool         `json:"more_after,omitempty"`
 	More           bool         `json:"more,omitempty"`
 	StrictRead     bool         `json:"strict_read,omitempty"`
@@ -442,6 +443,14 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 			case deltaPersisted:
 				if res.updated != nil {
 					h = res.updated
+					if res.commitPending {
+						// Only the committed prefix landed; the live projection tail is not exported yet. Keep the
+						// change pending (do not noteDeltaSynced), wake the sweep for a later settle, and fall through
+						// to the live source read so the projection tail is displayed immediately at this revision.
+						s.Wake()
+						s.startDeltaUpgrade(ctx, st, machine, p.SessionID, h, res)
+						break
+					}
 					if res.summaryPending {
 						s.Wake()
 					} else {
@@ -1078,11 +1087,13 @@ func (s *Component) maybePromptNavigationBackfill(st PageStore, machine, sid str
 				end = max(end, r.Through)
 			}
 		}
+		// Coverage ranges are (From, Through], so the exclusive lower bound passed to Covers is the clear floor
+		// itself: a range whose From is the first visible seq does not prove that seq and must schedule backfill.
 		from := 0
 		if h.ClearFloorSeq != nil && *h.ClearFloorSeq > 0 {
-			from = *h.ClearFloorSeq + 1
+			from = *h.ClearFloorSeq
 		}
-		if end < from || logread.Covers(h.NavigationCoverage, from, end) {
+		if end <= from || logread.Covers(h.NavigationCoverage, from, end) {
 			return
 		}
 	}
@@ -1169,6 +1180,10 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 		from = through
 	}
 	through = max(from, through)
+	// Bound durable coverage to the contiguous committed prefix. Items past committed_to_seq are a live
+	// projection: they are still returned to the reader below, but are not persisted as committed history, so
+	// coverage, tail_seq, navigation and search never advance over them.
+	persistItems, persistThrough, fullyCommitted := committedPersistPrefix(page.Items, page.CommittedToSeq, through)
 	expected, history := "", page.History
 	if previous != nil {
 		expected = previous.History
@@ -1179,8 +1194,20 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	if previous != nil && history != expected && from != 0 {
 		return db.ErrConversationHistoryChanged
 	}
-	tail := (p.Before == nil || *p.Before <= 0) && p.Through == nil && !page.MoreAfter
-	items := append([]proto.Item(nil), page.Items...)
+	tail := (p.Before == nil || *p.Before <= 0) && p.Through == nil && !page.MoreAfter && fullyCommitted
+	items := append([]proto.Item(nil), persistItems...)
+	// A watermark-bounded page with no newly committed sequence has nothing durable to write. The full live page
+	// is still shown by the caller; skip the store rather than writing an invalid empty range. Runtimes without a
+	// watermark keep the historical behavior (an empty equal-range page still confirms the tail).
+	//
+	// A generation replacement is the exception: even with an empty committed prefix it must reach
+	// PutConversationPage so the new history atomically replaces the old generation's coverage/items/navigation
+	// (the transaction deletes the old rows). Returning early would leave the previous generation's state live.
+	generationSwitch := previous != nil && page.History != expected
+	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) && !generationSwitch {
+		return nil
+	}
+	through = persistThrough
 	upgradeCtx, cancelUpgrades := context.WithTimeout(persistCtx, historyUpgradeTimeout)
 	defer cancelUpgrades()
 	upgrades := 0
@@ -1202,7 +1229,8 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	if upgrades > 0 {
 		generation, err := c.Generation(upgradeCtx, machine, sid, through)
 		if err != nil {
-			items = page.Items
+			// Discard payload upgrades but keep the committed-prefix cap.
+			items = append([]proto.Item(nil), persistItems...)
 		} else if generation != "" && generation != page.History {
 			return db.ErrConversationHistoryChanged
 		}
@@ -1618,7 +1646,14 @@ func (s *Component) Sync(ctx context.Context, st PageStore, machine string, c pr
 		if h != nil {
 			prevHistory = h.History
 		}
-		if err := s.host.ObserveLogical(ctx, machine, c.SessionID, prevHistory, page.History, page.endSeq(), c.Rev); err != nil {
+		// Advance the logical tip only through the committed prefix; an uncommitted projection tail is not a
+		// logical checkpoint.
+		_, commitThrough, fullyCommitted := committedPersistPrefix(page.Items, page.CommittedToSeq, page.endSeq())
+		logicalEnd := page.endSeq()
+		if page.CommittedToSeq != nil {
+			logicalEnd = max(after, commitThrough)
+		}
+		if err := s.host.ObserveLogical(ctx, machine, c.SessionID, prevHistory, page.History, logicalEnd, c.Rev); err != nil {
 			return err
 		}
 		if hook, ok := s.host.(interface {
@@ -1630,6 +1665,13 @@ func (s *Component) Sync(ctx context.Context, st PageStore, machine string, c pr
 			return errors.New("runtime history cursor did not advance")
 		}
 		if !page.MoreAfter {
+			if page.CommittedToSeq != nil && !fullyCommitted {
+				// The terminal source page still ends in live projections. Remember stored only the committed
+				// prefix; keep the conversation dirty and wake another sync instead of marking it settled or
+				// building the final summary/navigation checkpoint over unexported lines.
+				s.Wake()
+				return nil
+			}
 			fresh, err := st.ConversationHistory(ctx, machine, c.SessionID)
 			if err != nil || fresh == nil {
 				return err

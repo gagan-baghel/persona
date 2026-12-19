@@ -677,15 +677,16 @@ class SpaceProV2FlowsTest {
                 sessions = listOf(assistantSession),
                 mainAssistantSessionId = assistantSession.sessionId,
                 selectedAssistantSessionKey = assistantSession.key,
-                voiceListening = true,
-                voiceState = VoiceOrbState(
-                    status = VoiceCaptureStatus.Listening,
-                    isListening = true,
-                    rmsAmplitude = 0.65f,
-                    isSpeechDetected = true,
-                    finalTranscript = "Summarize active PRs",
-                    partialTranscript = "please",
-                ),
+            ),
+        )
+        controller.simulateOrbDictationForTest(
+            VoiceOrbState(
+                status = VoiceCaptureStatus.Listening,
+                isListening = true,
+                rmsAmplitude = 0.65f,
+                isSpeechDetected = true,
+                finalTranscript = "Summarize active PRs",
+                partialTranscript = "please",
             ),
         )
         controller.sendVoiceTranscript()

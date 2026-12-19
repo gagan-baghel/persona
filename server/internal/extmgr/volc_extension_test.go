@@ -3,6 +3,7 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -62,8 +63,14 @@ func TestVolcLegacyConsentAndLifecyclePostgres(t *testing.T) {
 			if pending.PendingBuiltin == nil || pending.SpeechAllowed() || trustedVolcSpeech(pending) {
 				t.Fatal("legacy network consent must not authorize speech.provide")
 			}
-			if _, err := registry.Secrets(ctx, id); err == nil {
-				t.Fatal("pending upgrade released the saved key")
+			if _, err := registry.Secrets(ctx, id); !errors.Is(err, extension.ErrPendingPermissions) {
+				t.Fatalf("pending upgrade secrets error = %v, want ErrPendingPermissions", err)
+			}
+			if v := viewOf(manager, id); v.Status != extensionNeedsSetup || strings.Contains(v.Error, i18n.T(i18n.Default, "extension-status.settings_moved")) || !strings.Contains(v.Error, i18n.T(i18n.Default, "extension-status.pending_permissions")) {
+				t.Fatalf("pending upgrade status = %q err = %q, want pending permissions guidance", v.Status, v.Error)
+			}
+			if code, body := call(t, manager.routes(), "PUT", "/api/v1/extensions/"+id+"/-/secrets/key", manager.cfg.Token, `{"value":"new-key"}`); code != http.StatusConflict || body["code"] != "pending_permissions" {
+				t.Fatalf("PUT secret while pending = %d %v, want 409 pending_permissions", code, body)
 			}
 			if err := registry.ApproveBuiltinUpgrade(ctx, id, extension.Digest(pending.PendingBuiltin), "owner"); err != nil {
 				t.Fatal(err)

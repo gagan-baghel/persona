@@ -212,7 +212,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		u.mu.Lock()
 		// Finish this attempt's history before a phone sees the failure or starts another install.
 		record := updateRecord{FromVersion: u.h.version, ToVersion: r.Manifest.Version, ToBuild: r.Manifest.Build,
-			Started: started, Ended: time.Now(), Result: "failed", Reason: why, Auto: auto, Source: pendingSource(update.Pending{Development: r.Development}), Commit: r.Manifest.Commit, Backup: backup}
+			Started: started, Ended: time.Now(), Result: "failed", Reason: why, Auto: auto, Source: update.Pending{Development: r.Development}.HistorySource(), Commit: r.Manifest.Commit, Backup: backup}
 		// A failed snapshot still needs its real error and recovery instructions.
 		if u.attempt != nil && u.attempt.cancelling && !recoveryRetained && (u.state != "backing_up" || errors.Is(err, context.Canceled)) {
 			u.recordCancelledLocked(parent, record)
@@ -359,17 +359,17 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		u.mu.Unlock()
 		if risk == proto.HubUpgradeRiskHardBlock {
 			err := errUpgradePreflight
-			if result.bridge != nil {
-				err = installupgrade.BridgeMessage(*result.bridge)
-			} else if result.problem != "" {
-				err = i18n.Err("hub-selfupdate." + result.problem)
+			if result.Bridge() != nil {
+				err = installupgrade.BridgeMessage(*result.Bridge())
+			} else if result.Problem() != "" {
+				err = i18n.Err("hub-selfupdate." + result.Problem())
 			}
 			fail(err)
 			return false
 		}
 		// Only this live check can authorize the next switch. Repeat it after
 		// waiting for idle, a busy retry or a development backup.
-		cutover = result.plan
+		cutover = result.Plan()
 		return true
 	}
 	// Wait until nothing the restart would interrupt is going on (or the user said "Update now"). If the edge's

@@ -28,7 +28,7 @@ enum class HubCompat {
 
         fun of(
             protocolVersion: Int?,
-            minAppBuild: Int?,
+            minAppBuild: Long?,
             appBuild: Long,
             connected: Boolean = true,
             minClientProtocol: Int? = null,
@@ -36,7 +36,7 @@ enum class HubCompat {
             if (minClientProtocol != null && minClientProtocol > ClientProtocol) {
                 return AppTooOld
             }
-            if (minAppBuild != null && minAppBuild > 0 && appBuild > 0 && appBuild < minAppBuild) {
+            if (minAppBuild != null && minAppBuild > 0L && appBuild > 0L && appBuild < minAppBuild) {
                 return AppTooOld
             }
             if (protocolVersion != null && protocolVersion < MinHubProtocol) {
@@ -66,7 +66,14 @@ sealed interface HubNotice {
     data class Updating(val what: CoreText) : HubNotice
     data class RolledBack(val why: String, val build: Long) : HubNotice
     data object AutoOn : HubNotice
+    data class UpgradeBlocked(val version: String, val build: Long, val candidateId: String? = null) : HubNotice
     data class AutoPaused(val version: String, val build: Long) : HubNotice
+    data class ClientCompatWarning(
+        val version: String,
+        val build: Long,
+        val count: Int = 0,
+        val candidateId: String? = null,
+    ) : HubNotice
     data class Available(val version: String, val build: Long) : HubNotice
     data class NewImage(val version: String) : HubNotice
 
@@ -77,7 +84,9 @@ sealed interface HubNotice {
         get() = when (this) {
             HubTooOld -> "hubTooOld"
             is RolledBack -> "rolledBack:$build"
+            is UpgradeBlocked -> "upgradeBlocked:${candidateId?.takeIf { it.isNotBlank() } ?: build}"
             is AutoPaused -> "autoPaused:$build"
+            is ClientCompatWarning -> "compatWarn:${candidateId?.takeIf { it.isNotBlank() } ?: build}:$count"
             is Available -> "build:$build"
             is NewImage -> "image:$version"
             AppTooOld, is Updating, AutoOn -> null
@@ -123,11 +132,27 @@ sealed interface HubNotice {
             }
             val latest = status.latest
             if (latest != null && latest.newer) {
+                val candidateId = status.upgrade?.candidateId?.raw?.takeIf { it.isNotBlank() }
                 if (status.channel == "docker") {
                     out.add(NewImage(latest.version))
-                } else if (status.canUpdate && status.isAutoPausedForClientCompat && !latest.bad) {
-                    out.add(AutoPaused(latest.version, latest.build))
-                } else if (status.canUpdate && !status.isHardBlocked && (!status.auto || latest.held != null) && !latest.bad) {
+                } else if (!latest.bad && status.isHardBlocked) {
+                    out.add(UpgradeBlocked(latest.version, latest.build, candidateId))
+                } else if (status.canUpdate && !latest.bad && status.isClientCompatWarning) {
+                    if (status.auto) {
+                        if (status.isAutoPausedForClientCompat) {
+                            out.add(AutoPaused(latest.version, latest.build))
+                        }
+                    } else {
+                        out.add(
+                            ClientCompatWarning(
+                                version = latest.version,
+                                build = latest.build,
+                                count = status.clientCompatAffectedCount,
+                                candidateId = candidateId,
+                            ),
+                        )
+                    }
+                } else if (status.canUpdate && (!status.auto || latest.held != null) && !latest.bad) {
                     out.add(Available(latest.version, latest.build))
                 }
             }
@@ -140,7 +165,13 @@ sealed interface HubNotice {
             is Updating -> CoreText.of(Key.HubUpdating, notice.what)
             is RolledBack -> CoreText.plain(notice.why)
             AutoOn -> CoreText.of(Key.HubAutoOn)
+            is UpgradeBlocked -> CoreText.of(Key.HubUpgradeBlocked, notice.version)
             is AutoPaused -> CoreText.of(Key.HubAutoPaused, notice.version)
+            is ClientCompatWarning -> if (notice.count > 0) {
+                CoreText.of(Key.HubClientCompatWarningCount, notice.count, notice.version)
+            } else {
+                CoreText.of(Key.HubClientCompatWarning, notice.version)
+            }
             is Available -> CoreText.of(Key.HubAvailable, notice.version)
             is NewImage -> CoreText.of(Key.HubNewImage, notice.version)
         }

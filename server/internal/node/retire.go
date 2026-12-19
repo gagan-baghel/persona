@@ -90,7 +90,7 @@ func (n *Node) retire(ctx context.Context, id string, closeTerminal, afterExit b
 			return n.closeRuntimeWithCause(ctx, h, id, cause)
 		}
 	}
-	unlock, _, ok, err := n.stoppable(id, true)
+	unlock, _, ok, err := n.stoppable(ctx, id, true)
 	if err != nil {
 		return false, err
 	}
@@ -326,7 +326,7 @@ func (n *Node) closeIdleTerminal(ctx context.Context, id string, cause proto.Sto
 		return false, false, err
 	}
 	before := func() error { return n.checkAutomaticStop(ctx, id) }
-	unlock, _, running, err := n.stoppable(id, true)
+	unlock, _, running, err := n.stoppable(ctx, id, true)
 	if err != nil {
 		return false, false, err
 	}
@@ -475,7 +475,7 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 		}
 		defer n.state.stopped(id, cause)
 	}
-	unlock, a, ok, err := n.stoppable(id, retire)
+	unlock, a, ok, err := n.stoppable(ctx, id, retire)
 	if err != nil {
 		return false, err
 	}
@@ -552,7 +552,7 @@ func (n *Node) confirmHerdrPaneGone(ctx context.Context, id, pane string) error 
 
 // stoppable checks that session id's agent may be stopped now (retire: only a still one) and holds its typing lock
 // (unlock releases it) when ok; ok false with no error when it is not running.
-func (n *Node) stoppable(id string, retire bool) (unlock func(), a host.Agent, ok bool, err error) {
+func (n *Node) stoppable(ctx context.Context, id string, retire bool) (unlock func(), a host.Agent, ok bool, err error) {
 	no := func(code, why string) (func(), host.Agent, bool, error) {
 		if retire {
 			code = notRetirable // what hubs before #4754 know
@@ -586,7 +586,7 @@ func (n *Node) stoppable(id string, retire bool) (unlock func(), a host.Agent, o
 				return no(notRetirable, "still starting")
 			}
 			if label, pending := n.pendingRuntimeForStop(id); pending {
-				return nil, a, false, errRuntimeAway(label)
+				return nil, a, false, n.runtimeAway(ctx, label)
 			}
 			return nil, a, false, nil
 		}
@@ -780,7 +780,7 @@ func (n *Node) resumeWith(id string, opts sendOpts) resumed {
 		r.taskID, r.workspaceID, r.workspaceLabel = opts.TaskID, opts.WorkspaceID, opts.WorkspaceLabel
 	}
 	r.launcher, r.execution = n.resumeLauncher(st, id, opts)
-	r.execution.Source = st.ModelSource
+	r.execution.Source, r.execution.EnforceReadonly = st.ModelSource, st.DispatchReadonly
 	if filepath.IsAbs(st.ConfigDir) && !n.isAssistantSession(id) {
 		r.execution.ConfigDir = st.ConfigDir
 	}
@@ -825,6 +825,7 @@ func (n *Node) fillResume(id string, asked resumed) resumed {
 	}
 	// Plain claude the start did not ask for is resumeLauncher's guess; the sign-in gate says so if it refuses.
 	out.execution.launcherGuessed = asked.launcher == "" && r.execution.launcherGuessed
+	out.execution.EnforceReadonly = asked.execution.EnforceReadonly || r.execution.EnforceReadonly
 	out.cwd = cmp.Or(asked.cwd, r.cwd)
 	out.mode = cmp.Or(asked.mode, r.mode)
 	out.effort = cmp.Or(asked.effort, r.effort)

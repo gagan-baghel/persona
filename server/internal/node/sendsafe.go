@@ -10,9 +10,11 @@ import (
 	"time"
 
 	termherdr "github.com/nwverse/persona/server/internal/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -116,11 +118,12 @@ func (n *Node) promptChanged(id, pane, rev string, d *screen.Dialog) error {
 
 // sendOpts are the optional fields of session.send.
 type sendOpts struct {
-	Steer          bool   `json:"steer,omitempty"`
-	ClientMsgID    string `json:"client_msg_id"`
-	TaskID         string `json:"task_id"`
-	WorkspaceID    string `json:"workspace_id"`
-	WorkspaceLabel string `json:"workspace_label"`
+	OnceID         assistantwire.RelayOnceID `json:"once_id,omitempty"`
+	Steer          bool                      `json:"steer,omitempty"`
+	ClientMsgID    string                    `json:"client_msg_id"`
+	TaskID         string                    `json:"task_id"`
+	WorkspaceID    string                    `json:"workspace_id"`
+	WorkspaceLabel string                    `json:"workspace_label"`
 	// ClearDraft is the draft the user saw in a refusal and chose to clear: cleared only if the box still shows it.
 	ClearDraft string `json:"clear_draft"`
 	// WaitForEffort says the sender can keep the message if the thinking effort is still pending.
@@ -496,18 +499,16 @@ func deliveryRefusal(err error) error {
 	if errors.Is(err, errTerminalFinished) {
 		return refusal(notDelivered, i18n.T(i18n.Default, "rpc-errors.not_delivered_finished"), map[string]any{"reason": "terminal_finished"})
 	}
-	var down *botmuxDownError
-	if errors.As(err, &down) {
-		return refusal(notDelivered, fmt.Sprintf(botmuxDownMessage, down.App, down.Why), nil)
+	if app, why, ok := botmuxDaemonDown(err); ok {
+		return refusal(notDelivered, fmt.Sprintf(botmuxDownMessage, app, why), nil)
 	}
-	var owner *botmuxOwnerRefusedError
-	if errors.As(err, &owner) {
+	if code, ok := botmuxOwnerRefusalKind(err); ok {
 		// botmux's 403 for the owner: say which, so the hub words it (apierr notDeliveredKeys), not "try again shortly".
 		reason := botmuxOwnerRefusedReason
-		switch owner.Code {
-		case botmuxOwnerUnresolved:
+		switch code {
+		case engineport.BotmuxCodeOwnerUnresolved:
 			reason = botmuxOwnerUnresolvedReason
-		case botmuxOwnerMismatch:
+		case engineport.BotmuxCodeOwnerMismatch:
 			reason = botmuxOwnerMismatchReason
 		}
 		return refusal(notDelivered, i18n.T(i18n.Default, "rpc-errors.not_delivered_"+reason), map[string]any{"reason": reason})

@@ -73,7 +73,7 @@ func TestAssistantRecoveryChoosesAFallbackThatHoldsTheConversation(t *testing.T)
 	n.processes.Register(id, "", p)
 	r := &assistantTurnRecovery{retried: map[string]bool{"big-1m": true}, used: map[string]bool{"big-1m": true}, running: true,
 		from: modelExecution{Model: "big-1m"}}
-	n.recoveries = map[string]*assistantTurnRecovery{id: r}
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	n.runAssistantRecovery(p, r, "codex", "", modelExecution{Model: "big-1m"}, "big-1m", false)
 	if selected != "wide-2m" {
 		t.Fatalf("selected %q, want wide-2m", selected)

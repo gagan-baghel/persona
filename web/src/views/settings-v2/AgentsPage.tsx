@@ -28,17 +28,19 @@ import { HerdrSessions } from "../settings/HerdrSessions";
 import { HiddenAgentDirs } from "../settings/HiddenAgentDirs";
 import { AGENT_KINDS, type AgentTab, type SettingsSection } from "../settings/nav";
 import { CompactRowHints, Group, Row, RowFailed, Switch } from "../settings/SettingsParts";
+import { SettledFeatureSetting } from "../settings/SettledFeatureSetting";
 import { TerminalModeRow } from "../settings/TerminalModeSetting";
 
 export interface AgentsPageProps {
   section: SettingsSection | null;
+  manager?: string;
 }
 
 function isAgentTab(section: SettingsSection | null): section is AgentTab {
   return section !== null && (AGENT_KINDS as readonly string[]).includes(section);
 }
 
-export function AgentsPage({ section }: AgentsPageProps) {
+export function AgentsPage({ section, manager }: AgentsPageProps) {
   const machines = useScopedMachines();
 
   return (
@@ -48,6 +50,7 @@ export function AgentsPage({ section }: AgentsPageProps) {
 
       <Group title={t("settings-v2.section_list_display")} anchor="agents-display">
         <AgentsDisplayRow />
+        <SettledFeatureSetting target="agents.highlights" manager={manager} />
       </Group>
 
       <AgentEnginesCard section={section} />

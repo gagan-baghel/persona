@@ -11,7 +11,7 @@ import { initI18n, t } from "../i18n";
 import { agentsChanged, refreshAgentSessions, resetAgents, setAgentListMode, type AgentSession, type AgentSourceStatus } from "../lib/agents";
 import { SESSIONS_LIST_FEATURE } from "../lib/session-list";
 import { getState, reset } from "../lib/store";
-import { PersonalAgents } from "./SidebarRows";
+import { PersonalAgents } from "./shell/navigation/SidebarRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const example: AgentSession = { id: "example:agent", source: "example", sessionKey: "agent", provider: "example", title: "Example personal agent", canSend: true, unreadCount: 0, rankTimeMs: 1 };

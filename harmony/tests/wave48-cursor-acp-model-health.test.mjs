@@ -86,11 +86,11 @@ test('Pillar A2: Cursor permission modes, TokenUsage naming, SettingsV2 search, 
 
   const stripSrc = readFileSync(resolve(etsRoot, 'components/ComposerTopStrip.ets'), 'utf8');
   assert.match(stripSrc, /this\.queue\.editableQueue && !this\.busy/);
-  assert.match(stripSrc, /this\.queue\.reordersQueue && index > 0 && !this\.busy/);
+  assert.match(stripSrc, /canMoveQueueItem\(this\.queue, index, -1\) && !this\.busy/);
 
   const ctrlSrc = readFileSync(resolve(etsRoot, 'components/ConversationControllers.ets'), 'utf8');
   assert.match(ctrlSrc, /!queueState\.editableQueue/);
-  assert.match(ctrlSrc, /!queueState\.reordersQueue/);
+  assert.match(ctrlSrc, /!canMoveQueueItem\(queueState, index, delta\)/);
 
   const discoveredSrc = readFileSync(resolve(etsRoot, 'components/SettingsV2Subpages.ets'), 'utf8');
   assert.match(discoveredSrc, /\/api\/v1\/execution\/discovered/);

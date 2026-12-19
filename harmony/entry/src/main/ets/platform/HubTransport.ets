@@ -183,6 +183,10 @@ export class HttpFailure extends Error {
     this.working = parsed['working'] === true;
     this.close_token = typeof parsed['close_token'] === 'string' ? (parsed['close_token'] as string) : '';
   }
+
+  static requestFailed(rawBody: string = ''): HttpFailure {
+    return new HttpFailure(0, 'request_failed', false, false, '', '', '', '', '', rawBody);
+  }
 }
 
 interface ClientOSMetadata { name: string; version: string; sdk: number; }

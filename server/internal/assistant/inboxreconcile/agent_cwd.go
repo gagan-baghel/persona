@@ -483,6 +483,7 @@ func safeRPCErrorDetail(lang i18n.Lang, re *rpc.Error) string {
 		"engine_none",
 		"codex_not_logged_in",
 		"claude_not_logged_in",
+		"agy_not_logged_in",
 		"codex_invalid_config_model",
 		"agy_companion_offline",
 		"agy_pool_full",

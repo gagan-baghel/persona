@@ -14,7 +14,7 @@ vi.hoisted(() => {
 import { setSidebarCollapsed } from "../lib/layout";
 import { getSidebarPrefs, resetSidebarPrefs, setPageOrder } from "../lib/sidebar-pages";
 import { reset } from "../lib/store";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

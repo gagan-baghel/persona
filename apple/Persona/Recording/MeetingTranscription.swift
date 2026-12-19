@@ -1051,7 +1051,7 @@ nonisolated enum MeetingAudioEndpoint {
     /// expensive network (`URLRequest.keepOnWiFi`), whatever the network looked like a moment ago.
     static func request(_ api: APIClient, recording: UUID, wifiOnly: Bool) -> URLRequest {
         var req = URLRequest(url: url(api, recording: recording), timeoutInterval: 15)
-        api.config.authorize(&req)
+        api.authorize(&req)
         req.keepOnWiFi(wifiOnly)
         return req
     }

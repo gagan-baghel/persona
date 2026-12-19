@@ -20,14 +20,7 @@ import (
 // as sessions' last words change, appear and go and their node starts reading them; only changed words are read
 // again. The list told the hub is json.Marshal's, and an unchanged one is not told again.
 func TestDecoratedListsAnswerAsAfresh(t *testing.T) {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, f, d := boxInventory()
 	reads := 0
 	s.fleet.asks.askOf = func(text string) string { reads++; return closeout.AskOf(text) }
 

@@ -144,7 +144,7 @@ func (s *Service) leaderProgressReport(ctx context.Context, lead string, p leade
 	if !s.todoEventsOn() {
 		return false, nil
 	}
-	ev := supervisequeue.ProgressEvent(p, s.lang(ctx), lead, seat.Space, s.leaderReportLevel(ctx, assistantwire.LeaderProgress), s.privateSupervisor(ctx, seat.Space))
+	ev := supervisequeue.ProgressEvent(p, s.lang(ctx), lead, seat.Space, s.leaderReportLevel(ctx, assistantwire.LeaderProgress), s.noticePrivate(ctx, seat.Space, lead))
 	s.todoQueue(todoNotice{assistantwire.EventLeaderReport, ev})
 	return true, nil
 }

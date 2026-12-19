@@ -23,9 +23,8 @@ type (
 	machineFacts = placementrank.MachineFacts
 )
 
-func known(v any) machineFact                    { return placementrank.KnownFact(v) }
-func unknown(reason string) machineFact          { return placementrank.UnknownFact(reason) }
-func explained(v any, reason string) machineFact { return placementrank.ExplainedFact(v, reason) }
+func known(v any) machineFact           { return placementrank.KnownFact(v) }
+func unknown(reason string) machineFact { return placementrank.UnknownFact(reason) }
 
 func (s *Service) silentNode(d Device, sample *proto.MetricSample, now time.Time) (bool, time.Duration) {
 	if !d.Reachable || sample == nil {
@@ -209,10 +208,10 @@ func (s *Service) machinePlacementReviewer(ctx context.Context, workload ...stri
 		}
 		lim := s.limitsForAt(ctx, now, id, "", "", cfg)
 		if len(workload) > 0 {
-			lim.workload = workload[0]
+			lim.Workload = workload[0]
 		}
-		if !lim.minMemoryExplicit && lim.minMemory < recommendMinMemoryBytes {
-			lim.minMemory = recommendMinMemoryBytes
+		if !lim.MinMemoryExplicit {
+			lim.RaiseMinMemory(recommendMinMemoryBytes)
 		}
 		pl := newPlacement("auto", "report")
 		s.machineViolationWith(pl, id, lim, h.InFlightClaims)

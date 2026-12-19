@@ -247,7 +247,7 @@ func TestAgyRemoteLauncherRefusesModelRun(t *testing.T) {
 	}
 	// The probe (launcher page, model checks) reads the built-in row as agy, never a Claude it cannot find. Last: a probe
 	// may refresh the launcher list.
-	if d := n.launcherProbeCached(t.Context(), agyRemoteCLILauncher); d.Agent != agyAgent {
+	if d, _ := n.launcherProbeCached(t.Context(), agyRemoteCLILauncher); d.Agent != agyAgent {
 		t.Fatalf("probe = %+v, want agy", d)
 	}
 }

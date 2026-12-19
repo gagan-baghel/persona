@@ -18,7 +18,7 @@ const view = vi.hoisted(() => {
   });
   return state;
 });
-const { Composer } = await import("./Composer");
+const { Composer } = await import("../shell/chat/Composer");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

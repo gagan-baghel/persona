@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,24 +17,7 @@ import (
 //
 // Left running besides what retirable keeps: an agent with a wake due (Work.WakeAt) or blocked on anything (Work.Phase
 // blocked: the user, another agent, CI or a deploy, a transient error), and one of an open task unless that task has
-// itself been quiet for idleStalledFactor times the idle time.
-
-const (
-	// defaultIdleCloseHours is idle_close_hours when unset; 0 turns the pass off.
-	defaultIdleCloseHours = 12
-	maxIdleCloseHours     = 24 * 365
-	// idleStalledFactor: an open task untouched for this many idle times no longer protects its agents.
-	idleStalledFactor = 3
-)
-
-// idleCloseAfter is how long an agent must be idle before it is closed; 0 when the pass is off.
-func (s *Service) idleCloseAfter(ctx context.Context) time.Duration {
-	h := defaultIdleCloseHours
-	if v := s.settings(ctx).IdleCloseHours; v != nil && *v >= 0 && *v <= maxIdleCloseHours {
-		h = *v
-	}
-	return time.Duration(h) * time.Hour
-}
+// itself been quiet for three times the idle time.
 
 // idleSeen: (machine, session) → when the pass first saw it running in a pane. A resumed agent's last activity can be
 // old until its first step lands, so the idle time counts from the later of the two. The map lives in memory only: the
@@ -45,7 +29,8 @@ type idleSeen map[[2]string]time.Time
 // idlePrimed is the mark of a machine whose running agents the pass has listed once since the hub started.
 func idlePrimed(machine string) [2]string { return [2]string{machine, ""} }
 
-// openTaskOf reports key's open task, its last activity, and whether personal verification still protects it.
+// openTaskOf reports the activeBySession owner's open task, its last activity, and whether personal verification
+// protects it. Other callers (custody and archival) keep this single-owner meaning; idle sweeps use sessionTodoGate.
 func (s *Service) openTaskOf(key [2]string) (open bool, touched time.Time, userCheck bool) {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
@@ -60,24 +45,44 @@ func (s *Service) openTaskOf(key [2]string) (open bool, touched time.Time, userC
 	return true, t.UpdatedAt, t.Supervision.state(*t) == reviewUserCheck
 }
 
-// idleCloseable says whether c, first seen running at since, may be closed for being idle.
-func idleCloseable(c proto.Session, since, now time.Time, idle time.Duration, openTask bool, taskTouched time.Time) bool {
-	if c.Work != nil && (c.Work.Phase == proto.WorkBlocked || !c.Work.WakeAt.IsZero()) {
-		return false
+// sessionTodoGate collects pure facts for every open to-do linked to the session, not only the activeBySession owner,
+// and lets idleclose aggregate the protection. The lock covers only the in-memory to-do read.
+func (s *Service) sessionTodoGate(key [2]string) (open bool, touched time.Time, userCheck, waiting bool) {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	activeID := s.todos.activeBySession[key]
+	facts := []idleclose.TodoGateFact{}
+	for id, t := range s.todos.todos {
+		if t == nil || t.DoneAt != nil {
+			continue
+		}
+		linked := id == activeID
+		if !linked {
+			for _, a := range t.Agents {
+				if a.active() && a.MachineID == key[0] && a.SessionID == key[1] {
+					linked = true
+					break
+				}
+			}
+		}
+		if !linked {
+			continue
+		}
+		state := t.Supervision.state(*t)
+		facts = append(facts, idleclose.NewTodoGateFact(t.UpdatedAt, orphanWaitsOnDecision(*t), state == reviewUserCheck))
 	}
-	if openTask && now.Sub(taskTouched) < idle*idleStalledFactor {
-		return false
-	}
-	return retirableAfter(c, since, now, idle)
+	missingActive := activeID != "" && s.todos.todos[activeID] == nil
+	return idleclose.EvaluateTodoGate(facts, missingActive)
 }
 
-// closeIdleAgents retires the agents on reachable machines that have been idle for too long (idleCloseable).
+// closeIdleAgents retires the agents on reachable machines that have been idle for too long (idleclose.Closeable).
 func (s *Service) closeIdleAgents(ctx context.Context, refused taskCloseRefused, completed doneSeen, seen idleSeen) {
-	idle := s.idleCloseAfter(ctx)
-	if idle <= 0 || !s.todosLoaded() {
+	idle := idleclose.IdleAfter(s.settings(ctx).IdleCloseHours)
+	done := idleclose.DoneAfter(s.settings(ctx).DoneCloseMinutes)
+	if (idle <= 0 && done <= 0) || !s.todosLoaded() {
 		return
 	}
-	now := time.Now()
+	now := s.taskActivityNow()
 	running := map[[2]string]bool{}
 	closedTasks := map[[2]string]bool{}
 	for _, a := range s.doneTaskAgents() {
@@ -128,8 +133,15 @@ func (s *Service) closeIdleAgents(ctx context.Context, refused taskCloseRefused,
 				since = w.running // a new run can leave the previous run's idle timestamp behind
 			}
 			seen[key] = since
-			open, touched, userCheck := s.openTaskOf(key)
-			if userCheck || !idleCloseable(c, since, now, idle, open, touched) {
+			if idleclose.Busy(c) {
+				// The quiet clock starts after the work actually ends, not while it is still running.
+				seen[key] = now
+				continue
+			}
+			open, touched, userCheck, waiting := s.sessionTodoGate(key)
+			decision := idleclose.Closeable(c, since, now, idle, done,
+				idleclose.NewTaskProtection(open, touched, userCheck).WithDecisionWait(waiting))
+			if !decision.ShouldClose() {
 				continue
 			}
 			if s.sessionActivityReason(ctx, d.ID, c.SessionID, now) != "" {
@@ -139,6 +151,9 @@ func (s *Service) closeIdleAgents(ctx context.Context, refused taskCloseRefused,
 				continue
 			}
 			if s.retireAgent(ctx, refused, "idle", d.ID, c, now) {
+				if decision.Tier() == idleclose.TierDone {
+					s.logf("idle close: tier=done machine=%s session=%s quiet=%s", d.ID, c.SessionID, decision.Quiet().Round(time.Second))
+				}
 				delete(seen, key)
 			}
 		}

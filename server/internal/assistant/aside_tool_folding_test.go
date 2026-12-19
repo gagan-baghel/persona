@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -52,12 +53,7 @@ func asideDiscovery(t *testing.T, s *Service, session string, side bool) assista
 	if side {
 		query["tool_set"] = "aside"
 	}
-	raw, _ := json.Marshal(query)
-	res, handled, err := s.NodeRequest(t.Context(), "server", assistantwire.NodeMCPTools, raw)
-	if err != nil || !handled {
-		t.Fatalf("%s discovery handled=%t: %v", session, handled, err)
-	}
-	b, err := json.Marshal(res)
+	b, err := json.Marshal(privacyRequest(t, s, "server", assistantwire.NodeMCPTools, query))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +129,39 @@ func TestAsideToolsListIsItsSourcesByteForByte(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// A runtime side's id reaches the node's list while its start still waits on assistant.send. The backfill leaves it to
+// the start (#35008), so the side's first tool_set "aside" discovery is the one its source's recorded side gets; with
+// no side start in flight the backfill's guess stands, and the same claim from that conversation still fails closed.
+func TestAsideStartKeepsBackfillOffItsNewConversation(t *testing.T) {
+	s := asideFoldingService(t, false)
+	hub, rows := s.hub, s.devs.(*fleetDevs).machines["server"].sessions
+	listed := func(id string) assistantwire.MCPToolsReply {
+		rows = append(slices.Clone(rows), proto.Session{SessionID: id, Assistant: true})
+		s.devs.(*fleetDevs).setSessions("server", rows)
+		s.SessionsChanged(t.Context(), DeviceSessions{MachineID: "server", Sessions: rows})
+		settleOriginsBackfill(t, s)
+		return asideDiscovery(t, s, id, true)
+	}
+	var first assistantwire.MCPToolsReply
+	s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+		if p.Method != DeviceAssistantSend {
+			return hub.DeviceCall(ctx, p)
+		}
+		first = listed("side-new")
+		return json.Marshal(map[string]any{"session_id": "side-new"})
+	}}
+	if _, err := s.Start(t.Context(), StartParams{Text: "who is blocked?", Origin: OriginAside, OriginRef: "main1"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := asideDiscovery(t, s, "side-main1", true); len(first.Tools) == 0 || !bytes.Equal(advertisedTools(t, first), advertisedTools(t, want)) || !s.isAside(t.Context(), "side-new") {
+		t.Fatalf("the starting side's first discovery (%q) lists %d tools, its source's recorded side %d", first.Error, len(first.Tools), len(want.Tools))
+	}
+	stray := listed("stray")
+	if o, _ := s.originOf(t.Context(), "stray"); o == nil || o.Origin != OriginUser || o.By != originByBackfill || stray.Error == "" || len(stray.Tools) != 0 {
+		t.Fatalf("a conversation no side start is opening: origin %+v, discovery error %q with %d tools", o, stray.Error, len(stray.Tools))
 	}
 }
 

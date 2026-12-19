@@ -410,10 +410,15 @@ struct MeetingTranscriptionRuleTests {
     /// network counts as not Wi-Fi until the monitor first answers.
     @MainActor @Test func wifiOnlyIsTheSystemsRuleAndTheNetworkStartsUnknown() throws {
         #expect(MeetingNetwork().kind == .unknown)
-        let api = APIClient(config: ServerConfig(url: URL(string: "https://hub.invalid")!, token: "t"))
+        var api = APIClient(config: ServerConfig(url: URL(string: "https://hub.invalid")!, token: "t"))
+        api.clientMetadata = RequestClientMetadata(platform: .iOS, surface: .app, version: "1.4+55")
         let kept = MeetingAudioEndpoint.request(api, recording: UUID(), wifiOnly: true)
         #expect(!kept.allowsCellularAccess && !kept.allowsExpensiveNetworkAccess)
         #expect(kept.value(forHTTPHeaderField: "Authorization") == "Bearer t" && kept.url?.scheme == "wss")
+        #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
+        #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
+        #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
         let free = MeetingAudioEndpoint.request(api, recording: UUID(), wifiOnly: false)
         #expect(free.allowsCellularAccess && free.allowsExpensiveNetworkAccess, "cellular is allowed without the switch")
         var put = URLRequest(url: try #require(URL(string: "https://hub.invalid/api/v1/recordings/x/audio?at=0")))

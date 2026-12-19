@@ -3,5 +3,6 @@
   "edit_hint": "クリックして注釈を付けてから送信",
   "remove": "{name}を削除",
   "preparing": "{name}を準備中",
-  "cancel": "{name}をキャンセル"
+  "cancel": "{name}をキャンセル",
+  "split_into": "{count} 枚に分割"
 }

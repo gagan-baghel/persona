@@ -109,3 +109,57 @@ func TestDelegatedInspection(t *testing.T) {
 		}
 	}
 }
+
+// A read-only Claude dispatch runs in default (ask) mode rather than plan mode, so PermissionRequest cards
+// arrive with PermissionMode=default while the hub's resolved capability truth stays readonly.
+func TestReadonlyDefaultModePermissionRequests(t *testing.T) {
+	for _, legacyMode := range []string{"default", "plan"} {
+		level := capabilityadapt.ResolvedLevel("readonly", legacyMode).Level
+		if level != "readonly" {
+			t.Fatalf("ResolvedLevel(readonly, %q) = %q, want readonly", legacyMode, level)
+		}
+		if got := capabilityadapt.Level(true, legacyMode).Level; got != "readonly" {
+			t.Fatalf("Level(true, %q) = %q, want readonly", legacyMode, got)
+		}
+		// Write requests (even with verified=true) and plan exits are denied before a card is raised.
+		for _, tc := range []struct {
+			kind, tool string
+			verified   bool
+			wantReason string
+		}{
+			{"permission", "Write", true, "readonly_write"},
+			{"permission", "Edit", false, "readonly_write"},
+			{"permission", "Bash", false, "readonly_write"},
+			{"plan", "ExitPlanMode", false, "readonly_plan_exit"},
+		} {
+			r := capabilityadapt.VerifiedRule(level, tc.kind, tc.tool, false, false, tc.verified)
+			if r.Verdict != "deny" || r.Reason != tc.wantReason {
+				t.Fatalf("%s %s (verified=%v): got %+v, want deny/%s", legacyMode, tc.tool, tc.verified, r, tc.wantReason)
+			}
+		}
+		// Read-only inspections, safe Bash, and read-only Persona MCP tools are auto-allowed.
+		for _, tc := range []struct {
+			tool    string
+			persona bool
+			safe    bool
+		}{
+			{"Read", false, false},
+			{"WebFetch", false, false},
+			{"Bash", false, true},
+			{"persona_tools_search", true, false},
+			{"todo_decisions", true, false},
+			{"todo_repositories_get", true, false},
+		} {
+			r := capabilityadapt.Rule(level, "permission", tc.tool, tc.persona, tc.safe)
+			if r.Verdict != "allow" {
+				t.Fatalf("%s %s: got %+v, want allow", legacyMode, tc.tool, r)
+			}
+		}
+		// Non-pre-allowed Persona MCP tools (file_transfer, todo_create, folded persona_tool_call) defer to a permission card.
+		for _, tool := range []string{"file_transfer", "todo_create", "persona_tool_call"} {
+			if r := capabilityadapt.Rule(level, "permission", tool, true, false); r.Verdict != "defer" {
+				t.Fatalf("%s %s: got %+v, want defer", legacyMode, tool, r)
+			}
+		}
+	}
+}

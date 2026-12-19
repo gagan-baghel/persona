@@ -14,11 +14,14 @@ import (
 )
 
 func TestMachinesListFacts(t *testing.T) {
+	// The root wrapper shares the assistantwire rules: empty queries and ambiguous names match nothing.
+	for _, q := range []string{"", "shared"} {
+		if _, ok := machineNamed([]Device{{ID: ""}, {ID: "a", Name: "shared"}, {ID: "b", Name: "SHARED"}}, q); ok {
+			t.Fatalf("machineNamed(%q) unexpectedly matched", q)
+		}
+	}
 	f := newFakeHub()
-	f.devices = []Device{
-		{ID: "active", Name: "Active", Online: true, Reachable: true},
-		{ID: "stale", Name: "Stale", Online: true, Reachable: true},
-		{ID: "offline", Name: "Offline"},
+	f.devices = []Device{{ID: "active", Name: "Active", Online: true, Reachable: true}, {ID: "stale", Name: "Stale", Online: true, Reachable: true}, {ID: "offline", Name: "Offline"},
 		{ID: "pending", Name: "Pending", Online: true},
 	}
 	f.devicesFull = true
@@ -26,12 +29,10 @@ func TestMachinesListFacts(t *testing.T) {
 	f.sessions["active"] = []proto.Session{{SessionID: "one", Status: proto.StatusWorking}, {SessionID: "archived", Status: proto.StatusWorking, Archived: true}, {SessionID: "idle", Status: proto.StatusIdle}}
 	f.sessions["stale"] = nil
 	cpu, load, outdated := 0.0, 1.5, false
-	d := &resourceDevs{fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{
-		"active": {System: &proto.System{Name: "Example OS", Cores: 8}},
-		"stale":  {}, "offline": {Error: "connection timed out"}, "pending": {},
-	}, samples: map[string]*proto.MetricSample{
-		"active": {T: time.Now().Unix(), CPU: &cpu, Load: &load, MemTotal: 100, MemUsed: 40, SwapTotal: 50, SwapUsed: 10, DiskTotal: 200, DiskUsed: 150},
-		"stale":  {T: time.Now().Add(-31 * time.Second).Unix(), CPU: &cpu, MemTotal: 100, MemUsed: 40},
+	d := &resourceDevs{fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{"active": {System: &proto.System{Name: "Example OS", Cores: 8}},
+		"stale": {}, "offline": {Error: "connection timed out"}, "pending": {},
+	}, samples: map[string]*proto.MetricSample{"active": {T: time.Now().Unix(), CPU: &cpu, Load: &load, MemTotal: 100, MemUsed: 40, SwapTotal: 50, SwapUsed: 10, DiskTotal: 200, DiskUsed: 150},
+		"stale": {T: time.Now().Add(-31 * time.Second).Unix(), CPU: &cpu, MemTotal: 100, MemUsed: 40},
 	}, versions: map[string]*bool{"active": &outdated}}
 	d.add("active", "Active")
 	d.setSessions("active", f.sessions["active"])
@@ -39,9 +40,8 @@ func TestMachinesListFacts(t *testing.T) {
 	s := newTestService(t, f)
 	s.devs = d
 	s.models().HealthState().Loaded = true
-	s.models().HealthState().Recs = map[string]*models.LauncherHealth{
-		"active/broken": {Machine: "active", Launcher: "broken", State: models.HealthFailing, CheckedAt: time.Now()},
-		"active/old":    {Machine: "active", Launcher: "old", State: models.HealthFailing, CheckedAt: time.Now().Add(-24 * time.Hour)},
+	s.models().HealthState().Recs = map[string]*models.LauncherHealth{"active/broken": {Machine: "active", Launcher: "broken", State: models.HealthFailing, CheckedAt: time.Now()},
+		"active/old": {Machine: "active", Launcher: "old", State: models.HealthFailing, CheckedAt: time.Now().Add(-24 * time.Hour)},
 	}
 	text, err := s.runTool(context.Background(), "", "", "machines_list", json.RawMessage(`{}`))
 	if err != nil {
@@ -136,11 +136,9 @@ func TestMachinesListBatteryAndTemp(t *testing.T) {
 	f := newFakeHub()
 	f.devices = []Device{{ID: "laptop", Online: true, Reachable: true}, {ID: "desktop", Online: true, Reachable: true}}
 	batt, chg, temp := 88.0, true, 54.2
-	d := &resourceDevs{
-		fleetDevs: newFleetDevs(),
-		machines:  map[string]*proto.Machine{"laptop": {}, "desktop": {}},
-		samples: map[string]*proto.MetricSample{
-			"laptop":  {T: time.Now().Unix(), MemTotal: 100, DiskTotal: 100, BatteryPercent: &batt, BatteryCharging: &chg, TempC: &temp},
+	d := &resourceDevs{fleetDevs: newFleetDevs(),
+		machines: map[string]*proto.Machine{"laptop": {}, "desktop": {}},
+		samples: map[string]*proto.MetricSample{"laptop": {T: time.Now().Unix(), MemTotal: 100, DiskTotal: 100, BatteryPercent: &batt, BatteryCharging: &chg, TempC: &temp},
 			"desktop": {T: time.Now().Unix(), MemTotal: 100, DiskTotal: 100},
 		},
 	}
@@ -176,16 +174,12 @@ func TestMachinesListBatteryAndTemp(t *testing.T) {
 
 func TestMachinesListSilentNodeIsNotOnline(t *testing.T) {
 	f := newFakeHub()
-	f.devices = []Device{
-		{ID: "mini", Name: "Mini", Online: true, Reachable: true},
-		{ID: "fresh", Name: "Fresh", Online: true, Reachable: true},
+	f.devices = []Device{{ID: "mini", Name: "Mini", Online: true, Reachable: true}, {ID: "fresh", Name: "Fresh", Online: true, Reachable: true},
 		{ID: "reconnected", Name: "Reconnected", Online: true, Reachable: true},
 	}
 	f.devicesFull = true
 	d := &resourceDevs{fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{"mini": {}, "fresh": {}, "reconnected": {}},
-		samples: map[string]*proto.MetricSample{
-			"mini":        {T: time.Now().Add(-27 * time.Minute).Unix()},
-			"fresh":       {T: time.Now().Add(-20 * time.Second).Unix()},
+		samples: map[string]*proto.MetricSample{"mini": {T: time.Now().Add(-27 * time.Minute).Unix()}, "fresh": {T: time.Now().Add(-20 * time.Second).Unix()},
 			"reconnected": {T: time.Now().Add(-27 * time.Minute).Unix()},
 		}, versions: map[string]*bool{}}
 	for _, id := range []string{"mini", "fresh", "reconnected"} {

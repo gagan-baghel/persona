@@ -1,6 +1,8 @@
 /**
- * Pure TypeScript helpers for `#21333` External Claude Fork / Takeover:
- * - Reads `Session.capabilities.claude_takeover` (`{ running, can_resume, reason? }`)
+ * Pure TypeScript helpers for unified driver takeover (`w7-f5`) and `#21333` External Claude Fork / Takeover:
+ * - Reads driver-level `DriverTakeoverWire` (`claude` | `codex` | `driver`) via `DriverDescriptor`
+ * - Reads per-session `Session.capabilities.claude_takeover` and `Session.capabilities.takeover`
+ *   (`{ running, can_resume, reason? }`)
  * - Prepare (`GET /api/v1/machines/{mid}/claude/{sid}/takeover`)
  * - Commit (`POST /api/v1/machines/{mid}/claude/{sid}/takeover` with `{ token, confirm_stop }`)
  * - Refusal handling (`claude_takeover_fork_only`, `claude_takeover_expired`, `claude_takeover_changed`,
@@ -9,6 +11,23 @@
  *
  * Zero ArkUI imports so Node host tests and ArkTS can import directly.
  */
+
+import {
+  DRIVER_FAMILY_CLAUDE,
+  DRIVER_FAMILY_CODEX,
+  DRIVER_TAKEOVER_CLAUDE,
+  DRIVER_TAKEOVER_CODEX,
+  DRIVER_TAKEOVER_DRIVER,
+  DRIVER_TAKEOVER_UNKNOWN,
+  extractDriverDescriptor,
+  resolveDriver,
+  resolveTakeoverCapability
+} from './DriverDescriptor.ts';
+import type { DriverDescriptorWire, DriverTakeoverKind } from './DriverDescriptor.ts';
+
+// Re-exported so model layers that already import this takeover module can compare
+// against the wired Codex transport kind without a second core import edge.
+export { DRIVER_TAKEOVER_CODEX };
 
 export type ClaudeTakeoverReason = 'desktop' | 'writer_busy' | 'unavailable' | string;
 
@@ -25,6 +44,15 @@ export interface ClaudeTakeoverCapability {
   readonly running: boolean;
   readonly can_resume: boolean;
   readonly reason: string;
+}
+
+/** Unified session-level takeover capability combining driver descriptor kind with per-session eligibility (`w7-f5`). */
+export interface SessionTakeoverCapability {
+  readonly kind: DriverTakeoverKind;
+  readonly running: boolean;
+  readonly can_resume: boolean;
+  readonly reason: string;
+  readonly driverSupported: boolean;
 }
 
 export interface ClaudeTakeoverPlan {
@@ -64,12 +92,7 @@ function bool(rec: Record<string, Object>, key: string, fallback: boolean = fals
   return typeof value === 'boolean' ? value : fallback;
 }
 
-export function extractClaudeTakeoverCapability(
-  sessionData: Record<string, Object> | undefined
-): ClaudeTakeoverCapability | null {
-  if (!sessionData) return null;
-  const caps = asRecord(sessionData['capabilities']);
-  const raw = asRecord(caps['claude_takeover']);
+function readTakeoverBlock(raw: Record<string, Object>): ClaudeTakeoverCapability | null {
   if (Object.keys(raw).length === 0) return null;
   if (typeof raw['running'] !== 'boolean' && typeof raw['can_resume'] !== 'boolean') return null;
   return {
@@ -79,18 +102,118 @@ export function extractClaudeTakeoverCapability(
   };
 }
 
-export function isClaudeTakeoverOffered(
+/**
+ * Extracts the unified takeover capability for a session across Claude, Codex, and
+ * descriptor-declared extension drivers (`w7-f5`). Descriptor `takeover.supported === false`
+ * disables takeover; older hubs without a descriptor fall back to built-in family rules.
+ */
+export function extractSessionTakeoverCapability(
+  sessionData: Record<string, Object> | undefined,
+  descriptor?: DriverDescriptorWire
+): SessionTakeoverCapability | null {
+  if (!sessionData) return null;
+  const effectiveDescriptor = descriptor ?? extractDriverDescriptor(sessionData);
+  const agent = str(sessionData, 'agent').trim();
+  const agentType = str(sessionData, 'agent_type').trim();
+  const launcher = str(sessionData, 'launcher').trim();
+  const sourceKind = str(sessionData, 'source_kind').trim();
+  const driverCap = effectiveDescriptor
+    ? resolveTakeoverCapability(effectiveDescriptor)
+    : resolveTakeoverCapability({ agent, agentType, launcher, sourceKind });
+
+  if (effectiveDescriptor?.takeover !== undefined && !driverCap.supported) {
+    return null;
+  }
+
+  const caps = asRecord(sessionData['capabilities']);
+  const claudeBlock = readTakeoverBlock(asRecord(caps['claude_takeover']));
+  if (claudeBlock) {
+    const kind: DriverTakeoverKind = driverCap.supported && driverCap.kind ? driverCap.kind : DRIVER_TAKEOVER_CLAUDE;
+    return {
+      kind,
+      running: claudeBlock.running,
+      can_resume: claudeBlock.can_resume,
+      reason: claudeBlock.reason,
+      driverSupported: true
+    };
+  }
+
+  const genericRaw = asRecord(caps['takeover']);
+  if (Object.keys(genericRaw).length > 0) {
+    const resolved = resolveDriver({ agent, agentType, launcher, sourceKind, driver: effectiveDescriptor });
+    let kind: DriverTakeoverKind = driverCap.supported ? driverCap.kind : DRIVER_TAKEOVER_UNKNOWN;
+    if (!kind) {
+      if (resolved.family === DRIVER_FAMILY_CODEX || sourceKind.toLowerCase().startsWith('codex')) {
+        kind = DRIVER_TAKEOVER_CODEX;
+      } else if (resolved.family === DRIVER_FAMILY_CLAUDE) {
+        kind = DRIVER_TAKEOVER_CLAUDE;
+      }
+    }
+    if (!kind) return null;
+    return {
+      kind,
+      running: bool(genericRaw, 'running', false),
+      can_resume: bool(genericRaw, 'can_resume', false),
+      reason: str(genericRaw, 'reason').trim(),
+      driverSupported: driverCap.supported || kind === DRIVER_TAKEOVER_CODEX || kind === DRIVER_TAKEOVER_CLAUDE
+    };
+  }
+
+  return null;
+}
+
+export function isSessionTakeoverOffered(
   connected: boolean,
   rowKind: string,
   machineId: string,
   canSend: boolean,
-  sessionData: Record<string, Object> | undefined
+  sessionData: Record<string, Object> | undefined,
+  descriptor?: DriverDescriptorWire
 ): boolean {
   if (!connected || rowKind !== 'session' || !machineId || canSend || !sessionData) return false;
   if (bool(sessionData, 'assistant', false) || bool(sessionData, 'archived', false) || bool(sessionData, 'deleted', false)) {
     return false;
   }
-  return extractClaudeTakeoverCapability(sessionData) !== null;
+  return extractSessionTakeoverCapability(sessionData, descriptor) !== null;
+}
+
+export function sessionTakeoverPath(kind: DriverTakeoverKind, machineId: string, sessionId: string): string {
+  const mid = encodeURIComponent((machineId || '').trim());
+  const sid = encodeURIComponent((sessionId || '').trim());
+  if (!mid || !sid) return '';
+  if (kind === DRIVER_TAKEOVER_CLAUDE) return '/api/v1/machines/' + mid + '/claude/' + sid + '/takeover';
+  if (kind === DRIVER_TAKEOVER_CODEX) return '/api/v1/machines/' + mid + '/codex/' + sid + '/takeover';
+  if (kind === DRIVER_TAKEOVER_DRIVER) return '/api/v1/machines/' + mid + '/sessions/' + sid + '/takeover';
+  return '';
+}
+
+export function extractClaudeTakeoverCapability(
+  sessionData: Record<string, Object> | undefined,
+  descriptor?: DriverDescriptorWire
+): ClaudeTakeoverCapability | null {
+  if (!sessionData) return null;
+  const effectiveDescriptor = descriptor ?? extractDriverDescriptor(sessionData);
+  if (effectiveDescriptor?.takeover !== undefined) {
+    const cap = resolveTakeoverCapability(effectiveDescriptor);
+    if (!cap.supported || (cap.kind && cap.kind !== DRIVER_TAKEOVER_CLAUDE)) return null;
+  }
+  const caps = asRecord(sessionData['capabilities']);
+  return readTakeoverBlock(asRecord(caps['claude_takeover']));
+}
+
+export function isClaudeTakeoverOffered(
+  connected: boolean,
+  rowKind: string,
+  machineId: string,
+  canSend: boolean,
+  sessionData: Record<string, Object> | undefined,
+  descriptor?: DriverDescriptorWire
+): boolean {
+  if (!connected || rowKind !== 'session' || !machineId || canSend || !sessionData) return false;
+  if (bool(sessionData, 'assistant', false) || bool(sessionData, 'archived', false) || bool(sessionData, 'deleted', false)) {
+    return false;
+  }
+  return extractClaudeTakeoverCapability(sessionData, descriptor) !== null;
 }
 
 export function canForkFallbackForClaudeTakeover(

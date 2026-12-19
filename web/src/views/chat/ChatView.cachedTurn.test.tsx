@@ -47,7 +47,7 @@ const { setToken } = await import("../../lib/api");
 const { clearFeedCache, feedCacheScope, writeFeedCache, writeMemoryPage } = await import("../../lib/feed-cache");
 const { jumpWhenOpen } = await import("../../lib/forward");
 const { t } = await import("../../i18n");
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();

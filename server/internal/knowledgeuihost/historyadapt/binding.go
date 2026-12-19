@@ -86,7 +86,7 @@ func (b binding) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
 	}
 	out := make([]bgjobwire.JobSnapshot, len(raw))
 	for i, j := range raw {
-		out[i] = bgjobwire.JobSnapshot{JobKey: j.JobKey, State: bgjobwire.JobState(j.State), ApprovedAt: j.ApprovedAt, ProgressAt: j.ProgressAt, Cursor: j.Cursor, Processed: j.Processed, Total: j.Total, ResumeAt: j.ResumeAt, ReasonCode: j.ReasonCode, Summary: j.Summary, ActionHint: j.ActionHint}
+		out[i] = bgjobwire.JobSnapshot{JobKey: j.JobKey, State: bgjobwire.JobState(j.State), ApprovedAt: j.ApprovedAt, ProgressAt: j.ProgressAt, Cursor: j.Cursor, Processed: j.Processed, Total: j.Total, ResumeAt: j.ResumeAt, Since: j.Since, ReasonCode: j.ReasonCode, Summary: j.Summary, ActionHint: j.ActionHint, Expected: j.Expected}
 	}
 	return out
 }

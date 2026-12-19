@@ -192,17 +192,6 @@ func TestTodoSnapshotIgnoresTitleStatusMarks(t *testing.T) {
 	}
 }
 
-func TestTodoAgentTitleDropsStatusMark(t *testing.T) {
-	for in, want := range map[string]string{
-		"◐ Claude Code": "Claude Code", "⠙ fix": "fix", "✳ waiting": "waiting", " ◑  spaced ": "spaced",
-		"Claude Code": "Claude Code", "a fix": "a fix", "1 step": "1 step", "中 文": "中 文", "◐": "◐", "": "",
-	} {
-		if got := todoAgentTitle(in); got != want {
-			t.Errorf("todoAgentTitle(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // A device that may only answer (the watch) writes no todo.
 func TestTodoRoutesReadOnlyForbidden(t *testing.T) {
 	e := newTodoEnv(t, nil)

@@ -25,7 +25,7 @@ const validCounts = (counts: ListCounts | undefined): counts is ListCounts => !!
 // todo: `sessions_todo` (#6662), a to-do's id or "none"; waiting, pane_source and exclude_pane_source: the sidebar's
 // quick filters (`sessions_quick_filters`, #6662); just_finished: the Just finished rows or the other seen ones
 // (`sessions_just_finished`, #9751)
-const FILTER_KEYS = ["state", "machine_id", "project", "group", "source", "provider", "q", "parent_session_id", "parent_machine_id", "todo", "waiting", "pane_source", "exclude_pane_source", "just_finished", "agent_introduced"] as const;
+const FILTER_KEYS = ["state", "machine_id", "project", "group", "source", "provider", "q", "parent_session_id", "parent_machine_id", "todo", "waiting", "pane_source", "exclude_pane_source", "just_finished", "agent_introduced", "background_unread"] as const;
 /** The filters that take several values, each a machine and value pair spelled as a JSON array (`sessions_catalog`,
  * docs/protocol/protocol.md "Projects and spaces"): the rows at any of the places, in any of the spaces. */
 const PAIR_KEYS = ["place", "space"] as const;
@@ -69,6 +69,8 @@ export interface ListCounts {
   supervisor_held?: number;
   /** How many of `state.unread` were introduced by an agent (`sessions_agent_introduced`); absent when none. */
   agent_introduced_unread?: number;
+  /** How many of `state.unread` are folded under selective quiet rules (`sessions_background_unread`); absent when none. */
+  background_unread?: number;
   revision: string;
 }
 export interface ListPage<T> {
@@ -131,6 +133,10 @@ export interface SessionListOptions<T> {
   hiddenWindowMs?: number;
 }
 
+/** What a list read's first page brings besides its rows: the query keys it is asked with, and the answer handed over
+ *  (lib/space-order.ts takes the Agents list's space order from the list's own reads). `take` must not throw. */
+export interface PageRider { query(): Record<string, string>; take(page: Readonly<Record<string, unknown>>): void }
+
 /** What a `sessions_list` hint says of the change it follows (`sessions_list_changes`, #6685): the revision before it,
  *  the one it reaches, and the rows changed in between as `[machine_id, session_id]`. */
 export interface ListChangeHint { revision?: unknown; since?: unknown; changed?: unknown }
@@ -178,6 +184,7 @@ export class SessionList<T> {
   private counted: boolean;
   private schedule?: SessionListOptions<T>["schedule"];
   private onRefresh?: () => void;
+  private rider?: PageRider;
   private presentation?: SessionListPresentation<T>;
   private presented: readonly T[] = [];
   // Remember admission after a filter exit removes the row. A later filter entrance is not a creation in the hub's
@@ -215,6 +222,8 @@ export class SessionList<T> {
   isCrossMachineHierarchy(): boolean { return this.crossMachineHierarchy; }
   /** For a list over the same collection, e.g. a filtered copy of this one. */
   usesPageCounts(): boolean { return this.pageCounts(); }
+  /** Rides on the first page of every later first or delta read (PageRider); undefined: none. */
+  setRider(rider?: PageRider): void { this.rider = rider; }
 
   /** Give an already shared root the same stable presentation as its filtered copies, without replacing its baseline. */
   setPresentation(presentation: SessionListPresentation<T> | undefined): void {
@@ -439,10 +448,11 @@ export class SessionList<T> {
     return error instanceof ApiError && error.status === 409 && ["cursor_expired", "revision_expired"].includes(error.code ?? "");
   }
 
-  private async page(generation: number, extra: Record<string, string> = {}): Promise<ListPage<T> | null> {
+  private async page(generation: number, extra: Record<string, string> = {}, ride = false): Promise<ListPage<T> | null> {
+    const rider = ride ? this.rider : undefined;
     let response: Partial<ListPage<T>>;
     try {
-      response = await api<Partial<ListPage<T>>>(this.query({ summary: this.summary ? "1" : "0", limit: String(PAGE_SIZE), ...extra }), { signal: this.signal() });
+      response = await api<Partial<ListPage<T>>>(this.query({ summary: this.summary ? "1" : "0", limit: String(PAGE_SIZE), ...extra, ...rider?.query() }), { signal: this.signal() });
     } catch (error) {
       if (!this.current(generation)) return null;
       if (!this.unsupported(error)) throw error;
@@ -458,6 +468,7 @@ export class SessionList<T> {
     if (!Array.isArray(response.sessions) || !response.revision || (response.has_more && !response.next_cursor)) {
       throw new Error(t("paged-agents.invalid_page"));
     }
+    if (rider && rider === this.rider) rider.take(response);
     return response as ListPage<T>;
   }
 
@@ -516,7 +527,7 @@ export class SessionList<T> {
   }
 
   private async readFirst(generation: number, withCounts = false): Promise<void> {
-    const page = await this.page(generation, withCounts ? { with_counts: "1" } : {});
+    const page = await this.page(generation, withCounts ? { with_counts: "1" } : {}, true);
     if (!page || !this.current(generation)) return;
     const counts = withCounts ? await this.pageCountsOrRead(generation, page) : undefined;
     if (!this.current(generation)) return;
@@ -544,7 +555,7 @@ export class SessionList<T> {
     let counts: ListCounts | undefined;
     const cursors = new Set<string>();
     do {
-      const page = await this.page(generation, { since, ...(cursor ? { cursor } : {}), ...(first && withCounts ? { with_counts: "1" } : {}) });
+      const page = await this.page(generation, { since, ...(cursor ? { cursor } : {}), ...(first && withCounts ? { with_counts: "1" } : {}) }, first);
       if (!page || !this.current(generation)) return null;
       if (first && withCounts) {
         counts = await this.pageCountsOrRead(generation, page);

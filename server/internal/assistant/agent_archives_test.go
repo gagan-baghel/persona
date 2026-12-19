@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -170,7 +171,7 @@ func TestAgentArchiveBusyUnanswerableClaudeBg(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := base
 			tc.change(&s)
-			if got := agentArchiveBusy(s); got != tc.busy {
+			if got := archiveread.ArchiveBusy(s); got != tc.busy {
 				t.Fatalf("agentArchiveBusy = %v, want %v", got, tc.busy)
 			}
 		})
@@ -245,12 +246,12 @@ func TestAgentSessionArchiveValidation(t *testing.T) {
 		{Background: []proto.BackgroundTask{{ID: "pending"}}}, {Workflows: []proto.Workflow{{Running: true}}},
 		{State: proto.StateNeedsYou},
 	} {
-		if !agentArchiveBusy(variant) {
+		if !archiveread.ArchiveBusy(variant) {
 			t.Fatalf("busy session accepted: %+v", variant)
 		}
 	}
 	// A finished turn awaiting the user's reply is idle: archiving it is the user's answer ("Delete chat" took it too).
-	if agentArchiveBusy(proto.Session{AwaitsReply: true, Status: proto.StatusIdle, Background: []proto.BackgroundTask{{Kind: "shell", Daemon: true}}}) {
+	if archiveread.ArchiveBusy(proto.Session{AwaitsReply: true, Status: proto.StatusIdle, Background: []proto.BackgroundTask{{Kind: "shell", Daemon: true}}}) {
 		t.Fatal("an idle agent awaiting a reply with only a daemon counted as busy")
 	}
 	for _, variant := range []struct {

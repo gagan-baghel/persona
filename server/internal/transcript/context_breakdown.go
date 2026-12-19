@@ -33,14 +33,33 @@ type ContextStats struct {
 	ToolsBytes        int64
 	ConversationBytes int64
 	ToolOutputBytes   int64
+	// FailedTurns counts model-error records seen in the window; WorkTurns counts replies or tool calls that show
+	// real model progress. Together they identify a window made only of failed replays, whose missing bytes cannot
+	// be assumed to be system prompt.
+	FailedTurns       int
+	WorkTurns         int
 	CompactedInWindow bool
 	Native            *proto.ContextBreakdown
 }
 
-// Empty reports whether no transcript category bytes or native breakdown have been observed.
+// Empty reports whether no transcript category bytes, turn evidence or native breakdown have been observed.
 func (s ContextStats) Empty() bool {
-	return s.SystemBytes == 0 && s.ToolsBytes == 0 && s.ConversationBytes == 0 && s.ToolOutputBytes == 0 && s.Native == nil
+	return s.SystemBytes == 0 && s.ToolsBytes == 0 && s.ConversationBytes == 0 && s.ToolOutputBytes == 0 &&
+		s.FailedTurns == 0 && s.WorkTurns == 0 && s.Native == nil
 }
+
+// NoWorkErrorTail reports that every model turn observed since compaction was an error and none produced a reply or
+// tool call. In that state contextTokens usually describes the request that failed (or an older usage report), while
+// the scanned error lines carry almost none of the real prefix; filling that whole gap as system context is misleading.
+func (s ContextStats) NoWorkErrorTail() bool {
+	return s.FailedTurns > 0 && s.WorkTurns == 0
+}
+
+// ObserveFailedModelTurn records an API-error or synthetic failure line in the current window.
+func (m *Meta) ObserveFailedModelTurn() { m.ContextStats.FailedTurns++ }
+
+// ObserveModelWork records a real assistant reply or tool call in the current window.
+func (m *Meta) ObserveModelWork() { m.ContextStats.WorkTurns++ }
 
 // ResetCompacted clears pre-compaction category accumulators and marks that compaction occurred
 // within the current scan window.
@@ -49,6 +68,8 @@ func (s *ContextStats) ResetCompacted() {
 	s.ToolsBytes = 0
 	s.ConversationBytes = 0
 	s.ToolOutputBytes = 0
+	s.FailedTurns = 0
+	s.WorkTurns = 0
 	s.CompactedInWindow = true
 	s.Native = nil
 }
@@ -438,6 +459,69 @@ func (m *Meta) observeUserText(text string, isMeta bool) {
 	m.ContextStats.ConversationBytes += w
 }
 
+// observeSystemAttachment counts engine-injected attachment text that is part of the model's system context.
+// Queued user commands and task notifications are deliberately excluded: those are conversation input, not rules.
+func (m *Meta) observeSystemAttachment(a *attachment) {
+	if m == nil || a == nil {
+		return
+	}
+	var raw json.RawMessage
+	switch a.Type {
+	case "instructions": // instruction files (CLAUDE.md, rules, AGENTS.md)
+		raw = a.Files
+	case "skill_listing", "nested_memory", "hook_additional_context":
+		raw = a.Content
+	case "session_context":
+		raw = a.Context
+	case "mcp_instructions_delta":
+		raw = a.AddedBlocks
+	case "agent_listing_delta":
+		raw = a.AddedLines
+	case "prompt_snapshot":
+		raw = a.SystemPrompt
+	case "deferred_tools_delta":
+		m.ContextStats.ToolsBytes += weightedJSONStringBytes(a.AddedLines)
+		return
+	default:
+		return
+	}
+	m.ContextStats.SystemBytes += weightedJSONStringBytes(raw)
+}
+
+// weightedJSONStringBytes weighs every string inside a JSON attachment payload without retaining a decoded copy.
+// Object keys, numbers and booleans carry no model text and are ignored.
+func weightedJSONStringBytes(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return estimateWeightedBytes(text)
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return 0
+	}
+	var total int64
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			total += estimateWeightedBytes(x)
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		case map[string]any:
+			for _, item := range x {
+				walk(item)
+			}
+		}
+	}
+	walk(value)
+	return total
+}
+
 // observeToolContext accounts for unclipped tool name, raw JSON input, and raw tool output.
 func (m *Meta) observeToolContext(name string, input json.RawMessage, output string) {
 	if m == nil {
@@ -561,9 +645,30 @@ func BuildContextBreakdown(stats ContextStats, contextTokens, contextWindow, aut
 	}
 
 	out := &proto.ContextBreakdown{Source: proto.ContextBreakdownEstimated}
-	if fullWindow && observed <= contextTokens {
-		// All transcript turns since session start or last compaction were observed.
-		// The unrecorded prefix (system prompt, rules, and engine-injected context) makes up the gap.
+	if stats.NoWorkErrorTail() && observed <= contextTokens {
+		// Failed replay lines are sparse evidence about a much larger request. Report only the categories actually
+		// measured and leave the remainder unattributed: scaling observed bytes up to contextTokens would amplify a
+		// heuristic by a large factor, and assigning the gap to system prompt fabricates the biggest category. The
+		// report is deliberately partial: nil category pointers mean unobserved, and contextTokens minus the reported
+		// categories is the unattributed gap. Clients infer partiality from the missing categories, so no new field is
+		// needed.
+		if estSys > 0 {
+			out.SystemAndRules = proto.Int(estSys)
+		}
+		if estTools > 0 {
+			out.ToolsAndMCP = proto.Int(estTools)
+		}
+		if estConv > 0 {
+			out.Conversation = proto.Int(estConv)
+		}
+		if estToolOut > 0 {
+			out.ToolOutputs = proto.Int(estToolOut)
+		}
+	} else if fullWindow && observed <= contextTokens {
+		// The whole window since session start or last compaction was observed and the first branch already handled a
+		// failed-only tail. The unrecorded prefix (system prompt, rules, and engine-injected context) makes up the gap.
+		// Observed categories keep their measured size; proportional apportionment belongs only to the else branch,
+		// when the heuristic exceeds contextTokens or the scan covered a bounded tail instead of the full window.
 		sysTotal := estSys + (contextTokens - observed)
 		if sysTotal > 0 || estSys > 0 {
 			out.SystemAndRules = proto.Int(sysTotal)

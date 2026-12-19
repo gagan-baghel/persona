@@ -144,7 +144,7 @@ func (c *Component) FollowStarts(ctx context.Context, d assistantwire.DeviceSess
 		sess := &d.Sessions[i]
 		key := [2]string{d.MachineID, sess.SessionID}
 		switch {
-		case sess.Starting && sess.PendingSwitch != nil:
+		case sess.Starting && sess.PendingSwitchValue() != nil:
 			// A running Agent moving to another launcher (node/launcher_switch.go), listed as starting meanwhile on the
 			// launcher it moves to: not followed. The row listed after it may run on either launcher (back on its own
 			// one when the new one did not come up: a start of the own launcher that worked, but not of the one this

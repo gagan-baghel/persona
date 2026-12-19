@@ -6,6 +6,7 @@ import { api, enc } from "./api";
 import { FILE_RE, findContextBlocks } from "./compatibility";
 import { contextXML } from "./context-xml";
 import { sendDraft, splitQuotes } from "./drafts";
+import { resolveDriver } from "./driver-descriptor";
 import { activityOf } from "./format";
 import { splitInlineTrailer } from "./inline-mentions";
 import { injectedOf } from "./injected";
@@ -16,7 +17,7 @@ import { promptsOf, rewindDone, rewindSession, rewindTarget, type RewindReason, 
 import { takeCheckpointTurn } from "./rewind-checkpoints";
 import { stateName } from "./state-labels";
 import { isInterjectContext, parseUserText, replaceUserContextBlocks, tagAttrs, withoutViewErrors, type UserMessage } from "./turns";
-import type { BranchPayload, Item, Session, SessionCapabilities } from "./types";
+import type { BranchPayload, DriverDescriptorWire, Item, Session, SessionCapabilities } from "./types";
 
 export type RewindEditActionLabel = "edit" | "edit_as_new" | "none";
 
@@ -56,6 +57,7 @@ export interface RewindEditSessionInput {
   switching?: boolean;
   local_sending?: boolean;
   capabilities?: SessionCapabilities | null;
+  driver?: DriverDescriptorWire;
 }
 
 export interface RewindEditItemInput {
@@ -151,7 +153,12 @@ export function evaluateRewindEdit(input: RewindEditEligibilityInput): RewindEdi
   } else if (caps?.rewind !== undefined) {
     rewindSupported = Boolean(caps.rewind);
   } else {
-    rewindSupported = !s.source_kind && (!s.agent || s.agent === "claude");
+    const resolved = resolveDriver({ agent: s.agent, source_kind: s.source_kind, driver: s.driver });
+    if (resolved.fromDescriptor && resolved.descriptor?.behaviors?.rewind === true) {
+      rewindSupported = !s.source_kind;
+    } else {
+      rewindSupported = !s.source_kind && (!s.agent || s.agent === "claude");
+    }
   }
   if (!rewindSupported) return editAsNew("unsupported", imageOnly);
 
@@ -212,8 +219,9 @@ export function evaluateRewindEdit(input: RewindEditEligibilityInput): RewindEdi
 
 /** Whether a terminal Claude session still needs the post-rewind box settle delay + clear_draft (#4605). */
 export function needsTerminalDraftSettle(session: Session | undefined, assistant?: boolean): boolean {
-  if (assistant || session?.assistant || !session) return false;
-  return !session.source_kind && (!session.agent || session.agent === "claude");
+  if (assistant || session?.assistant || !session || session.source_kind) return false;
+  const resolved = resolveDriver(session);
+  return resolved.fromDescriptor ? resolved.knownFamily === "claude" : (!session.agent || session.agent === "claude");
 }
 
 /** Human-readable localized label for a rewind/edit block code (or already-localized string passthrough). */
@@ -520,6 +528,7 @@ export function lastEditableInPlaceMessage(
       switching: session.switching,
       local_sending: Boolean(opts?.localSending || session.compaction?.state === "running"),
       capabilities: session.capabilities ?? null,
+      driver: session.driver,
     },
     item: {
       id: last.id,

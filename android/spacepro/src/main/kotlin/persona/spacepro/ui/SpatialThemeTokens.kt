@@ -69,6 +69,7 @@ import com.pico.spatial.ui.design.ColorScheme
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.IconButtonDefaults
+import com.pico.spatial.ui.design.LocalContentColor
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.defaultColorScheme
@@ -286,6 +287,9 @@ data class SpatialPalette(
     val assistantCardSurface: Color,
     val controlFill: Color,
     val accent: Color,
+    val accentFill: Color,
+    val onAccent: Color,
+    val strongAccentInk: Color,
     val needsYouDot: Color,
     val needsYouText: Color,
     val workingDot: Color,
@@ -296,6 +300,7 @@ data class SpatialPalette(
     val cautionContainer: Color,
     val cautionText: Color,
     val dangerAccent: Color,
+    val onDangerAccent: Color,
     val dangerContainer: Color,
     val primaryInk: Color,
     val secondaryInk: Color,
@@ -331,16 +336,20 @@ object SpatialPalettes {
         assistantCardSurface = Color(0x00FFFFFF),
         controlFill = Color(0xDCE6E9EE),
         accent = Color(0xFF007AFF),
+        accentFill = Color(0xFF0056B8),
+        onAccent = Color.White,
+        strongAccentInk = Color(0xFF0051A8),
         needsYouDot = Color(0xFF007AFF),
         needsYouText = Color(0xFF0064C8),
         workingDot = Color(0xFFE8890C),
-        workingText = Color(0xFFA35A00),
+        workingText = Color(0xFF8A4A00),
         unreadDot = Color(0xFF30A46C),
-        unreadText = Color(0xFF1D7A4C),
-        positiveText = Color(0xFF248A3D),
+        unreadText = Color(0xFF15693F),
+        positiveText = Color(0xFF166B2F),
         cautionContainer = Color(0xF5FFF5E3),
         cautionText = Color(0xFF964F00),
         dangerAccent = Color(0xFFB81D18),
+        onDangerAccent = Color.White,
         dangerContainer = Color(0xF5FFEEEE),
         primaryInk = Color(0xFF0D0D0D),
         secondaryInk = Color(0xFF454A52),
@@ -375,6 +384,9 @@ object SpatialPalettes {
         assistantCardSurface = Color(0x00000000),
         controlFill = Color(0xD9333336),
         accent = Color(0xFF0A84FF),
+        accentFill = Color(0xFF0A54B8),
+        onAccent = Color.White,
+        strongAccentInk = Color(0xFF6BB5FF),
         needsYouDot = Color(0xFF0A84FF),
         needsYouText = Color(0xFF409CFF),
         workingDot = Color(0xFFFFB224),
@@ -385,6 +397,7 @@ object SpatialPalettes {
         cautionContainer = Color(0xEB36250B),
         cautionText = Color(0xFFFFC24D),
         dangerAccent = Color(0xFFFF8A82),
+        onDangerAccent = Color(0xFF1A0708),
         dangerContainer = Color(0xEB3B1818),
         primaryInk = Color(0xFFF2F2F2),
         secondaryInk = Color(0xFFC8CCD2),
@@ -420,6 +433,13 @@ object SpatialPalettes {
         SpatialAppearance.Light -> Light
         SpatialAppearance.Dark -> Dark
     }
+
+    /**
+     * Unselected foreground ink for PICO OS system-rendered floating chrome (such as `TabBar`),
+     * whose translucent glass pill always follows OS dark mode rather than in-app [SpatialAppearance].
+     */
+    fun systemChromeInk(systemDark: Boolean): Color =
+        if (systemDark) Dark.primaryInk else Color(0xFF1A1C20)
 }
 
 /** Calibrated ANSI-16 terminal palette tokens centralized alongside [SpatialPalettes]. */
@@ -521,7 +541,9 @@ fun SpatialWindowTheme(
         LocalSpatialReduceMotion provides reduceMotion,
     ) {
         PicoTheme(colorScheme = palette.picoColorScheme) {
-            content()
+            CompositionLocalProvider(LocalContentColor provides palette.primaryInk) {
+                content()
+            }
         }
     }
 }
@@ -533,6 +555,17 @@ internal fun Modifier.spatialControlFocus(radius: Dp = SpatialTokens.ControlRadi
     var focused by remember { mutableStateOf(false) }
     return onFocusChanged { focused = it.isFocused }
         .then(if (focused) Modifier.border(2.dp, palette.accent, RoundedCornerShape(radius)) else Modifier)
+}
+
+/**
+ * Hardware-keyboard focus ring paired with Light-mode gaze hover.
+ * PICO OS 6's `spatialHoverEffect()` renders a light gray scrim over dark glass, so Dark Cloud Crystal
+ * keeps crisp focus framing without gray wash-out.
+ */
+@Composable
+internal fun Modifier.spatialAdaptiveHover(radius: Dp = SpatialTokens.ControlRadius): Modifier {
+    val palette = LocalSpatialPalette.current
+    return spatialControlFocus(radius).then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
 }
 
 @Composable
@@ -561,20 +594,17 @@ fun SpatialLeadingIcon(
     contentDescription: String? = null,
     tint: Color = Color.Unspecified,
 ) {
-    if (tint == Color.Unspecified) {
-        Icon(
-            painter = painterResource(drawableRes),
-            contentDescription = contentDescription,
-            modifier = Modifier.size(20.dp),
-        )
-    } else {
-        Icon(
-            painter = painterResource(drawableRes),
-            contentDescription = contentDescription,
-            modifier = Modifier.size(20.dp),
-            tint = tint,
-        )
+    val resolvedTint = when {
+        tint != Color.Unspecified -> tint
+        LocalContentColor.current != Color.Unspecified -> LocalContentColor.current
+        else -> LocalSpatialPalette.current.primaryInk
     }
+    Icon(
+        painter = painterResource(drawableRes),
+        contentDescription = contentDescription,
+        modifier = Modifier.size(20.dp),
+        tint = resolvedTint,
+    )
 }
 
 @Composable
@@ -806,12 +836,17 @@ internal fun coreOrHubErrorRes(lower: String): Int? = when (lower) {
     "core_err_api_unavailable" -> R.string.spacepro_err_core_api_unavailable
     "core_err_api_failed" -> R.string.spacepro_err_core_api_failed
     "core_err_request_expired" -> R.string.spacepro_err_core_request_expired
+    "terminal_input_disconnected" -> R.string.spacepro_terminal_input_disconnected
     "hub_err_connection_refused" -> R.string.spacepro_err_hub_connection_refused
     "hub_err_address_not_found" -> R.string.spacepro_err_hub_address_not_found
     "hub_err_unreachable" -> R.string.spacepro_err_hub_unreachable
     "hub_err_timeout" -> R.string.spacepro_err_hub_timeout
     "hub_err_certificate_mismatch" -> R.string.spacepro_err_hub_certificate_mismatch
     "hub_err_pairing_expired" -> R.string.spacepro_err_hub_pairing_expired
+    "settings_err_uncertain" -> R.string.spacepro_server_settings_err_uncertain
+    "server_update_candidate_changed" -> R.string.spacepro_server_updates_candidate_changed
+    "server_update_source_changed" -> R.string.spacepro_server_updates_source_changed
+    "server_update_sync_stale" -> R.string.spacepro_server_updates_err_sync_stale
     "hub_err_hub_mismatch" -> R.string.spacepro_err_hub_hub_mismatch
     "hub_err_tls_required" -> R.string.spacepro_err_hub_tls_required
     "hub_err_app_too_old" -> R.string.spacepro_connection_app_too_old_guidance
@@ -832,6 +867,12 @@ internal fun coreOrHubErrorRes(lower: String): Int? = when (lower) {
     "hub_err_unknown" -> R.string.spacepro_err_hub_unknown
     "hub_err_computer_offline" -> R.string.spacepro_err_hub_computer_offline
     "hub_err_computer_reconnecting" -> R.string.spacepro_err_hub_computer_reconnecting
+    "saved_prompt_err_name" -> R.string.spacepro_saved_prompts_err_name
+    "saved_prompt_err_name_taken" -> R.string.spacepro_saved_prompts_err_name_taken
+    "saved_prompt_err_text" -> R.string.spacepro_saved_prompts_err_text
+    "saved_prompt_err_too_many" -> R.string.spacepro_saved_prompts_err_too_many
+    "starred_original_unavailable" -> R.string.spacepro_starred_original_unavailable
+    "agent_op_uncertain" -> R.string.spacepro_agent_op_uncertain
     else -> null
 }
 

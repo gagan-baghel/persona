@@ -372,7 +372,7 @@ func t3codeCallerNode(t *testing.T, mode string) (n *Node, ask func(map[string]a
 	}
 	writeClaudeProc(t, n.home, os.Getpid(), fields)
 	hostEnd, bridgeEnd := net.Pipe() // in-process, as the bridge connects
-	go n.runtimeHost.serveConn(context.Background(), hostEnd, "")
+	go n.runtimeHost.serveConn(context.Background(), hostEnd, "", "")
 	bridge := runtimeOn(t, bridgeEnd, map[string]any{"runtime": t3codeRuntimeID, "name": "T3 Code", "agent": "codex", "version": "test",
 		"caps": map[string]any{"send": true, "start": true}})
 	_ = bridge.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{

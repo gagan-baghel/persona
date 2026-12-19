@@ -19,5 +19,7 @@
   "retry_now": "今すぐ再試行",
   "show_details": "{state}、接続の詳細を表示",
   "not_done_hub": "Persona サーバーに接続できません。今の操作は反映されていません",
-  "not_done_network": "ネットワークがありません。今の操作は反映されていません"
+  "not_done_network": "ネットワークがありません。今の操作は反映されていません",
+  "compat_app_too_old": "ページが古くなっています · 再読み込み",
+  "compat_hub_too_old": "Persona サーバーが古すぎます · 更新"
 }

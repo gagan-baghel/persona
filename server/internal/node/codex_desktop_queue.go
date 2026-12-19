@@ -5,14 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // A message for a Codex App chat that is running a turn waits on the node and is delivered once, when the turn ends.
@@ -40,6 +44,7 @@ var (
 const codexDesktopDeliveryUnknownKey = "apierr-apierr.computer_delivery_unknown_here"
 
 type codexDesktopMessage struct {
+	onceID   assistantwire.RelayOnceID
 	text     string
 	paths    []string // the pictures, saved on this computer
 	clientID string   // stable clientUserMessageId carried across held/native-queue fallback
@@ -78,19 +83,11 @@ func (q *codexDesktopThreads) thread(src codexSource) *codexDesktopThread {
 	return t
 }
 
-type sendQueuedKey struct{}
-
-// withSendQueued lets a send say the message only waits behind the running turn (the session.send answer's `queued`).
 func withSendQueued(ctx context.Context) (context.Context, *bool) {
-	q := new(bool)
-	return context.WithValue(ctx, sendQueuedKey{}, q), q
+	return sessionexec.WithQueuedFlag(ctx)
 }
 
-func markSendQueued(ctx context.Context) {
-	if q, ok := ctx.Value(sendQueuedKey{}).(*bool); ok {
-		*q = true
-	}
-}
+func markSendQueued(ctx context.Context) { sessionexec.MarkQueued(ctx, false) }
 
 // sendOrHoldCodexDesktop starts a turn with m in src's thread, enqueues it through the native thread queue when the
 // legacy follower bus is absent, or holds m until the turn running on the legacy bus ends.
@@ -125,6 +122,12 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 	}
 	working, mark := n.codexDesktopTurnState(ctx, src)
 	if len(t.held) > 0 || working || t.recentlyStarted(mark) {
+		// A busy turn can outlive the node receipt cache. Only suppress a retry while its copy is held.
+		m.onceID = runtimeextras.OnceIDFrom(ctx)
+		if m.onceID != "" && slices.ContainsFunc(t.held, func(held codexDesktopMessage) bool { return held.onceID == m.onceID }) {
+			markSendQueued(ctx)
+			return nil
+		}
 		m.lang = i18n.From(ctx)
 		t.held = append(t.held, m)
 		if !t.waiting {

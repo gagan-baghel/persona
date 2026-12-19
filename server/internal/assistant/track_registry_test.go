@@ -3,7 +3,6 @@
 package assistant
 
 import (
-	"context"
 	"slices"
 	"testing"
 	"time"
@@ -15,19 +14,11 @@ import (
 // The registry and the policy (#13104): the main space turns nothing on, the health space everything, and a slug the
 // registry does not know is as strict as the health space.
 func TestTrackPolicy(t *testing.T) {
-	ctx := context.Background()
 	s := newTestService(t, newFakeHub())
-	if got := s.trackPolicy(ctx, ""); got != (TrackPolicy{}) {
-		t.Errorf("main = %+v, want all off", got)
-	}
-	if got := s.trackPolicy(ctx, SpaceHealth); got != strictPolicy {
-		t.Errorf("health = %+v, want all on", got)
-	}
-	if got := s.trackPolicy(ctx, "qa-unknown"); got != strictPolicy {
-		t.Errorf("an unregistered slug = %+v, want strict", got)
-	}
-	if !s.trackKnown(ctx, "") || !s.trackKnown(ctx, SpaceHealth) || s.trackKnown(ctx, "qa-unknown") {
-		t.Error("trackKnown: want the main and health spaces only")
+	for slug, want := range map[string]TrackPolicy{"": {}, SpaceHealth: strictPolicy, "qa-unknown": strictPolicy} {
+		if got := s.trackPolicy(t.Context(), slug); got != want || s.trackKnown(t.Context(), slug) != (slug != "qa-unknown") {
+			t.Errorf("unexpected policy or registration for %q: %+v", slug, got)
+		}
 	}
 }
 
@@ -37,7 +28,7 @@ func TestTrackPolicy(t *testing.T) {
 // cannot use (an unknown template, category or kind, a bad slug or directory) is left out, so it stays strict and unknown;
 // an archived track is no longer one to name while its conversations keep its policy.
 func TestTracksFromRegistry(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	gone := time.Unix(1_800_000_000, 0)
 	st := &trackRegistryStore{memStore: &memStore{}, rows: []db.Track{
 		{Slug: "health", Template: trackTemplateSpace, DirName: "elsewhere", Builtin: true},
@@ -55,14 +46,12 @@ func TestTracksFromRegistry(t *testing.T) {
 		!slices.Equal(e.DefaultCategories, []string{categoryHealth}) {
 		t.Errorf("health = %+v (%v), want the built-in entry", e, ok)
 	}
-	if e, ok := s.trackEntryOf(ctx, "qa-plain"); !ok || e.DirName != "tracks/qa-plain" {
-		t.Errorf("qa-plain = %+v (%v), want the default directory", e, ok)
+	plain, ok := s.trackEntryOf(ctx, "qa-plain")
+	if !ok || plain.DirName != "tracks/qa-plain" || plain.Kind != trackKindSpace || plain.Config.Template != trackTemplateSpace {
+		t.Fatalf("want a space with the default directory, got %+v", plain)
 	}
 	if e, ok := s.trackEntryOf(ctx, "qa-finance"); !ok || e.DirName != "kept/finance" || e.Kind != trackKindSpace {
 		t.Errorf("qa-finance = %+v (%v), want its own directory and kind", e, ok)
-	}
-	if e, ok := s.trackEntryOf(ctx, "qa-plain"); !ok || e.Kind != trackKindSpace || e.Config.Template != trackTemplateSpace {
-		t.Errorf("qa-plain = %+v (%v), want a space", e, ok)
 	}
 	for _, slug := range []string{"qa-odd-template", "qa-odd-category", "qa-odd-dir", "qa-odd-kind", "tracks"} {
 		if s.trackKnown(ctx, slug) || s.trackPolicy(ctx, slug) != strictPolicy {
@@ -72,17 +61,27 @@ func TestTracksFromRegistry(t *testing.T) {
 	if s.trackKnown(ctx, "qa-gone") || !s.trackKnown(ctx, "qa-plain") {
 		t.Error("an archived track is no longer one to name, a live one is")
 	}
-	if s.trackPolicy(ctx, "qa-plain") != (TrackPolicy{}) || s.trackPolicy(ctx, "qa-gone") != (TrackPolicy{}) ||
-		s.trackPolicy(ctx, "qa-finance") != strictPolicy {
-		t.Error("a track without default categories has every switch off, one with finance every switch on")
+	if s.trackPolicy(ctx, "qa-plain") != (TrackPolicy{}) || s.trackPolicy(ctx, "qa-gone") != (TrackPolicy{}) || s.trackPolicy(ctx, "qa-finance") != strictPolicy {
+		t.Error("a track without default categories has every switch off, one with finance turns every switch on")
 	}
-	got := s.trackDenyDirs(ctx)
 	want := []denyDir{{compat.StateDir + "/kept/finance", "qa-finance"}}
-	if !slices.Equal(got, want) {
+	if got := s.trackDenyDirs(ctx); !slices.Equal(got, want) {
 		t.Errorf("deny %+v, want %+v", got, want)
 	}
+	wake := s.trackReg.watchCommit(plain)
+	s.invalidateTracks("", plain.Slug) // A kind named like the track must not wake it.
+	select {
+	case <-wake:
+		t.Fatal("unrelated kind woke the track")
+	default:
+	}
 	st.rows = st.rows[:1]
-	s.tracksChanged()
+	s.invalidateTracks("", plain.Kind)
+	select {
+	case <-wake:
+	default:
+		t.Fatal("committed kind change missed the track after cache invalidation")
+	}
 	if got := s.trackDenyDirs(ctx); got == nil || len(got) != 0 {
 		t.Errorf("no tracks but the health space: deny %+v, want an empty list", got)
 	}

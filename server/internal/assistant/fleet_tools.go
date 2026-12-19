@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -31,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/meetings"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -118,11 +120,10 @@ func readAccess(s *Service) toolscope.Access {
 // know, is the whole list.
 func (s *Service) sessionMCPTools(ctx context.Context, machine, session string, assistant, guestHint bool) []proto.Tool {
 	tools, err := s.sessionMCPToolsChecked(ctx, machine, session, assistant, guestHint)
-	if err != nil {
+	if err != nil { // only a page-routine identity failure comes with tools: the ones not depending on it (guardTools)
 		s.logf("mcp tools: %v", err)
-		return []proto.Tool{}
 	}
-	return tools
+	return append([]proto.Tool{}, tools...)
 }
 
 func (s *Service) ownerConversationTools(ctx context.Context, machine, session string) []proto.Tool {
@@ -246,9 +247,9 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			}
 			tools = append(tools, s.ownerConversationTools(ctx, machine, session)...)
 			tools = append(tools, s.inboxReconcileTools(ctx, machine, session)...)
-			tools, err = s.guardTools(ctx, machine, session, tools)
-			if err != nil {
-				return nil, err
+			tools, resultErr = s.guardTools(ctx, machine, session, tools) // a page-routine identity failure keeps the rest
+			if tools == nil && resultErr != nil {
+				return nil, resultErr
 			}
 			tools = exttools.FilterMainSpace(tools, s.ext, s.agentCallerSpace(ctx, machine, session))
 			if tool, ok := s.sessionReviews.scoped.AssistantTool(ctx); ok && s.agentCallerSpace(ctx, machine, session) == "" {
@@ -282,7 +283,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			tools = roundTools(tools)
 		}
 		tools = foldadapt.FilterBaselineIfFolding(s.ToolFoldingOn(ctx), tools, s.toolFoldingScene(ctx, machine, session, assistant, false, tools), s.ToolFoldingSensitiveMode(ctx), s.ext, visibility.Allowlist)
-		return s.origins.publishing.WithNative(ctx, tools, visibility), nil
+		return s.origins.publishing.WithNative(ctx, tools, visibility), resultErr
 	}
 	// A plain guest's persisted allowlist names connector tools as they were when the guest was created. Intersect
 	// the listed tools with the connectors that currently offer each name, so a connector removed or a name rebound
@@ -359,6 +360,10 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {
 		return res
 	}
+	if meetings.OwnerOnly(name) && (origin != "" && origin != OriginUser || s.isBackgroundSession(ctx, session) || !s.ownerTurnCaller(ctx, machine, session) ||
+		(shareTurnHost{s}).Unattended(ctx, machine, session) || !s.verifiedOwnerRequestTurn(ctx, machine, session)) {
+		return proto.TextResult(string(meetings.OwnerOnlyRefusal(s.lang(ctx))), true) // it acts for the owner, unconfirmed: on their own turn only
+	}
 	ctx, delegated := readAccess(s).ForCall(ctx, s.canonical(machine), session, name, assistant)
 	if delegated {
 		mcpdedup.PrivateReceipt(ctx)
@@ -380,7 +385,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		if !assistant || name == exttools.DiscoverTool && origin != "" && origin != OriginUser {
 			return proto.TextResult("unknown tool "+name, true)
 		}
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if assistantwire.IsResourceLaneTool(name) {
 		if ctx.Value(verifiedLaneCallerKey{}) != session || ctx.Value(asideCallerKey{}) != nil {
@@ -401,10 +406,10 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.fileTransferToolCall(ctx, machine, session, args, assistant)
 	}
 	if name == expandEventTool {
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if knowledge.IsFolderTool(name) && !assistant {
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if slices.Contains(agentKnowledgeToolNames, name) {
 		if assistant || !s.agentKnowledgeAllowed(ctx, machine, session) {
@@ -452,8 +457,8 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			callerMachine = s.canonical(machine)
 		} else if name == "browser_fetch_download" {
 			// The file belongs on the machine running this turn. Approval still belongs to the logical conversation.
-			if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok &&
-				caller.Machine == machine && caller.Session == session && caller.current() {
+			if caller, ok := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated); ok &&
+				caller.Machine == machine && caller.Session == session && caller.Current() {
 				callerMachine = caller.PhysicalMachine
 			}
 		}
@@ -503,7 +508,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return larkxComponent(s).ReplyCallBySession(ctx, session, name, args)
 	}
 	if assistant && (name == channelroute.ReplyTool || name == spaceStateTool || name == spacereview.ToolName || name == inboxreconcile.ToolName || name == hometerm.ToolName || slices.Contains(healthToolNames, name) || s.isOwnTool(ctx, toolfold.SOTAAuthority(name))) {
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	switch {
 	case name == runtimeCLITool:

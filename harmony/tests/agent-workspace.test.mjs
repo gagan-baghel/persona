@@ -93,6 +93,9 @@ function clientFixture(options = {}) {
   };
   const client = {
     connected: true, demo: false, sessionsReady: true, archives: new SessionArchive(), profile: { manager: state.manager }, features: [],
+    hideAgentIntroducedUnread: false,
+    broadHideAgentIntroducedUnread: false,
+    hasAnyQuietUnreadActive() { return this.hideAgentIntroducedUnread; },
     sessions: options.sessions || [agent('s1', {manager: state.manager})], machines: options.machines || [machine('m1', 'personal', state.manager)],
     selected: new ResourceRow(),
     repo() { return repo; },
@@ -359,7 +362,7 @@ test('rename, close, delete, and seen use the existing routes and exact request 
     ['POST', '/api/v1/sessions/m1/s1/rename', { title: 'Renamed', tab_name: 'review' }],
     ['POST', '/api/v1/sessions/m1/s1/close', {}],
     ['DELETE', '/api/v1/sessions/m1/done', {}],
-    ['POST', '/api/v1/sessions/m1/done/seen', {}]
+    ['POST', '/api/v1/sessions/m1/done/seen', { manual: true, observed_at: '2026-11-11T10:00:00Z' }]
   ]);
 });
 
@@ -1532,4 +1535,222 @@ test('Collapse all and Expand all fold the To-do and Direction sections and stay
   assert.equal(workspace.folded.filter((entry) => entry.includes('todo/')).length, 2, 'one entry per section');
   workspace.setSearch('w');
   assert.equal(workspace.canFoldAll(true, sections), false, 'not during search');
+});
+
+test('Wave 63 R2: stale seen receipts preserve newer unread (markSeen & markAllSeen) and promoteUnread encodes body', async () => {
+  const row1 = agent('s1', { state: 'unread', status: 'done', updated_at: '2026-12-19T06:00:00Z', background_unread: true, agent_introduced: true });
+  const row2 = agent('s2', { state: 'unread', status: 'done', updated_at: '2026-12-19T06:00:00Z' });
+  const calls = [];
+  const { workspace, client, repo } = await opened({ sessions: [row1, row2] });
+  const prevCall = repo.call.bind(repo);
+  repo.call = async (path, method, body) => {
+    calls.push({ path, method, body });
+    if (path.endsWith('/s1/seen') || path.endsWith('/s2/seen')) {
+      return { ok: true, recorded: false };
+    }
+    return prevCall(path, method, body);
+  };
+  client.hideAgentIntroducedUnread = true;
+  client.broadHideAgentIntroducedUnread = false;
+  client.hasAnyQuietUnreadActive = () => true;
+  client.isSelectiveOnlyUnread = () => true;
+
+  // Stale markSeen returning recorded: false leaves row unread.
+  assert.equal(await workspace.markSeen(row1), false);
+  assert.equal(workspace.latestSourceRows.find((r) => r.id === 's1')?.state, 'unread');
+
+  // Stale markAllSeen returning recorded: false restores rows and returns 0 marked.
+  workspace.setQuickFilter('unread');
+  assert.equal(await workspace.markAllSeen([row2]), 0);
+  assert.equal(workspace.latestSourceRows.find((r) => r.id === 's2')?.state, 'unread');
+
+  // Promote action calls /unread-promote with { promoted: true }.
+  assert.equal(workspace.canPromoteUnread(row1), true);
+  assert.equal(await workspace.promoteUnread(row1, true), true);
+  assert.ok(calls.some((c) => c.path.endsWith('/s1/unread-promote') && c.body?.promoted === true));
+});
+
+test('Wave 63 R3: foreign owner drop, selective unpromote guard, >12 promote rows, and mid-flight T2 single/mixed bulk seen', async () => {
+  // 1. Selective-only ordinary foreground agent must NOT offer Return to quiet; broad-hide allows absent marker.
+  const fgAgent = agent('fg', { state: 'unread', status: 'done', agent_introduced: true, background_unread: false });
+  const quietRows = Array.from({ length: 15 }, (_, i) =>
+    agent(`q${i}`, { state: 'unread', status: 'done', background_unread: true })
+  );
+  const mutedQuiet = agent('qm', { state: 'unread', status: 'done', background_unread: true });
+  const { workspace, client } = await opened({ sessions: [fgAgent, ...quietRows, mutedQuiet] });
+  client.hideAgentIntroducedUnread = true;
+  client.broadHideAgentIntroducedUnread = false;
+  client.hasAnyQuietUnreadActive = () => true;
+  const mutedKey = workspace.sessionKey(mutedQuiet);
+  workspace.mutesSessions = [mutedKey];
+  const savedPrefs = workspace.preferences.get(client.scope());
+  if (savedPrefs) savedPrefs.mutesSessions = [mutedKey];
+  assert.equal(workspace.canUnpromoteUnread(fgAgent), false);
+  const candidates = workspace.unreadPromoteCandidates();
+  assert.equal(candidates.length, 15, 'must not truncate candidates at 12 and must exclude muted rows');
+  client.broadHideAgentIntroducedUnread = true;
+  assert.equal(workspace.canUnpromoteUnread(fgAgent), true);
+
+  // 2. Foreign directory row resolves initially, then owner disappears before promoteUnread -> 0 POSTs.
+  const foreignRow = agent('f1', { state: 'unread', status: 'done', background_unread: true });
+  foreignRow.group = 'foreign-hub';
+  const calls = [];
+  const fEnv = await opened({ sessions: [foreignRow] });
+  fEnv.client.hideAgentIntroducedUnread = true;
+  fEnv.client.broadHideAgentIntroducedUnread = false;
+  fEnv.client.hasAnyQuietUnreadActive = () => true;
+  let foreignOwnerPresent = true;
+  const origRepoCall = fEnv.repo.call.bind(fEnv.repo);
+  fEnv.repo.call = async (path, method, body) => {
+    calls.push({ path, method, body });
+    return origRepoCall(path, method, body);
+  };
+  const origOwnerFor = fEnv.client.directoryOwnerFor.bind(fEnv.client);
+  fEnv.client.directoryOwnerFor = (row) => {
+    if (row.group === 'foreign-hub') return foreignOwnerPresent ? origOwnerFor(row) : undefined;
+    return origOwnerFor(row);
+  };
+  assert.equal(fEnv.workspace.canPromoteUnread(foreignRow), true);
+  foreignOwnerPresent = false;
+  assert.equal(await fEnv.workspace.promoteUnread(foreignRow, true), false);
+  assert.equal(calls.filter((c) => c.path.includes('unread-promote')).length, 0);
+
+  // 3. Single markSeen preserves exact newer T2 snapshot even if server returns recorded: true & refresh rejects.
+  const t1 = agent('s-t1', { state: 'unread', status: 'done', title: 'Old T1 Title', updated_at: '2026-12-19T06:00:00Z' });
+  const t2 = agent('s-t1', { state: 'unread', status: 'done', title: 'Newer T2 Title', updated_at: '2026-12-19T06:05:00Z' });
+  const sEnv = await opened({ sessions: [t1] });
+  let resolveSingle;
+  const sPrev = sEnv.repo.call.bind(sEnv.repo);
+  sEnv.repo.call = async (path, method, body) => {
+    if (path.endsWith('/s-t1/seen')) {
+      return new Promise((r) => { resolveSingle = r; });
+    }
+    if (path === '/api/v1/sessions') throw new Error('refresh_failed');
+    return sPrev(path, method, body);
+  };
+  sEnv.client.refreshDirectory = async () => { throw new Error('refresh_failed'); };
+  const singleP = sEnv.workspace.markSeen(t1);
+  sEnv.workspace.latestSourceRows = [t2];
+  resolveSingle({ ok: true, recorded: true });
+  assert.equal(await singleP, false);
+  const singleAfter = sEnv.workspace.latestSourceRows.find((r) => r.id === 's-t1');
+  assert.equal(singleAfter?.state, 'unread');
+  assert.equal(singleAfter?.title, 'Newer T2 Title');
+  assert.equal(singleAfter?.readData().updated_at, '2026-12-19T06:05:00Z');
+
+  // 4. Mixed bulk markAllSeen: 1 ok (-> idle), 1 stale, 1 error, 1 T2 mid-flight (exact T2 preserved even if refresh rejects).
+  const bOk = agent('b-ok', { state: 'unread', status: 'done', updated_at: '2026-12-19T06:00:00Z' });
+  const bStale = agent('b-stale', { state: 'unread', status: 'done', updated_at: '2026-12-19T06:00:00Z' });
+  const bErr = agent('b-err', { state: 'unread', status: 'done', updated_at: '2026-12-19T06:00:00Z' });
+  const bAdv = agent('b-adv', { state: 'unread', status: 'done', title: 'Old Bulk Title', updated_at: '2026-12-19T06:00:00Z' });
+  const bAdvT2 = agent('b-adv', { state: 'unread', status: 'done', title: 'Bulk T2 Title', updated_at: '2026-12-19T06:09:00Z' });
+  const bEnv = await opened({ sessions: [bOk, bStale, bErr, bAdv] });
+  bEnv.workspace.setQuickFilter('unread');
+  let resolveAdv;
+  const bPrev = bEnv.repo.call.bind(bEnv.repo);
+  bEnv.repo.call = async (path, method, body) => {
+    if (path.endsWith('/b-ok/seen')) return { ok: true, recorded: true };
+    if (path.endsWith('/b-stale/seen')) return { ok: true, recorded: false };
+    if (path.endsWith('/b-err/seen')) throw new Error('boom');
+    if (path.endsWith('/b-adv/seen')) return new Promise((r) => { resolveAdv = r; });
+    return bPrev(path, method, body);
+  };
+  bEnv.client.refreshDirectory = async () => { throw new Error('bulk_refresh_failed'); };
+  const bulkP = bEnv.workspace.markAllSeen([bOk, bStale, bErr, bAdv]);
+  bEnv.workspace.latestSourceRows = bEnv.workspace.latestSourceRows.map((r) => (r.id === 'b-adv' ? bAdvT2 : r));
+  resolveAdv({ ok: true, recorded: true });
+  assert.equal(await bulkP, 1);
+  assert.equal(bEnv.workspace.latestSourceRows.find((r) => r.id === 'b-ok')?.state, 'idle');
+  assert.equal(bEnv.workspace.latestSourceRows.find((r) => r.id === 'b-stale')?.state, 'unread');
+  assert.equal(bEnv.workspace.latestSourceRows.find((r) => r.id === 'b-err')?.state, 'unread');
+  const bulkAdvAfter = bEnv.workspace.latestSourceRows.find((r) => r.id === 'b-adv');
+  assert.equal(bulkAdvAfter?.state, 'unread');
+  assert.equal(bulkAdvAfter?.title, 'Bulk T2 Title');
+  assert.equal(bulkAdvAfter?.readData().updated_at, '2026-12-19T06:09:00Z');
+});
+
+test('Wave 63 R5 (Astra R4-P2-02): mixed-owner quiet projection matches per-row promotion eligibility', async () => {
+  function makeForeignOwner(id, manager, flags) {
+    const mac = machine('mf-' + id, 'personal', manager);
+    mac.group = id;
+    const fRepo = {
+      async call(path) {
+        if (path === '/api/v1/pins') return { spaces: [], sessions: [] };
+        if (path === '/api/v1/mutes') return { spaces: [], sessions: [], allowed: [] };
+        return { ok: true };
+      }
+    };
+    return {
+      connected: true,
+      demo: false,
+      profile: { id, manager },
+      features: [],
+      machines: [mac],
+      hideAgentIntroducedUnread: flags.anyQuiet,
+      broadHideAgentIntroducedUnread: flags.broad,
+      hasAnyQuietUnreadActive: () => flags.anyQuiet,
+      scope: () => id + ':' + manager,
+      connectionGeneration: () => 1,
+      owns: (g, s) => g === 1 && s === id + ':' + manager,
+      operationBlocked: () => false,
+      target: (row) => JSON.stringify([id + ':' + manager, row.kind, row.machine, row.id]),
+      machineName: (mid) => mid,
+      repo: () => fRepo
+    };
+  }
+
+  async function runCase(rootFlags, foreignFlags) {
+    const rootLegacy = agent('root-leg', { state: 'unread', status: 'done', agent_introduced: true });
+    const fLegacy = agent('f-leg', { state: 'unread', status: 'done', agent_introduced: true });
+    fLegacy.group = 'hub-b'; fLegacy.machine = 'mf-hub-b'; fLegacy.manager = 'mgr-b';
+    const fExplicit = agent('f-exp', { state: 'unread', status: 'done', background_unread: true });
+    fExplicit.group = 'hub-b'; fExplicit.machine = 'mf-hub-b'; fExplicit.manager = 'mgr-b';
+    const foreign = makeForeignOwner('hub-b', 'mgr-b', foreignFlags);
+
+    const env = await opened({ sessions: [rootLegacy, fLegacy, fExplicit] });
+    env.client.profile.id = 'hub-a';
+    env.client.hideAgentIntroducedUnread = rootFlags.anyQuiet;
+    env.client.broadHideAgentIntroducedUnread = rootFlags.broad;
+    env.client.hasAnyQuietUnreadActive = () => rootFlags.anyQuiet;
+    env.client.directoryOwners = () => [env.client, foreign];
+    env.client.directoryOwnerFor = (row) => (row.group === 'hub-b' ? foreign : env.client);
+    env.client.directorySessions = [rootLegacy, fLegacy, fExplicit];
+    env.client.directoryReady = true;
+    env.workspace.update(env.client);
+    env.workspace.setQuickFilter('unread');
+    const visibleIds = new Set(env.workspace.visibleRows().map((r) => r.id));
+    return {
+      visibleIds,
+      promoteRootLegacy: env.workspace.canPromoteUnread(rootLegacy),
+      promoteForeignLegacy: env.workspace.canPromoteUnread(fLegacy),
+      promoteForeignExplicit: env.workspace.canPromoteUnread(fExplicit)
+    };
+  }
+
+  // 1. Root broad / foreign selective-only.
+  const c1 = await runCase({ anyQuiet: true, broad: true }, { anyQuiet: true, broad: false });
+  assert.equal(c1.visibleIds.has('root-leg'), false);
+  assert.equal(c1.promoteRootLegacy, true);
+  assert.equal(c1.visibleIds.has('f-leg'), true);
+  assert.equal(c1.promoteForeignLegacy, false);
+  assert.equal(c1.visibleIds.has('f-exp'), false);
+  assert.equal(c1.promoteForeignExplicit, true);
+
+  // 2. Root selective-only / foreign broad.
+  const c2 = await runCase({ anyQuiet: true, broad: false }, { anyQuiet: true, broad: true });
+  assert.equal(c2.visibleIds.has('root-leg'), true);
+  assert.equal(c2.promoteRootLegacy, false);
+  assert.equal(c2.visibleIds.has('f-leg'), false);
+  assert.equal(c2.promoteForeignLegacy, true);
+  assert.equal(c2.visibleIds.has('f-exp'), false);
+  assert.equal(c2.promoteForeignExplicit, true);
+
+  // 3. Root inactive / foreign selective-only.
+  const c3 = await runCase({ anyQuiet: false, broad: false }, { anyQuiet: true, broad: false });
+  assert.equal(c3.visibleIds.has('root-leg'), true);
+  assert.equal(c3.promoteRootLegacy, false);
+  assert.equal(c3.visibleIds.has('f-leg'), true);
+  assert.equal(c3.promoteForeignLegacy, false);
+  assert.equal(c3.visibleIds.has('f-exp'), false);
+  assert.equal(c3.promoteForeignExplicit, true);
 });

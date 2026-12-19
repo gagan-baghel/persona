@@ -39,5 +39,11 @@
   "bad_autopull_idle_directions": "autopull_idle_directions は true または false を指定してください。",
   "bad_autopull_replenish_idle_directions": "autopull_replenish_idle_directions は true または false を指定してください。",
   "bad_prioritize_owner_requests": "prioritize_owner_requests は true または false を指定してください。",
-  "bad_covered_by_task": "covered_by_task は true または false を指定してください。"
+  "bad_covered_by_task": "covered_by_task は true または false を指定してください。",
+  "unknown_feature_channel": "機能チャンネルは stable、beta、dev のいずれかにしてください。",
+  "unknown_feature": "このアシスタントでは機能 {id} を認識できません。",
+  "feature_removed": "{id} は独立した機能ではなくなったため、オン・オフできません。",
+  "feature_not_per_manager": "{id} はアシスタント全体では選べません。各デバイスまたはアシスタントの設定で選びます。",
+  "feature_set_through_ui_labs": "{id} は専用の Labs 設定で変更してください。",
+  "feature_set_twice": "リクエストで {id} が 2 回指定されています。1 回だけ送ってください。"
 }

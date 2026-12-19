@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -85,21 +84,8 @@ func TestA2ADefaultSubagentFlowWithoutPostgres(t *testing.T) {
 		t.Fatalf("same-machine launch permission_mode not honored: %+v", h.starts)
 	}
 
-	// 3. Permission policy: every proto.PermissionModes member is explicitly ranked; "auto" is never
-	// treated as "plan", unknown modes fail closed, and prompting attestation caps at "default".
-	for _, m := range proto.PermissionModes {
-		rank, ok := dispatchcap.PermissionModeRank(m)
-		if !ok {
-			t.Fatalf("proto.PermissionModes entry %q missing from a2aPermissionRank", m)
-		}
-		if (m == "plan") != (rank == 0) {
-			t.Fatalf("mode %q rank=%d, only plan may have rank 0", m, rank)
-		}
-	}
-	if _, ok := dispatchcap.PermissionModeRank("unknown_mode"); ok {
-		t.Fatal("unknown permission mode must fail closed")
-	}
-	// Prompting attestation allows "default" but rejects "acceptEdits", "auto", and "bypassPermissions".
+	// 3. Permission policy (each mode's rank: dispatchcap's TestPermissionModeRank): prompting attestation caps at
+	// "default", allowing it but rejecting "acceptEdits", "auto", and "bypassPermissions".
 	for _, mode := range []string{"acceptEdits", "auto", "bypassPermissions", "dontAsk"} {
 		rawMode, _ := json.Marshal(map[string]any{
 			"machine_id": "box", "cwd": "/code/app", "permission_mode": mode,
@@ -680,8 +666,8 @@ func TestSubagentCheckedRetainsArchivedAcrossPublishAndRefresh(t *testing.T) {
 			t.Fatalf("decoratedApart leaked archived row %s into shown", row.SessionID)
 		}
 	}
-	if len(archived.rows) != 3 || len(archived.keys) != 3 {
-		t.Fatalf("archived partition = %d rows / %d keys, want 3 / 3", len(archived.rows), len(archived.keys))
+	if len(archived.Rows) != 3 || len(archived.Keys) != 3 {
+		t.Fatalf("archived partition = %d rows / %d keys, want 3 / 3", len(archived.Rows), len(archived.Keys))
 	}
 	// Archived cross-machine row must NOT enter foldMeta or crossParents during decoratedApart.
 	s.fleet.foldMu.Lock()

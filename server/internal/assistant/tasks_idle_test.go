@@ -4,67 +4,28 @@ package assistant
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func assertFakeRetired(t *testing.T, f *fakeHub, want ...string) {
+	t.Helper()
+	if got := f.retires(); !slices.Equal(got, want) {
+		t.Fatalf("retired %v, want %v", got, want)
+	}
+}
+
+// idleCloseable keeps the original ordinary-idle predicate available to root tests.
+func idleCloseable(c proto.Session, since, now time.Time, idle time.Duration, openTask bool, taskTouched time.Time) bool {
+	return idleclose.Closeable(c, since, now, idle, 0, idleclose.NewTaskProtection(openTask, taskTouched, false)).ShouldClose()
+}
+
 // Closing agents idle for a long time (tasks_idle.go).
-
-func TestIdleCloseable(t *testing.T) {
-	now := time.Now()
-	idle := 12 * time.Hour
-	since := now.Add(-13 * time.Hour)
-	wake := now.Add(time.Hour)
-	cases := []struct {
-		name    string
-		edit    func(*proto.Session)
-		since   time.Time
-		open    bool
-		touched time.Time
-		want    bool
-	}{
-		{"idle long enough", func(*proto.Session) {}, since, false, time.Time{}, true},
-		{"seen only just now (resumed)", func(*proto.Session) {}, now.Add(-time.Minute), false, time.Time{}, false},
-		{"active an hour ago", func(s *proto.Session) { s.UpdatedAt = now.Add(-time.Hour) }, since, false, time.Time{}, false},
-		{"scheduled wake", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkDone, WakeAt: wake} }, since, false, time.Time{}, false},
-		{"blocked on the user", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser} }, since, false, time.Time{}, false},
-		{"blocked on CI", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal} }, since, false, time.Time{}, false},
-		{"work done", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkDone} }, since, false, time.Time{}, true},
-		{"loop", func(s *proto.Session) { s.Loop = &proto.LoopInfo{} }, since, false, time.Time{}, false},
-		{"background shell", func(s *proto.Session) { s.Background = []proto.BackgroundTask{{}} }, since, false, time.Time{}, false},
-		{"waiting for the user", func(s *proto.Session) { s.State = proto.StateNeedsYou }, since, false, time.Time{}, false},
-		{"open task, touched an hour ago", func(*proto.Session) {}, since, true, now.Add(-time.Hour), false},
-		{"open task, stalled", func(*proto.Session) {}, since, true, now.Add(-40 * time.Hour), true},
-		{"not started by Persona", func(s *proto.Session) { s.StartedByPersona = false }, since, false, time.Time{}, false},
-	}
-	for _, c := range cases {
-		s := idleAgent(now.Add(-48 * time.Hour))
-		c.edit(&s)
-		if got := idleCloseable(s, c.since, now, idle, c.open, c.touched); got != c.want {
-			t.Errorf("%s: idleCloseable = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-func TestIdleCloseAfterSetting(t *testing.T) {
-	ctx := context.Background()
-	s, _ := newTaskService(t)
-	if got := s.idleCloseAfter(ctx); got != 12*time.Hour {
-		t.Fatalf("default = %v", got)
-	}
-	for _, c := range []struct {
-		hours int
-		want  time.Duration
-	}{{0, 0}, {6, 6 * time.Hour}, {-1, 12 * time.Hour}} {
-		h := c.hours
-		setSettings(t, s, func(v *Settings) { v.IdleCloseHours = &h })
-		if got := s.idleCloseAfter(ctx); got != c.want {
-			t.Errorf("hours %d = %v, want %v", c.hours, got, c.want)
-		}
-	}
-}
 
 // An agent of no task, still for long enough, is closed; a task's open agent is not; a resumed one waits first; off
 // means never.
@@ -75,13 +36,12 @@ func TestIdleAgentIsClosed(t *testing.T) {
 	free := idleAgent(time.Now().Add(-48 * time.Hour))
 	free.SessionID, free.PaneID = "free", "w2:p1"
 	taskAgent := idleAgent(time.Now().Add(-48 * time.Hour))
+	taskAgent.Work = &proto.WorkState{Phase: proto.WorkDone}
 	f.setSessions("box", taskAgent, free)
 	refused, seen := taskCloseRefused{}, idleSeen{idlePrimed("box"): time.Now()}
 
 	s.closeIdleAgents(ctx, refused, nil, seen) // first sight after the hub's first list: the clock starts now
-	if got := f.retires(); len(got) != 0 {
-		t.Fatalf("closed at first sight: %v", got)
-	}
+	assertFakeRetired(t, f)
 	if len(seen) != 3 {
 		t.Fatalf("seen %v", seen)
 	}
@@ -89,9 +49,7 @@ func TestIdleAgentIsClosed(t *testing.T) {
 		seen[k] = time.Now().Add(-13 * time.Hour)
 	}
 	s.closeIdleAgents(ctx, refused, nil, seen)
-	if got := f.retires(); len(got) != 1 || got[0] != "free" {
-		t.Fatalf("retired %v, want only the agent of no task", got)
-	}
+	assertFakeRetired(t, f, "free")
 	if a := todoNow(s, todo.ID).Agents; len(a) != 1 || a[0].ReleasedAt != nil {
 		t.Fatalf("the todo lost its agent: %+v", a)
 	}
@@ -101,9 +59,7 @@ func TestIdleAgentIsClosed(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.IdleCloseHours = &off })
 	seen[[2]string{"box", "free"}] = time.Now().Add(-100 * time.Hour)
 	s.closeIdleAgents(ctx, refused, nil, seen)
-	if got := f.retires(); len(got) != 1 {
-		t.Fatalf("closed while off: %v", got)
-	}
+	assertFakeRetired(t, f, "free")
 }
 
 // The idle clock lives in memory: after a hub restart the first list of a machine counts from each agent's own last
@@ -132,5 +88,154 @@ func TestIdleClockSurvivesAHubRestart(t *testing.T) {
 	}
 	if since := seen[[2]string{"box", "resumed"}]; time.Since(since) > time.Minute {
 		t.Fatalf("resumed agent's clock starts at %v, want now", since)
+	}
+}
+
+func TestIdleClockRestartsWhenBusyWorkEnds(t *testing.T) {
+	ctx := context.Background()
+	s, f := newTaskService(t)
+	start := time.Now()
+	clock := start
+	s.taskActivity.now = func() time.Time { return clock }
+	old := start.Add(-2 * time.Hour)
+	row := idleAgent(old)
+	row.SessionID = "busy-a"
+	row.Status, row.State, row.Background = proto.StatusDone, proto.StateWorking, []proto.BackgroundTask{{}}
+	key := [2]string{"box", "busy-a"}
+	f.setSessions("box", row)
+	seen := idleSeen{key: old, idlePrimed("box"): start}
+
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f)
+
+	// The terminal's last-update timestamp stays two hours old. Only the busy-to-idle observation starts the grace.
+	row.State, row.Background, row.Work = proto.StateIdle, nil, &proto.WorkState{Phase: proto.WorkDone}
+	f.setSessions("box", row)
+	clock = start.Add(time.Minute)
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f)
+	clock = start.Add(31 * time.Minute)
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f, "busy-a")
+}
+
+func TestDoneCloseOpenTodoGateRefusesUnsafeSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   string
+		second  bool
+		missing bool
+		reviews []TaskReview
+	}{
+		{name: "active open todo"},
+		{name: "second active open todo", state: reviewParked, second: true,
+			reviews: []TaskReview{{Verdict: reviewParked, Until: time.Now().Add(time.Hour), WaitingOn: parkExternalEvent}}},
+		{name: "user acceptance", state: reviewUserCheck, reviews: []TaskReview{{Verdict: reviewUserCheck, UserCheck: true}}},
+		{name: "missing todo row", missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newTaskService(t)
+			todo := startedTask(t, s, f)
+			now := time.Now()
+			key := [2]string{"box", "s1"}
+			s.todos.mu.Lock()
+			td := s.todos.todos[todo.ID]
+			td.UpdatedAt = now
+			td.Supervision = nil
+			if tc.state != "" {
+				td.Supervision = &Supervision{State: tc.state, Reviews: tc.reviews}
+			}
+			if tc.missing {
+				delete(s.todos.todos, todo.ID)
+				s.todos.activeBySession[key] = "missing-todo"
+			}
+			s.todos.mu.Unlock()
+			if tc.second {
+				putTodo(s, Todo{ID: "second-open", Origin: "conv1", UpdatedAt: now,
+					Agents: []TodoAgent{{MachineID: "box", SessionID: "s1"}}})
+				// putTodo rebuilds the index; restore the parked owner so second-open is found only through Agents[].
+				s.todos.mu.Lock()
+				s.todos.activeBySession[key] = todo.ID
+				s.todos.mu.Unlock()
+			}
+			row := idleAgent(now.Add(-2 * time.Hour))
+			row.Status, row.State, row.Work = proto.StatusDone, proto.StateIdle, &proto.WorkState{Phase: proto.WorkDone}
+			f.setSessions("box", row)
+			seen := idleSeen{key: now.Add(-2 * time.Hour), idlePrimed("box"): now}
+			s.closeIdleAgents(t.Context(), taskCloseRefused{}, nil, seen)
+			assertFakeRetired(t, f)
+			if !tc.missing {
+				s.orphanWatch(t.Context(), now.Add(time.Minute))
+				if o, ok := s.orphanOf(todo.ID); ok {
+					t.Fatalf("the still-running Agent was reported as an orphan: %+v", o)
+				}
+			}
+		})
+	}
+}
+
+// A parked to-do's external wake belongs to the supervisor, not to its completed coding session. Projection phase
+// "done" is not completion: DoneAt stays nil and activeBySession remains authoritative while the to-do is open.
+func TestDoneCloseOnParkedTodoLeavesNoOrphan(t *testing.T) {
+	ctx := context.Background()
+	s, f := newTaskService(t)
+	todo := startedTask(t, s, f)
+	now := time.Now()
+	old := now.Add(-13 * time.Hour)
+	key := [2]string{"box", "session-a"}
+	s.todos.mu.Lock()
+	td := s.todos.todos[todo.ID]
+	td.Agents[0].SessionID = "session-a"
+	delete(s.todos.activeBySession, [2]string{"box", "s1"})
+	s.todos.activeBySession[key] = todo.ID
+	td.Origin = "conv1"
+	td.Phase = assistantwire.TaskPhaseDone
+	td.DoneAt = nil
+	td.WaitState = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Until: now.Add(time.Hour)}
+	td.Supervision = &Supervision{State: reviewParked, Reviews: []TaskReview{{At: now, Verdict: reviewParked, Until: now.Add(time.Hour), WaitingOn: parkExternalEvent}}}
+	s.todos.mu.Unlock()
+
+	if got := s.doneTaskAgents(); len(got) != 0 {
+		t.Fatalf("phase=done with done_at=null was treated as completed: %+v", got)
+	}
+	open, touched, userCheck := s.openTaskOf(key)
+	row := idleAgent(old)
+	row.Status, row.State, row.SessionID, row.Work = proto.StatusIdle, proto.StateIdle, "session-a", &proto.WorkState{Phase: proto.WorkDone}
+	if !open || userCheck || idleCloseable(row, old, now, 12*time.Hour, open, touched) {
+		t.Fatal("the 13h-idle session lost the recent open-to-do protection")
+	}
+
+	f.setSessions("box", row)
+	seen := idleSeen{key: old, idlePrimed("box"): now}
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f, "session-a")
+
+	cur, ok := s.openTodoOfAgent("box", "session-a")
+	if !ok || cur.ID != todo.ID {
+		t.Fatalf("retirement cut the resume link: todo=%q active=%v", todo.ID, ok)
+	}
+
+	row.Status, row.PaneID = proto.StatusOffline, ""
+	row.Capabilities = &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopIdle}
+	f.setSessions("box", row)
+	s.orphanWatch(ctx, now.Add(3*time.Minute))
+	if o, ok := s.orphanOf(todo.ID); ok {
+		t.Fatalf("orphan watch recorded a false orphan: %+v", o)
+	}
+	if sig, ok := s.orphanSignal(cur); ok {
+		t.Fatalf("false orphan could wake the supervisor and repeat dispatch: %+v", sig)
+	}
+
+	// An explicit resume starts the same session id, not a replacement or a new to-do.
+	resumingNode(f)
+	if _, err := runJSON(t, s, "conv1", "agent_send", map[string]any{
+		"machine": "box", "session_id": "session-a", "text": "Continue the same investigation",
+		"resume": true, "resume_why": "reuse its transcript and working directory",
+	}); err != nil {
+		t.Fatalf("resume after parked completion close: %v", err)
+	}
+	calls := startCalls(f)
+	if len(calls) == 0 || calls[len(calls)-1]["resume_session_id"] != "session-a" {
+		t.Fatalf("resume did not reuse session-a: %+v", calls)
 	}
 }

@@ -2,7 +2,7 @@
 // mode its menu items are listed as commands, under "Pane · <the pane's title>" (or "Tab · …") and "Space · <its space>",
 // in the words the menus use and with the names as written (Moshi's "Workspace · …" was English in every language and
 // drawn in capitals). They are the same items the node's context menu has (lib/node-actions.ts): a rename asks for the
-// name in a small dialog, a close asks once more, a failure is a toast. Registered when this module is first imported: by views/Palette.tsx the first time it
+// name in a small dialog, a close asks once more, a failure is a toast. Registered when this module is first imported: by views/shell/overlays/Palette.tsx the first time it
 // opens (or by the Terminal page, which tells it the panes), never by the first screen or the idle tier.
 import { t } from "../i18n";
 import { errorText } from "./api";

@@ -7,6 +7,8 @@ import { effectiveUIPlacements, orderPlacementGroup } from "../lib/ui-placements
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../lib/ui-placements-registry";
 import { uIPlacementRegionID, type UIPlacementVisibility } from "../lib/ui-placements-wire";
+import { CONVERSATION_HEADER_REGION, CONVERSATION_NEW_SEGMENT, projectHeaderBucket } from "./chat/conversation-header-placements";
+import { fixedChatKeys, headerOverflowPlacementBinding } from "./chat/fixed-chat-placements";
 import type { MenuItem } from "../ui/atoms";
 
 export const SIDEBAR_CONVERSATION_MENU_REGION = uIPlacementRegionID(
@@ -49,6 +51,8 @@ export const sidebarConversationMenuPlacementBinding = {
 export interface ResolvedSidebarConversationMenuPlacements {
   /** True when `core/navigation.sidebar-conversation-menu` has live adopted Web placements; false preserves legacy defaults 1:1. */
   live: boolean;
+  showNewSegment: boolean;
+  showProject: boolean;
   /** True when all 10 entries match the shipped default visibility (`more`) and canonical order. */
   isDefault: boolean;
   visibility: Readonly<Record<SidebarConversationMenuEntryID, UIPlacementVisibility>>;
@@ -61,6 +65,8 @@ const KNOWN_IDS = new Set<string>(SIDEBAR_CONVERSATION_MENU_ENTRY_IDS);
 
 const BUNDLED_FALLBACK: ResolvedSidebarConversationMenuPlacements = {
   live: false,
+  showNewSegment: true,
+  showProject: true,
   isDefault: true,
   visibility: SIDEBAR_CONVERSATION_MENU_DEFAULTS,
   order: SIDEBAR_CONVERSATION_MENU_ENTRY_IDS,
@@ -74,11 +80,15 @@ export function resolveSidebarConversationMenuPlacements(
   formFactor: UIPlacementFormFactor,
 ): ResolvedSidebarConversationMenuPlacements {
   if (!placements) return BUNDLED_FALLBACK;
-  const bucket = effectiveUIPlacements(
-    placements,
-    webUIPlacementScope(formFactor),
-  ).find((item) => item.region_id === SIDEBAR_CONVERSATION_MENU_REGION);
-  if (!bucket?.entries?.length) return BUNDLED_FALLBACK;
+  const sheet = effectiveUIPlacements(placements, webUIPlacementScope(formFactor));
+  // Mirror these two header commands only when the user's header layout allows them.
+  const header = projectHeaderBucket(sheet.find((item) => item.region_id === CONVERSATION_HEADER_REGION));
+  const shared = {
+    showNewSegment: !header.entries.some((item) => item.id === CONVERSATION_NEW_SEGMENT && item.visibility === "hidden"),
+    showProject: fixedChatKeys(sheet, headerOverflowPlacementBinding).has("conversation-project"),
+  };
+  const bucket = sheet.find((item) => item.region_id === SIDEBAR_CONVERSATION_MENU_REGION);
+  if (!bucket?.entries?.length) return { ...BUNDLED_FALLBACK, ...shared };
 
   const liveById = new Map<SidebarConversationMenuEntryID, UIPlacementVisibility>();
   for (const entry of bucket.entries) {
@@ -87,7 +97,7 @@ export function resolveSidebarConversationMenuPlacements(
     const id = entry.id as SidebarConversationMenuEntryID;
     liveById.set(id, entry.visibility);
   }
-  if (!liveById.size) return BUNDLED_FALLBACK;
+  if (!liveById.size) return { ...BUNDLED_FALLBACK, ...shared };
 
   const order = orderPlacementGroup(SIDEBAR_CONVERSATION_MENU_ENTRY_IDS, liveById);
   const visibility = { ...SIDEBAR_CONVERSATION_MENU_DEFAULTS };
@@ -119,6 +129,7 @@ export function resolveSidebarConversationMenuPlacements(
     order.every((id, idx) => id === SIDEBAR_CONVERSATION_MENU_ENTRY_IDS[idx] && visibility[id] === "more");
 
   return {
+    ...shared,
     live: true,
     isDefault,
     visibility,
@@ -160,7 +171,7 @@ export function placementIDForConversationMenuKey(key: string): SidebarConversat
 
 // Only these shipped host controls keep their fixed positions. New rows need a placement.
 const HOST_KEYS = new Set([
-  "open-tab", "direction-detail", "pin", "convert-to-pin", "leader", "end",
+  "open-tab", "direction-detail", "conversation-project", CONVERSATION_NEW_SEGMENT, "pin", "convert-to-pin", "leader", "end",
   "move-up", "move-down", "order-reset", "leader-move-up", "leader-move-down",
 ]);
 

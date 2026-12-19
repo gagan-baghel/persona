@@ -642,3 +642,65 @@ func TestStoreFailuresAreLogged(t *testing.T) {
 		t.Fatalf("the answer is kept in memory: %+v", got)
 	}
 }
+
+// Repeated native_archive_failed answers settle to Unsupported once nativeArchiveMaxFailedTries is reached, instead of
+// polling the node every 30 minutes forever, and retry again only if the node later lists changed session evidence.
+func TestNativeArchiveFailedCapsRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newTest()
+		key := archiveread.RuntimeListID("mac", "s1")
+		at := time.Now().UTC()
+		row := proto.Session{MachineID: "mac", SessionID: "s1", SourceKind: "codex_history", UpdatedAt: at}
+		h.list("mac", "s1", row)
+		h.answer = func(nodeCall) (any, error) {
+			return nil, &rpc.Error{Code: nativeArchiveFailed, Message: "Codex did not unarchive it: Error: failed to unarchive session"}
+		}
+
+		loaded(c, map[string]agentNativeArchive{
+			key: {
+				MachineID: "mac",
+				SessionID: "s1",
+				Archived:  false,
+				State:     Pending,
+				At:        at.Add(-time.Hour),
+				Tries:     nativeArchiveMaxFailedTries - 2,
+				wish:      1,
+			},
+		})
+
+		// The (cap - 1)-th attempt still remains Pending for one final retry window.
+		c.Listed("mac")
+		synctest.Wait()
+		if got, _ := record(c, key); got.State != Pending || got.Tries != nativeArchiveMaxFailedTries-1 {
+			t.Fatalf("before cap: %+v", got)
+		}
+
+		// Advancing past nativeArchiveRetryMost triggers the cap-th failure and settles to Unsupported with Refusal.
+		<-time.After(nativeArchiveRetryMost)
+		c.Listed("mac")
+		synctest.Wait()
+		got, _ := record(c, key)
+		if got.State != Unsupported || got.Tries != 0 || got.Refusal == nil || !got.Refusal.Listed {
+			t.Fatalf("at cap: %+v", got)
+		}
+
+		// Further Listed events with the same metadata do not keep calling the node.
+		<-time.After(2 * nativeArchiveRetryMost)
+		c.Listed("mac")
+		synctest.Wait()
+		calls, _, _ := h.got()
+		if len(calls) != 2 {
+			t.Fatalf("calls after cap = %d, want 2: %+v", len(calls), calls)
+		}
+
+		// Updated rollout evidence clears the refusal and retries once.
+		row.UpdatedAt = time.Now().UTC()
+		h.list("mac", "s1", row)
+		h.answer = func(nodeCall) (any, error) { return map[string]any{"native": Done, "via": "cli"}, nil }
+		c.Listed("mac")
+		synctest.Wait()
+		if after, _ := record(c, key); after.State != Done || after.Archived {
+			t.Fatalf("after refreshed row: %+v", after)
+		}
+	})
+}

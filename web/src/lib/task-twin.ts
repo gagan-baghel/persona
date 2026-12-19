@@ -16,6 +16,7 @@
 //   taskWriteRelay cannot send a non-default manager's mutation to the default manager (docs/assistant/todos.md,
 //   "Core Task write API"). Callers pass their existing `stampedHeaders(manager)`; this helper never guesses ownership.
 import { api, ApiError } from "./api";
+import { MANAGER_HEADER, managerHeaderFor } from "./manager-choice";
 
 export type TaskTwinCallOptions = Parameters<typeof api>[1];
 
@@ -64,8 +65,10 @@ export function isPreHandlerRouteAbsent(error: unknown): boolean {
   if (error.code === KERNEL_GATE_CODE) return true;
   switch (error.status) {
     case 404:
-      // A matched handler always answers through apierr (JSON). A non-JSON 404 is the manager/proxy ServeMux fallback.
-      if (!error.isJson) return true;
+      // A matched handler always answers through apierr (JSON with error/code). A non-JSON 404 is the manager/proxy
+      // ServeMux fallback. An empty JSON object body is likewise not an apierr response (the parser turns an empty
+      // body into {}): a gateway/proxy route miss. Both are pre-handler absence.
+      if (!error.isJson || Object.keys(error.body).length === 0) return true;
       // The hub's jsonRouteErrors body: code "not_found" plus the localized standard status sentence. The exact
       // sentence is the discriminator: a handler 404 keeps its own words (or a business code such as task_not_found).
       return error.code === "not_found" && isStandardRouteText(error, STANDARD_ROUTE_NOT_FOUND_TEXTS);
@@ -98,4 +101,15 @@ export async function apiTaskTwin<T>(
     if (!isPreHandlerRouteAbsent(error)) throw error;
     return api<T>(legacyPath, init);
   }
+}
+
+/**
+ * Owner selector for a Core `/tasks` item call. `/tasks` writes/reads relay by the request selector only, whereas the
+ * legacy `/todos/{id}` route additionally resolves the owner from the hub's todo table. An explicit manager wins;
+ * otherwise reuse the manager the list read stamped for the same legacy item path (`noteItemManager`). Pass the
+ * encoded id segment. Returns undefined when nothing names an owner (the hub then uses its default).
+ */
+export function taskOwnerHeaders(encodedId: string, manager?: string): Record<string, string> | undefined {
+  const owner = manager ?? managerHeaderFor(`/todos/${encodedId}`);
+  return owner ? { [MANAGER_HEADER]: owner } : undefined;
 }

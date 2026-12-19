@@ -50,12 +50,34 @@ func TestSignedOutNeedsASignInCheck(t *testing.T) {
 		t.Fatalf("a new signed-out run kept the earlier check: %+v", r)
 	}
 
-	for _, code := range []string{proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn} {
+	for _, code := range []string{proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn} {
 		launcher := strings.TrimSuffix(code, "_not_logged_in")
 		c.RecordStartFailure(ctx, "box", launcher, &rpc.Error{Code: code, Message: "isn't signed in on that computer"})
 		if r, _ := c.LauncherHealth(ctx, "box", launcher); !r.SignedOut(time.Now()) {
 			t.Fatalf("%s refusal: %+v", code, r)
 		}
+	}
+}
+
+func TestSignedOutBoundaryForCandidatePreview(t *testing.T) {
+	// No record: the launcher may just have been discovered and not checked yet, so it is not blocked.
+	var missing LauncherHealth
+	if missing.Unusable() {
+		t.Fatal("a missing health record blocks a candidate")
+	}
+	// Words alone say not_logged_in but are not an explicit sign-in check (#24277).
+	words := LauncherHealth{State: HealthNotLoggedIn, Kind: ErrKindNotLoggedIn}
+	if words.Unusable() {
+		t.Fatal("sign-out read from error words alone blocks a candidate")
+	}
+	checked := words
+	checked.SignedOutAt = time.Now()
+	if !checked.Unusable() {
+		t.Fatal("a recent explicit sign-in check does not block a candidate")
+	}
+	checked.SignedOutAt = time.Now().Add(-HealthSignedOutTrust - time.Minute)
+	if checked.Unusable() {
+		t.Fatal("an expired sign-in check still blocks a candidate")
 	}
 }
 

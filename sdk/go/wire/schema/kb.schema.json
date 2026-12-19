@@ -759,11 +759,26 @@
       "description": "A calendar item's or imported meeting's id in the knowledge base."
     },
     "KBRawSpeakerTurn": {
-      "description": "One engine-labelled speaking interval encoded as [start_seconds, end_seconds, cluster]. The hub validates the finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or voiceprints are accepted.",
+      "description": "One engine-labelled speaking interval encoded as [start_seconds, end_seconds, cluster]. The hub validates the finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or biometric profiles are accepted.",
       "x-opaque": "Heterogeneous JSON tuple [start, end, cluster]"
     },
+    "KBSpeakerRole": {
+      "type": "string",
+      "enum": ["owner", "other", "unknown"],
+      "x-enum": "closed",
+      "description": "A generic role hint for one raw speaker cluster. The hub uses owner only for its existing owner-speaker mark and never stores a name, biometric profile or extension-specific profile."
+    },
+    "KBSpeakerRoleHint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role"],
+      "properties": {
+        "role": {"$ref": "#/$defs/KBSpeakerRole"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1, "x-go-pointer": true, "description": "Optional finite confidence in the role, from 0 to 1."}
+      }
+    },
     "KBPutSpeakerTurnsParams": {
-      "description": "kb.put_speaker_turns (permission kb.put_speaker_turns, granted by name only): import a generic raw speaker timeline into a day recording or a meeting accepted by the existing speaker layer. run identifies this attempt for idempotent retries: the same run and body change nothing, and the same run with another body returns run_reused. engine names the producing tool. covered optionally lists the analyzed spans in recording seconds. Only times and raw cluster labels are accepted; the hub never stores embeddings, voiceprint vectors, speaker names or extension-specific profile fields. A cleared roster, expired transcript, unsupported recording, deleted recording or read-only knowledge base is refused with a structured code.",
+      "description": "kb.put_speaker_turns (permission kb.put_speaker_turns, granted by name only): import a generic raw speaker timeline into a day recording or a meeting accepted by the existing speaker layer. run identifies this attempt for idempotent retries: the same run and body change nothing, and the same run with another body returns run_reused. engine names the producing tool. covered optionally lists the analyzed spans in recording seconds. Only times and raw cluster labels are accepted; the hub never stores embeddings, biometric profiles, speaker names or extension-specific profile fields. A cleared roster, expired transcript, unsupported recording, deleted recording or read-only knowledge base is refused with a structured code.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "run", "engine", "turns"],
@@ -772,7 +787,8 @@
         "run": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Stable id of this import attempt; a retry must repeat the exact body."},
         "engine": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Name and optional version of the audio-analysis tool, stored as provenance only."},
         "covered": {"type": "array", "maxItems": 20000, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Analyzed [start, end] spans in recording seconds; omitted when unknown."},
-        "turns": {"type": "array", "maxItems": 20000, "items": {"$ref": "#/$defs/KBRawSpeakerTurn"}}
+        "turns": {"type": "array", "maxItems": 20000, "items": {"$ref": "#/$defs/KBRawSpeakerTurn"}},
+        "speakers": {"type": "object", "maxProperties": 64, "additionalProperties": {"$ref": "#/$defs/KBSpeakerRoleHint"}, "description": "Optional role hints keyed by a cluster label appearing in turns. At most one cluster may be owner. The hints join the import idempotency digest. The hub applies owner to its existing owner-speaker mark only while the user has not manually edited speaker identity."}
       }
     },
     "KBPutSpeakerTurnsResult": {
@@ -826,7 +842,10 @@
         "data": {"type": "string", "description": "Standard base64 of the contiguous PCM bytes; empty when the requested position is in a gap."},
         "bytes": {"type": "integer", "description": "Number of decoded PCM bytes before base64 encoding."},
         "held": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Every currently held audio span [start, end] in recording seconds."},
-        "next_from_seconds": {"type": "number", "x-go-pointer": true, "description": "The next position to request: the current position while more contiguous audio may remain, or the next held span after a gap. Absent when no held audio remains at or after this read."}
+        "next_from_seconds": {"type": "number", "x-go-pointer": true, "description": "The next position to request: the current position while more contiguous audio may remain, or the next held span after a gap. Absent when no held audio remains at or after this read."},
+        "audio_upload_complete": {"type": "boolean", "x-go-pointer": true, "description": "Present for an active day-audio staging window: whether the uploader marked the set complete. Absent for meetings and after the window closes or expires."},
+        "audio_sealed_at": {"type": "string", "description": "RFC 3339 time of the first completion mark; present only when audio_upload_complete is true."},
+        "audio_until": {"type": "string", "description": "RFC 3339 deadline of the active day-audio staging window; absent for meetings and after closure or expiry."}
       }
     },
     "KBRegenerateRecapParams": {
@@ -835,7 +854,8 @@
       "additionalProperties": false,
       "required": ["id"],
       "properties": {
-        "id": {"$ref": "#/$defs/KBRecordingID"}
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "silent": {"type": "boolean", "description": "When true, refreshing a day recap does not arm a new historical or next-day push. An already waiting normal evening push remains armed. Ignored for meeting minutes."}
       }
     },
     "KBRegenerateRecapResult": {

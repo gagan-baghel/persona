@@ -18,6 +18,19 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+// getTodosList is a successful GET /api/v1/todos.
+func getTodosList(t *testing.T, s *Service) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", "/api/v1/todos", nil)
+	r.Header.Set(RoleHeader, "full")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
+	}
+	return w
+}
+
 func TestTodosV2SettingsLifecycle(t *testing.T) {
 	s, _, _ := briefService(t, "Prepare the release checklist")
 	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Release checklist"}); bad {
@@ -321,13 +334,7 @@ func TestTodosV2CriticalPathRanking(t *testing.T) {
 
 	getViews := func() map[string]assistantwire.TodoSummary {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/todos", nil)
-		r.Header.Set(RoleHeader, "full")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
-		}
+		w := getTodosList(t, s)
 		var resp struct {
 			Todos []struct {
 				ID   string                     `json:"id"`
@@ -421,13 +428,7 @@ func TestTodosV2SharedBlockers(t *testing.T) {
 
 	getRawList := func() map[string]json.RawMessage {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/todos", nil)
-		r.Header.Set(RoleHeader, "full")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
-		}
+		w := getTodosList(t, s)
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 			t.Fatal(err)
@@ -852,13 +853,7 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 
 	getTodosRaw := func() map[string]map[string]any {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/todos", nil)
-		r.Header.Set(RoleHeader, "full")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
-		}
+		w := getTodosList(t, s)
 		var payload struct {
 			Todos []map[string]any `json:"todos"`
 		}

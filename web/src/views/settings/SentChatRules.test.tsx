@@ -174,8 +174,8 @@ it("keeps current 401 logout but fences an old generation's 401", async () => {
   await loaded([], [rule]); await click("Revoke…"); await click("Revoke rule"); const old = mutations()[0];
   expect(new Headers(old.init.headers).get("Authorization")).toBe("Bearer synthetic-a");
   await act(async () => setToken("synthetic-b"));
-  await answer(old, {}, 401); expect(unauthorized).not.toHaveBeenCalled();
-  await answer(reads(ledger).at(-1)!, {}, 401); expect(unauthorized).toHaveBeenCalledOnce();
+  await answer(old, { error: "invalid token" }, 401); expect(unauthorized).not.toHaveBeenCalled();
+  await answer(reads(ledger).at(-1)!, { error: "invalid token" }, 401); expect(unauthorized).toHaveBeenCalledOnce();
   expect(new Headers(reads(ledger).at(-1)!.init.headers).get("Authorization")).toBe("Bearer synthetic-b");
 });
 

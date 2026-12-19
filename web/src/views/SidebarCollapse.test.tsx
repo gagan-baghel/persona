@@ -22,7 +22,7 @@ import { eventChord, getBindings, matchShortcut } from "../lib/shortcuts";
 import { checkBinding } from "../lib/shortcut-catalog";
 import { useShortcuts } from "../lib/use-shortcuts";
 import { initI18n, t } from "../i18n";
-import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
+import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./shell/navigation/Sidebar";
 import { checkedGrouping, groupingRadios, listMenuButton, sortRadios } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

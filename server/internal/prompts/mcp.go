@@ -69,6 +69,11 @@ func MCPLanguageGuidance(lang string) string {
 	return render("shared/mcp_language", MCPData{Lang: lang})
 }
 
+// MCPBrowserGroupGuidance renders the initialize guidance surfacing folded browser tools.
+func MCPBrowserGroupGuidance() string {
+	return render("shared/mcp_browser_group_hint", nil)
+}
+
 func mcpForLanguage(lang string) map[string]MCPTool {
 	switch lang {
 	case "", "zh-Hans":

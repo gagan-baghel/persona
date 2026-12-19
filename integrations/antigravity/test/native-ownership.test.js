@@ -75,6 +75,7 @@ test('AGY rows say agy_native until Persona continues the conversation, across a
     return rows.get(`agy-${CONTINUED}`)?.agy_native === undefined && rows
   })
   assert.equal(after.get(`agy-${CONTINUED}`).started_by_persona, undefined, 'continuing is not starting')
+  assert.equal(after.get(`agy-${CONTINUED}`).agy_acp_active, true)
   assert.equal(after.get(`agy-${LEFT_ALONE}`).agy_native, true)
   const marker = join(f.configDir, 'brain', CONTINUED, '.persona-driven')
   assert.ok(lstatSync(marker).isFile())
@@ -90,6 +91,8 @@ test('AGY rows say agy_native until Persona continues the conversation, across a
   assert.equal(restarted.get(`agy-${CONTINUED}`).agy_native, undefined, 'the record outlives the companion')
   assert.equal(restarted.get(`agy-${LEFT_ALONE}`).agy_native, true)
   assert.equal(restarted.get(`agy-${STARTED}`).agy_native, undefined)
+  // Persona's own rows say it too: what ran in the agy acp that ended with the last companion ended with it (#34430).
+  for (const id of [STARTED, CONTINUED, LEFT_ALONE]) assert.equal(restarted.get(`agy-${id}`).agy_acp_active, false)
   assert.equal(restarted.get(`agy-${STARTED}`).started_by_persona, true)
 })
 

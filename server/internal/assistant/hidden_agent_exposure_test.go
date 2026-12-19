@@ -158,11 +158,7 @@ func TestHiddenDirectorySupervisionNoticeDelivered(t *testing.T) {
 
 func TestHiddenDirectoryColdSupervision(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	database.UseTodoState(statestore.Machine{})
 	seedTodos(t, database, db.TodoRow{ID: "visibility-task", Title: "Check change"})
 	if err := database.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "visibility-task", Supervisor: "main", UpdatedAt: time.Now()}); err != nil {

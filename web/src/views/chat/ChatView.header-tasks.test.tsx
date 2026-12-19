@@ -35,7 +35,7 @@ vi.mock("../../lib/ui-placements-client", async (original) => ({
   usePublicUIPlacements: () => managed.value,
 }));
 
-const { ChatView, Header } = await import("./ChatView");
+const { ChatView, Header } = await import("../shell/chat/ChatView");
 const { WORKSPACE_LAB_KEY } = await import("../../lib/labs");
 const { registerShortcut } = await import("../../lib/shortcuts");
 const { chooseManager } = await import("../../lib/manager-choice");

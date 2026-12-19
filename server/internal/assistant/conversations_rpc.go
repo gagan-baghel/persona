@@ -35,8 +35,6 @@ const (
 	messagesNodePage  = 500
 )
 
-var slashCommandRe = conversationhistory.SlashCommandRe // a slash-only instruction, not the user's words
-
 // conversationsRequest answers assistant.conversations and assistant.messages; false for any other method.
 func (s *Service) conversationsRequest(ctx context.Context, method string, params json.RawMessage) (any, bool, error) {
 	decode := func(out any) error { return strictParams(method, params, out) }
@@ -196,7 +194,7 @@ func (s *Service) conversationHistoryOptions(ctx context.Context, includeArchive
 	here := s.settings(ctx)
 	machines := s.assistantMachines(ctx, here)
 	origins, _ := s.conversationOrigins()
-	_, logicalIndex, logicalErr := s.readLogicalIndex(false)
+	_, logicalIndex, logicalErr := s.logicalHistory().ReadLogicalIndex(false)
 	logical := func(machine, id string) (*db.LogicalConversation, error) {
 		if logicalErr != nil {
 			return nil, logicalErr

@@ -222,6 +222,9 @@ type Devices struct {
 	// attention: the assistant's latest "Needs you" summary for Persona Link (attention.go); nil before the first.
 	attention atomic.Pointer[link.Attention]
 
+	// nodeSpans: the traces handed to each computer lately and the spans taken from their nodes (node_spans.go).
+	nodeSpans nodeSpanRelay
+
 	cfgChanged chan struct{} // closed when the hub's handover changes (meshWait)
 
 	// keep: the sessions each machine's node lists however quiet (the assistant's profile, SetKeep); nil before it
@@ -258,9 +261,12 @@ type Devices struct {
 	usageBal    usageBalances   // the launchers' prepaid balances that add accounts to it (usagebalance.go, #11825)
 
 	// reqPrefix and reqSeq make the nodes' requests' keys for the hub (devices.request), unique across managers.
-	reqPrefix    string
-	reqSeq       atomic.Uint64
-	backfillGate readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
+	reqPrefix     string
+	reqSeq        atomic.Uint64
+	backfillGate  readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
+	jitterFn      func(max time.Duration) time.Duration
+	resyncGate    resyncGate // bounds concurrent fleet resync handshakes / rehooks (resync_throttle.go)
+	stateLoadGate resyncGate // independent leaf gate for state.load DB reads (resync_throttle.go)
 }
 
 // New makes the manager's devices; Run connects them once the hub handed over its config.
@@ -312,6 +318,7 @@ func (d *Devices) Run(ctx context.Context) error {
 	go d.reportLoop(mctx)
 	go d.probeServices(mctx)
 	go d.measureLoop(mctx)
+	go d.nodeSpansLoop(mctx)
 	go d.metricsLoop(mctx)
 	if st := d.metricsStore(); st != nil {
 		d.workers.Add(1) // waited for below: what came before the machines stopped is stored
@@ -785,6 +792,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if strings.HasPrefix(p.Method, "net.") {
 		return nil, errReservedNetMethod
 	}
+	if p.Method == proto.MethodTelemetrySpans {
+		return nil, errReservedTelemetrySpans
+	}
 	m := d.machineByID(p.MachineID)
 	if m == nil {
 		return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: fmt.Sprintf("no machine %q", p.MachineID)}
@@ -800,6 +810,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.TimeoutMS)*time.Millisecond)
 		defer cancel()
 	}
+	// The trace the hub's call carried goes on to the node, where a send's span starts under it (rpc.CallerTrace).
+	ctx = rpc.WithTrace(ctx, rpc.CallerTrace(ctx))
+	d.handedTrace(m.cfg.ID, rpc.CallerTrace(ctx)) // its node may relay spans of that trace (node_spans.go)
 	params := p.Params
 	if len(params) == 0 {
 		params = json.RawMessage(`{}`)
@@ -911,10 +924,11 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	}
 	if p.Method == "sessions.list" { // the hub had the node list them again (its agent filters): the manager's list
 		var list struct {
-			Sessions []proto.Session `json:"sessions"`
+			Sessions   []proto.Session `json:"sessions"`
+			Incomplete bool            `json:"incomplete"`
 		}
 		if json.Unmarshal(out, &list) == nil && list.Sessions != nil {
-			sessions, accepted := m.acceptSessionsList(snapshot, list.Sessions, true)
+			sessions, accepted := m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
 			if accepted && m.hasRouteLeaseAnnotations() {
 				if raw, merr := json.Marshal(map[string]any{"sessions": sessions}); merr == nil {
 					out = raw
@@ -1149,13 +1163,14 @@ func (d *Devices) Relist(ctx context.Context, id string) error {
 		return ErrNoMachine
 	}
 	var list struct {
-		Sessions []proto.Session `json:"sessions"`
+		Sessions   []proto.Session `json:"sessions"`
+		Incomplete bool            `json:"incomplete"`
 	}
 	snapshot := new(sessionSnapshot)
 	if err := m.callWithSnapshot(ctx, "sessions.list", json.RawMessage(`{}`), &list, snapshot); err != nil {
 		return err
 	}
-	m.acceptSessionsList(snapshot, list.Sessions, true)
+	m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
 	return nil
 }
 
@@ -1222,6 +1237,19 @@ func (d *Devices) CurrentConnectionListed(id string) bool {
 	default:
 		return true
 	}
+}
+
+// CurrentConnectionListComplete reports whether id has a live node connection
+// outside warm/reload grace whose initial sessions.list succeeded and whose
+// latest accepted session list is complete.
+func (d *Devices) CurrentConnectionListComplete(id string) bool {
+	m := d.machineByID(id)
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.currentConnectionListCompleteLocked(time.Now())
 }
 
 // Has reports whether id is one of the machines (an entry another one absorbed included).
@@ -1385,6 +1413,17 @@ func (d *Devices) Sessions(id string) ([]proto.Session, bool) {
 	return m.sessionList(), true
 }
 
+// SessionsSnapshot returns machine id's sessions together with whether that exact snapshot
+// is complete enough to prune absent state marks, read under the same machine lock.
+func (d *Devices) SessionsSnapshot(id string) ([]proto.Session, bool, bool) {
+	m := d.machineByID(id)
+	if m == nil {
+		return nil, false, false
+	}
+	list, complete := m.sessionListSnapshot(time.Now())
+	return list, true, complete
+}
+
 // AppendSessions is Sessions appended to dst, the rows copied under the machine's lock; false, and dst as it came,
 // when there is no such machine. A reader that copies the same machine's list again and again passes its last copy
 // as dst[:0] and keeps one array, allocating only when the list outgrew it.
@@ -1394,6 +1433,17 @@ func (d *Devices) AppendSessions(dst []proto.Session, id string) ([]proto.Sessio
 		return dst, false
 	}
 	return m.appendSessions(dst), true
+}
+
+// AppendSessionsSnapshot appends machine id's sessions to dst and returns whether that exact
+// snapshot is complete enough to prune absent state marks, read under the same machine lock.
+func (d *Devices) AppendSessionsSnapshot(dst []proto.Session, id string) ([]proto.Session, bool, bool) {
+	m := d.machineByID(id)
+	if m == nil {
+		return dst, false, false
+	}
+	list, complete := m.appendSessionListSnapshot(dst, time.Now())
+	return list, true, complete
 }
 
 // SessionsWhere are those of a machine's sessions keep accepts, copied out without the rest; false when there is no

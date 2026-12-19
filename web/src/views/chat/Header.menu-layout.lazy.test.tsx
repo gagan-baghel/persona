@@ -9,7 +9,7 @@ import { t } from "../../i18n";
 import { reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { agentMenuLayout } from "../AgentMenus";
-import { Header } from "./ChatView";
+import { Header } from "../shell/chat/ChatView";
 
 vi.hoisted(() => {
   globalThis.matchMedia = (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as unknown as typeof matchMedia;

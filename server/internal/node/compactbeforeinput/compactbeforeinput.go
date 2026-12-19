@@ -1,7 +1,8 @@
 // Package compactbeforeinput owns the managed-assistant pre-input compaction gate. When a send asks for
 // compact_if_full and the conversation is demonstrably nearly full, it starts the runtime's own compaction and waits
 // for that generation to settle before the caller writes the user's text. It also holds the unattended idle
-// compaction decision and its bounded wait.
+// compaction decision and its bounded wait. Antigravity pre-input, idle and manager-triggered
+// compactions share the same account cooldown and recovery probe.
 //
 // The package is deliberately free of node internals: the root node adapts *Node and *assistantProc to Gate, so the
 // decision, waiting and retry classification can be tested with fakes and moved without touching the runtime.

@@ -14,9 +14,13 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
+	oldAlert := deadLetterAlertFunc
+	deadLetterAlertFunc = func(deadLetterAlert) (string, error) { return deadLetterNotifySent, nil }
+	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
 	for _, when := range []string{"initial", "replay"} {
 		t.Run(when, func(t *testing.T) {
 			t.Setenv("PERSONA_HOME", t.TempDir())
@@ -36,8 +40,16 @@ func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
 				return refusal, nil
 			}
 			line, err := DurableReportCall(t.Context(), req, send)
-			if err != nil || when == "initial" && string(line) != string(refusal) {
+			if err != nil {
 				t.Fatalf("initial call: %s, %v", line, err)
+			}
+			if when == "initial" {
+				var result proto.ToolResult
+				if json.Unmarshal(line, &result) != nil || !result.IsError || len(result.Content) == 0 ||
+					!strings.Contains(result.Content[0].Text, "NOT received by your supervisor") ||
+					!strings.Contains(result.Content[0].Text, "invalid report") {
+					t.Fatalf("dead-lettered result must be an explicit not-delivered error: %s", line)
+				}
 			}
 			for range 3 {
 				if err := ReplayReports(t.Context(), send); err != nil {
@@ -209,5 +221,17 @@ func TestReadOnlyWorkerReportHandoff(t *testing.T) {
 			!strings.Contains(res.Content[0].Text, outcome) {
 			t.Fatalf("wrong outcome for %v: %s, %v", cause, line, err)
 		}
+	}
+}
+
+func TestReadonlyStopUnsupportedMatchesLegacyManagerErrors(t *testing.T) {
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("expected method_not_found to match")
+	}
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Message: "unknown method agent.readonly_stop"}) {
+		t.Fatal("expected unknown method message to match")
+	}
+	if ReadonlyStopUnsupported(BoundReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("ordinary BoundReport must not match ReadonlyStopUnsupported")
 	}
 }

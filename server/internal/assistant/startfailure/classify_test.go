@@ -32,6 +32,7 @@ func TestClassifyCodedStarts(t *testing.T) {
 		{proto.CodeLauncherMissing, KindLauncherMissing(), ScopeLauncher(), Persistent(), CommandLauncher(), false},
 		{proto.CodeClaudeNotLoggedIn, KindSignedOut(), ScopeLauncher(), Persistent(), CommandClaude(), false},
 		{proto.CodeCodexNotLoggedIn, KindSignedOut(), ScopeLauncher(), Persistent(), CommandCodex(), false},
+		{proto.CodeAgyNotLoggedIn, KindSignedOut(), ScopeLauncher(), Persistent(), CommandAgy(), false},
 		{DirectoryMissing, KindDirectoryMissing(), ScopeRequest(), AttemptOnly(), CommandUnknown(), false},
 		{proto.CodeDirectoryUntypable, KindRequestRejected(), ScopeRequest(), AttemptOnly(), CommandUnknown(), false},
 		{proto.CodeLauncherKindMissing, KindRequestRejected(), ScopeRequest(), AttemptOnly(), CommandUnknown(), false},
@@ -286,9 +287,14 @@ func TestClassifySignInEvidence(t *testing.T) {
 		{ObserveLauncher("403 forbidden"), false},
 		{Observe(nil, &proto.Session{StartErrorCode: proto.CodeClaudeNotLoggedIn}, ""), true},
 		{Observe(nil, &proto.Session{StartErrorCode: "future_code", StartError: "Authentication required"}, ""), false},
+		{ObserveLauncher("agy 1.6.0 is not compatible with this Persona Antigravity runtime: native: GetCascadeTrajectory: unauthenticated: missing CSRF token."), false},
 	} {
 		if got := Classify(tc.o); got.SuggestsSignIn() != tc.want {
 			t.Errorf("%+v: got %+v, want sign-in hint %v", tc.o, got, tc.want)
 		}
+	}
+	compat := Classify(ObserveLauncher("agy 1.6.0 is not compatible with this Persona Antigravity runtime: native: GetCascadeTrajectory: unauthenticated: missing CSRF token."))
+	if compat.Is(KindAuth()) || compat.Is(KindSignedOut()) {
+		t.Fatalf("runtime compatibility failure misclassified as auth/sign-out: %+v", compat)
 	}
 }

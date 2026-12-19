@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -167,7 +168,7 @@ func (s *Service) closeDoneSpawnedAgents(ctx context.Context, refused taskCloseR
 		if c.Work != nil && (c.Work.Phase == proto.WorkBlocked || !c.Work.WakeAt.IsZero()) {
 			continue
 		}
-		if !retirableAfter(c, doneAt, now, spawnedCloseIdle) {
+		if !idleclose.RetirableAfter(c, doneAt, now, spawnedCloseIdle) {
 			continue
 		}
 		if s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {

@@ -45,7 +45,7 @@ func CursorHooksCommand(args []string, out interface{ Write([]byte) (int, error)
 		}
 		say("cursor-hooks: %s (%s)", st, path)
 	case "install":
-		_ = os.Remove(filepath.Join(dir, cursorHooksOffFile))
+		_ = os.Remove(filepath.Join(dir, cursor.ECursorHooksOffFile))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
@@ -54,7 +54,7 @@ func CursorHooksCommand(args []string, out interface{ Write([]byte) (int, error)
 		}
 		say("cursor-hooks: installed in %s", path)
 	case "uninstall":
-		if err := os.WriteFile(filepath.Join(dir, cursorHooksOffFile), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, cursor.ECursorHooksOffFile), nil, 0o600); err != nil {
 			return err
 		}
 		changed, err := cursor.EditHooks(path, nil)

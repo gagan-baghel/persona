@@ -1,6 +1,7 @@
 package fleetstate
 
 import (
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -38,9 +39,16 @@ func NewOwnedAgent(machine, session string, active bool) OwnedAgent {
 	return OwnedAgent{machine: machine, session: session, active: active}
 }
 
-// NewOwnedAgentAt builds an agent link with its release/dismissal time.
-func NewOwnedAgentAt(machine, session string, active bool, releasedAt time.Time) OwnedAgent {
-	return OwnedAgent{machine: machine, session: session, active: active, releasedAt: releasedAt}
+// NewOwnedAgentAt snapshots the release or, if absent, dismissal of an agent link.
+func NewOwnedAgentAt(machine, session string, releasedAt, dismissedAt *time.Time) OwnedAgent {
+	if releasedAt == nil {
+		releasedAt = dismissedAt
+	}
+	a := NewOwnedAgent(machine, session, releasedAt == nil)
+	if releasedAt != nil {
+		a.releasedAt = *releasedAt
+	}
+	return a
 }
 
 // OwnedTask is one to-do's lifecycle state and its agent links. Closed is true for
@@ -57,9 +65,14 @@ func NewOwnedTask(closed bool, agents []OwnedAgent) OwnedTask {
 	return OwnedTask{closed: closed, agents: agents}
 }
 
-// NewOwnedTaskAt builds a to-do with its close/cancel time.
-func NewOwnedTaskAt(closed bool, closedAt time.Time, agents []OwnedAgent) OwnedTask {
-	return OwnedTask{closed: closed, closedAt: closedAt, agents: agents}
+// NewOwnedTaskAt snapshots a to-do's close/cancel time. A retryable failed start has a
+// done time but does not count as closed.
+func NewOwnedTaskAt(closed bool, closedAt *time.Time, agents []OwnedAgent) OwnedTask {
+	t := NewOwnedTask(closed, agents)
+	if closedAt != nil {
+		t.closedAt = *closedAt
+	}
+	return t
 }
 
 // SupersededKeys returns the (machine, session) keys whose needs-you wait must
@@ -85,23 +98,33 @@ func SupersededKeys(tasks []OwnedTask) map[[2]string]struct{} {
 // close/release time across the qualifying tasks, so a wait after any of them is
 // treated as fresh.
 func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
-	current := map[[2]string]bool{}
+	current := map[[2]string]struct{}{}
 	for _, t := range tasks {
 		if t.closed {
 			continue
 		}
 		for _, a := range t.agents {
 			if a.session != "" && a.active {
-				current[[2]string{a.machine, a.session}] = true
+				current[[2]string{a.machine, a.session}] = struct{}{}
 			}
 		}
 	}
 	out := map[[2]string]time.Time{}
 	for _, t := range tasks {
-		active := make([]OwnedAgent, 0, len(t.agents))
+		// Describe this task's active keys without allocating a slice per task. A released link has a successor
+		// when any active key differs from its own; multiple distinct active keys cover that case even when the
+		// first active key is the released session's.
+		var first [2]string
+		haveActive, multipleActiveKeys := false, false
 		for _, a := range t.agents {
-			if a.session != "" && a.active {
-				active = append(active, a)
+			if a.session == "" || !a.active {
+				continue
+			}
+			key := [2]string{a.machine, a.session}
+			if !haveActive {
+				first, haveActive = key, true
+			} else if key != first {
+				multipleActiveKeys = true
 			}
 		}
 		for _, a := range t.agents {
@@ -109,10 +132,14 @@ func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
 				continue
 			}
 			key := [2]string{a.machine, a.session}
-			if current[key] {
+			if _, ok := current[key]; ok {
 				continue
 			}
-			if !Superseded(t.closed, !a.active, hasSuccessor(a, active)) {
+			hasSuccessor := false
+			if !t.closed && haveActive {
+				hasSuccessor = first != key || multipleActiveKeys
+			}
+			if !Superseded(t.closed, !a.active, hasSuccessor) {
 				continue
 			}
 			var cutoff time.Time
@@ -130,15 +157,79 @@ func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
 	return out
 }
 
+// VisiblePendingCards filters a private copy of the pending inventory and its told IDs in place.
+// Use the same supersession cutoffs as the session rows. Directory visibility uses the original
+// machine id, while to-do ownership uses its canonical id. receivedAt is the hub first-receive
+// time per card id; a zero entry leaves the node-stamped CreatedAt in effect (see EffectiveWaitAt).
+func VisiblePendingCards(cards []proto.Interaction, told map[string]bool, cutoffs map[[2]string]time.Time,
+	receivedAt map[string]time.Time, canonical func(string) string, hidden func(machine, session string) bool) ([]proto.Interaction, map[string]bool) {
+	cards = slices.DeleteFunc(cards, func(ix proto.Interaction) bool {
+		cutoff, gone := cutoffs[[2]string{canonical(ix.MachineID), ix.SessionID}]
+		if (gone && StaleWait(cutoff, EffectiveWaitAt(ix.CreatedAt, receivedAt[ix.ID]))) || hidden(ix.MachineID, ix.SessionID) {
+			delete(told, ix.ID)
+			return true
+		}
+		return false
+	})
+	return cards, told
+}
+
 // StaleWait reports whether a wait timestamp is old enough to be hidden by a
 // supersession cutoff. A zero cutoff means the book carried no event time; the
 // safe historical behavior is to treat the wait as stale (callers that always
 // have a real close/release time never hit this).
+//
+// Clock domain: the cutoff is stamped by the hub (DoneAt/ReleasedAt), while
+// waitAt is the node-reported Interaction.CreatedAt from the node clock
+// (internal/node/hooks.go). The hub runs no general node↔hub clock calibration,
+// so callers map a skewed node time into the hub domain with EffectiveWaitAt
+// before calling this; synced clocks pass through unchanged.
 func StaleWait(cutoff, waitAt time.Time) bool {
 	if cutoff.IsZero() {
 		return true
 	}
 	return !waitAt.After(cutoff)
+}
+
+// SameSettledTurn reports whether two node turn timestamps identify the same
+// turn. The hub compares node clocks only against node clocks (the close-bound
+// identity is itself a node UpdatedAt), using the same ±2s window as
+// agentdelivery.SameTurn. A zero time never matches.
+func SameSettledTurn(current, settled time.Time) bool {
+	if current.IsZero() || settled.IsZero() {
+		return false
+	}
+	d := current.Sub(settled)
+	return d > -2*time.Second && d < 2*time.Second
+}
+
+// ApplyStaleTurnSuppression implements the F1/round-3 owner decision for a
+// superseded row with no fresh wait. The authoritative signal is the
+// close-bound node turn identity (settledTurn, db.SessionWork.SettledTurnAt):
+// suppress only when the session still sits on that exact turn, so a slow/fast
+// node clock or a genuinely new post-close turn is never confused with the
+// settled one. When a triage Work carries a hub stamp (Work.At) that predates
+// the cutoff, it is a clock-independent supplement. With neither reliable hub
+// evidence nor a matching identity the wait is kept (fail-open); this function
+// never guesses from the hub clock. It mutates only the decorated copy after
+// Work/Awaits decoration.
+func ApplyStaleTurnSuppression(cutoff time.Time, sess *proto.Session, settledTurn time.Time) {
+	if sess == nil {
+		return
+	}
+	suppress := false
+	if !settledTurn.IsZero() {
+		suppress = SameSettledTurn(sess.UpdatedAt, settledTurn)
+	} else if w := sess.Work; w != nil && !w.At.IsZero() {
+		suppress = !w.At.After(cutoff)
+	}
+	if !suppress {
+		return
+	}
+	if w := sess.Work; w != nil && w.Phase == proto.WorkBlocked && w.On == proto.WaitUser {
+		sess.Work = nil
+	}
+	sess.AwaitsReply = false
 }
 
 // FreshActivity reports whether an activity timestamp is after the cutoff, i.e.
@@ -147,16 +238,41 @@ func FreshActivity(cutoff, at time.Time) bool {
 	return !cutoff.IsZero() && at.After(cutoff)
 }
 
-// hasSuccessor reports whether a is replaced by a different active agent on the
-// same to-do. Parallel workers stay active links, so this is only reached for
-// released/dismissed links.
-func hasSuccessor(a OwnedAgent, active []OwnedAgent) bool {
-	for _, b := range active {
-		if b.machine != a.machine || b.session != a.session {
-			return true
-		}
+// ClockSkewGuard is the largest disagreement allowed between the node clock
+// that stamps Interaction.CreatedAt and the hub clock that stamps the
+// close/release cutoff before the node time is treated as untrustworthy.
+// NTP-synced hosts agree within seconds; a disagreement past this is an
+// obviously slow or fast node clock rather than normal transport delay.
+// Residual (by design): skew inside the guard cannot be distinguished from
+// transport delay, so a node clock up to ClockSkewGuard slow can still hide a
+// card made shortly after the cutoff and a fast clock can keep one made shortly
+// before it. Tightening the guard would risk correcting ordinary delivery
+// latency; a persisted first-receive time or per-machine offset estimate would
+// close the gap (see PR follow-ups).
+const ClockSkewGuard = 2 * time.Minute
+
+// EffectiveWaitAt maps a node-stamped activity time into the hub clock domain
+// the cutoff is expressed in. nodeAt is Interaction.CreatedAt (the node's
+// clock; see internal/node/hooks.go, which falls back to the node's time.Now);
+// receivedAt is when the hub first received the card (the hub clock, kept in
+// memory only). When the two disagree by more than ClockSkewGuard the node clock
+// is obviously skewed, so the hub receive time is used: a slow node clock must
+// not make a genuinely post-cutoff card look old and get hidden, and a fast
+// one must not keep a pre-cutoff card alive. Small skew passes nodeAt through,
+// and a zero receivedAt (a card restored from storage, which carries no hub
+// receive stamp) keeps nodeAt, so normal cutoff semantics never change.
+func EffectiveWaitAt(nodeAt, receivedAt time.Time) time.Time {
+	if receivedAt.IsZero() {
+		return nodeAt
 	}
-	return false
+	delta := nodeAt.Sub(receivedAt)
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > ClockSkewGuard {
+		return receivedAt
+	}
+	return nodeAt
 }
 
 // DowngradeState recomputes a session's unified state without the stale owner-wait

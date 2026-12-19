@@ -1,6 +1,11 @@
+import {
+  DRIVER_FAMILY_CODEX,
+  extractDriverDescriptor,
+  resolveDriver
+} from './DriverDescriptor.ts';
+
 type SessionRecord = Record<string, Object>;
 
-const CODEX_ENGINES: readonly string[] = ['codex', 'codex-app', 'codex_app_server', 'codex_history', 'openai-codex'];
 const PRIMARY_ENGINE_KEYS: readonly string[] = ['agent', 'launcher', 'agent_type', 'engine', 'runtime'];
 const WAITING_STATUSES: readonly string[] = ['', 'idle', 'waiting', 'awaiting'];
 
@@ -17,16 +22,17 @@ function readEngineIdentifier(session: SessionRecord): string {
   return readText(session, 'source_kind');
 }
 
-/** True when a runtime/launcher/source identifier explicitly denotes Codex (not Claude or assistant). */
+/** True when a runtime/launcher/source identifier explicitly resolves to Codex (not Claude or assistant). */
 export function isCodexEngineName(raw: string): boolean {
-  const normalized = raw.trim().toLowerCase();
-  return normalized !== '' && CODEX_ENGINES.includes(normalized);
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  return resolveDriver(trimmed).family === DRIVER_FAMILY_CODEX;
 }
 
 /**
  * True only when the row/session is genuinely a Codex session waiting for its first message:
  * - non-assistant (`assistant !== true`, so prepared assistant threads keep assistant wording),
- * - engine/launcher/source resolves to Codex (`isCodexEngineName`),
+ * - driver descriptor or engine/launcher/source resolves to Codex,
  * - `awaiting_first_message === true`,
  * - not archived and status/state is a calm waiting/idle state (never working, offline, or needs_you/blocked).
  */
@@ -34,7 +40,14 @@ export function isCodexWaitingSession(session: SessionRecord | undefined | null,
   if (!session || typeof session !== 'object' || Array.isArray(session)) return false;
   if (session['assistant'] === true || session['archived'] === true) return false;
   if (session['awaiting_first_message'] !== true) return false;
-  if (!isCodexEngineName(readEngineIdentifier(session))) return false;
+  const driver = extractDriverDescriptor(session);
+  const identifier = readEngineIdentifier(session);
+  const resolved = resolveDriver({
+    agent: identifier,
+    sourceKind: readText(session, 'source_kind'),
+    driver
+  });
+  if (resolved.family !== DRIVER_FAMILY_CODEX) return false;
   const effectiveState = (typeof rowState === 'string' && rowState.trim()
     ? rowState
     : readText(session, 'status') || readText(session, 'state')).trim().toLowerCase();

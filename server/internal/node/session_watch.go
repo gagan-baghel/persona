@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -121,10 +121,14 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 				}
 				mu := n.pushLock(id)
 				mu.Lock()
+				var catchErr error
 				if _, err := f.Refresh(); err == nil {
-					since = n.catchUp(id, f, since)
+					since, catchErr = n.catchUp(id, f, since)
 				}
 				mu.Unlock()
+				if catchErr != nil {
+					return // replaced generation fenced it; the cleanup defer runs
+				}
 				// Under wctx: an unwatch that comes before this goroutine is done still cancels the watch it installs.
 				_ = n.watchFor(wctx, id, since)
 				return
@@ -169,7 +173,7 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 		defer mu.Unlock()
 		if err == nil && ctx.Err() == nil {
 			if since > 0 {
-				n.catchUp(id, f, since)
+				_, _ = n.catchUp(id, f, since)
 			} else if readBefore && span.To > span.From {
 				n.pushItems(id, fresh, span)
 			}
@@ -184,17 +188,19 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 	return nil
 }
 
-// catchUp pushes every item after since, a page at a time (one page used to be all: after 500 the rest was lost), and
-// returns the last seq sent. Its images go as placeholders, as every page does: the apps subscribe with lazy_images and
-// fetch an image when they show it (…/items/{iid}/image), and putting the data back in made the catch-up of a session
-// with screenshots several megabytes that a slow link carried ahead of its heartbeat (#13677).
-func (n *Node) catchUp(id string, f *transcript.File, since int) int {
+// catchUp pushes every item after since in 500-item pages (one page used to be all: after 500 the rest was lost) and
+// returns the last seq sent. Images are placeholders (apps fetch them via …/items/{iid}/image): inline data once made a
+// screenshot catch-up several megabytes that a slow link carried ahead of its heartbeat (#13677). A fence error stops
+// at once and is returned: paging a replaced generation's backlog only holds the shared output order.
+func (n *Node) catchUp(id string, f *transcript.File, since int) (int, error) {
 	for {
 		items, more, span := f.After(since, 500)
-		n.pushItems(id, items, span)
+		if err := n.pushItems(id, items, span); err != nil {
+			return since, err
+		}
 		since = span.To
 		if !more {
-			return since
+			return since, nil
 		}
 	}
 }
@@ -210,9 +216,14 @@ var (
 	pushBytesMax  = 256 << 10
 )
 
-func (n *Node) pushItems(id string, items []proto.Item, span transcript.Span) {
+func (n *Node) pushItems(id string, items []proto.Item, span transcript.Span) error {
 	if n.peer == nil {
-		return
+		return nil
+	}
+	// Fail-closed generation fence before any wire write: a late batch from a
+	// replaced connection is dropped and never advances the cursor.
+	if err := n.fenceOutputPush(id); err != nil {
+		return err
 	}
 	n.mu.Lock()
 	f := n.files[id]
@@ -228,8 +239,10 @@ func (n *Node) pushItems(id string, items []proto.Item, span transcript.Span) {
 	for _, part := range pushParts(pushImages(items), span) {
 		_ = n.peer.NotifyBulk(context.Background(), "session.items", withSpan(map[string]any{"session_id": id, "items": nonNil(part.items)}, part.span, true))
 	}
+	n.commitOutputCursor(id, span.To)
 	n.refreshWatchedBotmux(w)
 	n.liveRecheck(id) // the words these items brought replace their live copy, right after them (livereply.go)
+	return nil
 }
 
 // pushImages returns items whose images carry at most pushImageMax bytes of data inline each and pushImagesMax
@@ -299,19 +312,39 @@ func itemSize(it proto.Item) int {
 	return n
 }
 
-// pushLock serializes reading a session's new lines with pushing them, so its batches reach the hub in order.
-func (n *Node) pushLock(id string) *sync.Mutex {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.pushLocks == nil {
-		n.pushLocks = map[string]*sync.Mutex{}
+// pushLock is the sessionexec output order labelled with this Node's generation; never call while holding n.mu.
+func (n *Node) pushLock(id string) *sessionexec.Lock {
+	return n.execution().Output().LockFor(id, n.logical.Generation())
+}
+
+// fenceOutputPush rejects a push whose connection generation a newer
+// connection has replaced. A Node driven directly without Serve (no logical
+// binding) is not generation-fenced, as before.
+func (n *Node) fenceOutputPush(id string) error {
+	b := n.logical
+	if b == nil {
+		return nil
 	}
-	mu := n.pushLocks[id]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		n.pushLocks[id] = mu
+	if b.Current() {
+		return nil
 	}
-	return mu
+	n.logf("session output push fenced: session=%s generation=%d current=%d",
+		short(id), b.Generation(), n.execution().Generation())
+	return sessionexec.ErrStaleGeneration
+}
+
+// commitOutputCursor records the batch's end sequence in the resident item
+// cursor. A bound generation commits only while current; a direct drive with
+// no binding advances the cursor without a fence.
+func (n *Node) commitOutputCursor(id string, to int) {
+	if to <= 0 {
+		return
+	}
+	if b := n.logical; b != nil {
+		_ = n.execution().Output().CommitItems(id, uint64(to), b)
+		return
+	}
+	n.execution().Output().Items(id).Advance(uint64(to))
 }
 
 func (n *Node) unwatch(id string) {
@@ -347,7 +380,7 @@ func (n *Node) refreshExport(id string, f *transcript.File) error {
 func (n *Node) refreshForPage(id string, f *transcript.File) error {
 	mu := n.pushLock(id)
 	if !mu.TryLock() {
-		if f.LastSeq() > 0 { // read by whoever holds it: a page of what it read
+		if mu.SameOwner() && f.LastSeq() > 0 { // same generation already read a page; else wait for the stale holder
 			return nil
 		}
 		mu.Lock() // never read: the page needs the read
@@ -373,7 +406,7 @@ func (n *Node) refreshLocked(id string, read func() ([]proto.Item, transcript.Sp
 	_, watched := n.watches[id]
 	n.mu.Unlock()
 	if watched {
-		n.pushItems(id, fresh, span)
+		return n.pushItems(id, fresh, span)
 	}
 	return nil
 }

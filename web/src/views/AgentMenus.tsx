@@ -35,6 +35,7 @@ export interface AgentRowMenuActions extends ArchiveCloseActions {
   readSource?: () => Session | undefined;
   onInterrupt?: (s: Session) => void | Promise<void>;
   onMarkSeen?: (s: Session) => void | Promise<void>;
+  onPromoteUnread?: (s: Session) => void | Promise<void>;
   onAttach?: (s: Session) => void | Promise<void>;
   onTogglePin?: (s: Session) => void | Promise<void>;
   onToggleMute?: (s: Session) => void | Promise<void>;

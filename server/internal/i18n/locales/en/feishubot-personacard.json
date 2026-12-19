@@ -1,3 +1,8 @@
 {
-  "remaining": "Remaining"
+  "remaining": "Remaining",
+  "unit_label": "Unit: {unit}",
+  "chart_label": "Label",
+  "chart_series": "Series",
+  "chart_value": "Value",
+  "series_n": "Series {n}"
 }

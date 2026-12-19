@@ -74,7 +74,7 @@ beforeEach(() => {
 afterEach(() => { reset(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const conversation = (id: string) => getState().assistant?.conversations.find((c) => c.session_id === id);
-/** What the sidebar's Recent lists (views/Sidebar.tsx), by id. */
+/** What the sidebar's Recent lists (views/shell/navigation/Sidebar.tsx), by id. */
 const recent = () => {
   const a = getState().assistant;
   return recentConversations(a?.conversations ?? [], a?.main, a?.leaders ?? [], a?.background_supervisor).map((c) => c.session_id);

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -149,10 +150,7 @@ func (n *Node) agyCatalogFor(launcher, model string) (agyCatalogEntry, bool) {
 }
 
 // agyModelEffort extracts the trailing effort tier from a suffixed agy model ID, or "" if none.
-func agyModelEffort(model string) string {
-	_, level, _ := proto.SplitModelEffortSuffix(proto.TrimModelWindow(model))
-	return level
-}
+func agyModelEffort(model string) string { return agy.ModelEffort(model) }
 
 func (n *Node) agyCatalogModels(launcher string) []proto.AgentModel {
 	if n == nil {
@@ -197,11 +195,7 @@ func (n *Node) agyRuntimeModelEffort(launcher, model, effort string) (string, st
 	return model, effort
 }
 
-func agySameModel(a, b string) bool {
-	a = strings.TrimSpace(proto.TrimModelWindow(a))
-	b = strings.TrimSpace(proto.TrimModelWindow(b))
-	return a != "" && b != "" && strings.EqualFold(a, b)
-}
+func agySameModel(a, b string) bool { return agy.SameModel(a, b) }
 
 func agyShownEffort(m sessionModes, activeModel, fromTranscript string) string {
 	if m.Effort == "" || time.Since(m.EffortAt) > pendingModelTTL {
@@ -283,173 +277,40 @@ func (n *Node) hasLiveAgyPane() bool {
 }
 
 // agyModelCommand builds `/model <model>` after validating model against proto.ValidModelID.
-func agyModelCommand(model string) (string, error) {
-	model = strings.TrimSpace(model)
-	if !proto.ValidModelID(model) {
-		return "", fmt.Errorf("invalid model %q", model)
-	}
-	return "/model " + model, nil
-}
+func agyModelCommand(model string) (string, error) { return agy.ModelCommand(model) }
 
 // agyEffortCommand builds `/effort <effort>` for agy's native effort levels (low..max).
-func agyEffortCommand(effort string) (string, error) {
-	effort = strings.TrimSpace(effort)
-	if !slices.Contains(proto.EffortLevels, effort) {
-		return "", fmt.Errorf("unknown effort level %q", effort)
-	}
-	return "/effort " + effort, nil
-}
+func agyEffortCommand(effort string) (string, error) { return agy.EffortCommand(effort) }
 
 // agySwitchUnconfirmed indicates that the agy terminal screen showed neither confirmation nor rejection.
-type agySwitchUnconfirmed struct {
-	kind  string
-	value string
-}
+type agySwitchUnconfirmed = agy.SwitchUnconfirmed
 
-func (e agySwitchUnconfirmed) Error() string {
-	return fmt.Sprintf("could not confirm %s switch to %s in the Antigravity terminal; check the terminal", e.kind, e.value)
-}
+func isAgySwitchUnconfirmed(err error) bool { return agy.IsSwitchUnconfirmed(err) }
 
-func isAgyRuleLine(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	count := 0
-	for _, r := range trimmed {
-		if r != '─' {
-			return false
-		}
-		count++
-	}
-	return count >= 4
-}
+func isAgyRuleLine(line string) bool { return agy.IsRuleLine(line) }
 
 // agyInputBoxBounds locates the top and bottom rule indices of agy's bottom input box, or (-1, -1) if absent.
 // Antigravity may render footer bars separated by horizontal rules below the input box (for example, running
 // background tasks or cron schedules), so scan rule pairs bottom-up and match the prompt box starting with `>`.
-func agyInputBoxBounds(lines []string) (top, bottom int) {
-	var rules []int
-	for i, line := range lines {
-		if isAgyRuleLine(line) {
-			rules = append(rules, i)
-		}
-	}
-	for k := len(rules) - 2; k >= 0; k-- {
-		t, b := rules[k], rules[k+1]
-		if t+1 >= b || len(lines)-b > 16 {
-			continue
-		}
-		for _, line := range lines[t+1 : b] {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" {
-				continue
-			}
-			if strings.HasPrefix(trimmed, ">") {
-				return t, b
-			}
-			break
-		}
-	}
-	return -1, -1
-}
+func agyInputBoxBounds(lines []string) (int, int) { return agy.InputBoxBounds(lines) }
 
 // agyHasDraft reports whether agy's input box currently contains unsent user text.
-func agyHasDraft(text string) bool {
-	lines := strings.Split(text, "\n")
-	top, bottom := agyInputBoxBounds(lines)
-	if top < 0 || top+1 >= bottom {
-		return false
-	}
-	for _, line := range lines[top+1 : bottom] {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if rest, ok := strings.CutPrefix(trimmed, ">"); ok {
-			if strings.TrimSpace(rest) != "" {
-				return true
-			}
-			continue
-		}
-		return true
-	}
-	return false
-}
+func agyHasDraft(text string) bool { return agy.HasDraft(text) }
 
 // agyTranscriptLines extracts non-empty transcript lines above agy's bottom input box.
-func agyTranscriptLines(text string) []string {
-	lines := strings.Split(text, "\n")
-	if top, _ := agyInputBoxBounds(lines); top >= 0 {
-		lines = lines[:top]
-	}
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if t := strings.TrimSpace(line); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
-}
+func agyTranscriptLines(text string) []string { return agy.TranscriptLines(text) }
 
 // agyScreenDelta returns the lines newly appended in after relative to before, tolerating terminal scroll.
-func agyScreenDelta(before, after string) string {
-	b := agyTranscriptLines(before)
-	a := agyTranscriptLines(after)
-	if len(b) == 0 {
-		return strings.Join(a, "\n")
-	}
-	for shift := 0; shift <= len(b); shift++ {
-		rem := len(b) - shift
-		if rem <= len(a) && slices.Equal(b[shift:], a[:rem]) {
-			return strings.Join(a[rem:], "\n")
-		}
-	}
-	return strings.Join(a, "\n")
-}
+func agyScreenDelta(before, after string) string { return agy.ScreenDelta(before, after) }
 
 // agyPickerOpen reports whether an interactive agy model/effort picker is currently open.
-func agyPickerOpen(text string) bool {
-	flat := strings.Join(strings.Fields(text), " ")
-	if strings.Contains(flat, "Select model") || strings.Contains(flat, "Select a model") {
-		return true
-	}
-	return strings.Contains(flat, "↑/↓ Navigate") && (strings.Contains(flat, "enter Confirm") || strings.Contains(flat, "esc to cancel"))
-}
+func agyPickerOpen(text string) bool { return agy.PickerOpen(text) }
 
 // agyModelOutcome checks newly printed agy output after `/model <model>`.
-func agyModelOutcome(delta, model string) error {
-	flat := strings.Join(strings.Fields(delta), " ")
-	if flat == "" {
-		return agySwitchUnconfirmed{kind: "model", value: model}
-	}
-	if strings.Contains(flat, "Model set to ") || strings.Contains(flat, "Model already set to ") {
-		return nil
-	}
-	lower := strings.ToLower(flat)
-	for _, bad := range []string{"invalid model", "not available", "isn't available", "not found", "unknown model", "does not exist"} {
-		if strings.Contains(lower, bad) {
-			return fmt.Errorf("Antigravity CLI rejected model %q", model)
-		}
-	}
-	return agySwitchUnconfirmed{kind: "model", value: model}
-}
+func agyModelOutcome(delta, model string) error { return agy.ModelOutcome(delta, model) }
 
 // agyEffortOutcome checks newly printed agy output after `/effort <effort>`.
-func agyEffortOutcome(delta, effort string) error {
-	flat := strings.Join(strings.Fields(delta), " ")
-	if flat == "" {
-		return agySwitchUnconfirmed{kind: "effort", value: effort}
-	}
-	lower := strings.ToLower(flat)
-	target := strings.ToLower(effort)
-	if strings.Contains(lower, "effort set to "+target) || strings.Contains(lower, "effort already set to "+target) {
-		return nil
-	}
-	for _, bad := range []string{"has no \"", "invalid effort", "not supported", "does not support", "not available"} {
-		if strings.Contains(lower, bad) {
-			return fmt.Errorf("Antigravity CLI rejected effort %q", effort)
-		}
-	}
-	return agySwitchUnconfirmed{kind: "effort", value: effort}
-}
+func agyEffortOutcome(delta, effort string) error { return agy.EffortOutcome(delta, effort) }
 
 func (n *Node) agyTranscriptModel(id, pane string) string {
 	conversation := n.agyConversation(id, pane)
@@ -683,23 +544,10 @@ func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, mod
 
 // The CLI puts its cycle-mode hints inside the composer. Inspect only that box.
 func agyPanePermissionMode(text string) string {
-	lines := strings.Split(text, "\n")
-	top, bottom := agyInputBoxBounds(lines)
-	if top < 0 || bottom != top+2 || agyStartNotice(text) || screen.Choosing(text) {
+	if agyStartNotice(text) || screen.Choosing(text) {
 		return ""
 	}
-	prompt := strings.TrimSpace(lines[top+1])
-	switch {
-	case prompt == ">":
-		return proto.ModeDefault
-	case strings.HasPrefix(prompt, "> Plan mode") && strings.Contains(prompt, "shift+tab to cycle"):
-		return proto.ModePlan
-	case strings.HasSuffix(prompt, "(shift+tab to cycle)") &&
-		(strings.HasPrefix(prompt, "> Auto mode") || strings.HasPrefix(prompt, "> Accept-edits mode") || strings.HasPrefix(prompt, "> Best-of-N mode")):
-		return "other"
-	default:
-		return ""
-	}
+	return agy.PanePermissionMode(text)
 }
 
 func (n *Node) setAgyPermissionMode(ctx context.Context, pane, want string) error {
@@ -722,7 +570,7 @@ func (n *Node) setAgyPermissionMode(ctx context.Context, pane, want string) erro
 			return ctx.Err()
 		}
 	}
-	return agySwitchUnconfirmed{kind: "permission mode", value: want}
+	return agy.NewSwitchUnconfirmed("permission mode", want)
 }
 
 // reconcileAgyEffort computes the effective effort after switching to model: a suffixed variant

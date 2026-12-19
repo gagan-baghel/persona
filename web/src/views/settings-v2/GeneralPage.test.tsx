@@ -124,6 +124,31 @@ afterEach(async () => {
   await initI18n("zh-Hans");
 });
 
+async function revealGroup(anchor: string) {
+  const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
+  const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+  expect(toggle).not.toBeNull();
+  if (toggle.getAttribute("aria-expanded") === "false") {
+    await act(async () => toggle.click());
+    await flush();
+  }
+}
+
+async function searchAndPick(query: string, title: string) {
+  const input = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    nativeSetter.call(input, query);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await flush();
+  const results = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")];
+  const result = results.find((button) => button.textContent?.includes(title));
+  expect(result, title).not.toBeUndefined();
+  await act(async () => result!.click());
+  await flush();
+}
+
 describe("Settings v2 GeneralPage", () => {
   it("consolidates General into 4 titled cards with 1:1 right-rail TOC, zero footers, and zero cross-domain clutter", async () => {
     history.replaceState(null, "", "/settings?tab=general");
@@ -165,6 +190,147 @@ describe("Settings v2 GeneralPage", () => {
     expect(host.querySelector('[data-settings-row="developing-persona"]')).not.toBeNull();
   });
 
+  it("folds low-frequency cards by default while language stays direct and expanded controls still write", async () => {
+    history.replaceState(null, "", "/settings?tab=general");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const language = host.querySelector<HTMLElement>('[data-settings-group="general-basics"]')!;
+    expect(language.querySelector("[aria-expanded]")).toBeNull();
+    expect(language.querySelector("select")!.closest("[inert]")).toBeNull();
+
+    for (const anchor of ["settings-translation", "start-page", "about-persona"]) {
+      const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
+      const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
+      expect(toggle, anchor).not.toBeNull();
+      expect(toggle!.getAttribute("aria-expanded"), anchor).toBe("false");
+      expect(group.querySelector("[data-settings-row]")!.closest("[inert]"), anchor).not.toBeNull();
+    }
+
+    const translation = host.querySelector<HTMLElement>('[data-settings-group="settings-translation"]')!;
+    const toggle = translation.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    const autoSwitch = translation.querySelector<HTMLButtonElement>('[data-settings-row="translate-auto"] [role="switch"]')!;
+    expect(autoSwitch.closest("[inert]")).toBeNull();
+    expect(autoSwitch.getAttribute("aria-checked")).toBe("false");
+    await act(async () => autoSwitch.click());
+    expect(autoSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(getTranslatePrefs().enabled).toBe(true);
+    await act(async () => autoSwitch.click());
+    expect(autoSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(getTranslatePrefs().enabled).toBe(false);
+  });
+
+  it("opens a folded card automatically for a row deep link", async () => {
+    history.replaceState(null, "", "/settings?tab=general#reply-motion");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const group = host.querySelector<HTMLElement>('[data-settings-group="start-page"]')!;
+    const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
+    expect(toggle).not.toBeNull();
+    expect(toggle!.getAttribute("aria-expanded")).toBe("true");
+    expect(group.querySelector('[data-settings-row="reply-motion"]')!.closest("[inert]")).toBeNull();
+  });
+
+  it("expands a folded group from the right-rail TOC", async () => {
+    history.replaceState(null, "", "/settings?tab=general");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const button = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="rail"] button')]
+      .find((item) => item.textContent?.trim() === "Translation")!;
+    await act(async () => button.click());
+    await flush();
+
+    const group = host.querySelector<HTMLElement>('[data-settings-group="settings-translation"]')!;
+    expect(group.querySelector('[data-group-title] button[aria-expanded]')!.getAttribute("aria-expanded")).toBe("true");
+    expect(group.querySelector('[data-settings-row="translate-auto"]')!.closest("[inert]")).toBeNull();
+  });
+
+  it("expands a folded group from a settings search result", async () => {
+    history.replaceState(null, "", "/settings?tab=general");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    await searchAndPick("自动翻译", "自动翻译");
+
+    expect(location.hash).toBe("#translate-auto");
+    const group = host.querySelector<HTMLElement>('[data-settings-group="settings-translation"]')!;
+    expect(group.querySelector('[data-group-title] button[aria-expanded]')!.getAttribute("aria-expanded")).toBe("true");
+    expect(group.querySelector('[data-settings-row="translate-auto"]')!.closest("[inert]")).toBeNull();
+  });
+
+  it("keeps folded navigation working with Modified and Scroll all", async () => {
+    localStorage.setItem("persona.startPage", "inbox");
+    history.replaceState(null, "", "/settings?tab=general");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const modified = host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!;
+    await act(async () => modified.click());
+    await flush();
+    expect(modified.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-settings-v2-tab="general"]')).not.toBeNull();
+
+    const tocButton = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="rail"] button')]
+      .find((item) => item.textContent?.trim() === "Translation")!;
+    await act(async () => tocButton.click());
+    await flush();
+    expect(host.querySelector('[data-settings-group="settings-translation"] [data-group-title] button[aria-expanded]')!.getAttribute("aria-expanded")).toBe("true");
+
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-scroll-mode-toggle]")!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(host.querySelector("[data-settings-v2-stream]")).not.toBeNull();
+    expect(host.querySelector('[data-settings-v2-stream-section="general"]')?.getAttribute("data-settings-v2-mounted")).toBe("true");
+
+    let toggle = host.querySelector<HTMLButtonElement>('[data-settings-group="settings-translation"] [data-group-title] button[aria-expanded]')!;
+    if (toggle.getAttribute("aria-expanded") === "true") {
+      await act(async () => toggle.click());
+      await flush();
+    }
+    await searchAndPick("自动翻译", "自动翻译");
+
+    toggle = host.querySelector<HTMLButtonElement>('[data-settings-group="settings-translation"] [data-group-title] button[aria-expanded]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-settings-row="translate-auto"]')!.closest("[inert]")).toBeNull();
+    expect(modified.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("keeps Translation in one card when Auto-translate turns on and persists real controls", async () => {
     history.replaceState(null, "", "/settings?tab=general");
     await act(async () => {
@@ -175,6 +341,7 @@ describe("Settings v2 GeneralPage", () => {
       );
     });
     await flush();
+    await revealGroup("settings-translation");
 
     // Turn on Auto-translate: target language and mail toggle appear inside the same Translation card.
     const autoSwitch = host.querySelector<HTMLButtonElement>(
@@ -212,6 +379,7 @@ describe("Settings v2 GeneralPage", () => {
     expect(defaultReplyMode()).toBe("translation");
 
     // Toggle main chat controls and verify persistence.
+    await revealGroup("start-page");
     const starredSwitch = host.querySelector<HTMLButtonElement>(
       '[data-settings-row="starred-messages"] [role="switch"]',
     )!;
@@ -251,6 +419,7 @@ describe("Settings v2 GeneralPage", () => {
 
     // Still 4 titled cards — Desktop options lives cleanly inside About Persona.
     expect(host.querySelectorAll("[data-group]")).toHaveLength(4);
+    await revealGroup("about-persona");
     const desktopBtn = host.querySelector<HTMLButtonElement>('[data-settings-row="desktop-options"]')!;
     expect(desktopBtn).not.toBeNull();
     await act(async () => desktopBtn.click());

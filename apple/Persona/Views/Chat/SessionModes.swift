@@ -72,9 +72,16 @@ nonisolated enum SessionModes {
     /// #6513), `switchableModes` otherwise. Allow Everything says under its name when it does not take effect at once
     /// (`bypassNote`).
     static func switchableModes(_ session: Session?) -> [Option] {
-        guard let s = session, s.assistant || s.agent == "agy" || s.bypassAvailable || bypassRestarts(s) else { return switchableModes }
+        guard let s = session, s.assistant || s.isAgy || s.bypassAvailable || bypassRestarts(s) else { return switchableModes }
         guard let note = bypassNote(s) else { return assistantModes }
         return assistantModes.map { o in o.id == ModeID.bypass ? Option(id: o.id, title: o.title, detail: note, symbol: o.symbol) : o }
+    }
+
+    /// Maps known permission modes from a driver descriptor into display options (unrecognized newer-peer tokens skipped).
+    static func permissionOptions(for descriptor: DriverDescriptorWire) -> [Option] {
+        guard descriptor.refusesStartPermissionModes != true,
+              let modes = descriptor.knownPermissionModes else { return [] }
+        return modes.compactMap { mode($0.rawValue) }
     }
 
     // MARK: Allow Everything by a restart (#6476 on the web, #6513 here)
@@ -89,7 +96,7 @@ nonisolated enum SessionModes {
     /// the node restarts the session in it once its turn is over, resuming the same conversation (node/mode_restart.go;
     /// the web's `bypassRestarts`).
     static func bypassRestarts(_ s: Session) -> Bool {
-        !s.assistant && s.agent != "agy" && s.canChangeModes && paneClaude(s)
+        !s.assistant && !s.isAgy && s.canChangeModes && paneClaude(s)
             && !s.bypassAvailable && s.permissionMode != ModeID.bypass
     }
 
@@ -272,14 +279,14 @@ nonisolated enum SessionModes {
 
     /// Allow Everything as a disabled row of the header's menu, saying why, where the agent cannot take it while it runs.
     static func bypassUnavailable(_ s: Session) -> Option? {
-        guard !s.assistant, s.agent != "agy", s.canChangeModes, !s.bypassAvailable, s.permissionMode != ModeID.bypass, !bypassRestarts(s) else { return nil }
+        guard !s.assistant, !s.isAgy, s.canChangeModes, !s.bypassAvailable, s.permissionMode != ModeID.bypass, !bypassRestarts(s) else { return nil }
         return mode(ModeID.bypass)
     }
 
     /// The modes a session lists (#8261) are a switch both ways: only going into Allow Everything asks.
     /// Assistant conversations and Antigravity (`agy`) switch directly without asking, as on the web.
     static func confirmation(_ s: Session?, to mode: String) -> Confirmation? {
-        guard let s, !s.assistant, s.agent != "agy", mode != current(s) else { return nil }
+        guard let s, !s.assistant, !s.isAgy, mode != current(s) else { return nil }
         if mode == ModeID.bypass { return .allowEverything }
         if s.listedModes != nil { return nil }
         if s.permissionMode == ModeID.bypass, !s.bypassAvailable { return .leaveAllowEverything }
@@ -309,10 +316,30 @@ nonisolated enum SessionModes {
     static func effort(_ id: String?) -> Option? { effortLevels.first { $0.id == id } ?? codexEffortLevels.first { $0.id == id } }
 
     /// A running session's effort choices: its own levels when the hub lists them (a Codex thread on its app-server),
-    /// Claude Code's otherwise; a level this app does not know yet keeps its id.
-    static func effortOptions(_ session: Session?) -> [Option] {
-        guard let ids = session?.efforts, !ids.isEmpty else { return effortLevels }
-        return ids.map { id in codexEffortLevels.first { $0.id == id } ?? Option(id: id, title: id, detail: "", symbol: Theme.Icon.effort) }
+    /// else an explicit wire `driver` descriptor's effort vocabulary when supplied, else Claude Code's defaults;
+    /// unknown IDs keep their raw ID.
+    static func effortOptions(_ session: Session?, driver: DriverDescriptorWire? = nil) -> [Option] {
+        if let ids = session?.efforts, !ids.isEmpty {
+            return ids.map { id in codexEffortLevels.first { $0.id == id } ?? Option(id: id, title: id, detail: "", symbol: Theme.Icon.effort) }
+        }
+        if let driver, let options = effortOptions(for: driver, includeAuto: true) {
+            return options
+        }
+        return effortLevels
+    }
+
+    /// Maps a driver descriptor's known effort levels to display options (`includeAuto` prepends `"auto"` when allowed).
+    static func effortOptions(for descriptor: DriverDescriptorWire?, includeAuto: Bool = false) -> [Option]? {
+        guard let descriptor, let levels = descriptor.knownEffortLevels, !levels.isEmpty else { return nil }
+        var options = levels.map { level in
+            effortLevels.first { $0.id == level.rawValue }
+                ?? codexEffortLevels.first { $0.id == level.rawValue }
+                ?? Option(id: level.rawValue, title: level.rawValue, detail: "", symbol: Theme.Icon.effort)
+        }
+        if includeAuto, descriptor.allowAutoEffort == true, let auto = effortLevels.first(where: { $0.id == "auto" }) {
+            options.insert(auto, at: 0)
+        }
+        return options
     }
 
     /// Current-conversation Codex speed, only for the main Assistant chat and only from advertised native tiers. The

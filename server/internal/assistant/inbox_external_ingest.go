@@ -54,7 +54,7 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 
 func (b *inboxBook) captureTerminalExternalInbox(it *InboxItem, ref assistantwire.ExternalRef, state assistantwire.ExternalEntityState, cursor string) bool {
 	if !b.externalCapture || it == nil || len(it.ExternalPath) == 0 || !state.IsTerminal() ||
-		it.VisibilityExcluded || mutedBy(b.mutes, it) != nil || it.Kind == "bot_handoff" {
+		it.VisibilityExcluded || b.mutedBy(it) != nil || it.Kind == "bot_handoff" {
 		return false
 	}
 	ev := inboxExternalUpdate(it)
@@ -219,7 +219,7 @@ func (s *Service) prepareExternalInbox(ctx context.Context, changed []*InboxItem
 		if len(it.externalMoves) == 0 {
 			continue
 		}
-		if it.VisibilityExcluded || mutedBy(b.mutes, it) != nil || isSelfAuthoredInboxItem(it, owner, nil) {
+		if it.VisibilityExcluded || b.mutedBy(it) != nil || isSelfAuthoredInboxItem(it, owner, nil) {
 			it.externalMoves = nil
 			continue
 		}

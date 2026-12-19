@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -22,7 +23,6 @@ func TestBackgroundPlaceholderFoldsOnPageAndIncrementalWatch(t *testing.T) {
 		{"substantive notice reply", proto.SourceNotice, "The release needs your approval.", proto.KindText, false, false},
 		{"substantive supervision reply", proto.SourceSupervision, "The backup passed verification.", proto.KindText, false, false},
 		{"phrase in a substantive reply", proto.SourceSupervision, "No response requested. That is what the log said.", proto.KindText, false, false},
-		{"direct input", "", "No response requested.", proto.KindText, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ask := "Check the result."
@@ -350,4 +350,103 @@ func TestBackgroundReplyMultipartAndCoalescedInputs(t *testing.T) {
 			t.Fatalf("incremental watch with echo tagger should keep owner placeholder visible, got %q", got[0].Kind)
 		}
 	})
+}
+
+// A direct owner turn that did real work (tools, an ask_user card, thoughts) and ends on Claude Code's
+// synthetic "No response requested." sentinel must project that sentinel as folded thinking, never as a
+// user-visible chat bubble. A bare direct turn with no work keeps the sentinel as text so the existing
+// missing-reply / channel recovery still owns it.
+func TestForegroundPlaceholderFoldsOnlyAfterWork(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		build    func(l *tline)
+		wantKind string
+	}{
+		{
+			name: "tools then sentinel folds",
+			build: func(l *tline) {
+				l.user("u1", "", "Run the check.", 1)
+				l.toolUse("t1", "u1", "call-1", 2)
+				l.toolResult("r1", "t1", "call-1", "OK", 3)
+				l.reply("a1", "r1", "No response requested.", 4)
+			},
+			wantKind: proto.KindThinking,
+		},
+		{
+			name: "ask_user card then sentinel folds",
+			build: func(l *tline) {
+				l.user("u1", "", "Decide the scope.", 1)
+				l.toolUse("t1", "u1", "ask-1", 2)
+				l.toolResult("r1", "t1", "ask-1", "card closed by restart", 3)
+				l.reply("a1", "r1", "No response requested.", 4)
+			},
+			wantKind: proto.KindThinking,
+		},
+		{
+			name: "thoughts and a substantive progress line then sentinel fold",
+			build: func(l *tline) {
+				l.user("u1", "", "Investigate.", 1)
+				l.reply("n1", "u1", "I am checking the log now.", 2)
+				l.toolUse("t1", "n1", "call-1", 3)
+				l.toolResult("r1", "t1", "call-1", "done", 4)
+				l.reply("a1", "r1", "No response requested.", 5)
+			},
+			wantKind: proto.KindThinking,
+		},
+		{
+			name: "bare direct sentinel stays text",
+			build: func(l *tline) {
+				l.user("u1", "", "Hello.", 1)
+				l.reply("a1", "u1", "No response requested.", 2)
+			},
+			wantKind: proto.KindText,
+		},
+		{
+			name: "sentinel phrase inside a real reply stays text",
+			build: func(l *tline) {
+				l.user("u1", "", "What happened?", 1)
+				l.toolUse("t1", "u1", "call-1", 2)
+				l.toolResult("r1", "t1", "call-1", "done", 3)
+				l.reply("a1", "r1", "No response requested. That is what the log said.", 4)
+			},
+			wantKind: proto.KindText,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := &tline{}
+			tc.build(lines)
+			f := NewFile(writeLines(t, lines))
+			items, err := f.Refresh()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sentinel *proto.Item
+			for i := range items {
+				if items[i].Role == "assistant" && items[i].Kind == proto.KindText && strings.TrimSpace(items[i].Text) != "" {
+					sentinel = &items[i]
+				}
+			}
+			if sentinel == nil {
+				t.Fatal("final assistant reply not parsed")
+			}
+			// Incremental watch sends only the new reply: the projection must still read the preceding turn.
+			tail := []proto.Item{*sentinel}
+			got := f.FoldBackgroundPlaceholders(tail)[0]
+			if got.Kind != tc.wantKind || got.ID != sentinel.ID {
+				t.Fatalf("incremental kind=%q want %q with stable ID", got.Kind, tc.wantKind)
+			}
+			if sentinel.Kind != proto.KindText {
+				t.Fatal("the source item must remain untouched for the native transcript")
+			}
+			page := f.FoldBackgroundPlaceholders(items)
+			last := page[len(page)-1]
+			if last.Kind != tc.wantKind {
+				t.Fatalf("page kind=%q want %q", last.Kind, tc.wantKind)
+			}
+			// A direct turn is never classified as a background missing-reply/push round.
+			if BackgroundReplyMissing(page) {
+				t.Fatal("a direct foreground turn must not take the background missing-reply path")
+			}
+		})
+	}
 }

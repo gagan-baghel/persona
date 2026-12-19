@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -145,7 +147,7 @@ func (s *Service) stuckWakeDelivery(ctx context.Context, cfg Settings, escalatio
 		} else {
 			c, _ := s.session(ctx, machine, inc.Supervisor)
 			blocker := relaypriority.DescribeRelayWait(lang, c.Status == proto.StatusWorking, c.Starting,
-				!turn.at.IsZero() && now.Sub(turn.at) < ownerTurnMax, false, msg.Due.After(now),
+				!turn.at.IsZero() && now.Sub(turn.at) < s.relays.timings().maxTurn, false, msg.Due.After(now),
 				c.Status == proto.StatusOffline || s.a2aTargetMachineOffline(ctx, a2aRef{Machine: machine, Session: inc.Supervisor}), pos, total)
 			return stuckWakeDelivery{Phase: supervisequeue.WakeQueued(), QueueAgeSeconds: int64(max(now.Sub(since), 0) / time.Second), Blocker: blocker}
 		}
@@ -227,27 +229,16 @@ func (s *Service) watchStallCase(ctx context.Context, t Todo, now time.Time) (st
 	return stuckCase{cause: c.Cause, key: c.Key, detail: c.Detail, since: c.Since, minutes: int(c.Elapsed.Minutes())}, true
 }
 
-// stuckHandledAt is the latest time its supervisor did something with the task: a review of any verdict (rework,
-// park, cancel, accept, needs_user…) or a message to its Agent.
+// stuckHandledAt is the root name for the shared handled-at rule in stallpolicy.
 func stuckHandledAt(v *Supervision) time.Time {
-	var at time.Time
 	if v == nil {
-		return at
+		return time.Time{}
 	}
-	if r := triageLatestReview(v); r != nil && r.At.After(at) {
-		at = r.At
+	var reviewAt time.Time
+	if r := triageLatestReview(v); r != nil {
+		reviewAt = r.At
 	}
-	if v.FollowedUpAt != nil && v.FollowedUpAt.After(at) {
-		at = *v.FollowedUpAt
-	}
-	return at
-}
-
-func stuckLater(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
+	return stallpolicy.HandledAt(reviewAt, v.FollowedUpAt)
 }
 
 func stuckOf(t Todo, agents []proto.Session, starting bool, progressAt, now time.Time) (stuckCase, bool) {
@@ -279,11 +270,16 @@ func stuckOf(t Todo, agents []proto.Session, starting bool, progressAt, now time
 	if !ok {
 		return stuckCase{}, false
 	}
+	// A declared quiet window only covers a genuinely working-but-silent Agent. A stopped
+	// Agent, a vanished session (not_started/stopped) and the owner-wait rules still speak.
+	if cause == stuckNoProgress && stallpolicy.Active(v.QuietUntil, now) {
+		return stuckCase{}, false
+	}
 	return stuckCase{cause: cause, since: since, key: key, minutes: minutes}, true
 }
 
 func stuckDetail(t Todo, c stuckCase, retries *startAutoRetries, agents []proto.Session, proven map[[2]string]bool) string {
-	detail := supervisequeue.StuckTaskDetail(c.cause, c.minutes, clip(oneLine(t.StartError), proto.CodedStartErrorMax), autoRetrySummary(retries))
+	detail := supervisequeue.StuckTaskDetail(c.cause, c.minutes, startfailure.FormatStoredReason(t.StartError), autoRetrySummary(retries))
 	if c.cause == stuckStopped {
 		if holders := taskSettleHolders(t, agents, proven, nil); holders != "" {
 			detail += "; settle held by: " + holders
@@ -418,10 +414,34 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 		var ok bool
 		moved := []time.Time{s.realProgressAt(agents)}
 		if t.failedStart() || len(t.Agents) > 0 || !dispatchedAt.IsZero() {
-			c, ok = stuckOf(t, agents, starting, stuckLater(dispatchedAt, moved[0]), now)
+			c, ok = stuckOf(t, agents, starting, stallpolicy.Later(dispatchedAt, moved[0]), now)
 		}
 		if due, has := t.dueBy(loc); !ok && has && !now.Before(due) && !starting && !s.stuckParentWaiting(t, dispatchedAt) {
-			c, ok = overdueStuckOf(t, due, starting, now) // past its deadline and still open (plan_due.go)
+			plan, _, _ := s.currentPlanAssignmentIn(ctx, t, reads.history)
+			cur := stallpolicy.CurrentTask{}
+			if plan != nil {
+				for i := range plan.Tasks {
+					if plan.Tasks[i].TodoID == t.ID {
+						cur = stallpolicy.NewCurrentTask(t.ID, plan.Tasks[i].DueSource, plan.Tasks[i].Due)
+						break
+					}
+				}
+			}
+			ri := stallpolicy.NewRoundInput().WithReopened(t.ReopenedAt)
+			expect := 0
+			if t.Supervision != nil {
+				ri = ri.WithResumed(t.Supervision.ResumedAt)
+				expect = t.Supervision.ExpectMinutes
+			}
+			for _, a := range activeTodoAgents(t) {
+				ri = ri.AddAgent(stallpolicy.NewAgentLink(a.LinkedAt, true))
+			}
+			due = stallpolicy.EffectiveCurrentDue(due, todoDueString(t), cur, ri, expect)
+			oc, ook := stallpolicy.OverdueStuck(stallpolicy.NewOverdueInput(
+				due, now, t.Supervision.state(t), t.Cancelled(), t.DoneAt != nil,
+				t.Supervision.Waits != nil, starting, stuckHandledAt(t.Supervision), stuckAfter, stuckFailedLookback))
+			ok = ook
+			c = stuckCase{cause: oc.Cause(), since: oc.Since(), minutes: oc.Minutes(), key: oc.Key()}
 			for _, a := range activeTodoAgents(t) {
 				moved = append(moved, a.LinkedAt)
 			}
@@ -429,7 +449,6 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 				moved = append(moved, p.At)
 			}
 			if ok && taskprojection.MovingWithin(agents, moved, now, stuckAfter) {
-				plan, _, _ := s.currentPlanAssignmentIn(ctx, t, reads.history)
 				ok = !committedDue(t, plan, loc).IsZero() // a derived deadline waits while the task moves
 			}
 		}
@@ -462,7 +481,7 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 					continue // the next pass takes it
 				}
 				woke++
-				detail := cmp.Or(c.detail, stuckDetail(t, c, retries[t.ID], f.agents, s.provenClosedSet(f.agents)))
+				detail := cmp.Or(c.detail, stuckDetail(t, c, retries[t.ID], f.agents, s.roundProofs(ctx, t, f.agents).ProvenSet(f.agents)))
 				inc = &stuckIncident{Key: c.key, Cause: c.cause, Supervisor: f.sup, WokeAt: now.UTC(), Detail: detail}
 				if watchstall.IsCause(c.cause) {
 					inc.EscalateAfterSeconds = int(watchstall.EscalateDuration(s.settings(ctx).Settings) / time.Second)

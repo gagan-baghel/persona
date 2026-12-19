@@ -1090,7 +1090,19 @@ export class HeadlessHubService {
       } catch (error) {
         // requestJson normally maps HttpFailure to HeadlessHubFailure but preserves status/rawBody;
         // accept either shape (and duck-typed test doubles) for the strict absence classification.
-        if (!isRouteAbsenceFailure(routeAbsenceEvidence(error))) throw error;
+        const evidence = routeAbsenceEvidence(error);
+        if (!isRouteAbsenceFailure(evidence)) {
+          if (error instanceof Error) {
+            throw error;
+          }
+          throw new HeadlessHubFailure(
+            evidence?.code || 'hub_request_failed',
+            '',
+            '',
+            evidence ? evidence.status : 0,
+            evidence && evidence.rawBody ? evidence.rawBody : (typeof error === 'string' ? error : '')
+          );
+        }
         res = await this.requestJson(conn, '/api/v1/todos', 'POST', body, opId);
       }
       // Wire.object(missingKey) returns {} which is truthy, so a `||` fallback would never reach

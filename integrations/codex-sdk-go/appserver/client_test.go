@@ -1,0 +1,502 @@
+package appserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"sync"
+	"testing"
+	"time"
+)
+
+// scriptedTransport is an in-memory line transport driven by a fake server
+// goroutine. Client writes land in a channel the test's server loop reads;
+// server writes are queued for the client's ReadFrame.
+type scriptedTransport struct {
+	in  chan []byte // frames client -> server
+	out chan []byte // frames server -> client
+
+	readMu sync.Mutex
+	buf    []byte
+
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func newScriptedTransport() *scriptedTransport {
+	return &scriptedTransport{
+		in:     make(chan []byte, 64),
+		out:    make(chan []byte, 64),
+		closed: make(chan struct{}),
+	}
+}
+
+func (t *scriptedTransport) ReadFrame() ([]byte, error) {
+	select {
+	case line := <-t.out:
+		return line, nil
+	case <-t.closed:
+		return nil, io.EOF
+	}
+}
+
+func (t *scriptedTransport) WriteFrame(line []byte) error {
+	select {
+	case t.in <- append([]byte(nil), line...):
+		return nil
+	case <-t.closed:
+		return ErrClosed
+	}
+}
+
+func (t *scriptedTransport) WriteServer(line []byte) {
+	t.out <- append([]byte(nil), line...)
+}
+
+func (t *scriptedTransport) Close() error {
+	t.closeOnce.Do(func() { close(t.closed) })
+	return nil
+}
+
+// serverLine builds one JSON line from v.
+func serverLine(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestFrameRoundTripAndCorrelation(t *testing.T) {
+	tr := newScriptedTransport()
+	eventCh := make(chan string, 4)
+	c := NewClient(tr, WithEventHandler(func(method string, p *EventParams) {
+		eventCh <- method
+	}))
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	// Fake server: answer initialize and emit a notification.
+	go func() {
+		req := <-tr.in
+		var r Request
+		_ = json.Unmarshal(req, &r)
+		tr.WriteServer(serverLine(t, Response{JSONRPC: JSONRPCVersion, ID: r.ID, Result: json.RawMessage(`{"codexHome":"/home/u/.codex"}`)}))
+		tr.WriteServer(serverLine(t, Notification{JSONRPC: JSONRPCVersion, Method: NotifyTurnStarted, Params: json.RawMessage(`{"threadId":"th1","turnId":"tu1"}`)}))
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	init, err := c.Handshake(ctx, ClientInfo{Name: "driver", Version: "1.0"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if init.CodexHome != "/home/u/.codex" {
+		t.Fatalf("init = %+v", init)
+	}
+	select {
+	case m := <-eventCh:
+		if m != NotifyTurnStarted {
+			t.Fatalf("event = %q", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn/started notification not delivered")
+	}
+
+	// Verify the initialized notification and initialize params on the wire.
+	select {
+	case line := <-tr.in:
+		var n Notification
+		if err := json.Unmarshal(line, &n); err != nil {
+			t.Fatal(err)
+		}
+		if n.Method != MethodInitialized {
+			t.Fatalf("method = %q", n.Method)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("initialized notification not sent")
+	}
+}
+
+func TestCallErrorPropagates(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr)
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	go func() {
+		req := <-tr.in
+		var r Request
+		_ = json.Unmarshal(req, &r)
+		tr.WriteServer(serverLine(t, Response{
+			JSONRPC: JSONRPCVersion, ID: r.ID,
+			Error: &RPCError{Code: -32602, Message: "bad params"},
+		}))
+	}()
+
+	err := c.Call(context.Background(), MethodTurnStart, map[string]any{}, nil)
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != -32602 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestApprovalRequestNeverAutoAllowsAndAnswers(t *testing.T) {
+	tr := newScriptedTransport()
+	var seen *ApprovalRequest
+	handlerDone := make(chan struct{})
+	c := NewClient(tr, WithApprovalHandler(func(ctx context.Context, req *ServerRequest, p *ApprovalRequest) (any, error) {
+		seen = p
+		close(handlerDone)
+		return Accept(), nil
+	}))
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	approval := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  RequestCommandApproval,
+		"params": map[string]any{
+			"threadId": "th1", "turnId": "tu1", "itemId": "it1",
+			"command": "go test ./...", "cwd": "/work", "reason": "run tests",
+			"availableDecisions": []string{"accept", "decline"},
+		},
+	}
+	tr.WriteServer(serverLine(t, approval))
+
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval handler not called")
+	}
+	if seen.Command != nil {
+		if s, ok := seen.CommandString(); !ok || s != "go test ./..." {
+			t.Fatalf("command = %s %v", seen.Command, ok)
+		}
+	}
+
+	// Read the client's response frame and assert it is an explicit accept.
+	select {
+	case line := <-tr.in:
+		var resp Response
+		if err := json.Unmarshal(line, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.ID.String() != "n:7" {
+			t.Fatalf("id = %s", resp.ID.String())
+		}
+		var decision map[string]string
+		_ = json.Unmarshal(resp.Result, &decision)
+		if decision["decision"] != DecisionAccept {
+			t.Fatalf("result = %s", resp.Result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval response not sent")
+	}
+}
+
+func TestApprovalHandlerErrorSendsRPCError(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr, WithApprovalHandler(func(ctx context.Context, req *ServerRequest, p *ApprovalRequest) (any, error) {
+		return nil, errors.New("no UI available")
+	}))
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	tr.WriteServer(serverLine(t, map[string]any{
+		"jsonrpc": "2.0", "id": "req-1", "method": RequestFileApproval,
+		"params": map[string]any{"threadId": "t"},
+	}))
+	select {
+	case line := <-tr.in:
+		var resp Response
+		_ = json.Unmarshal(line, &resp)
+		if resp.Error == nil || resp.Error.Code != CodeInternalError {
+			t.Fatalf("error response = %+v", resp.Error)
+		}
+		if resp.ID.String() != "s:req-1" {
+			t.Fatalf("id = %s", resp.ID.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no error response")
+	}
+}
+
+func TestNoApprovalHandlerFailsClosed(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr)
+	go func() { _ = c.Run() }()
+	defer c.Close()
+	tr.WriteServer(serverLine(t, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": RequestUserInput, "params": map[string]any{},
+	}))
+	select {
+	case line := <-tr.in:
+		var resp Response
+		_ = json.Unmarshal(line, &resp)
+		if resp.Error == nil {
+			t.Fatal("expected error, got result")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no fail-closed response")
+	}
+}
+
+func TestNotificationDeltaDecodes(t *testing.T) {
+	tr := newScriptedTransport()
+	var mu sync.Mutex
+	var deltas []string
+	c := NewClient(tr, WithEventHandler(func(method string, p *EventParams) {
+		if method == NotifyAgentMessageDelta {
+			mu.Lock()
+			deltas = append(deltas, p.Delta)
+			mu.Unlock()
+		}
+	}))
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	tr.WriteServer(serverLine(t, Notification{JSONRPC: JSONRPCVersion, Method: NotifyAgentMessageDelta,
+		Params: json.RawMessage(`{"threadId":"t","turnId":"u","delta":"hel"}`)}))
+	tr.WriteServer(serverLine(t, Notification{JSONRPC: JSONRPCVersion, Method: NotifyAgentMessageDelta,
+		Params: json.RawMessage(`{"threadId":"t","turnId":"u","delta":"lo"}`)}))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(deltas)
+		mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deltas) != 2 || deltas[0]+deltas[1] != "hello" {
+		t.Fatalf("deltas = %v", deltas)
+	}
+}
+
+func TestContextCancelRemovesPending(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr)
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	callErr := make(chan error, 1)
+	go func() {
+		callErr <- c.Call(ctx, "turn/start", map[string]any{}, nil)
+	}()
+	<-tr.in // request written
+	cancel()
+	select {
+	case err := <-callErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("call did not cancel")
+	}
+}
+
+func TestCloseFailsPending(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr)
+	go func() { _ = c.Run() }()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.Call(context.Background(), "initialize", map[string]any{}, nil) }()
+	<-tr.in
+	_ = c.Close()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending call not failed")
+	}
+}
+
+func TestParseFrameClassifies(t *testing.T) {
+	frames := []struct {
+		name string
+		line string
+		kind string
+	}{
+		{"response", `{"jsonrpc":"2.0","id":1,"result":{}}`, "response"},
+		{"null result", `{"jsonrpc":"2.0","id":1,"result":null}`, "response"},
+		{"null result string id", `{"jsonrpc":"2.0","id":"done","result":null}`, "response"},
+		{"error", `{"jsonrpc":"2.0","id":"x","error":{"code":-32601,"message":"m"}}`, "response"},
+		{"notification", `{"jsonrpc":"2.0","method":"turn/completed","params":{}}`, "notification"},
+		{"request", `{"jsonrpc":"2.0","id":9,"method":"item/x/requestApproval","params":{}}`, "request"},
+	}
+	for _, tc := range frames {
+		f, err := ParseFrame([]byte(tc.line))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		switch tc.kind {
+		case "response":
+			if f.Response == nil {
+				t.Fatalf("%s: not response", tc.name)
+			}
+		case "notification":
+			if f.Notification == nil {
+				t.Fatalf("%s: not notification", tc.name)
+			}
+		case "request":
+			if f.ServerRequest == nil {
+				t.Fatalf("%s: not request", tc.name)
+			}
+		}
+	}
+	if _, err := ParseFrame([]byte(`{"hello":"world"}`)); err == nil {
+		t.Fatal("expected classification error")
+	}
+}
+
+// TestParseFrameExplicitNullResult verifies the exact ARK regression: an
+// explicit "result": null is a present, valid success result and must classify
+// as a response carrying the raw null bytes.
+func TestParseFrameExplicitNullResult(t *testing.T) {
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"result":null}`,
+		`{"id":1,"result":null}`,
+	} {
+		f, err := ParseFrame([]byte(line))
+		if err != nil {
+			t.Fatalf("ParseFrame(%s): %v", line, err)
+		}
+		if f.Response == nil {
+			t.Fatalf("ParseFrame(%s) = no response frame", line)
+		}
+		if string(f.Response.Result) != "null" {
+			t.Fatalf("result = %q, want raw null", f.Response.Result)
+		}
+	}
+}
+
+// TestCallNullResultReturnsImmediately is the -race regression for the
+// dropped null-result frame: the server answers {"id":1,"result":null} and
+// Call must resolve nil at once instead of waiting out the context deadline.
+func TestCallNullResultReturnsImmediately(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr)
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	go func() {
+		req := <-tr.in
+		var r Request
+		if err := json.Unmarshal(req, &r); err != nil {
+			t.Errorf("unmarshal request: %v", err)
+			return
+		}
+		// Explicit JSON null result, the shape Codex emits for void methods.
+		tr.WriteServer(serverLine(t, Response{
+			JSONRPC: JSONRPCVersion,
+			ID:      r.ID,
+			Result:  json.RawMessage("null"),
+		}))
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := c.Call(ctx, MethodThreadNameSet, ThreadNameSetParams{ThreadID: "th1", Name: "n"}, nil); err != nil {
+		t.Fatalf("Call with explicit null result: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Call took %v, expected immediate return (null result was likely dropped)", elapsed)
+	}
+}
+
+// TestCallNullResultIntoOutput leaves the caller's result target untouched
+// when the result is JSON null.
+func TestCallNullResultIntoOutput(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr)
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	go func() {
+		req := <-tr.in
+		var r Request
+		_ = json.Unmarshal(req, &r)
+		tr.WriteServer(serverLine(t, Response{JSONRPC: JSONRPCVersion, ID: r.ID, Result: json.RawMessage("null")}))
+	}()
+
+	var out InitializeResult
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := c.Call(ctx, MethodInitialize, InitializeParams{}, &out); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if out != (InitializeResult{}) {
+		t.Fatalf("null result must not populate output: %+v", out)
+	}
+}
+
+func TestIsApprovalMethod(t *testing.T) {
+	for _, m := range []string{RequestCommandApproval, RequestFileApproval, RequestPermissions, RequestUserInput, RequestExecCommandApproval, RequestApplyPatchApproval} {
+		if !IsApprovalMethod(m) {
+			t.Errorf("%s should be approval", m)
+		}
+	}
+	if IsApprovalMethod(NotifyTurnCompleted) {
+		t.Error("notification is not an approval")
+	}
+}
+
+func TestDecisionsMarshalExplicitShape(t *testing.T) {
+	b, _ := json.Marshal(Accept())
+	if !bytes.Contains(b, []byte(`"decision":"accept"`)) {
+		t.Fatalf("accept = %s", b)
+	}
+	b, _ = json.Marshal(AcceptWithExecAmendment([]string{"go", "test"}))
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	outer := m["acceptWithExecpolicyAmendment"].(map[string]any)
+	inner := outer["execpolicy_amendment"].([]any)
+	if len(inner) != 2 || inner[1] != "test" {
+		t.Fatalf("amendment = %s", b)
+	}
+	b, _ = json.Marshal(AcceptWithNetworkAmendment(NetworkAmendment{Action: "allow", Host: "example.com"}))
+	if !bytes.Contains(b, []byte(`applyNetworkPolicyAmendment`)) {
+		t.Fatalf("network = %s", b)
+	}
+	// Decline with reason.
+	b, _ = json.Marshal(Decline("not allowed"))
+	if !bytes.Contains(b, []byte(`"decision":"decline"`)) || !bytes.Contains(b, []byte("not allowed")) {
+		t.Fatalf("decline = %s", b)
+	}
+}
+
+func TestUserInputAnswer(t *testing.T) {
+	a := NewUserInputAnswer(map[string][]string{"q1": {"yes"}})
+	b, _ := json.Marshal(a)
+	if !bytes.Contains(b, []byte(`"answers":{"q1":{"answers":["yes"]}}`)) {
+		t.Fatalf("answer = %s", b)
+	}
+}
+
+func TestIDStringKeys(t *testing.T) {
+	if NumberID(3).String() != "n:3" {
+		t.Fatal("number key")
+	}
+	if StringID("abc").String() != "s:abc" {
+		t.Fatal("string key")
+	}
+	var id ID
+	_ = json.Unmarshal([]byte(`{"a":1}`), &id)
+	if id.String() != `j:{"a":1}` {
+		t.Fatalf("raw id key = %q", id.String())
+	}
+}

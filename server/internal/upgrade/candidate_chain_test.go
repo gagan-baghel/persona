@@ -189,6 +189,8 @@ func TestPreflightRechecksManagerHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The running Hub adds the candidate's client floors to its declaration, as a release manifest carries them.
+	p = p.WithClientFloors(proto.MinAppBuild, proto.MinClientProtocol)
 	compat := func(track db.MigrationTrack) db.CompatibilityPolicy {
 		if track == hub {
 			return bridgeCompatibility(track)

@@ -5,6 +5,7 @@ package depguard
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,17 +17,20 @@ const Module = "github.com/nwverse/persona/server/"
 // builds too (CI's Windows build).
 var Platforms = []string{"linux/amd64", "linux/arm64", "darwin/arm64", "darwin/amd64", "windows/amd64"}
 
-// HubOwn are the hub's own packages: persona-manager links none of them. A contract between the hub and a helper of
-// its own (relayproto with the push relay, shareproof with the sharing ingress, passwordpake with the web app's
-// password WASM) is the hub's too, as is a push to a browser (webpush, the hub's Web Push) and the script the hub
-// injects into published pages (pageruntime). publicpage renders the visitor-facing public share/unavailable HTML
-// pages, their CSP policies and the embedded favicons for the public share surface (#26551); internal/hub serves it.
-// rewind holds the session-rewind route's body validation and handler, split out of internal/hub (#32176); only the
-// hub binding imports it, so persona-manager links none of it.
-// artifactcsp, extterminal, hubttft, machinecards, machineid, peercount, pushburst, routeowner, sessioncache, startplan,
-// todocreate, todoids and updateprogram are hub-owned helpers extracted from internal/hub.
-var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hub/artifactcsp", "internal/hub/clientop", "internal/hub/extterminal", "internal/hub/federation", "internal/hub/httpauth", "internal/hub/hubttft", "internal/hub/keptentry", "internal/hub/machinecards", "internal/hub/machineid", "internal/hub/machineremove", "internal/hub/peercount", "internal/hub/publicshare", "internal/hub/pushburst", "internal/hub/reviewshares", "internal/hub/rewind", "internal/hub/routeowner", "internal/hub/sessioncache", "internal/hub/startplan", "internal/hub/todocreate", "internal/hub/todoids", "internal/hub/transcripttext", "internal/hub/updateprogram", "internal/hubcli", "internal/hubedge", "internal/apns",
-	"internal/lookmedia", "internal/mdns", "internal/operations/recovery", "internal/pageruntime", "internal/passwordpake", "internal/proxyproto", "internal/pushcrypto", "internal/relay",
+// HubOwn are the hub's own package roots: persona-manager links none of them. Every entry is a prefix root
+// (IsHubOwn/Under): the entry itself and every package beneath it belong to the hub. In particular "internal/hub"
+// covers the whole hub tree, including helpers extracted into internal/hub/<subpkg> (rewind, inboxdelta and the
+// rest), so splitting another hub subpackage never touches this list and its merge-conflict line. The match is
+// segment-aware, so "internal/hub" does not match the look-alike "internal/hubfoo" or "internal/hubclient".
+// The other entries are hub-only packages outside that tree: the hub command, its CLI and edge
+// (cmd/persona-hub, hubcli, hubedge), push and the browser push (apns, webpush, pushcrypto, proxyproto), the relay
+// contracts and relay, the sharing and password contracts (shareproof, passwordpake), the script injected into
+// published pages (pageruntime), publicpage (the visitor-facing public share/unavailable HTML pages, their CSP
+// policies and embedded favicons for the public share surface, #26551), and the remaining hub-only helpers
+// (lookmedia, mdns, operations/recovery, updatelayers, webasset).
+var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hubcli", "internal/hubedge", "internal/apns",
+	"internal/lookmedia", "internal/mdns", "internal/operations/recovery", "internal/pageruntime", "internal/passwordpake",
+	"internal/proxyproto", "internal/pushcrypto", "internal/relay",
 	"internal/relayproto", "internal/publicpage", "internal/shareproof", "internal/updatelayers", "internal/webasset", "internal/webpush"}
 
 // Shared are the packages both programs link (the wire types, the database, the configuration, identity, the update
@@ -66,18 +70,19 @@ var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hub/artifactc
 // bgjobwire is the contract for read-only background job observations and supervision records (importing sdk/go/wire and
 // internal/wireids), shared by internal/db (which persona-hub links) and the manager.
 // extension/negotiation is the stdlib-only wire capability negotiation contract linked via internal/extension.
-// larkmeetingwire is the recording/Lark meeting wire contract shared by hub and managers.
+// larkmeetingwire and meetingwire are the provider-neutral/Lark meeting wire contracts shared by hub and managers.
 // usagemeter is the pure stdlib agent-usage classifier library; hubclient is the shared HTTP client used by CLI/config helpers.
 // sessionhandoff prepares non-task handoff context shared by internal/hub and internal/assistant/startops (importing only shared wire/prompt packages).
+// browsersite and secretref are stateless leaf libraries extracted from internal/extension (#35136) for HTTPS origin canonicalization and secret-provider URI scheme parsing; the hub links them via internal/extension.
 var Shared = []string{"internal/acceptloop", "internal/agentviewwire", "internal/aiwire", "internal/apierr", "internal/approval", "internal/assistantwire",
-	"internal/bgjobwire", "internal/bus", "internal/buswire", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
+	"internal/bgjobwire", "internal/browsersite", "internal/bus", "internal/buswire", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
 	"internal/conversationlog/logread", "internal/conversationlog/logwire", "internal/cronrule", "internal/db",
 	"internal/devicewire", "internal/dialogwire", "internal/errreport", "internal/extension/negotiation", "internal/extwire", "internal/hubclient", "internal/i18n",
-	"internal/identity", "internal/kbwire", "internal/larkmeetingwire", "internal/larksyncwire", "internal/lazyre", "internal/link", "internal/linkwire", "internal/mailwire", "internal/managerconf", "internal/memtrim", "internal/modapi", "internal/modelretry", "internal/netaddr",
+	"internal/identity", "internal/kbwire", "internal/larkmeetingwire", "internal/larksyncwire", "internal/lazyre", "internal/link", "internal/linkwire", "internal/mailwire", "internal/managerconf", "internal/meetingwire", "internal/memtrim", "internal/modapi", "internal/modelretry", "internal/netaddr",
 	"internal/netproxy", "internal/nodegraphwire", "internal/nodeproto", "internal/operations/backup", "internal/osproc", "internal/pgdocker", "internal/preview", "internal/procinfo", "internal/procs", "internal/prompts",
-	"internal/proto", "internal/recordingwire", "internal/repositorywire", "internal/rpc", "internal/screen", "internal/secretkey", "internal/sessionhandoff", "internal/sessionhistory",
+	"internal/proto", "internal/recordingwire", "internal/repositorywire", "internal/rpc", "internal/screen", "internal/secretkey", "internal/secretref", "internal/sessionhandoff", "internal/sessionhistory",
 	"internal/sessionhistory/historyread", "internal/sessionhistory/historywire", "internal/sessionhost", "internal/sessionlist", "internal/sessionorigin", "internal/sessionsearch", "internal/streams",
-	"internal/textfmt", "internal/tokenuse", "internal/toolfold", "internal/toolschema", "internal/transcript", "internal/transcript/diskindex", "internal/update", "internal/upgrade", "internal/usagemeter", "internal/wireids", "internal/workspaceboard"}
+	"internal/telemetry", "internal/textfmt", "internal/tokenuse", "internal/toolfold", "internal/toolschema", "internal/transcript", "internal/transcript/diskindex", "internal/update", "internal/upgrade", "internal/usagemeter", "internal/wireids", "internal/workspaceboard"}
 
 // HubExceptions are manager-side packages the hub still links, and may only shrink: internal/extension (and what it
 // pulls in) for the looks the hub serves and the database's extension types, until extensions are a part of their own.
@@ -110,3 +115,15 @@ func Deps(t *testing.T, dir, goos, goarch string) []string {
 
 // Under: pkg is p or a package under it.
 func Under(pkg, p string) bool { return pkg == p || strings.HasPrefix(pkg, p+"/") }
+
+// IsHubOwn reports whether pkg is a HubOwn entry or a package beneath one. HubOwn is prefix-matched, symmetrically
+// on both program guards: the manager must not link the whole hub tree, and the hub may link it.
+func IsHubOwn(pkg string) bool {
+	return slices.ContainsFunc(HubOwn, func(root string) bool { return Under(pkg, root) })
+}
+
+// HubAllowed reports whether persona-hub may link pkg. HubOwn entries match by prefix; Shared and HubExceptions
+// stay exact entries, so a subpackage of a shared or exception root is allowed only when it is listed itself.
+func HubAllowed(pkg string) bool {
+	return slices.Contains(Shared, pkg) || slices.Contains(HubExceptions, pkg) || IsHubOwn(pkg)
+}

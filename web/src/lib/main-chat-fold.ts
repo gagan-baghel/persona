@@ -10,7 +10,22 @@ import type { Item, MessageSource } from "./types";
 // one classification (docs/assistant/assistant.md "Background rounds"). `pushGrading` off keeps the older rules exactly.
 
 /** What a folded background round is. */
-export type BackgroundFoldCategory = "supervision" | "conversation" | "patrol" | "scheduled_task" | "extension" | "notice";
+export type BackgroundFoldCategory =
+  | "supervision"
+  | "conversation"
+  | "patrol"
+  | "scheduled_task"
+  | "internal_review"
+  | "settled_approval"
+  | "extension"
+  | "notice";
+
+/** Live pending approval/decision/plan identifiers for keeping active cards fail-visible while letting settled rounds fold. */
+export interface ActivePendingSignals {
+  activeToolUseIds?: ReadonlySet<string>;
+  activeInteractionIds?: ReadonlySet<string>;
+  activePlanIds?: ReadonlySet<string>;
+}
 
 export interface MainChatFoldSwitches {
   isMain?: boolean;
@@ -83,28 +98,53 @@ function quietScheduledRun(items: readonly Item[], results?: ReadonlyMap<string,
 /** An explicit P1 notify_user without the owner's own words: background news either classifier may fold. */
 export const backgroundNewsNotice = (input: Item["tool_input"]): boolean => input?.push_level === "P1" && !input?.owner_quote;
 
-/** Any signal the round is the owner's (asked, escalated, really notified, an error): never folded. */
-function ownerSignal(items: readonly Item[], results?: ReadonlyMap<string, Item>): boolean {
+/** Whether an ask_user tool call is still actively waiting for the owner (not yet settled). */
+export function isActiveAskUserCall(
+  it: Item,
+  result: Item | undefined,
+  active?: ActivePendingSignals,
+): boolean {
+  if (!result) return true;
+  if (it.tool_use_id && active?.activeToolUseIds?.has(it.tool_use_id)) return true;
+  const ixId = receiptOf(result)?.interaction_id;
+  return typeof ixId === "string" && Boolean(active?.activeInteractionIds?.has(ixId));
+}
+
+/** Single-pass scan for owner-visible signals vs settled approval/decision calls. */
+function roundSignal(items: readonly Item[], results?: ReadonlyMap<string, Item>, active?: ActivePendingSignals): "owner" | "settled" | false {
+  let settled = false;
   for (const it of items) {
-    if (it.supervisionUser || it.supervision_user || it.fold?.supervision_user || terminalNotice(it)) return true;
+    if (it.supervisionUser || it.supervision_user || it.fold?.supervision_user || terminalNotice(it)) return "owner";
     if (it.kind !== "tool_use") continue;
     const { bareName: name, input } = readPersonaToolCall(it);
     const result = it.tool_use_id ? results?.get(it.tool_use_id) : undefined;
-    if (name === "ask_user" || name === "urgent_call") return true;
+    if (name === "urgent_call") return "owner";
+    if (name === "ask_user") {
+      if (isActiveAskUserCall(it, result, active)) return "owner";
+      if (!result?.is_error) settled = true;
+      continue;
+    }
     if (result?.is_error) continue;
+    if (name === "task_plan") {
+      if (!result) return "owner";
+      const rec = receiptOf(result);
+      const planId = typeof rec?.plan_id === "string" ? rec.plan_id : typeof rec?.id === "string" ? rec.id : undefined;
+      if (planId && active?.activePlanIds?.has(planId)) return "owner";
+      settled = true;
+      continue;
+    }
     // An explicit P1 notice without the owner's own words is background news; anything else rings the owner.
-    if (name === "notify_user") { if (backgroundNewsNotice(input)) continue; return true; }
+    if (name === "notify_user") { if (backgroundNewsNotice(input)) continue; return "owner"; }
     if (name === "supervision_finish") {
-      if (input?.visibility === "user" || receiptOf(result ?? it)?.visibility === "user") return true;
+      if (input?.visibility === "user" || receiptOf(result ?? it)?.visibility === "user") return "owner";
     } else if (name === "task_review") {
-      if (input?.verdict === "needs_user") return true;
-      if (input?.verdict === "accepted" && (input?.user_check === true || receiptOf(result ?? it)?.background !== true)) return true;
+      if (input?.verdict === "needs_user") return "owner";
+      if (input?.verdict === "accepted" && (input?.user_check === true || receiptOf(result ?? it)?.background !== true)) return "owner";
     } else if (name === "ask_escalate" && receiptOf(result ?? it)?.background !== true) {
-      // The internal custody-chain climb reports {"background":true}: nobody above is the owner.
-      return true;
+      return "owner";
     }
   }
-  return false;
+  return settled ? "settled" : false;
 }
 
 export interface BackgroundRound {
@@ -112,6 +152,7 @@ export interface BackgroundRound {
   items: readonly Item[];
   source?: MessageSource;
   results?: ReadonlyMap<string, Item>;
+  active?: ActivePendingSignals;
 }
 
 // The original ask_later receipt is the same in every locale. Only card_wake_retry's outer prelude is localized.
@@ -165,21 +206,23 @@ export function ownerVisibleBackgroundRound({ items, source }: BackgroundRound):
 /** The category this round folds under; undefined (fail-visible) keeps it: an unknown source, an owner signal, an
  *  unmarked legacy reminder, or a notice that is not done. */
 export function backgroundFoldCategory(round: BackgroundRound, opts?: { leaderFocused?: boolean }): BackgroundFoldCategory | undefined {
-  const { items, source, results } = round;
-  if (!items.length || ownerVisibleBackgroundRound(round) || ownerSignal(items, results)) return undefined;
+  const { items, source, results, active } = round;
+  if (!items.length || ownerVisibleBackgroundRound(round)) return undefined;
+  const sig = roundSignal(items, results, active);
+  if (sig === "owner") return undefined;
   const input = items.find((it) => it.role === "user" && it.kind === "text"), injected = input ? injectedOf(input) : null;
-  if (source?.kind === "supervision" || !source && injected?.state === "supervise") return "supervision";
-  if (source?.kind === "conversation") return "conversation";
-  // Only a run delivered as "asked" (or one that ended quietly) is safe in main chat; unmarked may be the owner's reminder.
-  // In a leader conversation's Focused view, routine patrols and titled scheduled followups also fold; own-work
-  // continuations and untitled followups stay visible.
-  if (source?.kind === "patrol" || source?.kind === "followup") {
-    if (injected?.state === "limit_continue" || injected?.state === "limit_fallback" || injected?.state === "wake") return undefined;
-    if (opts?.leaderFocused && source.kind === "followup" && !source.title?.trim()) return undefined;
-    return opts?.leaderFocused || source.push === "asked" || quietScheduledRun(items, results) ? "patrol" : undefined;
-  }
-  if (source?.kind === "scheduled_task") return "scheduled_task";
-  if (injected?.kind === "extension_event") return injected.state === "info" ? "extension" : undefined;
-  if (injected?.kind === "task_notice") return injected.state === "done" ? "notice" : undefined;
-  return source?.kind === "notice" ? "notice" : undefined;
+  let cat: BackgroundFoldCategory | undefined;
+  if (source?.kind === "supervision" || !source && injected?.state === "supervise") cat = "supervision";
+  else if (source?.kind === "conversation") cat = "conversation";
+  else if (source?.kind === "patrol" || source?.kind === "followup") {
+    if (injected?.state !== "limit_continue" && injected?.state !== "limit_fallback" && injected?.state !== "wake"
+      && !(opts?.leaderFocused && source.kind === "followup" && !source.title?.trim())
+      && (opts?.leaderFocused || source.push === "asked" || quietScheduledRun(items, results))) {
+      cat = "patrol";
+    }
+  } else if (source?.kind === "scheduled_task") cat = "scheduled_task";
+  else if (injected?.kind === "extension_event") cat = injected.state === "info" ? "extension" : undefined;
+  else if (injected?.kind === "task_notice") cat = injected.state === "done" ? "notice" : undefined;
+  else if (source?.kind === "notice") cat = "notice";
+  return cat && sig === "settled" ? "settled_approval" : cat;
 }

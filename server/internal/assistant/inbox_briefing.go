@@ -19,10 +19,11 @@ func (b *inboxBook) followingItemsLocked() []InboxItem {
 		if !it.open() {
 			continue
 		}
-		c := inboxread.Clone(it.listed())
-		if c.Now == NowWaiting || c.Now == NowFollowUpAsk || c.Now == NowCheckDue {
-			out = append(out, c)
+		listed := it.listed()
+		if listed.Now != NowWaiting && listed.Now != NowFollowUpAsk && listed.Now != NowCheckDue {
+			continue
 		}
+		out = append(out, inboxread.Clone(listed))
 	}
 	return out
 }

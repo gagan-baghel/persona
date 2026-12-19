@@ -44,34 +44,12 @@ func builtinKindConfigs() map[string]assistantwire.TrackKindConfig {
 			Supervision: "leaders", Usage: []assistantwire.TrackUsageRule{}, Assembly: "assistant", Channels: []string{}},
 		trackKindHealth: {Schema: assistantwire.TrackKindSchema, Template: trackTemplateHealth, Context: "track",
 			DefaultCategories: []string{categoryHealth}, TagFocus: []string{categoryHealth}, Rhythms: []assistantwire.TrackRhythm{}, Attention: attention,
-			Supervision: "none", Usage: []assistantwire.TrackUsageRule{}, Assembly: "track", Channels: []string{}},
+			Supervision: "none", Usage: []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "deny"}}, Assembly: "track", Channels: []string{}},
 	}
 }
 
 // builtinKindOrder lists the headless kinds the core owns.
 var builtinKindOrder = []string{trackKindOrchestration, trackKindHealth}
-
-// kindEntry is one kind: built in, or the user's (a row).
-type kindEntry struct {
-	Slug    string
-	Title   string
-	Config  assistantwire.TrackKindConfig
-	Builtin bool
-	// Extension marks a declarative contribution: like a built-in, it cannot be
-	// replaced through the user's custom-kind API.
-	Extension bool
-	// Owner is the extension contributing an Extension kind ("" for any other, and from a hub that does not say).
-	Owner    string
-	Revision int64
-	// Disabled says why the kind is not enabled (kindDisabledSchema, kindDisabledInvalid); its tracks are left out.
-	Disabled string
-}
-
-// Why a kind is not enabled (kindEntry.Disabled).
-const (
-	kindDisabledSchema  = "schema"
-	kindDisabledInvalid = "invalid"
-)
 
 // trackIconPattern is a design-system icon token's name: never an SF Symbol's (they have dots) or a color.
 var trackIconPattern = lazyre.New(`^[a-z][a-zA-Z0-9_]{0,63}$`)

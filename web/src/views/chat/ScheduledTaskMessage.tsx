@@ -13,7 +13,7 @@ import { useChatContext } from "./chat-context";
 import { ContextGroup } from "./ContextGroup";
 import { useExpanded } from "./expanded";
 import { useFullText } from "./FullText";
-import { keepLineBreaks } from "./Messages";
+import { keepLineBreaks } from "../shell/chat/Messages";
 import { useReveal } from "./search-reveal";
 import { FADE, sourceItemIds, type SourceProps } from "./SourceMessage";
 

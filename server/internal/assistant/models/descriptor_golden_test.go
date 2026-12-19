@@ -10,6 +10,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// stringsOf flattens a slice of any defined string enum to []string so the
+// golden test can compare against the legacy []string fact tables.
+func stringsOf[E ~string](in []E) []string {
+	out := make([]string, len(in))
+	for i, v := range in {
+		out[i] = string(v)
+	}
+	return out
+}
+
 // TestBuiltinDescriptorsMatchLegacyFactTables is the golden consistency gate for
 // W7-1a: the four built-in DriverDescriptors must carry the same per-value
 // facts the legacy tables already define — AgentDisplayName, the
@@ -37,11 +47,11 @@ func TestBuiltinDescriptorsMatchLegacyFactTables(t *testing.T) {
 			if family == "codex" || family == "traex" {
 				wantEfforts = proto.CodexEffortLevels
 			}
-			if !slices.Equal(d.Vocabulary.EffortLevels, wantEfforts) {
+			if !slices.Equal(stringsOf(d.Vocabulary.EffortLevels), wantEfforts) {
 				t.Errorf("EffortLevels = %v, want %v", d.Vocabulary.EffortLevels, wantEfforts)
 			}
 			for _, e := range d.Vocabulary.EffortLevels {
-				if !proto.ValidModelRunEffort(family, e) {
+				if !proto.ValidModelRunEffort(family, string(e)) {
 					t.Errorf("effort %q in descriptor is rejected by ValidModelRunEffort(%q)", e, family)
 				}
 			}
@@ -49,12 +59,39 @@ func TestBuiltinDescriptorsMatchLegacyFactTables(t *testing.T) {
 				t.Errorf("AllowAutoEffort = %v, ValidModelRunEffort(%q,auto) = %v", got, family, want)
 			}
 
+			// The descriptor's model.run invocation/behavior flags must agree
+			// with the hub's modelRunAgentSupported gate (and the node registry,
+			// which registers claude/codex/agy only). In particular traex must
+			// not advertise an execution path that has no adapter.
+			if got, want := d.Uses.ModelInvocation, modelRunAgentSupported(family); got != want {
+				t.Errorf("Uses.ModelInvocation = %v, modelRunAgentSupported(%q) = %v", got, family, want)
+			}
+			if got, want := d.Behaviors.ModelRun, modelRunAgentSupported(family); got != want {
+				t.Errorf("Behaviors.ModelRun = %v, modelRunAgentSupported(%q) = %v", got, family, want)
+			}
+
 			// Permission modes match dispatchcap's default (no launcher-listed set)
 			// view, and the refusal flag matches StartModesRefused.
 			wantModes := dispatchcap.PermissionModes(family, 0)
-			if !slices.Equal(d.Vocabulary.PermissionModes, wantModes) {
+			if !slices.Equal(stringsOf(d.Vocabulary.PermissionModes), wantModes) {
 				t.Errorf("PermissionModes = %v, dispatchcap.PermissionModes(%q,0) = %v",
 					d.Vocabulary.PermissionModes, family, wantModes)
+			}
+
+			// InboxPermissionModes is the explicit effective inbox.agent set,
+			// aligned value-for-value (and in proto order) with the dispatchcap
+			// purpose rule. This pins the universal plan rejection and agy's
+			// narrower mask instead of letting clients derive the restriction.
+			var wantInboxModes []string
+			for _, mode := range proto.PermissionModes {
+				if dispatchcap.PermissionModeSupportedForPurpose(
+					dispatchcap.PurposeAgent, family, 0, mode) {
+					wantInboxModes = append(wantInboxModes, mode)
+				}
+			}
+			if got := stringsOf(d.Vocabulary.InboxPermissionModes); !slices.Equal(got, wantInboxModes) {
+				t.Errorf("InboxPermissionModes = %v, dispatchcap effective inbox.agent set = %v",
+					d.Vocabulary.InboxPermissionModes, wantInboxModes)
 			}
 			if got, want := d.Vocabulary.RefusesStartPermissionModes,
 				dispatchcap.StartModesRefused("launcher", family, proto.ModePlan, "") != nil; got != want {
@@ -94,7 +131,7 @@ func TestBuiltinDescriptorsMatchLegacyFactTables(t *testing.T) {
 					t.Fatalf("traex unexpectedly has a BuiltinRuntimeCaps row; update this golden check")
 				}
 				codexCap := caps["codex"]
-				if !slices.Equal(d.Vocabulary.EffortLevels, codexCap.Efforts) {
+				if !slices.Equal(stringsOf(d.Vocabulary.EffortLevels), codexCap.Efforts) {
 					t.Errorf("traex efforts %v do not borrow codex efforts %v", d.Vocabulary.EffortLevels, codexCap.Efforts)
 				}
 			} else {
@@ -121,7 +158,7 @@ func TestBuiltinDescriptorsMatchLegacyFactTables(t *testing.T) {
 				}
 				// agy's ACP row leaves Efforts empty (the catalog drives efforts);
 				// only the CLI-flag rows declare the word list statically.
-				if len(cap.Efforts) > 0 && !slices.Equal(d.Vocabulary.EffortLevels, cap.Efforts) {
+				if len(cap.Efforts) > 0 && !slices.Equal(stringsOf(d.Vocabulary.EffortLevels), cap.Efforts) {
 					t.Errorf("EffortLevels = %v, cap efforts = %v", d.Vocabulary.EffortLevels, cap.Efforts)
 				}
 			}
@@ -167,6 +204,66 @@ func TestBuiltinDescriptorAliasesResolve(t *testing.T) {
 	// Unknown families miss gracefully.
 	if _, ok := r.DescriptorByFamily("not-a-driver"); ok {
 		t.Fatal("unknown family resolved")
+	}
+}
+
+// TestInferAgentFromLauncherNameUsesDescriptors pins the W7-1f central switch
+// convergence: launcher names canonicalize through the descriptor table
+// (including traex and its aliases), the external omp launcher stays exact,
+// and an unknown wrapper infers no agent.
+func TestInferAgentFromLauncherNameUsesDescriptors(t *testing.T) {
+	want := map[string]string{
+		"claude":      "claude",
+		"codex":       "codex",
+		"agy":         "agy",
+		"traex":       "traex",
+		"trae-cli":    "traex",
+		"trae_cli":    "traex",
+		"antigravity": "agy",
+		"omp":         "omp",
+		"pi":          "",
+		"cursor":      "",
+		"my-wrapper":  "",
+		"":            "",
+	}
+	for name, wantAgent := range want {
+		if got := InferAgentFromLauncherName(name); got != wantAgent {
+			t.Errorf("InferAgentFromLauncherName(%q) = %q, want %q", name, got, wantAgent)
+		}
+	}
+}
+
+// TestAgentDisplayNameUsesDescriptors pins branded names from the descriptor
+// table while external/unknown agents keep their raw label.
+func TestAgentDisplayNameUsesDescriptors(t *testing.T) {
+	want := map[string]string{
+		"claude": "Claude Code",
+		"codex":  "Codex",
+		"agy":    "Antigravity",
+		"traex":  "TRAE CLI",
+		"omp":    "omp",
+		"cursor": "cursor",
+		"weird":  "weird",
+	}
+	for agent, wantName := range want {
+		if got := AgentDisplayName(agent); got != wantName {
+			t.Errorf("AgentDisplayName(%q) = %q, want %q", agent, got, wantName)
+		}
+	}
+}
+
+// TestModelRunAgentSupportedUsesDescriptorBehavior pins the model.run gate to
+// the descriptor Behaviors.ModelRun fact: empty agent is decided by source
+// checks, claude/codex/agy are supported, and traex/external families are not.
+func TestModelRunAgentSupportedUsesDescriptorBehavior(t *testing.T) {
+	supported := map[string]bool{
+		"": true, "claude": true, "codex": true, "agy": true,
+		"traex": false, "omp": false, "pi": false, "cursor": false, "weird": false,
+	}
+	for agent, want := range supported {
+		if got := modelRunAgentSupported(agent); got != want {
+			t.Errorf("modelRunAgentSupported(%q) = %v, want %v", agent, got, want)
+		}
 	}
 }
 

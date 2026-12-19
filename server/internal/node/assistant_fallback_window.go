@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -106,7 +106,7 @@ func (n *Node) codexDebugModelsScript(launcher string) string {
 	if _, managed := n.managedLauncher(launcher); managed {
 		script += " debug models"
 	}
-	return nodekit.CodexShell(script, "debug models")
+	return codexstart.CodexShell(script, "debug models")
 }
 
 // codexDebugModels is the output of launcher's `codex debug models`, run in an empty directory; a variable for tests.

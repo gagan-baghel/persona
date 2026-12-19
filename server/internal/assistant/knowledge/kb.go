@@ -98,6 +98,7 @@ type kbState struct {
 	history    kbHistoryShared   // the history import's loop (kbhistory_service.go; the import is the knowledge-history module's)
 	selection  kbSelectionState  // what is brought in and kept (kb_selection.go)
 	organizing kbOrganizingState // the organizing switch and its limits (kb_organizing_settings.go)
+	pacing     kbPacingState     // the rewrite pacing (kb_pacing.go)
 }
 
 // Opened is the open knowledge base and the hub's settings it was opened with.
@@ -144,7 +145,7 @@ func (c *Component) Get(ctx context.Context) (*kb.Engine, error) {
 
 func sameKBSettings(a, b assistantwire.KBSettings) bool {
 	return a.ReadOnly == b.ReadOnly && a.Off == b.Off && a.TextDays == b.TextDays && a.AttachmentDays == b.AttachmentDays &&
-		a.TrashDays == b.TrashDays && a.SelectDays == b.SelectDays && a.ProjectsExistingOnly == b.ProjectsExistingOnly && slices.Equal(a.ExtraDirs, b.ExtraDirs) &&
+		a.TrashDays == b.TrashDays && a.SelectDays == b.SelectDays && a.ProjectsExistingOnly == b.ProjectsExistingOnly && a.AliasExpand == b.AliasExpand && slices.Equal(a.ExtraDirs, b.ExtraDirs) &&
 		maps.Equal(a.AttachmentDaysBySource, b.AttachmentDaysBySource)
 }
 
@@ -186,7 +187,7 @@ func (c *Component) kbOpenLocked(ctx context.Context, set assistantwire.KBSettin
 		if err != nil {
 			return nil, err
 		}
-		e := &kb.Engine{Store: st, Logf: c.host.Logf, TextDays: set.TextDays, AttachmentDays: set.AttachmentDays, TrashDays: set.TrashDays, SelectDays: set.SelectDays, AttachmentDaysBySource: set.AttachmentDaysBySource, RecordingDaysFunc: c.host.RecordingTextDaysNow, AudioDaysFunc: c.host.RecordingAudioDaysNow, MinutesDaysFunc: c.host.MinutesDaysNow, ExtraDirs: kbReadDirs(set.ExtraDirs),
+		e := &kb.Engine{Store: st, Logf: c.host.Logf, TextDays: set.TextDays, AttachmentDays: set.AttachmentDays, TrashDays: set.TrashDays, SelectDays: set.SelectDays, AttachmentDaysBySource: set.AttachmentDaysBySource, RecordingDaysFunc: c.host.RecordingTextDaysNow, AudioDaysFunc: c.host.RecordingAudioDaysNow, MinutesDaysFunc: c.host.MinutesDaysNow, ExtraDirs: kbReadDirs(set.ExtraDirs), LexiconDir: c.kb.dir, AliasExpand: set.AliasExpand,
 			Selection: c.kbSelectionNow, TopicsOn: c.host.TopicsNow}
 		k.cur.Store(&Opened{eng: e, set: set})
 		return e, nil
@@ -225,8 +226,9 @@ func (c *Component) kbOpenLocked(ctx context.Context, set assistantwire.KBSettin
 	// Retries: the steps' backoffs carry over to the engine after this one (the hub's settings changed; #4247).
 	e := &kb.Engine{Store: k.store, Retries: &k.retries, Model: kbCounted("kb", c.kbModel("kb")), ModelFor: func(id string) kb.Model { return kbCounted(id, c.kbModel(id)) },
 		Owner: c.host.Owner(ctx), Logf: c.host.Logf, TextDays: set.TextDays, AttachmentDays: set.AttachmentDays, TrashDays: set.TrashDays, SelectDays: set.SelectDays, AttachmentDaysBySource: set.AttachmentDaysBySource, HandleKey: k.key, Index: c.kbIndexEntity, Unindex: c.kbUnindex, RecordingDaysFunc: c.host.RecordingTextDaysNow, AudioDaysFunc: c.host.RecordingAudioDaysNow, MinutesDaysFunc: c.host.MinutesDaysNow, TranscriptionReady: c.host.TranscriptionReadyCached, EarlierMeetingsInAnswers: true, Changed: c.kbChanged, MineObserved: c.kbObserveOwner,
-		Selection: c.kbSelectionNow, TopicsOn: c.host.TopicsNow,
+		Selection: c.kbSelectionNow, TopicsOn: c.host.TopicsNow, AliasExpand: set.AliasExpand, LexiconDir: c.kb.dir,
 		ProjectsExistingOnly: func() bool { return set.ProjectsExistingOnly },
+		Pacing:               c.kbPacingNow, // how often the steps may rewrite (kb_pacing.go)
 		// All-day recordings: the recap time from the evening routine's; their names and the day's
 		// push are the recording module's (recordingHook below).
 		DayRecapClock: c.host.EveningClock,
@@ -243,7 +245,8 @@ func (c *Component) kbOpenLocked(ctx context.Context, set assistantwire.KBSettin
 	if !k.passed {
 		k.passed = true
 		// Projects from before keywords existed get them at their next rewrite: the active ones are rewritten now (a
-		// few a run), so their Moments (company feed) posts can be found.
+		// few a run), so their Moments (company feed) posts can be found. Once: a marker in the data directory says it
+		// ran, and later starts mark nothing (kb/moments_link.go).
 		if n := e.SeedKeywords(60 * 24 * time.Hour); n > 0 {
 			c.host.Logf("kb: %d project(s) to be rewritten for their keywords", n)
 		}

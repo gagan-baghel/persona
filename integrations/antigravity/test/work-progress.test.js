@@ -265,3 +265,42 @@ test('runtime wires conversationDir into work.quiet for managed-profile UNSPECIF
   await until('managed-profile session listed', () => !!row())
   assert.equal(row().status, 'unknown', 'fresh managed-profile db-wal prevents premature quietUnspecified -> idle')
 })
+
+test('work.foreground 8-minute shell probe samples the newest non-daemon shell and reports shell_count', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-shell-sample-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const tasksDir = join(dir, 'brain', SESSION, '.system_generated', 'tasks')
+  mkdirSync(tasksDir, { recursive: true })
+  writeFileSync(join(tasksDir, 'task-598.log'), 'x'.repeat(2548))
+  writeFileSync(join(tasksDir, 'task-750.log'), 'fresh-output\n')
+
+  const now = Date.now()
+  const logs = []
+  const work = createWorkProgress(dir, () => false, {
+    grace: 5_000, quiet: 0, probe: 8 * 60_000, limit: 16 * 60_000, epoch: now,
+  }, line => logs.push(JSON.parse(line)))
+  const worker = { proc: {}, startedAt: now - 60_000, loadedSessions: new Map(), isSessionLoaded: id => id === SESSION }
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(now - 50_000).toISOString(), content: 'hi' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(now - 40_000).toISOString(),
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'old-check', IsDaemon: false } }] },
+    { step_index: 2, type: 'GENERIC', status: 'RUNNING', created_at: new Date(now - 40_000).toISOString(),
+      content: `Tool is running as a background task with task id: ${SESSION}/task-598` },
+    { step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(now - 5_000).toISOString(),
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'new-check', IsDaemon: false } }] },
+    { step_index: 4, type: 'GENERIC', status: 'RUNNING', created_at: new Date(now - 5_000).toISOString(),
+      content: `Tool is running as a background task with task id: ${SESSION}/task-750` },
+  ]
+  const inventory = extractBackground(steps, SESSION, now)
+  const turn = {
+    exportedBaseMax: -1, exportBranch: '', inputCount: 1, baseMaxIndex: -1,
+    foregroundAt: 0, wakeCheckedMax: -1, streamingText: '', activeThoughtStep: null, pendingThought: '', liveSteps: [],
+  }
+  const decision = work.foreground(worker, SESSION, turn, { history: 'h', branch: '', steps }, 8 * 60_000, () => new Map(), () => inventory)
+  assert.equal(decision, undefined)
+  const waitLog = logs.find(entry => entry.event === 'agy_prompt_wait')
+  assert.ok(waitLog, '8-minute probe logs agy_prompt_wait')
+  assert.equal(waitLog.task, `${SESSION}/task-750`)
+  assert.equal(waitLog.bytes, Buffer.byteLength('fresh-output\n'))
+  assert.equal(waitLog.shell_count, 2)
+})

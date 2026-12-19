@@ -8,7 +8,7 @@ import { getComposerFiles, removeFile } from "../../lib/composer-files";
 import { uploadAttachment } from "../../lib/file-ops";
 import { DEFAULT_IMAGE_LIMITS, MAX_PICTURE_SOURCE } from "../../lib/image-limits";
 import { toast } from "../../ui/atoms";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 
 vi.mock("../../lib/file-ops", () => ({ uploadAttachment: vi.fn() }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));

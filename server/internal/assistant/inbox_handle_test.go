@@ -343,11 +343,11 @@ func TestInboxChatSuggestionTargetChangesWhileConfirming(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A new message joins after the attempt is reserved and before the reply reaches the connector.
-	h.Service.inbox.replies.Store(it.ID, &inboxReply{beforeLock: func() {
+	h.Service.inbox.replies.Store(it.ID, newInboxReply(func() {
 		h.Service.inbox.mu.Lock()
 		it.Last = "101"
 		h.Service.inbox.mu.Unlock()
-	}})
+	}))
 	code, out := suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm","text":"Thursday morning works for me."}`)
 	if code != 409 || out["code"] != "reply_target_changed" || out["delivered"] != "none" || out["retryable"] != false || len(lark.got) != 0 {
 		t.Fatalf("confirm during a chat update: HTTP %d %v, sends %+v", code, out, lark.got)

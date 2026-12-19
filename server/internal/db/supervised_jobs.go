@@ -19,7 +19,21 @@ const jobColumns = `id, supervisor_id, todo_id, title, probe_kind,
     last_cursor, cursor_changed_at, resume_at, last_polled_at, next_poll_at,
     consecutive_probe_err, incident_key, incident_opened_at, last_notified_at, notify_count,
     acked_at, ack_until, ack_note, escalated_at, completed_notified_at,
-    created_at, updated_at`
+    created_at, updated_at, stopped_at, management_mode, config_revision,
+    reconcile_suspended, owner_binding, latest_reason_code`
+
+// HistorySupervisedJobs returns every built-in history registration, including
+// disabled and completed rows, so reconciliation can adopt the exact identity
+// instead of relying on the partial unique index to hide older candidates.
+func (d *DB) HistorySupervisedJobs(ctx context.Context) ([]bgjobwire.Job, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+jobColumns+` FROM supervised_jobs
+ WHERE probe_kind='builtin' AND probe_target='kb_history'
+ ORDER BY created_at,id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[bgjobwire.Job])
+}
 
 // SupervisorJobs scopes the inventory at the query, including closed jobs
 // so a supervisor can recover an ID after a restart.
@@ -86,14 +100,15 @@ func (d *DB) SaveSupervisedJob(ctx context.Context, j bgjobwire.Job) error {
 			j.LastCursor, j.CursorChangedAt, j.ResumeAt, j.LastPolledAt, j.NextPollAt,
 			j.ConsecutiveProbeErr, j.IncidentKey, j.IncidentOpenedAt, j.LastNotifiedAt, j.NotifyCount,
 			j.AckedAt, j.AckUntil, j.AckNote, j.EscalatedAt, j.CompletedNotifiedAt,
-			j.CreatedAt, j.UpdatedAt}
+			j.CreatedAt, j.UpdatedAt, j.StoppedAt, managementMode(j.ManagementMode), j.ConfigRevision,
+			j.ReconcileSuspended, j.OwnerBinding, j.LatestReasonCode}
 		if j.Revision == 0 {
 			_, err := tx.Exec(ctx, `INSERT INTO supervised_jobs (`+jobColumns+`) VALUES (
  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
     $11, $12, $13, $14, $15, $16, $17::bigint+1, $18, $19, $20,
     $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
     $31, $32, $33, $34, $35, $36, $37, $38, $39, $40,
-    $41, $42)`, args...)
+    $41, $42, $43, $44, $45, $46, $47, $48)`, args...)
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE supervised_jobs SET
@@ -110,13 +125,24 @@ func (d *DB) SaveSupervisedJob(ctx context.Context, j bgjobwire.Job) error {
     incident_key=$32, incident_opened_at=$33, last_notified_at=$34,
     notify_count=$35, acked_at=$36, ack_until=$37,
     ack_note=$38, escalated_at=$39, completed_notified_at=$40,
-    created_at=$41, updated_at=$42
+    created_at=$41, updated_at=$42, stopped_at=$43, management_mode=$44,
+    config_revision=$45, reconcile_suspended=$46, owner_binding=$47,
+    latest_reason_code=$48
  WHERE id=$1 AND revision=$17`, args...)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrJobChanged
 		}
 		return err
 	})
+}
+
+// managementMode keeps zero-value writes from older callers consistent with
+// the column's expansion default.
+func managementMode(mode string) string {
+	if mode == "" {
+		return "manual"
+	}
+	return mode
 }
 
 // WakeSupervisedJobs changes scheduling only. Fence stale observations with

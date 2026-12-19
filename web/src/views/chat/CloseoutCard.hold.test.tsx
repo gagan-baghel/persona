@@ -100,7 +100,7 @@ describe("CloseoutCard and its evidence chunk", () => {
       return { stripCloseout, CloseoutCard: () => <article data-test-closeout>Work report</article> };
     });
     vi.doMock("../../ui/MarkdownOnDemand", () => ({ MarkdownOnDemand: ({ text }: { text: string }) => <p>{text}</p> }));
-    vi.doMock("./MessageActions", () => ({ MessageActions: ({ children }: { children: ReactNode }) => <>{children}</> }));
+    vi.doMock("../shell/chat/MessageActions", () => ({ MessageActions: ({ children }: { children: ReactNode }) => <>{children}</> }));
     try {
       const { LazyCloseoutCard } = await import("./closeout-chunks");
       const { SegmentView } = await import("./SegmentView");
@@ -143,7 +143,7 @@ describe("CloseoutCard and its evidence chunk", () => {
       release();
       vi.doUnmock("./CloseoutCard");
       vi.doUnmock("../../ui/MarkdownOnDemand");
-      vi.doUnmock("./MessageActions");
+      vi.doUnmock("../shell/chat/MessageActions");
     }
   }, 15_000);
   it("keeps did, Verified and the evidence row back until the chunk is in, then draws them together", async () => {

@@ -48,11 +48,15 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
         return spkiPin.session
     }
 
-    /// What every request to the hub carries: this device's credential and, to the hub's own address only, its
+    /// What every request to the hub carries: this device's credential, its client compatibility metadata
+    /// (preserving any protocol declaration already set on the request), and, to the hub's own address only, its
     /// Cloudflare Access service token.
     func authorize(_ request: inout URLRequest) {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         CloudflareAccess.apply(access, to: &request, hub: url)
+        if request.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == nil {
+            RequestClientMetadata.current.apply(to: &request)
+        }
     }
 
     /// Demo Mode: the made-up hub inside the app (Persona/App/DemoHub.swift). Its host can never resolve, so nothing
@@ -76,16 +80,21 @@ nonisolated struct LocalRequest: Sendable {
     /// The real request keeps off cellular data and expensive networks (`URLRequest.keepOnWiFi`), exposed to
     /// transport-level tests as `timeout` is.
     var wifiOnly = false
+    /// Whether Low Data Mode (`allowsConstrainedNetworkAccess`) remains permitted when `wifiOnly` is true. Defaults to
+    /// `true` for live meeting transcription; background all-day audio uploads set `false`.
+    var allowConstrained = true
 }
 
 nonisolated extension URLRequest {
     /// **Hub transcription on Wi-Fi only** (#3862 phase 5): with `on`, the system itself refuses to send the request over
     /// cellular data or a network marked expensive (a phone's hotspot), whatever the app last saw of the network; a path
     /// that changes under it (Wi-Fi Assist on a weak Wi-Fi, Wi-Fi gone during a retry) fails the request instead.
-    mutating func keepOnWiFi(_ on: Bool) {
+    /// Background uploads may additionally pass `allowConstrained: false` to stay off Low Data Mode links.
+    mutating func keepOnWiFi(_ on: Bool, allowConstrained: Bool = true) {
         guard on else { return }
         allowsCellularAccess = false
         allowsExpensiveNetworkAccess = false
+        if !allowConstrained { allowsConstrainedNetworkAccess = false }
     }
 }
 
@@ -342,6 +351,13 @@ nonisolated struct APIClient: Sendable {
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: c, delegate: HubRedirects.shared, delegateQueue: nil)
     }()
+
+    /// Applies this client's hub credential, Cloudflare Access token (for the hub's own address), and client
+    /// compatibility metadata to a direct request or WebSocket handshake.
+    func authorize(_ request: inout URLRequest) {
+        config.authorize(&request)
+        clientMetadata.apply(to: &request)
+    }
 
     /// Where a request goes: under the hub's address, through its SSH tunnel when the app routes it there
     /// (HubTransport). `direct`: the hub's own address all the same (the probe that asks whether it answers there).
@@ -750,10 +766,11 @@ nonisolated struct APIClient: Sendable {
     /// answered as `request` is. The fake transport gets the bytes as the body. `wifiOnly`: the system sends it over
     /// neither cellular data nor an expensive network (**Hub transcription on Wi-Fi only**, `URLRequest.keepOnWiFi`).
     func putBytes(_ path: String, query: [String: String] = [:], data: Data, timeout: TimeInterval = 120,
-                  wifiOnly: Bool = false) async throws -> Data {
+                  wifiOnly: Bool = false, allowConstrained: Bool = true) async throws -> Data {
         if requestRoute != nil {
             let routed = try await preparedForRequest()
-            return try await routed.putBytes(path, query: query, data: data, timeout: timeout, wifiOnly: wifiOnly)
+            return try await routed.putBytes(path, query: query, data: data, timeout: timeout,
+                                             wifiOnly: wifiOnly, allowConstrained: allowConstrained)
         }
         let query = larkScoped(path, query)
         try Self.refuseReplayed(path, query)
@@ -762,7 +779,7 @@ nonisolated struct APIClient: Sendable {
         if let transport {
             do {
                 return try await transport(LocalRequest(method: "PUT", path: path, query: query, body: data, headers: headers, timeout: timeout,
-                                                        wifiOnly: wifiOnly))
+                                                        wifiOnly: wifiOnly, allowConstrained: allowConstrained))
             } catch var error as APIError {
                 error.requestPath = path
                 notifyIfIncompatible(error)
@@ -771,7 +788,7 @@ nonisolated struct APIClient: Sendable {
         }
         var req = URLRequest(url: url(path, query: query), timeoutInterval: timeout)
         req.httpMethod = "PUT"
-        req.keepOnWiFi(wifiOnly)
+        req.keepOnWiFi(wifiOnly, allowConstrained: allowConstrained)
         config.authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         clientMetadata.apply(to: &req)
@@ -1509,6 +1526,31 @@ nonisolated struct APIClient: Sendable {
                                    timeout: 110, as: SessionResponse.self).session)
     }
 
+    struct ClaudeTakeoverInfo: Decodable, Sendable {
+        var running: Bool
+        var canResume: Bool
+        var reason: String?
+        var token: String?
+        enum CodingKeys: String, CodingKey {
+            case running, reason, token
+            case canResume = "can_resume"
+        }
+    }
+
+    private func claudeTakeoverPath(machine: String, session: String) -> String {
+        "/api/v1/machines/\(TodosLogic.pathComponent(machine))/claude/\(TodosLogic.pathComponent(session))/takeover"
+    }
+
+    func claudeTakeoverInfo(machine: String, session: String) async throws -> ClaudeTakeoverInfo {
+        try await get(claudeTakeoverPath(machine: machine, session: session))
+    }
+
+    func claudeTakeover(machine: String, session: String, token: String, confirmStop: Bool) async throws -> Session {
+        struct Body: Encodable { var token: String; var confirmStop: Bool; enum CodingKeys: String, CodingKey { case token; case confirmStop = "confirm_stop" } }
+        return stamp(try await post(claudeTakeoverPath(machine: machine, session: session), body: Body(token: token, confirmStop: confirmStop),
+                                   timeout: 110, as: SessionResponse.self).session)
+    }
+
     private func sp(_ k: SessionKey) -> String { "/api/v1/sessions/\(k.machineID)/\(k.sessionID)" }
 
     /// Answers the shell question a session's start stopped on. The hub keeps the same session and starts it in that tab.
@@ -1536,14 +1578,47 @@ nonisolated struct APIClient: Sendable {
 
     /// A page of history going back `turns` whole exchanges (user prompt + answer) before beforeSeq (nil: the latest
     /// page, with no before_seq at all: an empty one reached runtimes as 0, which some refuse).
-    func items(_ k: SessionKey, beforeSeq: Int?, turns: Int = 2, includeBeforeClear: Bool = false) async throws -> ItemsResponse {
+    /// `foldBackground` asks a newer hub for server-side cross-turn background folds (`fold_background=1`) on list
+    /// reads in the default folded mode; older hubs ignore the parameter. Incremental `after_seq`, range reads and
+    /// export/full-log reads never set it.
+    func items(_ k: SessionKey, beforeSeq: Int?, turns: Int = 2, includeBeforeClear: Bool = false,
+               foldBackground: Bool = false) async throws -> ItemsResponse {
         var query = ["turns": String(turns), "limit": "80", "lazy_images": "1", "fold_work": "1"]
+        if foldBackground { query["fold_background"] = "1" }
         if let beforeSeq { query["before_seq"] = String(beforeSeq) }
         if includeBeforeClear { query["include_before_clear"] = "1" }
         let data = try await request("GET", sp(k) + "/items", query: query, extraHeaders: toolViewsHeaders)
         // Images come without their bytes (`image(ref:)` fetches one when it is shown); a page is still worth
         // decoding off the main thread, which called us.
         return try await Task.detached(priority: .userInitiated) { try JSON.decoder.decode(ItemsResponse.self, from: data) }.value
+    }
+
+    /// One lazily loaded range page of a server-side background fold (`fold.scope == "background"`), fetched with
+    /// `from_seq..through_seq&fold_work=1&lazy_images=1` and never `fold_background=1`. Mirrors the Web
+    /// `fetchBackgroundFoldPage` contract: nested background placeholders are filtered out, `more` continues from
+    /// `lastSeq + 1`, and a page with no progress reports no more.
+    func backgroundFoldPage(_ k: SessionKey, fold: Item, continueFrom: Int? = nil,
+                            includeBeforeClear: Bool = false) async throws -> ExpandedBackgroundFold {
+        guard let through = fold.fold?.throughSeq else { return ExpandedBackgroundFold(items: [], more: false, nextFrom: nil) }
+        let from = continueFrom ?? fold.seq
+        struct Range: Decodable, Sendable {
+            var items: [Item]?
+            var more: Bool?
+            var hasMore: Bool?
+            enum CodingKeys: String, CodingKey { case items, more; case hasMore = "has_more" }
+        }
+        var query = ["from_seq": String(from), "through_seq": String(through), "fold_work": "1", "lazy_images": "1"]
+        if includeBeforeClear { query["include_before_clear"] = "1" }
+        let data = try await request("GET", sp(k) + "/items", query: query, extraHeaders: toolViewsHeaders)
+        let page = try await Task.detached(priority: .userInitiated) { try JSON.decoder.decode(Range.self, from: data) }.value
+        let batch = page.items ?? []
+        let expanded = batch.filter { fold.folds($0) && !($0.kind == .fold && $0.fold?.isBackground == true) }
+        let lastSeq = batch.last?.seq
+        let reportedMore = page.more ?? page.hasMore ?? false
+        var nextFrom: Int?
+        if reportedMore, let lastSeq, lastSeq >= from { nextFrom = lastSeq + 1 }
+        let more = nextFrom.map { $0 <= through } ?? false
+        return ExpandedBackgroundFold(items: expanded, more: more, nextFrom: more ? nextFrom : nil)
     }
 
     /// A targeted link can resolve a retired segment without opening that segment in the default transcript.
@@ -2351,6 +2426,11 @@ nonisolated struct APIClient: Sendable {
         var promptWorkerSlim: Bool?
         /// Experimental Agents Highlights tab switch (#18803, #18885); off by default, nil from an older hub.
         var agentsHighlights: Bool?
+        /// The manager's feature channel and per-feature decisions (`feature_channels` projection, docs/architecture/feature-channels.md);
+        /// all nil from an older hub that omits them.
+        var featureChannel: String?
+        var featureDecisions: [FeatureDecision]?
+        var featureChannelChanges: [String: FeatureChannelChange]?
         /// Experimental worktree build cache switch (#26264, #26378); off by default, nil from an older hub.
         var worktreeBuildCache: Bool?
         /// Collaboration roles are off by default. An older hub omits the field.
@@ -2409,6 +2489,9 @@ nonisolated struct APIClient: Sendable {
             case promptRuntimeSlim = "prompt_runtime_slim", promptContextDedup = "prompt_context_dedup"
             case promptWorkerSlim = "prompt_worker_slim"
             case agentsHighlights = "agents_highlights"
+            case featureChannel = "feature_channel"
+            case featureDecisions = "features"
+            case featureChannelChanges = "feature_channel_changes"
             case worktreeBuildCache = "worktree_build_cache"
             case collaborationRoles = "collaboration_roles"
             case interjectBackground = "interject_background"
@@ -2437,6 +2520,11 @@ nonisolated struct APIClient: Sendable {
 
         /// Whether the main conversation folds its background rounds: on unless the hub says off (an older hub omits it).
         var backgroundFolded: Bool { mainBackgroundFolded ?? true }
+
+        /// The manager's decision for feature `id`; nil from an older hub or a feature it does not list.
+        func featureDecision(_ id: String) -> FeatureDecision? {
+            featureDecisions?.first { $0.id == id }
+        }
 
         /// The confirmed main conversation on its actual computer, not merely the default computer for new work.
         func mainKey(group: String = "") -> SessionKey? {
@@ -2671,6 +2759,13 @@ nonisolated struct APIClient: Sendable {
         var visualAnswersDensity: String?
         /// Phase 1 borderless HTML container + semantic theme token injection Lab switch.
         var intelligentUIV1: Bool?
+        var expectedIntelligentUIV1: Bool?
+        /// The channel to move to, against the one last read; a choice per feature (nil returns it to its default),
+        /// against the stored choice (nil being none). Sent only to a hub that names `feature_channels`.
+        var featureChannel: String?
+        var expectedFeatureChannel: String?
+        var featureOverrides: [String: Bool?]?
+        var expectedFeatureOverrides: [String: Bool?]?
         /// Hand off conversations following the defaults when defaults move to another kind of agent (`model-switch-all`).
         var followDefaultsAcrossAgents: Bool?
         enum CodingKeys: String, CodingKey {
@@ -2709,6 +2804,9 @@ nonisolated struct APIClient: Sendable {
             case interjectBackground = "interject_background"
             case visualAnswersDensity = "visual_answers_density"
             case intelligentUIV1 = "intelligent_ui_v1"
+            case expectedIntelligentUIV1 = "expected_intelligent_ui_v1"
+            case featureChannel = "feature_channel", expectedFeatureChannel = "expected_feature_channel"
+            case featureOverrides = "feature_overrides", expectedFeatureOverrides = "expected_feature_overrides"
             case followDefaultsAcrossAgents = "follow_defaults_across_agents"
         }
     }

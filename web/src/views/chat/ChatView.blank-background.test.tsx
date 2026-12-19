@@ -23,7 +23,7 @@ vi.hoisted(() => {
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
 });
 
-vi.mock("./Composer", async (importOriginal) => ({ ...await importOriginal<typeof import("./Composer")>(), Composer: () => null }));
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({ ...await importOriginal<typeof import("../shell/chat/Composer")>(), Composer: () => null }));
 const transcript = vi.hoisted(() => ({
   items: [] as Item[],
   history: "h1" as string | undefined,
@@ -73,7 +73,7 @@ import { openFirstScreenGateForRoute } from "../../lib/first-screen-gate";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { outboxKey } from "../../lib/outbox";
 import { applyCompleteSessions, getState, reset, setOutbox } from "../../lib/store";
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

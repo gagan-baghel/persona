@@ -45,6 +45,12 @@ internal class SpatialPhotoCoordinator(
     private val activeHubScopeProvider: () -> HubScope?,
     private val activeComposerProvider: () -> ChatComposerService?,
     private val activeImageLimitsProvider: () -> ImageLimitsTable,
+    private val hubStorageLock: Any = Any(),
+    private val currentGenLocked: () -> Long = { 0L },
+    private val deferredRestorePhotosProvider: () -> List<PendingPhoto> = { emptyList() },
+    private val onPendingPhotosRemovedLocked: (SessionKey) -> Unit = {},
+    private val onComposerPhotosMutatedLocked: (SessionKey) -> Unit = {},
+    private val onComposerGenerationBumpedLocked: (SessionKey) -> Unit = {},
 ) {
     /** Photo-only stand-in words in the app's language, refreshed whenever a photo is attached. */
     @Volatile
@@ -53,9 +59,18 @@ internal class SpatialPhotoCoordinator(
     /** Turns a capture into the JPEG that goes up; replaced in tests, which cannot decode images. */
     var photoStager: suspend (File, ImageLimits) -> File = PhotoStager::stage
 
-    fun attachPhoto(context: Context, sessionKey: SessionKey) {
+    fun attachPhoto(
+        context: Context,
+        sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ) {
         photoOnlyWords = SpatialLocale.wrapContext(context.applicationContext).getString(R.string.spacepro_photo_only_text)
-        val photoId = beginPhotoCapture(sessionKey) ?: return
+        val photoId = beginPhotoCapture(
+            sessionKey = sessionKey,
+            expectedHubGen = expectedHubGen,
+            expectedDictationOwner = expectedDictationOwner,
+        ) ?: return
         try {
             PhotoCaptureActivity.launch(context.applicationContext, sessionKey, photoId)
         } catch (_: RuntimeException) {
@@ -64,24 +79,34 @@ internal class SpatialPhotoCoordinator(
     }
 
     /** Adds a Capturing tile and returns its id, or null when no photo can be taken now (Demo, offline, no room). */
-    fun beginPhotoCapture(sessionKey: SessionKey): String? {
-        val current = state.value
-        if (current.workspaceMode == WorkspaceMode.Demo) {
-            state.update { it.copy(photoNotice = PhotoFailure.DemoMode) }
-            return null
+    fun beginPhotoCapture(
+        sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ): String? {
+        return synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return null
+            val current = state.value
+            if (isLockedByOtherDictationOwner(current, sessionKey, expectedDictationOwner)) return null
+            if (current.workspaceMode == WorkspaceMode.Demo) {
+                state.update { it.copy(photoNotice = PhotoFailure.DemoMode) }
+                return null
+            }
+            if (activeComposerProvider() == null || activeHubScopeProvider() == null) {
+                state.update { it.copy(photoNotice = PhotoFailure.Offline) }
+                return null
+            }
+            // Photos of a message still on its way keep their slot: a failed send brings them back to the composer.
+            val held = current.pendingPhotos[sessionKey].orEmpty().size + current.sendingPhotos[sessionKey].orEmpty().size
+            if (PhotoSizingPolicy.roomFor(held, imageLimitsFor(sessionKey)) <= 0) return null
+            val photoId = "photo-${UUID.randomUUID()}"
+            val _ = reducePhotos(sessionKey, PhotoEvent.CaptureStarted(photoId, "$photoId.jpg"))
+            // Bump composer generation without discarding an untouched restored draft until a photo is actually captured.
+            onComposerGenerationBumpedLocked(sessionKey)
+            // A new attempt replaces an earlier camera notice; a failure sets it again.
+            state.update { it.copy(photoNotice = null) }
+            photoId
         }
-        if (activeComposerProvider() == null || activeHubScopeProvider() == null) {
-            state.update { it.copy(photoNotice = PhotoFailure.Offline) }
-            return null
-        }
-        // Photos of a message still on its way keep their slot: a failed send brings them back to the composer.
-        val held = current.pendingPhotos[sessionKey].orEmpty().size + current.sendingPhotos[sessionKey].orEmpty().size
-        if (PhotoSizingPolicy.roomFor(held, imageLimitsFor(sessionKey)) <= 0) return null
-        val photoId = "photo-${UUID.randomUUID()}"
-        val _ = reducePhotos(sessionKey, PhotoEvent.CaptureStarted(photoId, "$photoId.jpg"))
-        // A new attempt replaces an earlier camera notice; a failure sets it again.
-        state.update { it.copy(photoNotice = null) }
-        return photoId
     }
 
     /** The image limits for [sessionKey]'s agent: its own row of the hub's table, else the top level (phone: `forAgent`). */
@@ -91,8 +116,17 @@ internal class SpatialPhotoCoordinator(
     /** The camera wrote [file] for [photoId]: stage it as a JPEG and send it to the session's computer. */
     fun onPhotoCaptured(sessionKey: SessionKey, photoId: String, file: File) {
         // The camera worked (for example after a Retry that allowed it): an earlier camera notice is no longer true.
-        state.update { it.copy(photoNotice = null) }
-        if (!reducePhotos(sessionKey, PhotoEvent.Captured(photoId, file.absolutePath))) {
+        val accepted = synchronized(hubStorageLock) {
+            state.update { it.copy(photoNotice = null) }
+            val reduced = reducePhotos(sessionKey, PhotoEvent.Captured(photoId, file.absolutePath))
+            if (reduced) {
+                // Keep untouched restored-draft identity until staging succeeds so a staging failure
+                // followed by tile removal still allows late delivery-receipt cleanup.
+                onComposerGenerationBumpedLocked(sessionKey)
+            }
+            reduced
+        }
+        if (!accepted) {
             // No tile waits for this photo any more, typically because Android ended Persona while the camera was
             // open. It cannot be matched to a message, so say so instead of dropping it silently.
             deleteFile(file)
@@ -112,12 +146,27 @@ internal class SpatialPhotoCoordinator(
                 throw cancelled
             } catch (_: Exception) {
                 deleteFile(file)
-                if (activeHubScopeProvider() === hubScope) {
-                    val _ = reducePhotos(sessionKey, PhotoEvent.CaptureFailed(photoId, PhotoFailure.CaptureFailed))
+                synchronized(hubStorageLock) {
+                    if (activeHubScopeProvider() === hubScope &&
+                        reducePhotos(sessionKey, PhotoEvent.CaptureFailed(photoId, PhotoFailure.CaptureFailed))
+                    ) {
+                        onComposerGenerationBumpedLocked(sessionKey)
+                    }
                 }
                 return@launch
             }
-            if (activeHubScopeProvider() !== hubScope || !reducePhotos(sessionKey, PhotoEvent.Staged(photoId, staged.absolutePath))) {
+            val stagedOk = synchronized(hubStorageLock) {
+                if (activeHubScopeProvider() !== hubScope) {
+                    false
+                } else {
+                    val ok = reducePhotos(sessionKey, PhotoEvent.Staged(photoId, staged.absolutePath))
+                    if (ok) {
+                        onComposerPhotosMutatedLocked(sessionKey)
+                    }
+                    ok
+                }
+            }
+            if (!stagedOk) {
                 deleteFile(staged)
                 return@launch
             }
@@ -155,28 +204,74 @@ internal class SpatialPhotoCoordinator(
 
     /** The capture did not produce a photo: Cancelled drops the tile silently; anything else stays as a Failed tile. */
     fun onPhotoCaptureFailed(sessionKey: SessionKey, photoId: String, reason: PhotoFailure) {
-        val _ = reducePhotos(sessionKey, PhotoEvent.CaptureFailed(photoId, reason))
-        if (reason in setOf(PhotoFailure.NoCamera, PhotoFailure.NoCameraApp, PhotoFailure.PermissionDenied)) {
-            state.update { it.copy(photoNotice = reason) }
+        synchronized(hubStorageLock) {
+            val changed = reducePhotos(sessionKey, PhotoEvent.CaptureFailed(photoId, reason))
+            if (changed) {
+                onComposerGenerationBumpedLocked(sessionKey)
+            }
+            if (reason in setOf(PhotoFailure.NoCamera, PhotoFailure.NoCameraApp, PhotoFailure.PermissionDenied)) {
+                state.update { it.copy(photoNotice = reason) }
+            }
+            if (changed && state.value.pendingPhotos[sessionKey].isNullOrEmpty()) {
+                onPendingPhotosRemovedLocked(sessionKey)
+            }
         }
     }
 
-    fun removePendingPhoto(sessionKey: SessionKey, photoId: String) {
-        val photo = state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
-        val _ = reducePhotos(sessionKey, PhotoEvent.Removed(photoId))
+    private fun isLockedByOtherDictationOwner(
+        current: SpatialUiState,
+        sessionKey: SessionKey,
+        expectedDictationOwner: SpatialDictationOwner?,
+    ): Boolean = expectedDictationOwner != null &&
+        current.activeDictationSessionKey == sessionKey &&
+        current.activeDictationOwner != expectedDictationOwner
+
+    fun removePendingPhoto(
+        sessionKey: SessionKey,
+        photoId: String,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ) {
+        val photo = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            if (isLockedByOtherDictationOwner(state.value, sessionKey, expectedDictationOwner)) return
+            val existing = state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
+            val _ = reducePhotos(sessionKey, PhotoEvent.Removed(photoId))
+            val unstagedTile = existing.state is PhotoState.Capturing ||
+                existing.state is PhotoState.Staging ||
+                (existing.state is PhotoState.Failed && !existing.state.reason.afterCapture)
+            if (unstagedTile) {
+                onComposerGenerationBumpedLocked(sessionKey)
+            } else {
+                onComposerPhotosMutatedLocked(sessionKey)
+            }
+            onPendingPhotosRemovedLocked(sessionKey)
+            existing
+        }
         deleteLocalPhoto(photo)
     }
 
     /** The tile's Retry: sends a kept photo again, or opens the camera again when there is nothing to send. */
-    fun retryPendingPhoto(context: Context, sessionKey: SessionKey, photoId: String) {
-        val before = state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
-        val failed = before.state as? PhotoState.Failed ?: return
-        if (!reducePhotos(sessionKey, PhotoEvent.RetryRequested(photoId))) return
-        val after = state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
+    fun retryPendingPhoto(
+        context: Context,
+        sessionKey: SessionKey,
+        photoId: String,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ) {
+        val (failed, after, launchScope) = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            if (isLockedByOtherDictationOwner(state.value, sessionKey, expectedDictationOwner)) return
+            val before = state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
+            val failedState = before.state as? PhotoState.Failed ?: return
+            if (!reducePhotos(sessionKey, PhotoEvent.RetryRequested(photoId))) return
+            val next = state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
+            Triple(failedState, next, activeScopeProvider() ?: defaultScope)
+        }
         when (after.state) {
             PhotoState.Uploading -> {
                 val staged = File(after.localPath)
-                (activeScopeProvider() ?: defaultScope).launch { uploadStagedPhoto(sessionKey, photoId, staged) }
+                launchScope.launch { uploadStagedPhoto(sessionKey, photoId, staged) }
             }
             PhotoState.Capturing -> try {
                 PhotoCaptureActivity.launch(
@@ -221,7 +316,11 @@ internal class SpatialPhotoCoordinator(
         sweptBefore: Long = System.currentTimeMillis() - CAPTURE_SWEEP_GRACE_MILLIS,
     ) {
         val current = state.value
-        val kept = (current.pendingPhotos.values.flatten() + current.sendingPhotos.values.flatten())
+        val kept = (
+            current.pendingPhotos.values.flatten() +
+                current.sendingPhotos.values.flatten() +
+                deferredRestorePhotosProvider()
+            )
             .mapNotNull { photo -> photo.localPath.takeIf { it.isNotBlank() }?.let { File(it).absoluteFile } }
             .toSet()
         directory.listFiles()

@@ -710,7 +710,7 @@ func (s *Service) a2aLaunchExecutable(ctx context.Context, dev Device, params ma
 		}
 		return s.nodeExecutable(ctx, dev.ID)
 	}
-	if a2aKnownRuntimeLauncher(launcher) {
+	if relaypriority.A2AKnownRuntimeLauncher(launcher) {
 		return ""
 	}
 	return s.nodeExecutable(ctx, dev.ID)
@@ -750,8 +750,6 @@ func (s *Service) a2aLaunchAgent(ctx context.Context, machine, launcher string) 
 	}
 	return models.StartAgent{}, false
 }
-
-func a2aKnownRuntimeLauncher(name string) bool { return relaypriority.A2AKnownRuntimeLauncher(name) }
 
 // Reserve a launch before handing it to a node. An ambiguous startup stays
 // discoverable by its reserved session ID and is never started a second time.
@@ -847,10 +845,8 @@ func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error 
 	return nil
 }
 
-func a2aNotStarted(why string) string { return relaypriority.NotStarted(why) }
-
 // a2aLaunched records how t's launch ended: session started, or the launch failed. why is what a definite failure
-// gives as its reason (a2aNotStarted), "" for a start whose outcome is unknown.
+// gives as its reason (relaypriority.NotStarted), "" for a start whose outcome is unknown.
 func (s *Service) a2aLaunched(ctx context.Context, st a2aStore, t *a2aTask, session proto.Session, failed bool, why string) error {
 	previous := t.TargetSession
 	t.Launch.Pending = false
@@ -858,7 +854,7 @@ func (s *Service) a2aLaunched(ctx context.Context, st a2aStore, t *a2aTask, sess
 		if len(t.Events) > 0 {
 			t.Events[0].Delivery = a2aDiscarded
 		}
-		t.append(a2aReturn(t, a2aEvent{ID: randomHex(16), Kind: "status", State: a2aFailed, Text: a2aNotStarted(why)}))
+		t.append(a2aReturn(t, a2aEvent{ID: randomHex(16), Kind: "status", State: a2aFailed, Text: relaypriority.NotStarted(why)}))
 	} else {
 		t.TargetSession = session.SessionID
 		if t.Launch.Branch != "" {

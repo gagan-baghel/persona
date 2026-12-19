@@ -55,7 +55,8 @@ func TestExternalInboxReceiptsCommitAndDeduplicateAcrossWriters(t *testing.T) {
 	now := time.Now()
 	ev := w.ExternalInboxEvent{Key: "event_key", EventID: "comment:12", Ref: ref{Provider: "github"},
 		Summary: "Synthetic review"}
-	row := db.InboxRow{ID: "invalid", UpdatedAt: now, Data: []byte(`{"source":"\u0000"}`)}
+	// Malformed JSON still fails the write and rolls back the receipt; \u0000 in string values is now sanitized.
+	row := db.InboxRow{ID: "invalid", UpdatedAt: now, Data: []byte(`not json`)}
 	if err := d.SaveExternalInboxItems(ctx, []db.InboxRow{row}, []w.ExternalInboxEvent{ev}, now); err == nil {
 		t.Fatal("invalid Inbox row committed its receipt")
 	}

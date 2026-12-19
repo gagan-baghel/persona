@@ -715,6 +715,32 @@ class ReleaseWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
 
+    def test_ios_evidence_captures_upload_table_and_authoritative_checkout(self):
+        # The closure must not depend on re-downloading a full job log after
+        # the run: the upload output is teed into the evidence artifact and
+        # merged into ios-testflight.json (#34601).
+        steps = self.ios_release["jobs"]["ios-testflight-release"]["steps"]
+        upload = next(s for s in steps if s.get("name") == "Archive, export and upload the formal iPhone/Watch build to TestFlight")
+        self.assertIn("tee release-evidence/asc-upload.log", upload["run"])
+        self.assertIn("pipefail", upload["run"])
+        record = next(s for s in steps if s.get("name") == "Record the store verification evidence")
+        run = record["run"]
+        self.assertIn("ios_upload_evidence", run)
+        self.assertIn("merge_into_evidence", run)
+        # The checkout is inputs.source_ref, which may predate the new helper;
+        # enrichment must degrade to the raw log instead of failing an
+        # already-uploaded build's evidence step (ma-review P2 on #34606).
+        self.assertIn("except ImportError", run)
+        self.assertIn("asc-upload.log", run)
+        # GITHUB_SHA is the dispatch-ref head and can be newer than the pinned
+        # source_ref; record the actual checkout HEAD as authoritative.
+        self.assertIn("git', 'rev-parse', 'HEAD'", run)
+        self.assertIn("checkout_sha", run)
+        artifact = next(s for s in steps if s.get("uses") == "actions/upload-artifact@v4"
+                        and "ios-testflight-evidence" in str(s.get("with", {}).get("name", "")))
+        paths = artifact["with"]["path"]
+        self.assertIn("release-evidence/asc-upload.log", paths)
+
     def test_workflows_lint(self):
         result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

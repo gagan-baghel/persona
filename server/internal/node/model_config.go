@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -15,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -360,16 +360,14 @@ func modelStartEnv(l proto.ManagedLauncher, model string) (map[string]string, in
 }
 
 // processKeyDiff returns a privacy-safe category naming why before and after produce different processKey values on
-// launcher, for liveSwitch fallback diagnostics.
+// launcher, for liveSwitch fallback diagnostics; "execution_fields" lists the differing fields by name, never value.
 func (n *Node) processKeyDiff(launcher string, before, after modelExecution) string {
 	b, a := fingerprintFields(before, false), fingerprintFields(after, false)
 	if b.Fingerprint != a.Fingerprint {
 		return "proc_fingerprint"
 	}
-	rb, _ := json.Marshal(b)
-	ra, _ := json.Marshal(a)
-	if !bytes.Equal(rb, ra) {
-		return "execution_fields"
+	if names, changed := nodekit.ChangedFields(b, a); changed {
+		return "execution_fields" + names
 	}
 	if l, ok := n.managedCatalog(launcher); ok {
 		eb, wb := modelStartEnv(l, before.Model)
@@ -471,6 +469,7 @@ func (n *Node) assistantModelDecision(ctx context.Context, id string) (string, m
 		IsMain                  bool                           `json:"is_main"`
 		IsLeader                bool                           `json:"is_leader"`
 		MainCompact             int                            `json:"main_compact_window"`
+		FollowsSetting          bool                           `json:"follows_setting"` // in the process key, as a send carries it
 		External                *proto.ExternalExecution       `json:"external"`
 		Origin                  string                         `json:"origin"`
 		OriginKnown             bool                           `json:"origin_known"`
@@ -487,7 +486,7 @@ func (n *Node) assistantModelDecision(ctx context.Context, id string) (string, m
 	if n.peer == nil || n.peer.Call(ctx, "assistant.model", map[string]any{"session_id": id}, &res) != nil {
 		return "", modelExecution{}, false
 	}
-	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, IsLeader: res.IsLeader, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive, TUISubmitConfirm: res.TUISubmitConfirm}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole).withDirectLeader(res.DirectLeader).withStyle(res.StyleInstructions), true
+	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, IsLeader: res.IsLeader, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, FollowsSetting: res.FollowsSetting, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive, TUISubmitConfirm: res.TUISubmitConfirm}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole).withDirectLeader(res.DirectLeader).withStyle(res.StyleInstructions), true
 }
 
 // strictProtectedExecution identifies owner-facing conversations without changing worker/task retry policy.

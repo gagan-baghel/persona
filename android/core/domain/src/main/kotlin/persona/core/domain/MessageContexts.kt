@@ -34,14 +34,22 @@ private val contextAttribute = Regex("([\\w-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)
 fun hasContextTag(text: String): Boolean = ProtocolCompatibility.hasContextTag(text)
 
 /**
+ * Restores literal context tags the hub escaped with `&lt;` in block-outer text (the same lossless pass as web's
+ * `unescapeContextBody`). A guest question moved outside the folded protocol block can contain such an escaped tag;
+ * without this, copy/share/export keep `&lt;persona-context` instead of the words the visitor typed.
+ */
+fun unescapeContextBody(value: String): String =
+    ProtocolCompatibility.escapedContextTagPrefix.replace(value, "<$1")
+
+/**
  * The context blocks of [text] in order, and the text outside all of them (trimmed): what the user actually wrote,
  * the only part a bubble or a preview shows. Attributes may come in any order or be missing; they and the body are
- * read with the XML entities decoded, as iOS reads them.
+ * read with the XML entities decoded, as iOS reads them. Block-outer escaped context tags are restored too.
  */
 fun parseContexts(text: String): Pair<List<MessageContext>, String> {
-    if (!hasContextTag(text)) return emptyList<MessageContext>() to text.trim()
+    if (!hasContextTag(text)) return emptyList<MessageContext>() to unescapeContextBody(text).trim()
     val blocks = ProtocolCompatibility.findContextBlocks(text)
-    if (blocks.isEmpty()) return emptyList<MessageContext>() to text.trim()
+    if (blocks.isEmpty()) return emptyList<MessageContext>() to unescapeContextBody(text).trim()
     val contexts = blocks.mapNotNull { block ->
         val attributes = contextAttribute.findAll(block.attributes).associate {
             it.groupValues[1] to decodeXmlEntities(it.groupValues[2].ifEmpty { it.groupValues[3] })
@@ -56,7 +64,10 @@ fun parseContexts(text: String): Pair<List<MessageContext>, String> {
             attributes = attributes - setOf("kind", "title", "url"),
         )
     }
-    return contexts to ProtocolCompatibility.stripContextBlocks(text, "", trimTrailingWhitespace = true).trim()
+    val outer = unescapeContextBody(
+        ProtocolCompatibility.stripContextBlocks(text, "", trimTrailingWhitespace = true),
+    )
+    return contexts to outer.trim()
 }
 
 /** The five XML entities a context's attributes are written with; `&amp;` last, so `&amp;lt;` stays `&lt;`. */

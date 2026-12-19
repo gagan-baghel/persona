@@ -166,7 +166,7 @@ func TestSessionsPatchCarriesWhatChanged(t *testing.T) {
 	var c managerCopy
 	for i, s := range steps {
 		before := len(listsOut(w))
-		n.notifyList(s.list)
+		n.notifyList(s.list, false)
 		got := listsOut(w)
 		if len(got) != before+1 {
 			t.Fatalf("step %d (%s): %d lists written, want 1", i, s.name, len(got)-before)
@@ -201,7 +201,7 @@ func TestSessionsPatchCarriesWhatChanged(t *testing.T) {
 			t.Fatalf("step %d (%s): the manager's copy\n%s\nthe list\n%s", i, s.name, c.list(), params)
 		}
 		before = len(listsOut(w))
-		n.notifyList(s.list) // held now: nothing goes
+		n.notifyList(s.list, false) // held now: nothing goes
 		if got := len(listsOut(w)); got != before {
 			t.Fatalf("step %d (%s): the same list again was written", i, s.name)
 		}
@@ -248,9 +248,9 @@ func TestSessionsPatchOnlyOnWhatTheManagerHolds(t *testing.T) {
 				before := len(listsOut(w))
 				switch s.do {
 				case "notify":
-					n.notifyList(s.list)
+					n.notifyList(s.list, false)
 				case "publish":
-					n.publish(s.list)
+					n.publish(s.list, false)
 				case "list":
 					list()
 				case "reconnect":
@@ -324,9 +324,9 @@ func TestNodeInfoSaysTheManagerTakesPatches(t *testing.T) {
 func TestSessionsPatchOfOneRowIsSmall(t *testing.T) {
 	n, w, _ := patchNode(t)
 	list := sentRows(300)
-	n.notifyList(list)
+	n.notifyList(list, false)
 	list[150].Status = proto.StatusWorking
-	n.notifyList(list)
+	n.notifyList(list, false)
 	got := listsOut(w)
 	if len(got) != 2 || !got[1].patch {
 		t.Fatalf("wrote %d lists, the last a patch: %v", len(got), len(got) == 2 && got[1].patch)
@@ -345,11 +345,11 @@ func BenchmarkSendSessionsPatch(b *testing.B) {
 			n.peer = rpc.New("n", io.Discard)
 			n.managerListPatch.Store(true)
 			list := sentRows(rows)
-			n.sendSessions(list)
+			n.sendSessions(list, false, false, 0)
 			b.ReportAllocs()
 			for b.Loop() {
 				list[0].Rev++
-				n.sendSessions(list)
+				n.sendSessions(list, false, false, 0)
 			}
 		})
 	}
@@ -396,7 +396,7 @@ func TestSessionsPatchGolden(t *testing.T) {
 	}
 	var steps []step
 	for _, list := range patchGoldenLists() {
-		n.notifyList(list)
+		n.notifyList(list, false)
 		got := listsOut(w)
 		l := got[len(got)-1]
 		full, _ := json.Marshal(map[string]any{"sessions": list})

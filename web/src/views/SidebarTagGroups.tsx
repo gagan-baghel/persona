@@ -17,7 +17,7 @@ import { contextMenuProps } from "../ui/context-menu";
 import type { MenuAt } from "../ui/menu-model";
 import { StateTally } from "../ui/StatusMark";
 import { GroupCount } from "./SidebarParts";
-import { unreadShown, useSidebarConversationsPlacement } from "./SidebarRows";
+import { unreadShown, useSidebarConversationsPlacement } from "./shell/navigation/SidebarRows";
 
 export interface SidebarTagGroupsProps {
   groups: readonly ConversationTagGroup<Session>[];

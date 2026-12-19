@@ -375,6 +375,11 @@ func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension, lega
 	t.Todo = s.withBrief(t.Todo)
 	if extension {
 		t.DecisionLater = nil
+		if t.Ask != nil { // web-only home hint: never hand the owner's session id to an extension token
+			ask := *t.Ask
+			ask.AskConversation = ""
+			t.Ask = &ask
+		}
 	}
 	return t, p.facts[i].Sessions, true, nil
 }
@@ -417,8 +422,7 @@ func (s *Service) todoViewRoutes() {
 	// (todoScoped).
 	s.handle("GET /api/v1/todos/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		s.todos.mu.RLock()

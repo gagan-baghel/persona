@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/inboxlark"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 )
 
 type larkMentionKey struct {
@@ -83,11 +83,11 @@ func (d inboxLarkDuplicates) link(it *InboxItem) {
 }
 
 const (
-	larkCurrentMessages = inboxlark.CurrentMessages
-	larkBackground      = inboxlark.Background
+	larkCurrentMessages = inboxread.LarkCurrentMessages
+	larkBackground      = inboxread.LarkBackground
 )
 
-var larkContextMessageLine = inboxlark.ContextMessageLine
+var larkContextMessageLine = inboxread.LarkContextMessageLine
 
 func larkMentionMatchKey(it *InboxItem) (larkMentionKey, bool) {
 	if it.Connector == nil {
@@ -97,7 +97,7 @@ func larkMentionMatchKey(it *InboxItem) (larkMentionKey, bool) {
 	for _, tag := range it.Connector.Tags {
 		tags = append(tags, [3]string{tag.Key, tag.Name, tag.Value})
 	}
-	matched, ok := inboxlark.Match(it.Source, it.Kind, it.Title, it.Sender, it.Last, it.Preview,
+	matched, ok := inboxread.MatchLarkMention(it.Source, it.Kind, it.Title, it.Sender, it.Last, it.Preview,
 		it.Context, it.UpdatedAt, tags)
 	if !ok {
 		return larkMentionKey{}, false

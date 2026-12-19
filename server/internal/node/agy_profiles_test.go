@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -72,7 +73,7 @@ func TestAgyProfileHomeMatrix(t *testing.T) {
 		virtual := agyProfileHome(home, id)
 		env, err := enabledAgyProfileEnv(home, id)
 		if err != nil || env["HOME"] != virtual || env["ANTIGRAVITY_CLI_CONFIG_DIR"] != agyProfileData(virtual) ||
-			env["PERSONA_AGY_PROFILE"] != id || env[agyFileSignInEnv] != "1" {
+			env["PERSONA_AGY_PROFILE"] != id || env[agy.FileSignInEnv] != "1" {
 			t.Fatalf("profile %s env = %v, %v", id, env, err)
 		}
 		if st, err := os.Lstat(virtual); err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {

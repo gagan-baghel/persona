@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/node/computerport"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -57,8 +58,15 @@ func TestBuiltinProgramsAnswerLikeTheirOldNames(t *testing.T) {
 	if _, err := pluginCall(t, n, "computer.nope", map[string]any{}); err == nil || err.Error() != "unknown method computer.nope" {
 		t.Errorf("computer.nope: %v", err)
 	}
-	if _, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "cua", Method: "nope"}); err == nil || !strings.Contains(err.Error(), "unknown method") {
-		t.Errorf("cua nope: %v", err)
+	// With the computer-use module built in (and its composition root linked into the test binary), an unknown cua
+	// method is unknown-method; in a trimmed build the whole slot is unavailable first.
+	_, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "cua", Method: "nope"})
+	if computerport.Cua(moduleswitch.Set{}) != nil {
+		if err == nil || !strings.Contains(err.Error(), "unknown method") {
+			t.Errorf("cua nope: %v", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Errorf("cua nope in a trimmed build: %v", err)
 	}
 }
 
@@ -108,7 +116,14 @@ func TestBuiltinProgramsInInfoAndNeverAPackage(t *testing.T) {
 	if !slices.Equal(builtinProgramIDs, []string{"cua", "ego", "imessage", "iphone"}) {
 		t.Fatalf("builtin_programs %v", builtinProgramIDs)
 	}
-	want := []string{"cua", "ego"}
+	// The advertised list follows the same port presence as builtinProgramsInfo: a trimmed build omits cua and ego.
+	var want []string
+	if computerport.Cua(moduleswitch.Set{}) != nil {
+		want = append(want, "cua")
+	}
+	if computerport.Browser(moduleswitch.Set{}) != nil {
+		want = append(want, "ego")
+	}
 	if imessageport.Serve(moduleswitch.Set{}) != nil {
 		want = append(want, "imessage")
 	}

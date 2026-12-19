@@ -52,6 +52,41 @@ func TestExtraEngineDrivers(t *testing.T) {
 	}
 }
 
+func TestExtraBotmuxPort(t *testing.T) {
+	bm, on := engineport.GetBotmux(moduleswitch.Set{})
+	if !on {
+		t.Fatal("missing BotMux port")
+	}
+	// The service implements every strong method; FindBin may be "" where no CLI is installed, but the classifiers and
+	// the host factory must behave.
+	// The service implements every strong method; the classifiers answer false for a non-botmux error and the scan
+	// returns a value (possibly an empty candidate list) without the CLI installed.
+	_ = bm.OwnerCandidates()
+	if _, ok := bm.OwnerRefusalKind(nil); ok {
+		t.Fatal("OwnerRefusalKind(nil) must be false")
+	}
+	if _, _, ok := bm.DaemonDown(nil); ok {
+		t.Fatal("DaemonDown(nil) must be false")
+	}
+	// The adapter builds the concrete module host behind the strong interface.
+	h := bm.OpenHost("", nil)
+	if h == nil || h.Kind() != host.Botmux {
+		t.Fatalf("OpenHost = %T, want a BotMux host", h)
+	}
+	if _, ok := h.(engineport.BotmuxHost); !ok {
+		t.Fatalf("opened host %T does not implement engineport.BotmuxHost", h)
+	}
+
+	// The runtime switch removes the provider even though the module is built in.
+	if _, off := engineport.GetBotmux(moduleswitch.Off("engines-extra")); off {
+		t.Fatal("BotMux port still present with engines-extra switched off")
+	}
+	// Turning every *other* module off keeps engines-extra's BotMux seam.
+	if _, only := engineport.GetBotmux(moduleswitch.Off("computer-use", "screen-share", "phone-extra")); !only {
+		t.Fatal("BotMux port absent when only other modules are off")
+	}
+}
+
 func TestExtraEngineProviderConflict(t *testing.T) {
 	defer func() {
 		if got := recover(); got != "moduleswitch: port node/engineport provided twice" {

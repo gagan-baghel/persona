@@ -19,9 +19,10 @@ import { openLink } from "../../lib/links";
 import { openTarget, requiresOpenConfirmation } from "../../lib/assistant-card-actions";
 import { openTargetOf } from "../../ui/AssistantCard";
 import {
-  actUI, fieldValues, httpOnlyUI, isUnsupported, numberProblem, pushPage, refreshDelay, renderUI, submitValues, uiPlaces, UI_VERSION,
+  actUI, fieldValues, httpOnlyUI, isUnsupported, pushPage, refreshDelay, renderUI, submitValues, uiPlaces, UI_VERSION,
   type ExtensionSettingsIntent, type UIAction, type UIContext, type UIFilter, type UIItem, type UIMore, type UIPage, type UIPlace, type UIPush, type UISearch, type UITabs, type UIView,
 } from "../../lib/extension-ui";
+import { numberProblem } from "../../lib/extension-ui-presentation";
 import { captureReturnTarget, pageOutcome } from "../../lib/extension-conversation";
 import { takeOverlayEntry, withoutOverlayState } from "../../lib/back-close";
 import { navigate } from "../../lib/router";

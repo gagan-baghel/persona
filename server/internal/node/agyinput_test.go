@@ -341,7 +341,7 @@ func (fx *agyInputFixture) expireScans() {
 	fx.n.cx.input.mu.Lock()
 	defer fx.n.cx.input.mu.Unlock()
 	for k, sc := range fx.n.cx.input.scans {
-		sc.at = sc.at.Add(-agyInputScanKeep)
+		sc.SetAt(sc.At().Add(-agyInputScanKeep))
 		fx.n.cx.input.scans[k] = sc
 	}
 }
@@ -698,58 +698,6 @@ func TestLoopbackAddress(t *testing.T) {
 	} {
 		if got := loopbackAddress(addr); got != want {
 			t.Errorf("loopbackAddress(%q) = %v, want %v", addr, got, want)
-		}
-	}
-}
-
-// A message file is read from its first bytes: a task's end from its sender and its first words, a restart notice
-// with its time; anything else says nothing.
-func TestReadAgyMessage(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, body string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	ended := write("e.json", `{"id":"e", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-52", "priority":"MESSAGE_PRIORITY_HIGH", "content":"Task id \"`+agyTestID+`/task-52\" finished with result:\nCommand exited with code 0.`+strings.Repeat("x", 8<<10)+`"}`)
-	if m, ok := readAgyMessage(ended, agyTestID); !ok || m.task != "task-52" || !m.restart.IsZero() {
-		t.Fatalf("end: %+v ok=%v", m, ok)
-	}
-	canceled := write("c1.json", `{"id":"c1", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-53", "priority":"MESSAGE_PRIORITY_HIGH", "content":"Task id \"`+agyTestID+`/task-53\" was canceled with result:\nTool execution was canceled\n"}`)
-	if m, ok := readAgyMessage(canceled, agyTestID); !ok || m.task != "task-53" || !m.restart.IsZero() {
-		t.Fatalf("canceled: %+v ok=%v", m, ok)
-	}
-	cancelled := write("c2.json", `{"id":"c2", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-54", "priority":"MESSAGE_PRIORITY_HIGH", "content":"Task id \"`+agyTestID+`/task-54\" was cancelled with result:\nTool execution was cancelled\n"}`)
-	if m, ok := readAgyMessage(cancelled, agyTestID); !ok || m.task != "task-54" || !m.restart.IsZero() {
-		t.Fatalf("cancelled: %+v ok=%v", m, ok)
-	}
-	for i, how := range []string{"failed", "was killed", "was stopped"} {
-		task := fmt.Sprintf("task-%d", 60+i)
-		p := write(task+".json", `{"id":"x", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/`+task+`", "content":"Task id \"`+agyTestID+`/`+task+`\" `+how+` with result:\nCommand exited with code 1."}`)
-		if m, ok := readAgyMessage(p, agyTestID); !ok || m.task != task {
-			t.Fatalf("%s: %+v ok=%v", how, m, ok)
-		}
-	}
-	restart := write("r.json", `{"id":"r", "recipient":"`+agyTestID+`", "sender":"system", "timestamp":"2026-11-24T06:15:30.537038Z", "content":"[Notice] All your subagents and background tasks have been stopped due to server restart."}`)
-	if m, ok := readAgyMessage(restart, agyTestID); !ok || m.task != "" || !m.restart.Equal(time.Date(2026, 11, 24, 6, 15, 30, 537038000, time.UTC)) {
-		t.Fatalf("restart: %+v ok=%v", m, ok)
-	}
-	user := write("u.json", `{"id":"u", "recipient":"`+agyTestID+`", "sender":"user", "content":"Task id is what?"}`)
-	other := write("o.json", `{"id":"o", "recipient":"`+agyTestID+`", "sender":"`+agyOtherTestID+`/task-1", "content":"Task id \"x\" finished"}`)
-	otherCanceled := write("oc.json", `{"id":"oc", "recipient":"`+agyTestID+`", "sender":"`+agyOtherTestID+`/task-2", "content":"Task id \"x\" was canceled with result:\nTool execution was canceled"}`)
-	stillRunning := write("s.json", `{"id":"s", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-55", "content":"Task id \"`+agyTestID+`/task-55\" is still running:\nprevious step was canceled"}`)
-	for _, p := range []string{user, other, otherCanceled, stillRunning} {
-		if m, ok := readAgyMessage(p, agyTestID); !ok || m.task != "" || !m.restart.IsZero() {
-			t.Fatalf("%s: %+v ok=%v", p, m, ok)
-		}
-	}
-	empty := write("empty.json", "")
-	truncated := write("trunc.json", `{"id":"t","sender":"user"`)
-	for _, p := range []string{empty, truncated, filepath.Join(dir, "missing.json")} {
-		if _, ok := readAgyMessage(p, agyTestID); ok {
-			t.Fatalf("%s: expected ok=false", p)
 		}
 	}
 }

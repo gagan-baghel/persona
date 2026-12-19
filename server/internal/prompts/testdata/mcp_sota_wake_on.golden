@@ -1,5 +1,5 @@
 [schedule_followup/en]
-Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 {
   "type": "object",
   "required": [
@@ -307,7 +307,7 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
 [task_review/en]
 wake_on.source enum: ["lark","larkx","larkcli","whatsapp"]
 [schedule_followup/zh-Hans]
-Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 {
   "type": "object",
   "required": [
@@ -613,7 +613,7 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
 [task_review/zh-Hans]
 wake_on.source enum: ["lark","larkx","larkcli","whatsapp"]
 [schedule_followup/ja]
-Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 {
   "type": "object",
   "required": [

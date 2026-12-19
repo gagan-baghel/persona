@@ -1037,13 +1037,13 @@ func TestUpdateDelayedProbeCannotForceAnotherAttempt(t *testing.T) {
 	var once sync.Once
 	defer once.Do(func() { close(release) })
 	var calls atomic.Int32
-	u.services.state = func(bool, string) (bool, bool) {
+	u.services = u.services.WithState(func(bool, string) (bool, bool) {
 		if calls.Add(1) == 1 {
 			close(probing)
 			<-release
 		}
 		return false, true
-	}
+	})
 	done := make(chan error, 1)
 	go func() { done <- u.begin(ctx, true) }()
 	select {

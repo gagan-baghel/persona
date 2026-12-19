@@ -3,14 +3,14 @@ package node
 import (
 	"fmt"
 
-	"github.com/nwverse/persona/server/internal/node/vizguard"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
 // visualizationMaxBytes is the hard cap for one visualization fragment (1 MiB).
-const visualizationMaxBytes = vizguard.MaxBytes
+const visualizationMaxBytes = secgate.MaxBytes
 
 // visualizationHTML reads one visualization item's HTML/SVG fragment after strict session-scoped
-// containment, symlink, extension, and size checks in vizguard.
+// containment, symlink, extension, and size checks in secgate.
 func (n *Node) visualizationHTML(sessionID, itemID string) (string, error) {
 	f, err := n.file(sessionID)
 	if err != nil {
@@ -25,7 +25,7 @@ func (n *Node) visualizationHTML(sessionID, itemID string) (string, error) {
 		return "", fmt.Errorf("no visualization %s in session %s", itemID, sessionID)
 	}
 	if !f.Meta().Codex {
-		return vizguard.ReadClaude(f.Where(), sessionID, it.Visualization.Path)
+		return secgate.ReadClaude(f.Where(), sessionID, it.Visualization.Path)
 	}
 	home, ownerID := n.codexHome(), sessionID
 	if n.sessionScope == nil {
@@ -39,5 +39,5 @@ func (n *Node) visualizationHTML(sessionID, itemID string) (string, error) {
 			ownerID = src.thread
 		}
 	}
-	return vizguard.ReadCodex(home, ownerID, mainThread(home, ownerID), it.Visualization.Path, validID)
+	return secgate.ReadCodex(home, ownerID, mainThread(home, ownerID), it.Visualization.Path, validID)
 }

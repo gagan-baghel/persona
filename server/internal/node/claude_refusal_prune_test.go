@@ -364,10 +364,7 @@ func TestAssistantRecoveryResendKeepsRefusedTurnForFallbackModel(t *testing.T) {
 	rec := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{}, running: true}
 	f.n.mu.Lock()
 	f.n.paths[id] = path
-	if f.n.recoveries == nil {
-		f.n.recoveries = map[string]*assistantTurnRecovery{}
-	}
-	f.n.recoveries[id] = rec
+	f.n.recoveryReg().Set(id, rec)
 	f.n.mu.Unlock()
 
 	rctx := withAssistantRecovery(context.Background(), rec, false)

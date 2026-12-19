@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
@@ -23,37 +22,19 @@ func (s *Service) reviewNextStepAdvisory(ctx context.Context, parent Todo, note,
 		texts = append(texts, answer)
 	}
 	recommendations := supervisepure.ReviewRecommendations(texts)
-
 	if len(recommendations) == 0 {
 		return ""
 	}
-	followUps := s.treeTodos()
-	dispositions := strings.Split(strings.ToLower(note+"\n"+reason), "\n")
-	var missing []string
-	for _, recommendation := range recommendations {
-		action := strings.ToLower(oneLine(recommendation))
-		if slices.ContainsFunc(dispositions, func(line string) bool {
-			line = strings.TrimLeft(strings.TrimSpace(line), "-* ")
-			return (strings.HasPrefix(line, "no follow-up:") || strings.HasPrefix(line, "不做：") || strings.HasPrefix(line, "不做:")) && strings.Contains(oneLine(line), action) // i18n-ignore: explicit supervisor dispositions
-		}) {
+	var openFollowUpTexts []string
+	for _, t := range s.treeTodos() {
+		if t.ID == parent.ID || t.DoneAt != nil || t.Cancelled() || (t.PartOf != parent.ID && !slices.Contains(t.After, parent.ID)) {
 			continue
 		}
-		if !slices.ContainsFunc(followUps, func(t listedTodo) bool {
-			if t.ID == parent.ID || t.DoneAt != nil || t.Cancelled() || (t.PartOf != parent.ID && !slices.Contains(t.After, parent.ID)) {
-				return false
-			}
-			covered := t.Title + "\n" + t.Notes
-			if t.ID == followUpID {
-				covered += "\n" + scope
-			}
-			return strings.Contains(strings.ToLower(oneLine(covered)), action)
-		}) {
-			missing = append(missing, clip(recommendation, 160))
+		covered := t.Title + "\n" + t.Notes
+		if t.ID == followUpID {
+			covered += "\n" + scope
 		}
+		openFollowUpTexts = append(openFollowUpTexts, covered)
 	}
-	if len(missing) == 0 {
-		return ""
-	}
-	return " Follow-up needed for suggested next steps: " + clip(strings.Join(missing, "; "), 600) +
-		". Link each open to-do via part_of or after and record deferred_scope with follow_up_todo_id, or explicitly record No follow-up: <action>."
+	return supervisepure.MissingNextStepAdvisory(recommendations, note, reason, openFollowUpTexts)
 }

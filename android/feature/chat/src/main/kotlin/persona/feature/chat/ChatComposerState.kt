@@ -46,9 +46,27 @@ data class ComposerAttachment(
     val duration: Double? = null,
     /** Actual scaled/staged JPEG byte count for an inline photo, persisted for body-budget accounting. */
     val scaledBytes: Long? = null,
+    /**
+     * A long picture cut into ordered slices (#35106, [LongImageSlices]), kept with the draft (#35218); once it is on
+     * the computer, [path] holds one path per slice, one per line.
+     */
+    val slices: LongImageSlices? = null,
 ) {
     /** A photo or a video (videos keep their own cap of 4 while pictures follow the hub's image limits). */
     val media: Boolean get() = image || video
+
+    /** The computer paths of a photo, one per slice of a long picture; empty until uploaded. */
+    val imagePaths: List<String> get() = path?.takeIf { image }?.lines()?.filter(String::isNotEmpty).orEmpty()
+
+    /** How many pictures this photo puts in a message: its slices for a long picture, else one. */
+    val pictureCount: Int get() = if (!image) 0 else imagePaths.size.takeIf { it > 1 } ?: slices?.kept ?: 1
+
+    /**
+     * [slices] when the picture is cut into more than one piece: what the badge, the note and the lock on markup go
+     * by. A plan of one piece is kept in [slices] so the upload sends exactly the piece that was counted, but the
+     * picture is an ordinary one (#35244).
+     */
+    val split: LongImageSlices? get() = slices?.takeIf { it.total > 1 }
 }
 
 data class ChatComposerDraft(
@@ -60,7 +78,8 @@ data class ChatComposerDraft(
 
 private fun DraftAttachment.composerAttachment() = ComposerAttachment(
     id, name, uri, type == DraftAttachmentType.Image, uploadedPath, error, size, uploadState,
-    video = type == DraftAttachmentType.Video, duration = duration, scaledBytes = scaledBytes)
+    video = type == DraftAttachmentType.Video, duration = duration, scaledBytes = scaledBytes,
+    slices = slices?.takeIf { type == DraftAttachmentType.Image }?.let { LongImageSlices(it.shortSide, it.quality, it.kept, it.total) })
 
 internal fun DraftSnapshot.composerDraft() =
     ChatComposerDraft(text, attachments.map { it.composerAttachment() }, sessionVersion, hasPickedSavedPrompt)
@@ -75,7 +94,8 @@ internal fun ChatComposerDraft.storedAttachments() = attachments.map {
             it.path != null -> DraftUploadState.Uploaded
             it.error != null -> DraftUploadState.Failed
             else -> it.uploadState
-        }, it.path, it.error, it.duration, it.scaledBytes)
+        }, it.path, it.error, it.duration, it.scaledBytes,
+        it.slices?.let { slices -> DraftImageSlices(slices.shortSide, slices.quality, slices.kept, slices.total) })
 }
 
 @Stable
@@ -90,6 +110,11 @@ class ChatComposerState(initial: ChatComposerDraft = ChatComposerDraft()) {
     var filesOnlyText: String = ""
     /** What [message] says for skill-only selections sent without words or attachments; kept like [photosOnlyText]. */
     var contextOnlyText: String = ""
+    /**
+     * The short note [message] adds for each long picture sent as slices (#35106), given how many are attached and how
+     * many there were; kept like [photosOnlyText]. Empty: no note.
+     */
+    var longImageNote: (attached: Int, total: Int) -> String = { _, _ -> "" }
     private var fieldValue by mutableStateOf(TextFieldValue(initial.text, TextRange(initial.text.length)))
     internal var hasPickedSavedPrompt by mutableStateOf(initial.hasPickedSavedPrompt)
         private set
@@ -163,10 +188,15 @@ class ChatComposerState(initial: ChatComposerDraft = ChatComposerDraft()) {
 
     fun message(): String {
         check(ready)
-        val images = attachments.filter { it.image }.mapNotNull { it.path }
+        // A long picture's slices go in order, as pictures of their own (#35106).
+        val images = attachments.filter { it.image }.flatMap { it.imagePaths }
         val files = attachments.filterNot { it.media }.mapNotNull { it.attachedFile() }
         val videos = attachments.filter { it.video }.mapNotNull { it.attachedFile() }
-        val body = ComposerMessage.text(value.text, images, files, videos,
+        val notes = attachments.filter { it.image && (it.split != null || it.pictureCount > 1) }
+            .map { longImageNote(it.pictureCount, maxOf(it.split?.total ?: 0, it.pictureCount)) }.filter(String::isNotBlank)
+        val words = if (notes.isEmpty()) value.text
+            else listOf(value.text.ifBlank { photosOnlyText }, notes.joinToString("\n")).filter(String::isNotBlank).joinToString("\n\n")
+        val body = ComposerMessage.text(words, images, files, videos,
             photosOnly = photosOnlyText, videosOnly = videosOnlyText, filesOnly = filesOnlyText)
         if (skills.isEmpty()) return body
         return skillDraft(skills, body.ifBlank { contextOnlyText })

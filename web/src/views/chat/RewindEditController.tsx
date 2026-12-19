@@ -30,7 +30,7 @@ import { scrollBehavior } from "../../ui/stream/motion";
 import { BranchSwitcherPill, HistoryBranchBanner, HistoryReadOnlyComposer, RewoundTailRow } from "./BranchHistoryViewer";
 import { InPlaceEditBubble } from "./InPlaceEditBubble";
 import type { ChatActions, LiveValue } from "./chat-actions";
-import type { Outgoing } from "./Composer";
+import type { Outgoing } from "../shell/chat/Composer";
 
 export type RewindEditIntent =
   | { kind: "edit"; msg: UserMessage; editText?: string }

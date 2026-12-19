@@ -26,6 +26,10 @@
       "status": "web",
       "note": "Extension UIs are web content."
     },
+    "ext-terminal": {
+      "status": "web",
+      "note": "Extension interactive terminal page opened on the web after owner confirmation."
+    },
     "file-open": {
       "status": "web",
       "note": "A tokenless hub file link (/file?…, #27877): the browser signs it with its own credential, so the Mac's token never goes into the address."

@@ -24,35 +24,82 @@ nonisolated struct AgentKind: Equatable, Sendable {
         self.surface = surface
     }
 
+    init(descriptor: DriverDescriptorWire, surface: Surface? = nil) {
+        let resolved = resolveDriver(descriptor: descriptor, agent: descriptor.family?.rawValue)
+        self.surface = surface
+        self.brand = resolved.brandAsset
+        let fallbackName = descriptor.family.flatMap { $0.rawValue.isEmpty ? nil : $0.rawValue } ?? "Agent"
+        self.name = resolved.displayName ?? fallbackName
+    }
+
+    init(launcher: Launcher) {
+        surface = launcher.startsInDesktopApp ? .desktop : nil
+        name = launcher.title
+        if let descriptor = launcher.driver {
+            let resolved = resolveDriver(descriptor: descriptor, agent: launcher.runtimeAgent)
+            brand = resolved.brandAsset
+                ?? (descriptor.icon == nil && resolved.isKnownFamily ? Self.brand(named: launcher.runtimeAgent) ?? Self.brand(named: launcher.name) : nil)
+        } else {
+            let resolved = launcher.resolvedDriver
+            brand = resolved.brandAsset
+                ?? Self.brand(named: launcher.runtimeAgent)
+                ?? Self.brand(named: launcher.displayName)
+                ?? Self.brand(named: launcher.name)
+        }
+    }
+
     init(_ s: Session) {
         surface = s.agentSurface.flatMap(Surface.init(rawValue:))
-        switch (s.agent ?? "").lowercased() {
-        case _ where s.isCodex: brand = Theme.Brand.openAI; name = "Codex"
-        case "trae": brand = Theme.Brand.trae; name = "TRAE"
-        case "trae-cli", "traecli", "traex": brand = Theme.Brand.trae; name = Session.traeCLIName
-        case _ where s.isClaude: brand = Theme.Brand.claude; name = "Claude Code"
-        default:
+        let family = s.resolvedFamily
+        let brandAsset = DriverDescriptorBuiltins.brandAsset(for: family)
+        let builtinName = DriverDescriptorBuiltins.displayName(for: family)
+        let lower = (s.agent ?? "").lowercased()
+        if family == .codex {
+            brand = brandAsset ?? Theme.Brand.openAI
+            name = builtinName ?? "Codex"
+        } else if lower == "trae" {
+            brand = Theme.Brand.trae
+            name = "TRAE"
+        } else if family == .traex {
+            brand = brandAsset ?? Theme.Brand.trae
+            name = builtinName ?? Session.traeCLIName
+        } else if family == .claude {
+            brand = brandAsset ?? Theme.Brand.claude
+            name = builtinName ?? "Claude Code"
+        } else {
             // A runtime's agent by the name the row gives it (Paseo's provider label, else its launcher, its provider's
             // id): one the app has a mark for draws it, any other its letter. Never the engine's own name.
             name = s.agentLabel
-            brand = Self.brand(named: s.agent) ?? Self.brand(named: s.agentLabelHint)
-                ?? (Session.providerEngines.contains((s.agent ?? "").lowercased()) ? Self.brand(named: s.launcher) : nil)
+            brand = brandAsset
+                ?? Self.brand(named: s.agent)
+                ?? Self.brand(named: s.agentLabelHint)
+                ?? (Session.providerEngines.contains(lower) ? Self.brand(named: s.launcher) : nil)
         }
     }
 
     init(_ harness: SubagentOverview.HarnessInfo) {
         surface = harness.agentSurface.flatMap(Surface.init(rawValue:))
         let lower = (harness.agent ?? "").lowercased()
-        let isCodex = lower == "codex" || harness.sourceKind == "codex_app_server" || harness.sourceKind == "codex_history"
-        let isClaude = !isCodex && (lower.isEmpty || lower == "claude")
-        switch lower {
-        case _ where isCodex: brand = Theme.Brand.openAI; name = "Codex"
-        case "trae": brand = Theme.Brand.trae; name = "TRAE"
-        case "trae-cli", "traecli", "traex": brand = Theme.Brand.trae; name = Session.traeCLIName
-        case _ where isClaude: brand = Theme.Brand.claude; name = "Claude Code"
-        default:
+        let family = resolveDriverFamily(agent: harness.agent, sourceKind: harness.sourceKind, defaultToClaudeWhenEmpty: true)
+        let brandAsset = DriverDescriptorBuiltins.brandAsset(for: family)
+        let builtinName = DriverDescriptorBuiltins.displayName(for: family)
+        if family == .codex {
+            brand = brandAsset ?? Theme.Brand.openAI
+            name = builtinName ?? "Codex"
+        } else if lower == "trae" {
+            brand = Theme.Brand.trae
+            name = "TRAE"
+        } else if family == .traex {
+            brand = brandAsset ?? Theme.Brand.trae
+            name = builtinName ?? Session.traeCLIName
+        } else if family == .claude {
+            brand = brandAsset ?? Theme.Brand.claude
+            name = builtinName ?? "Claude Code"
+        } else {
             name = harness.displayName
-            brand = Self.brand(named: harness.agent) ?? Self.brand(named: harness.agentLabel)
+            brand = brandAsset
+                ?? Self.brand(named: harness.agent)
+                ?? Self.brand(named: harness.agentLabel)
                 ?? Self.brand(named: harness.displayName)
                 ?? (Session.providerEngines.contains(lower) ? Self.brand(named: harness.launcher) : nil)
         }
@@ -81,27 +128,16 @@ nonisolated struct AgentKind: Equatable, Sendable {
         }
     }
 
+    /// Resolves the brand asset from a driver descriptor's icon/family (nil for unknown drivers so they render a letter tile).
+    static func brand(for descriptor: DriverDescriptorWire?) -> String? {
+        guard let descriptor else { return nil }
+        return resolveDriver(descriptor: descriptor, agent: descriptor.family?.rawValue).brandAsset
+    }
+
     /// The mark of an agent known by `name`, a provider's label or id ("TRAE", "TRAE CLI", "trae-cli"), with case, spaces,
     /// hyphens and underscores ignored; nil for one the app has no mark for.
     static func brand(named name: String?) -> String? {
-        guard let name else { return nil }
-        let product = name.split(separator: "·", maxSplits: 1).first ?? ""
-        let key = product.lowercased().filter { !$0.isWhitespace && !".-_".contains($0) }
-        switch key {
-        case "claude", "claudecode": return Theme.Brand.claude
-        case "codex", "codexcli": return Theme.Brand.openAI
-        case "trae", "traecli", "traeagent", "traex": return Theme.Brand.trae
-        case "opencode": return Theme.Brand.opencode
-        case "pi", "piweb": return Theme.Brand.pi
-        case "gemini", "geminicli": return Theme.Brand.gemini
-        case "cursor", "cursoragent": return Theme.Brand.cursor
-        case "grok", "grokbuild", "grokchat", "grokcli": return Theme.Brand.grok
-        case "agy", "antigravity", "antigravitycli", "antigravitydesktop", "googleantigravity": return Theme.Brand.agy
-        case "dsh", "deepseekharness": return Theme.Brand.dsh
-        case "kimi", "kimicli": return Theme.Brand.kimi
-        case "copilot", "copilotcli", "githubcopilot", "githubcopilotcli": return Theme.Brand.copilot
-        default: return nil
-        }
+        DriverDescriptorBuiltins.brandAsset(forIconKey: name)
     }
 
     /// The letter on the tile of an agent with no mark: the name's first letter or digit, upper case.

@@ -263,7 +263,7 @@ func (s *Service) confirmHandoff(ctx context.Context, it *InboxItem, g *InboxSug
 			if b.items[it.ID] == it && it.open() && it.Suggestion == nil && it.SuggestSeq == g.Version &&
 				it.ReplyInstruction == nil && (it.Handling == nil || it.Handling.State != HandlingLooking) {
 				it.Suggestion = g
-				delete(b.listMemo.kept, it.ID)
+				b.listMemo.forget(it.ID)
 			}
 			out := it.listed()
 			b.mu.Unlock()

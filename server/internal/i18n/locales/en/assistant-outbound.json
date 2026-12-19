@@ -86,5 +86,20 @@
   "compose_original_draft": "Original draft: {draft}",
   "group_review_missing_decision": "What decision or judgment is needed from recipients is not stated",
   "compose_dialect_residual": "Contains internal shorthand that may be unclear to recipients",
-  "doc_stale_local_hint": "Referenced agent-drafted doc was last updated over 7 days ago; verify it is still current"
+  "doc_stale_local_hint": "Referenced agent-drafted doc was last updated over 7 days ago; verify it is still current",
+  "coord_card_prefix": "Coordination note: {details}",
+  "coord_list_sep": "; ",
+  "coord_actor_sep": ", ",
+  "coord_origin_main": "main",
+  "coord_origin_leader": "leader",
+  "coord_origin_inbox_agent": "inbox agent",
+  "coord_origin_desktop": "desktop",
+  "coord_origin_api": "API",
+  "coord_recent_sends": "{count} recent send(s) to this chat (latest {time}, {actor})",
+  "coord_recent_sends_notime": "{count} recent send(s) to this chat ({actor})",
+  "coord_same_payload_sent_suffix": " — identical message already sent",
+  "coord_pending_cards": "{count} other pending approval card(s) to this chat",
+  "coord_same_payload_pending_suffix": " (identical message pending)",
+  "coord_live_send_notice": "Coordination note: recent send to this chat at {time} ({actor})",
+  "coord_live_send_notice_notime": "Coordination note: recent send to this chat ({actor})"
 }

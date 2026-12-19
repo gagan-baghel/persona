@@ -6,8 +6,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
-import { placeSideBar } from "./ReplyBar";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { placeSideBar } from "../shell/chat/ReplyBar";
 import { setStarredRows, starKey } from "../../lib/starred-rows";
 import { setStarredEnabled, setStarredSummary } from "../../lib/starred-summary";
 

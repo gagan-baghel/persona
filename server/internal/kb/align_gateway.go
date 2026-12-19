@@ -1057,7 +1057,7 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 			return err
 		}
 		fresh.Messages = max(0, fresh.Messages-droppedTotal)
-		fresh.Pending = max(0, fresh.Pending-droppedTotal)
+		fresh.dropPending(droppedTotal)
 		current := map[string]json.RawMessage{}
 		if _, err := readJSON(s.entityPath(KindChat, id), &current); err != nil {
 			return err
@@ -1344,7 +1344,7 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 			return err
 		}
 		c.Messages = max(0, c.Messages-droppedCount)
-		c.Pending = max(0, c.Pending-droppedCount)
+		c.dropPending(droppedCount)
 		current := map[string]json.RawMessage{}
 		if _, err := readJSON(s.entityPath(KindChat, id), &current); err != nil {
 			return err

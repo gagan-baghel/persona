@@ -3,6 +3,7 @@ import { inferAgentView } from "./legacy-agent-view";
 import type { AgentState, StatusMarkState, Interaction, Session, SessionCapabilities } from "./types";
 import { formatDate, formatRelative, t } from "../i18n";
 import { agentId, normalizeTraeCliName, sessionAgent, sessionAgentName } from "./agent-kind";
+import { lookupActiveDescriptor } from "./driver-store";
 import { usageLimitLabel } from "./usage-limit";
 import { workLine } from "./work";
 import { closeoutLine, closeoutSuffix, shownCloseout } from "./closeout";
@@ -27,9 +28,7 @@ export function sessionHasRenameTab(s: Pick<Session, "assistant" | "slot_id" | "
 export function sessionHasRenameTitle(s: Session | undefined): boolean {
   if (!s) return false;
   if (s.assistant) return true;
-  if (s.source_kind === "runtime") return s.capabilities?.rename === true;
-  const agent = agentId(sessionAgent(s).agent);
-  return agent === "claude" || agent === "codex";
+  return s.capabilities?.rename ?? (s.source_kind !== "runtime" && ["claude", "codex"].includes(agentId(sessionAgent(s).agent)));
 }
 
 /** Respect the node's rename capability when present and offer the action only if there's a name to edit. */
@@ -59,10 +58,27 @@ export function needsAnswer(ix: Pick<Interaction, "answer_delivery" | "question_
 type AnswerTarget = Pick<Interaction, "session_id"> & Partial<Pick<Interaction,
   "machine_id" | "kind" | "agent" | "tool_name" | "questions" | "terminal_only" | "question_source_unavailable">>;
 
-/** Desktop Codex can receive an async answer through its message route even when it has no approval channel. */
+/** Whether an interaction is a driver's native async question (`request_user_input_async`), resolved via capability ->
+ *  driver descriptor -> legacy Codex predicate. */
+export function isNativeAsyncQuestion(
+  ix: Partial<Pick<Interaction, "kind" | "agent" | "tool_name">>,
+  session?: Pick<Session, "machine_id" | "agent" | "launcher" | "source_kind" | "driver" | "capabilities">,
+): boolean {
+  if (ix.kind !== "question" || ix.tool_name !== "request_user_input_async") return false;
+  if (typeof session?.capabilities?.native_async_question === "boolean") return session.capabilities.native_async_question;
+  const live = lookupActiveDescriptor(session ? { ...session, agent: ix.agent || session.agent } : ix.agent);
+  if (live) {
+    const kinds = live.behaviors?.transcript_kinds;
+    return live.protocol === "app-server" || Boolean(kinds?.includes("codex-rollout") || kinds?.includes("codex-sqlite"));
+  }
+  return ix.agent === "codex";
+}
+
+/** Desktop Codex (and compatible drivers advertising native async questions) can receive an async answer through its
+ *  message route even when it has no approval channel. */
 export function interactionCanAnswer(ix: AnswerTarget, session: Session | undefined): boolean {
   if (ix.terminal_only || ix.question_source_unavailable) return false;
-  const native = ix.kind === "question" && ix.agent === "codex" && ix.tool_name === "request_user_input_async";
+  const native = isNativeAsyncQuestion(ix, session);
   if (native && (session?.is_subagent || session?.parent_thread_id || session?.source_kind === "identity_conflict")) return false;
   if (ix.session_id === "" || sessionCan(session, "approve")) return true;
   return Boolean(session?.capabilities?.answer_questions && sessionCan(session, "send")

@@ -4,6 +4,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, enc, errorText, sessionPath } from "../../lib/api";
 import { agentName } from "../../lib/agent-kind";
+import { apiTaskTwin, taskOwnerHeaders } from "../../lib/task-twin";
 import { ENGINE_SWITCH_KIND, engineSwitchOf, type EngineSwitch } from "../../lib/engine-switch";
 import { bytes } from "../../lib/format";
 import { withoutCutMark } from "../../lib/tool-detail";
@@ -230,7 +231,8 @@ function CompactHandoff({ todo, id, sw, fallback, more, mid }: { todo: string; i
   const executionId = useId();
   useEffect(() => {
     const request = new AbortController();
-    void api<{ handoffs: HandoffRecord[] }>(`/todos/${enc(todo)}/handoffs`, { signal: request.signal })
+    const todoId = enc(todo);
+    void apiTaskTwin<{ handoffs: HandoffRecord[] }>(`/tasks/${todoId}/handoffs`, `/todos/${todoId}/handoffs`, { signal: request.signal, headers: taskOwnerHeaders(todoId) })
       .then(({ handoffs }) => { if (!request.signal.aborted) setState(handoffs.find((record) => record.id === id) ?? null); })
       .catch(() => { if (!request.signal.aborted) setState(null); });
     return () => request.abort();

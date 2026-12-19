@@ -57,6 +57,20 @@ func (d *DB) SettleSend(ctx context.Context, id, state string) error {
 	return err
 }
 
+// SettleSendingToUnknown transitions a dangling 'sending' claim left behind by
+// an interrupted process to 'unknown' without touching already-delivered claims.
+func (d *DB) SettleSendingToUnknown(ctx context.Context, id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	tag, err := d.pool.Exec(ctx, `UPDATE sent_messages SET state = $2 WHERE client_msg_id = $1 AND state = $3`,
+		id, SendStateUnknown, SendStateSending)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // RecordEcho keeps the node's record of where a sent message landed (node/echo.go). A record of a found line is not
 // replaced by one that still expects it (two notices can arrive out of order). A2A receipts can create their own
 // records because the Manager sends them outside the app ledger.

@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/spaceretain"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
+	"github.com/nwverse/persona/server/internal/assistant/spacework/spaceretain"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -156,7 +156,7 @@ func (s *Service) lookupRegisteredConversations(ctx context.Context, id string) 
 }
 
 func (s *Service) adoptSyncedSpaceConversation(ctx context.Context, store any, machine string, c proto.Session) {
-	if _, index := s.logicalIndexCached(); index != nil {
+	if _, index := s.logicalHistory().LogicalIndexCached(); index != nil {
 		if current := index[[2]string{s.canonical(machine), c.SessionID}]; current != nil {
 			return
 		}
@@ -183,14 +183,14 @@ func (s *Service) adoptSpaceConversations(ctx context.Context, store any, rows [
 				agent = "claude"
 			}
 			return proto.AssistantExecutionIdentity(agent, "", "", launcher)
-		}, s.physicalAliases, s.logf, s.logicalChanged)
+		}, s.physicalAliases, s.logf, s.logicalHistory().LogicalChanged)
 }
 
 func (s *Service) listedSpace(c proto.Session) (string, bool) {
 	if c.SessionID == "" || c.IsDeleted() || !s.isAssistantRow(c) {
 		return "", false
 	}
-	if s.isLogicalOfflineRow(c) && c.Space == "" && c.Cwd == "" {
+	if s.logicalHistory().IsLogicalOfflineRow(c) && c.Space == "" && c.Cwd == "" {
 		return "", false
 	}
 	return runSpace(c), true
@@ -411,7 +411,7 @@ func (s *Service) conversationSpaces(ctx context.Context, ids []string) map[stri
 		case out[id].known && out[id].space != "": // a row of a space under the id: whatever else is listed
 		case runSpace(l) != "":
 			out[id] = spaceTold{runSpace(l), true}
-		case s.isAssistantRow(l) && !(s.isLogicalOfflineRow(l) && l.Space == "" && l.Cwd == ""):
+		case s.isAssistantRow(l) && !(s.logicalHistory().IsLogicalOfflineRow(l) && l.Space == "" && l.Cwd == ""):
 			out[id] = spaceTold{spaceOf(l), true}
 		default:
 			return false

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 )
 
 // approvalResultSends counts the messages f was given that carry approval id's terminal result.
@@ -58,7 +60,7 @@ func TestApprovalResultRetryEndsWithItsRun(t *testing.T) {
 		d.add("mac", "Mac")
 		a, _, _ := approvalRetryManager(t, newFakeHub(), d, newFleetMem())
 		id := "ix_retry_live_run"
-		putApprovalJournal(t, a, approvalJournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
+		putApprovalJournal(t, a, approvaldurable.JournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
 			Result: "Approval " + id + " is denied and is no longer pending.", UpdatedAt: time.Now().UTC()})
 		a.s.deliverApprovalResults() // s1 is not listed: a transient failure arms the retry
 		preparedTestConversation(a)
@@ -72,7 +74,7 @@ func TestApprovalResultRetryEndsWithItsRun(t *testing.T) {
 		dA.add("mac", "Mac")
 		a, endA, loggedA := approvalRetryManager(t, newFakeHub(), dA, st)
 		id := "ix_retry_run_ended"
-		putApprovalJournal(t, a, approvalJournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
+		putApprovalJournal(t, a, approvaldurable.JournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
 			Result: "Approval " + id + " is denied and is no longer pending.", UpdatedAt: time.Now().UTC()})
 		a.s.deliverApprovalResults() // s1 is not listed: a transient failure arms the retry
 		endA()

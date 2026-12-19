@@ -1,9 +1,10 @@
 // Package requestrole is what a request's role header says about who is asking: a device that may do everything, or
 // an answer-only one (a watch). The assistant's root package and four of its components read the header the same way,
-// so it is one function here rather than a method on each component's Host and a copy in a fifth (#24453).
+// so it is one function here rather than a method on each component's Host and a copy in a fifth (#24453). A tool
+// call's context says the same of the conversation asking: whether it is not the owner's (notowner.go).
 //
-// It computes from the request's own header, so it is a library: it does nothing of its own for an application layer
-// to show (docs/server/architecture.md "Layers").
+// It computes from the request's own header or context, so it is a library: it does nothing of its own for an
+// application layer to show (docs/server/architecture.md "Layers").
 //
 //persona:layer library
 package requestrole

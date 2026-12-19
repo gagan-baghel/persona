@@ -748,15 +748,64 @@ export function TaskDetailView({
     setError(null);
     setLoading(!existing);
 
+    const dedupe = reloadTick === 0;
+    const initialManager = requestedManager || effectiveManager || undefined;
+
     const load = async () => {
-      try {
-        const fetched = await readTaskDetail(taskId, {
-          manager: requestedManager || undefined,
+      let detailDone = false;
+      let resolvedManager = initialManager;
+      let earlyTimeline: TaskTimeline | undefined;
+
+      const fetchTimeline = (manager: string | undefined) => {
+        readTaskTimeline(taskId, {
+          manager,
           signal: ac.signal,
           owner,
-          dedupe: false,
-        });
+          dedupe,
+        })
+          .then((tl) => {
+            if (ac.signal.aborted || credentialOwner() !== owner) return;
+            if (detailDone && manager !== resolvedManager) return;
+            earlyTimeline = tl;
+            setTimeline(tl);
+            if (detailDone) setCachedTaskTimeline(resolvedManager, taskId, tl);
+          })
+          .catch(() => {
+            // Keep detail visible even if timeline fails transiently.
+          });
+      };
+
+      const fetchBindings = (manager: string | undefined) => {
+        if (!manager) return;
+        listExternalBindings(manager, { target_kind: "todo", target_id: taskId }, ac.signal)
+          .then((res) => {
+            if (ac.signal.aborted || credentialOwner() !== owner) return;
+            if (detailDone && manager !== resolvedManager) return;
+            setExternalBindings(Array.isArray(res?.bindings) ? res.bindings : []);
+          })
+          .catch(() => {
+            // Older hubs or managers without external-source-bindings degrade silently.
+            if (!ac.signal.aborted && credentialOwner() === owner && (!detailDone || manager === resolvedManager)) {
+              setExternalBindings([]);
+            }
+          });
+      };
+
+      // Launch detail and timeline in parallel so the main task view avoids a sequential RTT waterfall,
+      // while keeping optional external bindings gated on detail succeeding (avoids wasted calls on 404/offline).
+      const detailPromise = readTaskDetail(taskId, {
+        manager: requestedManager || undefined,
+        signal: ac.signal,
+        owner,
+        dedupe,
+      });
+      fetchTimeline(initialManager);
+
+      try {
+        const fetched = await detailPromise;
         if (ac.signal.aborted || credentialOwner() !== owner) return;
+        detailDone = true;
+        resolvedManager = fetched.task.manager || requestedManager || effectiveManager || undefined;
         setDetail(fetched);
         if (!editingTitleRef.current) setTitleDraft(fetched.task.title);
         if (!editingNotesRef.current) setNotesDraft(fetched.task.notes ?? "");
@@ -768,34 +817,11 @@ export function TaskDetailView({
           if (fetched.task.decision_review && !fetched.task.decision_review.dismissal_id) return null;
           return prev;
         });
-        setCachedTaskDetail(fetched.task.manager || effectiveManager, taskId, fetched);
+        const managerChanged = resolvedManager !== initialManager;
+        setCachedTaskDetail(resolvedManager, taskId, fetched, managerChanged ? undefined : earlyTimeline);
         setLoading(false);
-        readTaskTimeline(taskId, {
-          manager: fetched.task.manager || requestedManager || undefined,
-          signal: ac.signal,
-          owner,
-          dedupe: false,
-        })
-          .then((tl) => {
-            if (ac.signal.aborted || credentialOwner() !== owner) return;
-            setTimeline(tl);
-            setCachedTaskTimeline(fetched.task.manager || effectiveManager, taskId, tl);
-          })
-          .catch(() => {
-            // Keep detail visible even if timeline fails transiently.
-          });
-        const bindingManager = fetched.task.manager || requestedManager || effectiveManager;
-        if (bindingManager) {
-          listExternalBindings(bindingManager, { target_kind: "todo", target_id: taskId }, ac.signal)
-            .then((res) => {
-              if (ac.signal.aborted || credentialOwner() !== owner) return;
-              setExternalBindings(Array.isArray(res?.bindings) ? res.bindings : []);
-            })
-            .catch(() => {
-              // Older hubs or managers without external-source-bindings degrade silently.
-              if (!ac.signal.aborted && credentialOwner() === owner) setExternalBindings([]);
-            });
-        }
+        if (managerChanged) fetchTimeline(resolvedManager);
+        fetchBindings(resolvedManager);
       } catch (err) {
         if (ac.signal.aborted || credentialOwner() !== owner) return;
         setError(err);

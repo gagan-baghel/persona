@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { saveAgentsDisplay, useAgentIntroducedUnreadSupported, useAgentsDisplayEditable, useHideAgentIntroducedUnread } from "../../lib/agents-display";
+import { hasSelectiveUnreadRules, saveAgentsDisplay, useAgentsDisplay, useAgentIntroducedUnreadSupported, useAgentsDisplayEditable, useHideAgentIntroducedUnread } from "../../lib/agents-display";
 import { removeStoredValue, storedValue, storeValue } from "../../lib/compatibility";
 import { Icon } from "../../ui/icons";
 
@@ -15,6 +15,7 @@ export const resetAgentIntroducedUnreadHintDismissed = (): void => { fallback = 
 
 export function AgentIntroducedUnreadControl({ count, showing, onToggleShowing }: { count: number; showing: boolean; onToggleShowing: () => void }) {
   const enabled = useHideAgentIntroducedUnread(), supported = useAgentIntroducedUnreadSupported(), editable = useAgentsDisplayEditable();
+  const selective = hasSelectiveUnreadRules(useAgentsDisplay().value);
   const dismissed = useSyncExternalStore(sub, read, read);
   if (count <= 0) return null;
   if (enabled) {
@@ -22,7 +23,7 @@ export function AgentIntroducedUnreadControl({ count, showing, onToggleShowing }
     return (
       <div data-testid="unread-agent-introduced-filter" className="mt-1 flex items-center gap-1.5 rounded-row bg-inset/70 px-2 py-1 text-xs text-ink-2">
         <Icon name="filter" size={11} stroke={2} className="shrink-0 text-ink-3" />
-        <span className="min-w-0 flex-1 truncate">{t(`agents-unread.agent_introduced_unread_${k}`, { count })}</span>
+        <span className="min-w-0 flex-1 truncate">{t(selective ? `agents-unread.background_unread_${k}` : `agents-unread.agent_introduced_unread_${k}`, { count })}</span>
         <button type="button" onClick={onToggleShowing} className="touch-hit relative z-10 shrink-0 whitespace-nowrap rounded-control px-1.5 py-0.5 text-xs font-medium text-accent-ink hover:bg-hover">{t(showing ? "agents-unread.agent_introduced_unread_hide" : "agents-unread.agent_introduced_unread_show")}</button>
       </div>
     );

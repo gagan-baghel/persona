@@ -9,7 +9,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -35,25 +37,26 @@ type inboxBook struct {
 	filing                map[string]*inboxFiling // pending filing ownership, independent of an unrelated parent change
 	epoch                 string                  // the hub's run and its last round applied (InboxRound.Epoch, Seq), under running
 	seq                   uint64
-	triaging              sync.Mutex     // one triage pass at a time (inbox_triage.go)
-	titling               sync.WaitGroup // merged rows' titles being written (inbox_merge_title.go; tests wait for it)
-	handing               sync.Mutex     // one judge / agent pass at a time (inbox_agent.go)
-	handAgain             atomic.Bool    // a pass is asked for: the goroutine holding handing runs it (handInbox)
-	passHook              func()         // tests: runs as each pass starts
-	waitHook              func()         // tests: replaces the poll sleep while suggestFrom waits for startup
-	workbenchDraftHook    func()         // tests: runs after Workbench generation and before its card item is reloaded
-	onDemandDraftSaveHook func()         // tests: runs after an on-demand draft save attempt, before its failure tombstone
-	translating           sync.Mutex     // one translation pass at a time (inboxtranslate_wire.go)
-	replies               sync.Map       // item id -> *inboxReply: replies to one item, one at a time (inbox_triage.go)
-	handingOff            sync.Map       // item id -> *sync.Mutex: hand-offs of one item, one at a time (inbox_handoff.go)
-	botHandoff            sync.Mutex     // one pass forwarding explicit owner bot mentions to the main conversation
-	telling               sync.Map       // item id -> *sync.Mutex: deliveries to one item's conversation, one at a time (deliverNotes)
-	watchWakes            sync.Map       // session id -> externalWatchWakeMark: active same-chat or dedicated external watch wake (inbox_external_watch.go)
-	snapshots             inboxSnapshots // the lists answered with a cursor, for GET /api/v1/inbox?since (inbox_delta.go)
+	triaging              sync.Mutex          // one triage pass at a time (inbox_triage.go)
+	titling               sync.WaitGroup      // merged rows' titles being written (inbox_merge_title.go; tests wait for it)
+	handing               sync.Mutex          // one judge / agent pass at a time (inbox_agent.go)
+	handAgain             atomic.Bool         // a pass is asked for: the goroutine holding handing runs it (handInbox)
+	passHook              func()              // tests: runs as each pass starts
+	waitHook              func()              // tests: replaces the poll sleep while suggestFrom waits for startup
+	workbenchDraftHook    func()              // tests: runs after Workbench generation and before its card item is reloaded
+	onDemandDraftSaveHook func()              // tests: runs after an on-demand draft save attempt, before its failure tombstone
+	translating           sync.Mutex          // one translation pass at a time (inboxtranslate_wire.go)
+	replies               sync.Map            // item id -> *inboxReply: replies to one item, one at a time (inbox_triage.go)
+	handingOff            sync.Map            // item id -> *sync.Mutex: hand-offs of one item, one at a time (inbox_handoff.go)
+	botHandoff            sync.Mutex          // one pass forwarding explicit owner bot mentions to the main conversation
+	telling               sync.Map            // item id -> *sync.Mutex: deliveries to one item's conversation, one at a time (deliverNotes)
+	watchWakes            sync.Map            // session id -> externalWatchWakeMark: active same-chat or dedicated external watch wake (inbox_external_watch.go)
+	snapshots             inboxview.Snapshots // the lists answered with a cursor, for GET /api/v1/inbox?since (inbox_delta.go)
 	mutes                 []InboxMute
 	mutesMu               sync.Mutex // one read-change-save of the kept mutes at a time
 	policies              []InboxPolicy
 	policiesMu            sync.Mutex // one read-change-save of the kept policies at a time (inbox_policies.go)
+	extRuleVis            inboxcontext.RuleVisSnapshot
 	folderCfg             InboxFolderConfig
 	folderCfgMu           sync.Mutex // one read-change-save of the folder settings at a time (inbox_folders.go)
 	foldering             sync.Mutex // one folder pass at a time
@@ -135,7 +138,8 @@ type inboxBook struct {
 	autoStartWake      inboxautoagent.WakeAlarm         // single coalesced timer waking checkInboxAutoAgents for sub-minute delays
 	deliveryWake       inboxautoagent.WakeAlarm         // single coalesced timer waking handInbox when deliveryAfter backoff elapses
 	activeChats        inboxautoagent.ActiveChatTracker // recent owner direct replies per chat for active-chat cooldown
-	hardBrakes         inboxautoagent.HardBrakeQueue    // post-commit interrupt / auto-agent stop queue & approval suppression
+	closing            inboxreconcile.Closures[*InboxItem]
+	hardBrakes         inboxautoagent.HardBrakeQueue // post-commit interrupt / auto-agent stop queue & approval suppression
 	sessionReuses      inboxautoagent.ChatSessionReuseTracker
 	draftAgentStarting inboxcontext.DraftAgentTracker
 }
@@ -219,8 +223,9 @@ func (b *inboxBook) sourceName(source string) string {
 // drop forgets an item, under b.mu, with its reply and delivery locks: they would otherwise stay for the life of the
 // hub. A delivery holding or waiting for the lock finds the item gone and stops (deliverNotes).
 func (b *inboxBook) drop(id string) {
+	b.closing.Finish(b.items[id], false, nil)
 	delete(b.items, id)
-	delete(b.listMemo.kept, id)
+	b.listMemo.forget(id)
 	delete(b.filing, id)
 	delete(b.autoStarting, id)
 	b.draftAgentStarting.Drop(id)
@@ -234,7 +239,7 @@ func (b *inboxBook) drop(id string) {
 // own write apart from a concurrent same-valued one (two reopens, two unlinks), which value equality cannot. The item
 // changed, so GET /api/v1/inbox encodes it again (inbox_list_memo.go).
 func (b *inboxBook) touched(id string) uint64 {
-	delete(b.listMemo.kept, id)
+	b.listMemo.forget(id)
 	if b.mark == nil {
 		b.mark = map[string]uint64{}
 	}
@@ -334,7 +339,7 @@ func (b *inboxBook) has(id string) bool {
 // Explicit recovery saves its selected items first so the scoped triage and handoff can find them.
 func (b *inboxBook) add(from string, it *InboxItem) {
 	if b.batch == nil || b.batch.only != nil || !b.fromExtension(from) {
-		b.items[it.ID] = it
+		b.publishItem(it.ID, it)
 		return
 	}
 	b.batch.items[it.ID] = it

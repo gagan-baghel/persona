@@ -8,6 +8,7 @@ import (
 
 func cloneTagging(t Tagging) Tagging {
 	t.Tags = slices.Clone(t.Tags)
+	t.SensitiveCategories = slices.Clone(t.SensitiveCategories)
 	t.LockedFields = slices.Clone(t.LockedFields)
 	if t.Provenance != nil {
 		out := make(map[string]kbwire.Provenance, len(t.Provenance))

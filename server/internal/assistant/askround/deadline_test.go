@@ -79,3 +79,33 @@ func TestRecommendAndKeepDecision(t *testing.T) {
 		t.Fatalf("nothing said: %+v %+v", ix.Deadline, ix.Reversible)
 	}
 }
+
+func TestExpiredQuestionDeadline(t *testing.T) {
+	d := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name        string
+		rec         askround.AskTodo
+		wantDefault string
+		wantZero    bool
+	}{
+		{"no deadline", askround.AskTodo{}, "", true},
+		{"reversible recommended", askround.AskTodo{Deadline: d, Reversible: true, Recommends: []string{"A"}}, askround.DefaultTaken, false},
+		{"irreversible", askround.AskTodo{Deadline: d, Reversible: false, Recommends: []string{"A"}}, askround.DefaultNever, false},
+		{"default already handled", askround.AskTodo{Deadline: d, Reversible: true, Recommends: []string{"A"}, DueAt: d}, askround.DefaultNever, false},
+		{"reversible without recommendation", askround.AskTodo{Deadline: d, Reversible: true}, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotAt, gotDefault := askround.ExpiredQuestionDeadline(tc.rec)
+			if tc.wantZero {
+				if !gotAt.IsZero() || gotDefault != "" {
+					t.Fatalf("got %s/%q, want no deadline", gotAt, gotDefault)
+				}
+				return
+			}
+			if !gotAt.Equal(d) || gotDefault != tc.wantDefault {
+				t.Fatalf("got %s/%q, want %s/%q", gotAt, gotDefault, d, tc.wantDefault)
+			}
+		})
+	}
+}

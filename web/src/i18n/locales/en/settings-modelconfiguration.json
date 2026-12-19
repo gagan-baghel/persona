@@ -322,7 +322,7 @@
   "switch_all_pick_source_chat": "Set by a chat command",
   "switch_all_pick_source_last_good": "Put back on the last working setting",
   "reversible_settings_title": "Let Assistant change reversible settings",
-  "reversible_settings_hint": "Skip approval for some display and Labs changes. Ask Assistant to undo them.",
+  "reversible_settings_hint": "Skip approval for some display and Labs changes, and ask Assistant to undo them. Turning on more new features at once always asks you first.",
   "fleet_all_blocked_title": "Default channel “{name}” is unavailable on all online computers",
   "fleet_partial_blocked_title": "Default channel “{name}” is unavailable on some computers",
   "fleet_blocked_badge": "{unavailable}/{total} unavailable · {reason}",

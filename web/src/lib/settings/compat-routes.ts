@@ -5,7 +5,7 @@ import { decodeURIComponentSafe } from "../uri";
 
 export const SETTINGS_CATEGORY_GROUPS = {
   preferences: ["general", "appearance", "interface-layout", "notifications", "shortcuts"],
-  intelligence: ["assistant", "memory", "knowledge", "automation", "safety"],
+  intelligence: ["assistant", "memory", "knowledge", "automation", "safety", "background-ai"],
   capabilities: ["models", "agents", "repositories", "skills", "integrations"],
   system: ["devices", "hub", "labs"],
 } as const;
@@ -57,6 +57,7 @@ const ANCHORED_CATEGORIES = {
     "typography", "font", "icons-nav", "agent-icon-backdrop", "agent-engine-badge", "sidebar-icons", "sidebar-pages",
     "phone-nav", "turn-loading", "turn-loading-icon", "turn-loading-surface", "assistant-token-speed", "conversation-topics-bar", "nav-rail-side",
     "recent-chats", "directions-max-visible", "directions-order", "sidebar-time-sort", "sidebar-usage", "sidebar-usage-alert", "usage",
+    "sidebar-keep-place",
   ],
   "interface-layout": ["interface-layout"],
   notifications: ["messages-entry", "messages-sources", "messages-collab", "messages-collab-lark", "messages-collab-lark-template", "messages-agents", "system", "notify-system", "notify-quiet", "done", "attention-decay", "extension-alerts"],
@@ -82,12 +83,13 @@ const ANCHORED_CATEGORIES = {
     "default-permissions", "outward-confirmation", "readonly-mode", "approval-mirror-main", "owner-reply-approval",
     "standing-authorizations", "assistant-write-boundary",
   ],
+  "background-ai": [],
   models: [
     "settings-providers", "settings-model-config", "settings-runtimes", "settings-execution-channels",
     "settings-model-groups", "model-profiles", "discovered-tools", "settings-discovered-tools", "execution-channels",
     "main-compact-window", "idle-auto-compact", "agy-idle-auto-compact", "idle-release",
   ],
-  agents: ["settings-claude", "settings-codex", "settings-agy", "settings-omp", "settings-grok", "agent-preferences", "agent-open", "agent-details"],
+  agents: ["settings-claude", "settings-codex", "settings-agy", "settings-omp", "settings-grok", "agent-preferences", "agent-open", "agent-details", "highlights"],
   repositories: ["repositories", "repository-mirror-defaults", "repository-mirror-default-mode", "repository-mirror-default-interval"],
   skills: ["skills", "cli-skills", "saved-prompts", "context-budget", "tools-mcp", "main-tool-surface"],
   integrations: ["integrations"],

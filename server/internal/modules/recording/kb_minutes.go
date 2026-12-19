@@ -103,9 +103,11 @@ func recordingLink(web, id string) string {
 }
 
 // minutesReader is the part of recordingwire.Reader needed to confirm action items.
+// Minutes are read through the domain-neutral KBDocStore (PR-B2-5a), sharing the
+// writers' single snapshot decoder.
 type minutesReader interface {
 	Recording(id recordingwire.ID) (*recordingwire.Recording, bool)
-	ReadMinutes(id recordingwire.ID) (*recordingwire.Minutes, error)
+	KBDoc() recordingwire.KBDocStore
 	Zone() *time.Location
 }
 
@@ -217,7 +219,7 @@ func (s *Recordings) minutesTodos(ctx context.Context, e *recordingRequest, id s
 	s.minutesMu.Lock()
 	defer s.minutesMu.Unlock()
 	rid, _ := recordingwire.ParseID(id)
-	m, err := e.read.ReadMinutes(rid)
+	m, err := writers.ReadMinutesDoc(e.read.KBDoc(), rid)
 	if err != nil {
 		return nil, nil, err
 	}

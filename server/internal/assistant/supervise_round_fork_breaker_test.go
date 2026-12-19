@@ -6,13 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Forked background supervisor round sessions attested by the manager (via deliverRelay's returned session_id, persisted
@@ -63,7 +62,6 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
 	const (
 		spoofedParentOnOther  = "spoofed-parent-other"
 		spoofedRootOnOther    = "spoofed-root-other"
@@ -89,8 +87,8 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	d.setSessions("work", []proto.Session{
 		{SessionID: forkFromRelay, MachineID: "work", ParentSessionID: "bg1", Cwd: "/code/example", Status: proto.StatusWorking},
 	})
-	s.setSessions("other", d.machines["other"].sessions)
-	s.setSessions("server", d.machines["server"].sessions)
+	s.setSessions("other", append([]proto.Session(nil), d.machines["other"].sessions...))
+	s.setSessions("server", append([]proto.Session(nil), d.machines["server"].sessions...))
 
 	// Verify both the exact background supervisor and the manager-attested forked round are authorized on "other".
 	for _, sid := range []string{"bg1", forkFromRelay} {
@@ -227,7 +225,6 @@ func TestBackgroundForkedRoundsExcludedFromAgentsList(t *testing.T) {
 			t.Fatalf("setSessions promoted unverified parent/root-linked agent %q into round fork table", ordinary)
 		}
 	}
-
 	published := s.publishList("server")
 	byID := map[string]proto.Session{}
 	for _, row := range published {
@@ -247,7 +244,6 @@ func TestBackgroundForkedRoundsExcludedFromAgentsList(t *testing.T) {
 			t.Fatalf("decoratedSession(%q) = (ok=%v, Assistant=%v), want (true, false)", ordinary, ok, row.Assistant)
 		}
 	}
-
 	out, err := runJSON(t, s, "conv1", "agents_list", map[string]any{})
 	requireSupervisionOK(t, err)
 	failSupervisionIf(t, strings.Contains(out, "bg1-fork-a"), "agents_list leaked verified forked round bg1-fork-a:\n%s", out)
@@ -447,11 +443,9 @@ func TestBackgroundBreakerTripsOnMCPToolsDiscoveryDowngrade(t *testing.T) {
 func TestOutgrownBackgroundKeepsForkAndBreakerStateWithoutReplacement(t *testing.T) {
 	s, f, _, bg, nextSignal := setupAllStoppedBackground(t)
 	ctx := context.Background()
-
 	const staleFork = "bg1-fork-stale"
 	s.registerBackgroundRoundFork(ctx, "server", staleFork, bg)
 	failSupervisionIf(t, !s.isBackgroundSession(ctx, staleFork), "registered fork should be recognized before the legacy round outgrows its anchor")
-
 	wakeRound(s, nextSignal(1))
 	s.backgroundRoundTurnEnded(ctx, bg, time.Now())
 	wakeRound(s, nextSignal(2))

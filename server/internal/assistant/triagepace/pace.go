@@ -75,12 +75,12 @@ type Book struct {
 }
 
 // sorting is an item's last committed sort: when the model sorted it (zero: none since the hub started, only rules),
-// the hashes of the conversation's lines the sort covered, in their order, and the position of the Lark @ of the owner
-// it covered ("" none).
+// the hashes of the conversation's lines the sort covered, in their order, and the positions of the Lark @ of the owner
+// and of the Lark reply to the owner's own message it covered ("" none).
 type sorting struct {
-	at      time.Time
-	lines   []uint64
-	mention string
+	at             time.Time
+	lines          []uint64
+	mention, reply string
 }
 
 // hold is a run of failures: how many in a row, until when the next try waits, the stage they happened in, and the
@@ -135,7 +135,7 @@ func (m Move) Pending(pending bool) Move { m.pending = pending; return m }
 // never kept by rule, nor is one in "Needs you" (a teammate's "done, nothing for you" is the model's to downgrade it on).
 func (m Move) Graded(tier string, rules bool) Move { m.grade, m.rules = tier, rules; return m }
 
-// Policy is m for an item a policy of the owner's puts in "Needs you" when it is not there: sorted at once.
+// Policy is m for an item a policy of the owner's puts in "Needs you", or holds there: sorted at once.
 func (m Move) Policy(needsYou bool) Move { m.policy = needsYou; return m }
 
 // mention is the position of the Lark @ of the owner m carries ("" none).
@@ -144,6 +144,42 @@ func (m Move) mention() string {
 		return ""
 	}
 	return m.lark.MentionPosition
+}
+
+// replied is the position of the Lark reply to one of the owner's own messages m carries ("" none).
+func (m Move) replied() string {
+	if m.lark == nil {
+		return ""
+	}
+	return m.lark.ReplyToMePosition
+}
+
+// repliesOwner says the newest activity quotes one of the owner's own messages: the Lark plugin names the newest such
+// message (ReplyToMePosition, kept while the item is open, as an @ is), and it is after the position a committed sort
+// or keep covered (covered). One at or before it is not new: a newer reply was recalled, or a restarted plugin no
+// longer knows it. As with an @, one the Book holds nothing about (the hub restarted) is new.
+func (m Move) repliesOwner(covered string) bool {
+	at := m.replied()
+	return at != "" && replyAfter(at, covered)
+}
+
+// replyAfter says reply position at is after covered: by number when both are decimal (Lark's are), else when they
+// differ.
+func replyAfter(at, covered string) bool {
+	if decimal(at) && decimal(covered) {
+		return inboxcontext.PositionAfter(at, covered)
+	}
+	return at != covered
+}
+
+// coveredReply is the reply position a committed sort or keep leaves covered: seen, the one it was given, unless that
+// is empty or not after covered, the one covered before. The mark only moves forward, so a reply older than one already
+// covered is never asked about again.
+func coveredReply(covered, seen string) string {
+	if seen != "" && replyAfter(seen, covered) {
+		return seen
+	}
+	return covered
 }
 
 // atOwner says the newest activity @s the owner. A Lark item keeps at_me while it is open, so its @ counts as old only
@@ -212,7 +248,7 @@ func (s Step) Waits() bool { return s.do == stepWait }
 
 // Why is the reason, for logs and tests: first (never sorted), unpaced (a zero cooldown), direct, mention, named (the
 // owner's name or an alias), reply (to or under the owner's own message), policy (the owner's policy puts it in "Needs
-// you"), group (kept by rule), cooldown, or due.
+// you", or holds it there), group (kept by rule), cooldown, or due.
 func (s Step) Why() string { return s.why }
 
 // Triage is the step for item id whose newest activity m the model has not sorted. owner is the owner's name and
@@ -236,7 +272,7 @@ func (b *Book) Triage(id string, m Move, owner []string, cooldown time.Duration,
 		return Step{stepAsk, "mention"}
 	case NamesOwner(m.text, owner) || NamesOwner(fresh, owner):
 		return Step{stepAsk, "named"}
-	case inboxcontext.AddressesOwner(m.context, fresh):
+	case m.repliesOwner(last.reply) || inboxcontext.AddressesOwner(m.context, fresh):
 		return Step{stepAsk, "reply"}
 	case m.policy:
 		return Step{stepAsk, "policy"}
@@ -258,35 +294,40 @@ func (b *Book) Sorted(id, context string, now time.Time) { b.sorted(id, Saw(cont
 func (b *Book) sorted(id string, seen Seen, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.sorts.put(id, sorting{at: now, lines: hashLines(seen.context), mention: seen.mention})
+	last, _ := b.sorts.get(id)
+	b.sorts.put(id, sorting{at: now, lines: hashLines(seen.context), mention: seen.mention,
+		reply: coveredReply(last.reply, seen.reply)})
 }
 
-// Seen is what the model was shown about an item when it was asked: its conversation, and the @ of the owner its Lark
-// details carried. Take it with Saw.
-type Seen struct{ context, mention string }
+// Seen is what the model was shown about an item when it was asked: its conversation, and the @ of the owner and the
+// reply to the owner's own message its Lark details carried. Take it with Saw.
+type Seen struct{ context, mention, reply string }
 
 // Saw is what an ask shows the model of an item: context its conversation and lark its Lark details (nil for another
 // source), taken under the Inbox's lock as the prompt is built from them. Whatever changes on the item while the model
 // answers (a message edited to @ the owner) was not seen.
 func Saw(context string, lark *assistantwire.InboxLark) Seen {
-	return Seen{context: context, mention: NewMove("", "", "", "", "").Lark(lark).mention()}
+	m := NewMove("", "", "", "", "").Lark(lark)
+	return Seen{context: context, mention: m.mention(), reply: m.replied()}
 }
 
 // Sort is the commit of the model's answer about item id, given what it was shown (Saw): run once the item's row is
-// saved, it records the sort at the time it runs, the conversation it covered and the @ of the owner it saw.
+// saved, it records the sort at the time it runs, the conversation it covered, and the @ of the owner and the reply to
+// the owner's own message it saw.
 func (b *Book) Sort(id string, seen Seen) (commit func()) {
 	return func() { b.sorted(id, seen, Now()) }
 }
 
 // Keep is the commit of a step that keeps item id's grade by rule (Triage) for its activity m: run once the item's row
-// is saved, it counts m's conversation as covered and m's @ as seen; the cooldown still counts from the last model sort.
+// is saved, it counts m's conversation as covered and m's @ and reply to the owner as seen; the cooldown still counts
+// from the last model sort.
 func (b *Book) Keep(id string, m Move) (commit func()) {
-	lines, mention := hashLines(m.context), m.mention()
+	lines, mention, reply := hashLines(m.context), m.mention(), m.replied()
 	return func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		last, _ := b.sorts.get(id)
-		b.sorts.put(id, sorting{at: last.at, lines: lines, mention: mention})
+		b.sorts.put(id, sorting{at: last.at, lines: lines, mention: mention, reply: coveredReply(last.reply, reply)})
 	}
 }
 

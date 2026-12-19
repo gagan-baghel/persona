@@ -72,6 +72,17 @@ func newMigratedDatabase(t testing.TB, sets db.Sets) string {
 	return pooltest.Migrated(t, sets, wantsFresh(t))
 }
 
+// managerDB is a database of the test's own with the manager's migrations, closed when the test ends.
+func managerDB(t testing.TB) *db.DB {
+	t.Helper()
+	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Close)
+	return database
+}
+
 func execIn(t *testing.T, url, q string) {
 	t.Helper()
 	c, err := pgx.Connect(context.Background(), url+"&application_name=persona-test")

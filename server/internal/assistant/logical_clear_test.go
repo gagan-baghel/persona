@@ -47,7 +47,7 @@ func clearTestFixture(t *testing.T, status string, announced bool) (*Service, *d
 		{SessionID: "side-chat", Assistant: true, Cwd: "/home/u/.persona/assistant", Agent: "codex", Launcher: "codex", Status: proto.StatusIdle},
 		{SessionID: "empty-chat", Assistant: true, Cwd: "/home/u/.persona/assistant", Agent: "codex", Launcher: "codex", Model: "test-model", Status: proto.StatusIdle},
 	})
-	s.devs = &logicalDevices{Devices: devices, s: s}
+	s.devs = logicalTestDevices(devices, s)
 	node.call = func(method string, raw json.RawMessage) (any, error) {
 		var p struct {
 			Session string `json:"session_id"`
@@ -992,31 +992,30 @@ func TestLarkConversationKeepsItsManagedProfile(t *testing.T) {
 	}
 }
 
-// claudePool is execution pool "chat", whose ready candidate is native claude.
-type claudePool struct{}
+// chatPool is execution pool "chat": its candidate is native claude, or gw-b for the one read after moving is set.
+type chatPool struct{ moving atomic.Bool }
 
-func (claudePool) LookupNodePool(context.Context, string) (proto.ExecutionPoolID, error) {
+func (*chatPool) LookupNodePool(context.Context, string) (proto.ExecutionPoolID, error) {
 	return "chat", nil
 }
 
-func (claudePool) ResolvePurposePool(context.Context, string, string) (proto.ExecutionPoolResolveResult, error) {
-	return proto.ExecutionPoolResolveResult{PoolID: "chat", Kind: proto.ExecutionPoolNode, Machine: "server", Launcher: "claude",
-		Verdict: proto.CombinationVerdict{Level: proto.CombinationAllowed}}, nil
+func (p *chatPool) ResolvePurposePool(context.Context, string, string) (proto.ExecutionPoolResolveResult, error) {
+	return proto.ExecutionPoolResolveResult{PoolID: "chat", Kind: proto.ExecutionPoolNode, Machine: "server",
+		Launcher: map[bool]string{false: "claude", true: "gw-b"}[p.moving.Swap(false)], Verdict: proto.CombinationVerdict{Level: proto.CombinationAllowed}}, nil
 }
 
-// What the hub relays to a never-switched main chat or background supervisor on gw-key (reports, notices, A2A wakes),
-// and what the owner types to them, keeps gw-key whenever following the default would run out of its managed profile:
-// on the default itself, the main chat's execution pool (the supervisor's too), or the supervisor's role fallback while
-// gw-key fails its health check (R3-1). A relay to a conversation the hub has no row for yet keeps what it runs.
+// What the hub relays to a never-switched main chat or background supervisor on gw-key, and what the owner types to it,
+// keeps gw-key when the default leaves its managed profile: the default, the main chat's pool (also one that moves out
+// after the owner's check) or the supervisor's role fallback while gw-key is unhealthy; a relay with no hub row, too.
 func TestRelaysKeepTheManagedProfile(t *testing.T) {
-	for _, leave := range []string{"default", "pool", "role fallback", "no row"} {
+	for _, leave := range []string{"default", "pool", "pool moves", "role fallback", "no row"} {
 		t.Run(leave, func(t *testing.T) {
-			ctx := t.Context()
+			ctx, pool, want := t.Context(), &chatPool{}, map[bool]any{false: "gw-key", true: "gw-b"}[leave == "pool moves"]
 			r := newProfileRig(t, "main-chat:gw-key", "bg-sup:gw-key")
 			setSettings(t, r.s, func(cfg *Settings) { cfg.Main, cfg.BackgroundSupervisor = "main-chat", "bg-sup" })
 			switch chat := proto.ExecutionPoolID("chat"); leave {
-			case "pool":
-				r.s.models().SetPoolPort(claudePool{})
+			case "pool", "pool moves":
+				r.s.models().SetPoolPort(pool)
 				if err := r.s.models().WriteModelRecord(ctx, models.PurposeMain, modelRecordOf(t, r.s, models.PurposeMain).Revision, ModelBinding{Provider: "launcher.gw-key"}, nil, false, &chat); err != nil {
 					t.Fatal(err)
 				}
@@ -1047,8 +1046,9 @@ func TestRelaysKeepTheManagedProfile(t *testing.T) {
 				if leave == "no row" {
 					continue
 				}
-				if p, err := r.deliver(t, sid, map[string]any{"client_msg_id": "owner-" + sid}); err != nil || p["launcher"] != "gw-key" {
-					t.Errorf("the owner's message to %s runs on %v (%v), want gw-key", sid, p["launcher"], err)
+				pool.moving.Store(leave == "pool moves") // its check reads gw-b, and any later read claude
+				if p, err := r.deliver(t, sid, map[string]any{"client_msg_id": "owner-" + sid}); err != nil || p["launcher"] != want {
+					t.Errorf("the owner's message to %s runs on %v (%v), want %v", sid, p["launcher"], err, want)
 				}
 			}
 		})
@@ -1244,7 +1244,7 @@ func TestDirectionClearFallbackNoticeLanguagesAndSecrets(t *testing.T) {
 		}
 		c, _ := r.d.LogicalConversation(ctx, "server", "lead-chat")
 		op := &db.ConversationSwitch{OperationID: "lost-intent", Phase: "rejected", Error: clearNotLoggedIn, Request: json.RawMessage(`{}`)}
-		if out, err := r.s.directionClearReceipt(ctx, r.d, c, op, assistantwire.DirectionClearResponse{OperationID: "lost-intent"}); err != nil || out.Code != clearNotLoggedIn || out.Launcher != "" {
+		if out, err := r.s.logicalHistory().DirectionClearReceipt(ctx, r.d, c, op, assistantwire.DirectionClearResponse{OperationID: "lost-intent"}); err != nil || out.Code != clearNotLoggedIn || out.Launcher != "" {
 			t.Fatalf("receipt of a refusal without its intent: %+v %v", out, err)
 		}
 	})

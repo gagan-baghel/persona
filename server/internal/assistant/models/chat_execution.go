@@ -64,7 +64,7 @@ func (c *Component) SessionExecutionView(ctx context.Context, q assistantwire.Ch
 			return out, unavailable
 		}
 		out.Running = row.Status == proto.StatusWorking || row.State == proto.StateWorking
-		out.Switching = row.PendingSwitch != nil
+		out.Switching = row.PendingSwitchValue() != nil
 		p, fixed, err := c.ReadModelPick(ctx, machine, sid)
 		if err != nil {
 			return out, err

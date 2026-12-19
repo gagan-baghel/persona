@@ -412,3 +412,13 @@ func PersistURLCandidates(
 	}
 	return admitted
 }
+
+// LinkReceipts reads the repository link receipts of the named to-dos in one query; none where store keeps none.
+func LinkReceipts(ctx context.Context, store platform.Store, ids []string) (map[string][]string, error) {
+	if st, ok := store.(interface {
+		ListTodoRepositoryLinkReceipts(context.Context, []string) (map[string][]string, error)
+	}); ok {
+		return st.ListTodoRepositoryLinkReceipts(ctx, ids)
+	}
+	return nil, nil
+}

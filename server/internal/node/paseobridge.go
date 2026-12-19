@@ -486,7 +486,7 @@ func (rh *RuntimeHost) setPaseoBridge(on bool) {
 		rh.stopPaseoBridge("the engine is not Paseo any more")
 		return
 	}
-	b := &rh.paseo
+	b := rh.paseo()
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
 	b.mu.Lock()
@@ -494,34 +494,15 @@ func (rh *RuntimeHost) setPaseoBridge(on bool) {
 	if b.cancel != nil {
 		return
 	}
-	base := rh.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := rh.bridgeContext()
 	done := make(chan struct{})
 	b.cancel, b.done, b.status, b.since, b.tail = cancel, done, "", time.Time{}, nil
 	go rh.paseoBridgeLoop(ctx, done)
 }
 
 func (rh *RuntimeHost) stopPaseoBridge(reason string) {
-	b := &rh.paseo
-	b.lifecycleMu.Lock()
-	defer b.lifecycleMu.Unlock()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.cancel == nil {
-		return
-	}
-	b.cancel()
-	b.cancel = nil
-	done := b.done
-	b.mu.Unlock()
-	<-done
-	b.mu.Lock()
-	if reason != "" {
-		rh.logger.Printf("paseo bridge: stopped (%s)", reason)
-	}
+	b := rh.paseo()
+	rh.stopEngineBridge("paseo", &b.lifecycleMu, &b.mu, &b.cancel, &b.done, reason)
 }
 
 // paseoBridgeNote is node.info's note on a Paseo that answers while its bridge is not connected, "" while the bridge
@@ -529,7 +510,7 @@ func (rh *RuntimeHost) stopPaseoBridge(reason string) {
 // thing it printed (Paseo refusing it, say); else why the last run could not start or ended. In the canonical Chinese
 // of the node-engine catalog, which the hub words in each reader's language (i18n.EngineText).
 func (rh *RuntimeHost) paseoBridgeNote() string {
-	b := &rh.paseo
+	b := rh.paseo()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
@@ -548,29 +529,29 @@ func (rh *RuntimeHost) paseoBridgeNote() string {
 
 // paseoBridgeRunning marks a bridge run that started (on) or ended (off): its lines are kept from the start.
 func (rh *RuntimeHost) paseoBridgeRunning(on bool) {
-	rh.paseo.mu.Lock()
-	defer rh.paseo.mu.Unlock()
+	rh.paseo().mu.Lock()
+	defer rh.paseo().mu.Unlock()
 	if on {
-		rh.paseo.since, rh.paseo.tail = time.Now(), nil
+		rh.paseo().since, rh.paseo().tail = time.Now(), nil
 	} else {
-		rh.paseo.since = time.Time{}
+		rh.paseo().since = time.Time{}
 	}
 }
 
 // paseoBridgeLine keeps a line the bridge printed.
 func (rh *RuntimeHost) paseoBridgeLine(line string) {
-	rh.paseo.mu.Lock()
-	defer rh.paseo.mu.Unlock()
-	if len(rh.paseo.tail) == paseoBridgeTail {
-		rh.paseo.tail = append(rh.paseo.tail[:0], rh.paseo.tail[1:]...)
+	rh.paseo().mu.Lock()
+	defer rh.paseo().mu.Unlock()
+	if len(rh.paseo().tail) == paseoBridgeTail {
+		rh.paseo().tail = append(rh.paseo().tail[:0], rh.paseo().tail[1:]...)
 	}
-	rh.paseo.tail = append(rh.paseo.tail, line)
+	rh.paseo().tail = append(rh.paseo().tail, line)
 }
 
 func (rh *RuntimeHost) setPaseoStatus(s string) {
-	rh.paseo.mu.Lock()
-	rh.paseo.status = s
-	rh.paseo.mu.Unlock()
+	rh.paseo().mu.Lock()
+	rh.paseo().status = s
+	rh.paseo().mu.Unlock()
 }
 
 // paseoBridgeLoop runs the bridge until ctx ends, again after it exits (backing off).
@@ -674,9 +655,9 @@ func (rh *RuntimeHost) runPaseoBridge(ctx context.Context) error {
 	}()
 	select {
 	case err := <-exited:
-		rh.paseo.mu.Lock()
-		said := bridgeErrorLines(rh.paseo.tail)
-		rh.paseo.mu.Unlock()
+		rh.paseo().mu.Lock()
+		said := bridgeErrorLines(rh.paseo().tail)
+		rh.paseo().mu.Unlock()
 		return &paseoExited{err: err, said: said}
 	case <-ctx.Done():
 		_ = osproc.StopGroup(cmd.Process.Pid, false)

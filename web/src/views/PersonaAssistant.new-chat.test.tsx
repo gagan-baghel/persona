@@ -9,7 +9,7 @@ import { setToken } from "../lib/api";
 import { resetManagerChoice } from "../lib/manager-choice";
 import { resetRoster } from "../lib/managers";
 import { reset } from "../lib/store";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -19,7 +19,7 @@ vi.hoisted(() => {
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } },
   });
 });
-vi.mock("./chat/ChatView", () => ({ ChatView: () => <div data-chat-view /> }));
+vi.mock("./shell/chat/ChatView", () => ({ ChatView: () => <div data-chat-view /> }));
 vi.mock("./assistant/Persona", async (load) => ({
   ...await load<typeof import("./assistant/Persona")>(), usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null,
 }));

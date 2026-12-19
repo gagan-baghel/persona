@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ForwardChat } from "../../lib/forward";
 import type { ShareImageSource } from "../../lib/share-image";
 import type { Item } from "../../lib/types";
-import { openShareImage, openShareMessage, openShareSelection } from "./share-image";
+import { openShareImage, openShareMessage, openShareSelection } from "../shell/chat/share-image";
 
 const mountShareImageMock = vi.hoisted(() => vi.fn());
 
-vi.mock("./ExportImage", () => ({
+vi.mock("../shell/chat/ExportImage", () => ({
   mountShareImage: (source: ShareImageSource) => mountShareImageMock(source),
 }));
 

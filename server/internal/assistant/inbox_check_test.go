@@ -32,12 +32,6 @@ func followCheckHub(t *testing.T, checks int) (*inboxHub, *InboxItem, time.Time)
 	return h, it, now
 }
 
-func followCheckItemState(h *inboxHub, it *InboxItem) string {
-	h.Service.inbox.mu.Lock()
-	defer h.Service.inbox.mu.Unlock()
-	return string(itemState(it))
-}
-
 func followCheckNoFailure(t *testing.T, h *inboxHub, it *InboxItem) {
 	t.Helper()
 	h.Service.inbox.mu.Lock()
@@ -77,11 +71,11 @@ func TestInboxCheckSkipsItemsThatMustNotRun(t *testing.T) {
 			h.Service.inbox.mu.Lock()
 			tc.prepare(it, now)
 			h.Service.inbox.mu.Unlock()
-			before := followCheckItemState(h, it)
+			before := stateOf(h, it)
 
 			h.Service.checkInboxFollowUps(context.Background(), InboxAgentConfig{Enabled: true}, now)
 
-			if after := followCheckItemState(h, it); after != before {
+			if after := stateOf(h, it); after != before {
 				t.Fatalf("a skipped item changed:\nbefore %s\nafter  %s", before, after)
 			}
 			if got := len(h.f.sentToAgents()); got != 0 {
@@ -224,11 +218,11 @@ func TestInboxCheckWaitsForConcurrencyCapacity(t *testing.T) {
 	h.Service.inbox.setHandling(busy, HandlingLooking, "", now)
 	h.Service.inbox.mu.Unlock()
 	cfg := InboxAgentConfig{Enabled: true, Concurrency: 1}
-	before := followCheckItemState(h, it)
+	before := stateOf(h, it)
 
 	h.Service.checkInboxFollowUps(context.Background(), cfg, now)
 
-	if after := followCheckItemState(h, it); after != before {
+	if after := stateOf(h, it); after != before {
 		t.Fatalf("the due check ran without capacity:\nbefore %s\nafter  %s", before, after)
 	}
 
@@ -538,9 +532,9 @@ func TestInboxCheckBoundaryAndNoFollow(t *testing.T) {
 	h3.Service.inbox.mu.Lock()
 	it3.Follow = nil
 	h3.Service.inbox.mu.Unlock()
-	before := followCheckItemState(h3, it3)
+	before := stateOf(h3, it3)
 	h3.Service.checkInboxFollowUps(context.Background(), InboxAgentConfig{Enabled: true}, now3)
-	if after := followCheckItemState(h3, it3); after != before {
+	if after := stateOf(h3, it3); after != before {
 		t.Fatalf("an item without a follow changed:\nbefore %s\nafter  %s", before, after)
 	}
 }

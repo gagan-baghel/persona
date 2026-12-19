@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -49,7 +50,7 @@ const retryWithMax = 3
 // computer that is offline or a link that dropped is not the launcher's, nor is Claude Code missing (every Claude Code
 // launcher needs it), nor the request's own refusal.
 func launcherSpecificFailure(err error) bool {
-	if err == nil || transientStartErr(err) || errors.Is(err, errMachineOffline) || models.StartRefused(err) || models.StartStalled(err) {
+	if err == nil || taskapp.TransientStartErr(err) || errors.Is(err, errMachineOffline) || models.StartRefused(err) || models.StartStalled(err) {
 		return false
 	}
 	var re *rpc.Error

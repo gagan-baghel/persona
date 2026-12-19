@@ -209,8 +209,9 @@ func TestExitUseSkipsCLIInMainSpace(t *testing.T) {
 	}
 
 	// Non-main track on CLI route still invokes synchronous exit tagging.
-	if got := s.exitPolicy(ctx, "qa: track text", "qa-plain-1", "qa-plain"); got != strictPolicy {
-		t.Fatalf("non-main track on CLI = %+v, want strict", got)
+	wantSens := TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}
+	if got := s.exitPolicy(ctx, "qa: track text", "qa-plain-1", "qa-plain"); got != wantSens {
+		t.Fatalf("non-main track on CLI = %+v, want %+v", got, wantSens)
 	}
 	if len(devs.runs) != 1 {
 		t.Fatalf("non-main track on CLI made %d model.run calls, want 1", len(devs.runs))
@@ -221,6 +222,7 @@ func TestExitUseSkipsCLIInMainSpace(t *testing.T) {
 func TestConversationUse(t *testing.T) {
 	ctx := context.Background()
 	s, _, _ := infoUseService(t)
+	sens := TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}
 	for sid, want := range map[string]TrackPolicy{"qa-main": {}, "qa-plain-1": {}, "qa-finance-1": strictPolicy, "qa-health-1": strictPolicy} {
 		if got := s.conversationPolicy(ctx, sid); got != want {
 			t.Errorf("%s = %+v, want %+v", sid, got, want)
@@ -229,8 +231,8 @@ func TestConversationUse(t *testing.T) {
 	if err := s.tagConversation(ctx, "qa-main", []string{categoryEmotion}, infoTaggedByModel, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.conversationPolicy(ctx, "qa-main"); got != strictPolicy {
-		t.Errorf("a conversation tagged emotion = %+v, want strict", got)
+	if got := s.conversationPolicy(ctx, "qa-main"); got != sens {
+		t.Errorf("a conversation tagged emotion = %+v, want sensitive", got)
 	}
 	if !s.infoTagConfigured(ctx) {
 		t.Fatal("info.tag has no model")

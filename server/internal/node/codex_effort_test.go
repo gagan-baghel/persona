@@ -473,7 +473,7 @@ func TestCodexAppServerModelSwitchAndPendingFallback(t *testing.T) {
 	}
 
 	// Switching to acme/gpt-5-pro reconciles xhigh -> medium.
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "acme/gpt-5-pro", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "acme/gpt-5-pro", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	up := f.sent("thread/settings/update")
@@ -488,10 +488,10 @@ func TestCodexAppServerModelSwitchAndPendingFallback(t *testing.T) {
 	f.mu.Lock()
 	f.reject, f.rejectCode = "thread/settings/update", -32601
 	f.mu.Unlock()
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "beta/gpt-5-pro", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "beta/gpt-5-pro", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "", "", "xhigh", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "", "", "xhigh", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := paneRow(t, n, remoteRaw); s.Model != "beta/gpt-5-pro" || s.Effort != "xhigh" {
@@ -527,7 +527,7 @@ func TestCodexAppServerPendingNoEffortModelClearsThreadEffort(t *testing.T) {
 	}
 	joinPane(t, n)
 
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "no-effort-model", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "no-effort-model", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.send(ctx, remoteRaw, "run on no-effort", nil, sendOpts{}); err != nil {
@@ -540,7 +540,7 @@ func TestCodexAppServerPendingNoEffortModelClearsThreadEffort(t *testing.T) {
 	if got := threadOf(c, remoteRaw); got.model != "no-effort-model" || got.effort != "" {
 		t.Fatalf("thread settings after no-effort turn/start = model %q effort %q, want no-effort-model / empty", got.model, got.effort)
 	}
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "gamma/o4", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "gamma/o4", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := paneRow(t, n, remoteRaw); s.Model != "gamma/o4" || s.Effort != "medium" {

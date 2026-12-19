@@ -86,6 +86,29 @@ func (c *client) osName() string {
 	return strings.TrimSpace(c.meta.OS.Name)
 }
 
+// helloProtocolRejection is the single post-handshake fail-closed floor re-check. The handshake
+// headers already admitted the socket, but fillVersion lets an explicit nonzero hello value
+// override the seeded handshake value, so a downgrade hidden in client_hello must be caught here
+// before c.meta is replaced or the app is recorded in client_apps. It applies to the same
+// admission-constrained roles as admitClient; link/peer/extension keep their own negotiation.
+// Direct unit callers have no live connection (c.conn == nil) and keep normal metadata handling.
+func helloProtocolRejection(c *client, meta clientMeta) (string, error) {
+	if c.conn == nil || compat.ProtocolExemptRole(c.role) {
+		return "", nil
+	}
+	build, _ := strconv.Atoi(buildText(meta.Build))
+	// No effective floor declaration means no explicit override to re-check; the handshake already enforced presence.
+	if meta.ClientProtocol == 0 && meta.MinHubProtocol == 0 && build == 0 {
+		return "", nil
+	}
+	return requestClient{
+		Platform:       meta.Platform,
+		Build:          build,
+		ClientProtocol: meta.ClientProtocol,
+		MinHubProtocol: meta.MinHubProtocol,
+	}.incompatibility(proto.MinAppBuild, proto.MinClientProtocol)
+}
+
 func (h *Hub) onClientHello(c *client, data []byte) {
 	var msg struct {
 		clientMeta
@@ -130,6 +153,12 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	msg.fillVersion(c.meta)
 	if !i18n.Valid(i18n.Lang(msg.Locale)) {
 		msg.Locale = c.meta.Locale
+	}
+	if code, reason := helloProtocolRejection(c, msg.clientMeta); code != "" {
+		c.mu.Unlock()
+		h.mu.Unlock()
+		h.rejectClientHello(c, code, reason)
+		return
 	}
 	c.canonicalContracts.Store(msg.features[compat.Feature])
 	c.meta = msg.clientMeta

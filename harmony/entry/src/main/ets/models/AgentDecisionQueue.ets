@@ -1,5 +1,6 @@
 import type { ClientModel } from './ClientModel';
 import { Decision, ResourceRow, Wire } from './Wire';
+import { extractDriverDescriptor, resolveDriverDisplayTitle } from '../core/DriverDescriptor';
 import {
   decodeInteractionDecision,
   interactionCanSubmit,
@@ -11,15 +12,14 @@ import {
 } from './InteractionDecision';
 
 // A runtime can host several providers. Its own name alone does not identify which one is asking.
-function previewAgent(data:Record<string,Object>):string {
-  const agent=(Wire.text(data,'agent') || Wire.text(data,'agent_type')).trim();
-  const label=Wire.text(data,'agent_label').trim(),launcher=Wire.text(data,'launcher').trim();
-  const id=(agent || label || launcher).toLowerCase();
-  if (id==='codex' || id==='openai') return 'Codex';
-  if (id==='traex') return 'TRAE CLI';
-  if (['claude','claude-code','claude code'].includes(id)) return 'Claude';
-  if (id==='paseo' && (!label || label.toLowerCase()===id)) return launcher.toLowerCase()===id ? '' : launcher;
-  return label || agent || launcher;
+function previewAgent(data: Record<string, Object>): string {
+  return resolveDriverDisplayTitle({
+    agent: (Wire.text(data, 'agent') || Wire.text(data, 'agent_type')).trim(),
+    agentLabel: Wire.text(data, 'agent_label').trim(),
+    launcher: Wire.text(data, 'launcher').trim(),
+    sourceKind: Wire.text(data, 'source_kind').trim(),
+    driver: extractDriverDescriptor(data)
+  }, 'compact');
 }
 
 export class AgentDecisionCard {
@@ -223,6 +223,7 @@ export class AgentDecisionQueue {
         const senderErr=outboundSenderErrorKey(errStatus, errCode, errBody, errMsg);
         this.error=Wire.bool(data,'resultUnknown') ? 'result_unknown' : Wire.bool(data,'resultPending') ? 'pending' :
           senderErr ? senderErr :
+          errStatus === 410 ? 'request_updated' :
           ['secret_handoff_elsewhere','secret_run_env_elsewhere','secret_run_card_only','secret_handoff_card_only','outbound_card_only'].includes(errCode) ? errCode : 'failed';
       }
     } finally {

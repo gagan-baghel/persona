@@ -180,13 +180,7 @@ func TestUSM07SpaceProgress(t *testing.T) {
 	if !slices.ContainsFunc(dirs, func(d prompts.BriefDirection) bool { return d.Scope == "space" && d.SpaceSlug == "space-alpha" }) {
 		t.Fatal(dirs)
 	}
-	s.trackReg.mu.Lock()
-	for i := range s.trackReg.list {
-		if s.trackReg.list[i].Slug == "space-alpha" {
-			s.trackReg.list[i].Config.SpacePrivacy = true
-		}
-	}
-	s.trackReg.mu.Unlock()
+	privateSpace(s, "space-alpha")
 	if got := s.directionClearSnapshot(ctx, "server", "lead-space"); !strings.Contains(got, "sample internal title") {
 		t.Fatal(got)
 	}

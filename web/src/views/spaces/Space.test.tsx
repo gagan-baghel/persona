@@ -56,9 +56,9 @@ vi.mock("../../lib/api", async (orig) => {
 const composer = vi.hoisted(() => ({
   onSend: null as null | ((out: { text: string; images: unknown[] }) => Promise<boolean>),
 }));
-vi.mock("../chat/ChatView", () => ({ ChatView: ({ headerActions }: { headerActions?: React.ReactNode }) => <div>{headerActions}</div> }));
+vi.mock("../shell/chat/ChatView", () => ({ ChatView: ({ headerActions }: { headerActions?: React.ReactNode }) => <div>{headerActions}</div> }));
 vi.mock("../chat/ModelPill", () => ({ AssistantModelPill: () => <span data-testid="space-model-pill">model-pill</span> }));
-vi.mock("../chat/Composer", () => ({
+vi.mock("../shell/chat/Composer", () => ({
   Composer: ({ onSend, trailing }: { onSend: (out: { text: string; images: unknown[] }) => Promise<boolean>; trailing?: React.ReactNode }) => {
     composer.onSend = onSend;
     return <div data-testid="space-composer">{trailing}</div>;

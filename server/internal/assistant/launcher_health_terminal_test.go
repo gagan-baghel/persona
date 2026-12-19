@@ -194,7 +194,7 @@ func TestLauncherHealthLeavesSwitchesOut(t *testing.T) {
 		t.Fatalf("a failed start: %+v", h)
 	}
 	switching := proto.Session{SessionID: "a1", Launcher: "work", Starting: true, Status: proto.StatusIdle,
-		PendingSwitch: &proto.PendingSwitch{Launcher: "work", At: time.Now()}}
+		SessionPending: &proto.SessionPending{PendingSwitch: &proto.PendingSwitch{Launcher: "work", At: time.Now()}}}
 	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{switching}})
 	back := proto.Session{SessionID: "a1", Launcher: "claude", Status: proto.StatusIdle}
 	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{back}})

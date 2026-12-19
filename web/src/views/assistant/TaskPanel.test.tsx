@@ -32,7 +32,7 @@ import {
   uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
   type UIPlacementVisibility,
 } from "../../lib/ui-placements-wire";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { Toasts } from "../../ui/atoms";
 import { TASKS_DETAIL_TOOLBAR_REGION, TASKS_ROLE_PIPELINE } from "../tasks/tasks-detail-toolbar-placements";
 
@@ -76,7 +76,9 @@ beforeEach(() => {
   servedListRow = undefined;
   placementsState.value = undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (servedTodo.pr_url && String(url).endsWith(`/todos/${servedTodo.id}/repositories`)) {
+    const isLegacyOrTask = (suffix: string) =>
+      String(url).endsWith(`/todos/${servedTodo.id}${suffix}`) || String(url).endsWith(`/tasks/${servedTodo.id}${suffix}`);
+    if (servedTodo.pr_url && isLegacyOrTask("/repositories")) {
       return new Response("not found", { status: 404 });
     }
     if (init?.method === "PATCH" && String(url).endsWith(`/todos/${servedTodo.id}`)) {
@@ -85,10 +87,10 @@ beforeEach(() => {
       return new Response(JSON.stringify({ todo: servedTodo }), { headers: { "Content-Type": "application/json" } });
     }
     return new Response(JSON.stringify(
-      String(url).endsWith(`/todos/${servedTodo.id}/repositories`)
+      isLegacyOrTask("/repositories")
         ? { schema_version: 1, manager: defaultManager(), todo_id: servedTodo.id, revision: 0, repositories: [] }
-        : String(url).endsWith(`/todos/${servedTodo.id}`) ? { todo: servedTodo }
-        : String(url).includes("/todos") ? { todos: [servedListRow ?? servedTodo] }
+        : String(url).endsWith(`/todos/${servedTodo.id}`) || String(url).endsWith(`/tasks/${servedTodo.id}`) ? { todo: servedTodo }
+        : String(url).includes("/todos") || String(url).includes("/tasks/") ? { todos: [servedListRow ?? servedTodo] }
         : String(url).includes("/feed") ? { items: [], plans: servedPlans }
           : String(url).includes("/items") ? { items: [], to_seq: 0 } : {},
     ), { headers: { "Content-Type": "application/json" } });
@@ -224,7 +226,7 @@ it("answers a rolled-up step's decision from its task panel", async () => {
   await act(async () => option!.click());
   const writes = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
   expect(writes.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-    [`/api/v1/todos/${step.id}/accept`, { asked_at: at, option: "Stable" }],
+    [`/api/v1/tasks/${step.id}/accept`, { asked_at: at, option: "Stable" }],
   ]);
 });
 
@@ -600,7 +602,7 @@ describe("task panel dispatch feedback (#7552)", () => {
       expect(panelText()).toContain(t("assistant-taskpanel.retry"));
       await act(async () => instead!.click());
       await settle();
-      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/todos/failed-launcher/retry") && init?.method === "POST");
+      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/tasks/failed-launcher/retry") || String(url).endsWith("/todos/failed-launcher/retry") && init?.method === "POST");
       expect(post?.[1]?.body).toBe(JSON.stringify({ launcher: "claude" }));
     } finally {
       getState().features = features;
@@ -624,7 +626,7 @@ describe("task panel dispatch feedback (#7552)", () => {
       expect(panelText()).toContain(t("assistant-taskpanel.retry"));
       await act(async () => choice()!.click());
       await settle();
-      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/todos/failed-question/start/answer") && init?.method === "POST");
+      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/tasks/failed-question/start/answer") || String(url).endsWith("/todos/failed-question/start/answer") && init?.method === "POST");
       expect(post?.[1]?.body).toBe(JSON.stringify({ choice: "enter" }));
     } finally {
       getState().features = features;

@@ -604,7 +604,7 @@
   },
   "task_get/en": {
     "Name": "task_get",
-    "Description": "Read a task's state, runs and review criteria by ID. Use task_list to find the ID.",
+    "Description": "Read task state, criteria and progress by ID. view defaults to summary; use full for complete notes or history. Use task_list for IDs.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -614,13 +614,20 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "full"
+          ]
         }
       }
     }
   },
   "task_get/ja": {
     "Name": "task_get",
-    "Description": "ID でタスクの状態、実行状況、レビュー基準を確認します。ID が不明なら task_list を使います。",
+    "Description": "ID で状態・基準・進捗を確認。view は既定 summary、full で完全なメモと履歴。ID 不明は task_list。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -630,13 +637,20 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "full"
+          ]
         }
       }
     }
   },
   "task_get/zh-Hans": {
     "Name": "task_get",
-    "Description": "按 ID 查看任务状态、运行情况和验收标准。可用 task_list 查找 ID。",
+    "Description": "按 ID 读任务；默认 summary，full 完整。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -646,6 +660,13 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "full"
+          ]
         }
       }
     }
@@ -835,7 +856,7 @@
   },
   "task_list/en": {
     "Name": "task_list",
-    "Description": "List tasks by latest update. The default active filter shows open tasks. Search titles or notes case-insensitively with query. Pass next_cursor as cursor for the next page. Counts cover all visible tasks.",
+    "Description": "List by latest update (open by default). query searches titles and notes case-insensitively; pass next_cursor as cursor for the next page.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -867,7 +888,7 @@
   },
   "task_list/ja": {
     "Name": "task_list",
-    "Description": "タスクを更新の新しい順に一覧表示します。既定の active は未完了のタスクを表示します。query はタイトルとメモを大文字・小文字を区別せずに検索します。次のページには next_cursor を cursor に指定します。件数は見える全タスクの集計です。",
+    "Description": "更新順に一覧表示（既定は未完了）。query はタイトルとメモを大文字小文字を区別せず検索し、next_cursor を cursor に渡して次へ。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -899,7 +920,7 @@
   },
   "task_list/zh-Hans": {
     "Name": "task_list",
-    "Description": "按最近更新时间列出任务。默认 active 显示开放任务。query 按标题或备注搜索，不区分大小写。翻页时将 next_cursor 传给 cursor。计数涵盖全部可见任务。",
+    "Description": "按更新排序，默认未完成；query 忽略大小写搜标题/备注；next_cursor→cursor 翻页。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,

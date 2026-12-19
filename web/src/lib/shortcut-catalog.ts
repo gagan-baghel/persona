@@ -11,7 +11,6 @@ import {
   formatChord,
   LOCAL_SHORTCUTS as STRUCTURAL_LOCAL_SHORTCUTS,
   modName,
-  parseChord,
   reservedWhy,
   type Bindings,
   type Check,
@@ -39,7 +38,8 @@ export function checkBinding(id: string, pressed: (Chord & { mod: boolean }) | n
   if (!pressed.mod) return { ok: false, reason: "mod", message: t("lib-shortcuts.check_mod", { mod: modName(platform) }) };
   const def = shortcutDef(id);
   let chord = chordText(pressed);
-  if (def && parseChord(def.chord)?.key === DIGITS) {
+  // by the command, not its default chord: in a browser tab the computers' command has none (shortcuts.ts machineChord)
+  if (def?.digits) {
     if (!/^[1-9]$/.test(pressed.key)) return { ok: false, reason: "digits", message: t("lib-shortcuts.check_digits") };
     chord = chordText({ ...pressed, key: DIGITS });
   }

@@ -23,6 +23,7 @@ func TestNewSegment(t *testing.T) {
 		change               func(*proto.Session)
 	}{
 		{"summary", "lead-multi", request, "", nil},
+		{"reference", "lead-multi", strings.Replace(request, "summary", "reference", 1), "", nil},
 		{"none", "lead-multi", strings.Replace(request, "summary", "none", 1), "", nil},
 		{"working", "lead-multi", request, "", func(s *proto.Session) { s.Status = proto.StatusWorking }},
 		{"compacting", "lead-multi", request, "", func(s *proto.Session) { s.Compaction = &proto.Compaction{State: proto.CompactionRunning} }},
@@ -51,7 +52,7 @@ func TestNewSegment(t *testing.T) {
 			}
 			w := post(tc.body)
 			ops := store.startedSwitches()
-			if tc.name != "summary" && tc.name != "none" {
+			if tc.name != "reference" && tc.name != "summary" && tc.name != "none" {
 				if w.Code < 400 || len(ops) != 0 {
 					t.Fatalf("unexpected rotation: %d %s %+v", w.Code, w.Body, ops)
 				}
@@ -75,6 +76,51 @@ func TestNewSegment(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A settled offline source is still a valid fresh-segment source: the rotation starts a new empty runtime and its
+// handoff already degrades to persisted history when the source process is unreachable. The carry-specific admission
+// guard must not reject offline rows (the hub projects a vanished physical segment as an offline logical row), while
+// an unknown state stays fail-closed.
+func TestNewSegmentSettledOffline(t *testing.T) {
+	for _, carry := range []string{"summary", "reference", "none"} {
+		t.Run("offline-"+carry, func(t *testing.T) {
+			s, hub, store := newHandoffFixture(t, false, assistantwire.ModelBinding{})
+			row := proto.Session{MachineID: "server", SessionID: "lead-multi", Assistant: true, Agent: "codex", Launcher: "codex",
+				Status: proto.StatusOffline, State: proto.StateOffline, Model: "example-model", Effort: "high"}
+			hub.sessions[[2]string{"server", "lead-multi"}] = row
+			body := `{"operation_id":"rotate","expected_epoch":1,"machine_id":"server","carry":"` + carry + `"}`
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/lead-multi/new-segment", strings.NewReader(body))
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("offline %s must start a fresh segment: %d %s", carry, w.Code, w.Body)
+			}
+			ops := store.startedSwitches()
+			if len(ops) != 1 {
+				t.Fatalf("expected one switch, got %d", len(ops))
+			}
+			req := decodeSwitchReq(t, ops[0])
+			if !req.FreshSegment || string(req.Carry) != carry || req.Launcher != row.Launcher {
+				t.Fatalf("lost the request: %+v", req)
+			}
+		})
+	}
+
+	t.Run("unknown-still-refused", func(t *testing.T) {
+		s, hub, store := newHandoffFixture(t, false, assistantwire.ModelBinding{})
+		hub.sessions[[2]string{"server", "lead-multi"}] = proto.Session{
+			MachineID: "server", SessionID: "lead-multi", Assistant: true, Agent: "codex", Launcher: "codex",
+			Status: proto.StatusUnknown,
+		}
+		body := `{"operation_id":"rotate","expected_epoch":1,"machine_id":"server","carry":"summary"}`
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/lead-multi/new-segment", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code < 400 || len(store.startedSwitches()) != 0 {
+			t.Fatalf("unknown state must stay refused: %d %s ops=%d", w.Code, w.Body, len(store.startedSwitches()))
+		}
+	})
 }
 
 // A lost response can be retried after preparation supplied a default permission mode.
@@ -115,10 +161,26 @@ func TestNewSegmentReplayAfterActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("active")
+	checkBoundary := func() {
+		t.Helper()
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/assistant/conversations/chat/segments?machine_id=server", nil))
+		var state struct {
+			Reference bool                      `json:"reference_carry"`
+			Sections  []db.FreshSessionBoundary `json:"fresh_sessions"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || !state.Reference ||
+			len(state.Sections) != 1 || state.Sections[0].Ordinal != 2 || state.Sections[0].AfterSeq != 1 ||
+			state.Sections[0].Kind != "summary" || state.Sections[0].StartedAt.IsZero() {
+			t.Fatalf("missing manual boundary: %d %s", w.Code, w.Body)
+		}
+	}
+	checkBoundary()
 	if ok, err := store.AcceptIdleConversationSwitch(ctx, "server", "chat", "rotate", 1); err != nil || !ok {
 		t.Fatalf("accept: %v, %v", ok, err)
 	}
 	check("accepted")
+	checkBoundary()
 	for _, changed := range []string{strings.Replace(body, "summary", "none", 1), strings.Replace(body, `epoch":1`, `epoch":2`, 1)} {
 		if w := post(changed); w.Code < 400 {
 			t.Fatalf("accepted changed intent: %s", changed)

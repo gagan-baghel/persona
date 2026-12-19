@@ -76,9 +76,9 @@ func builtinAgyInboxHello(instance string, capOverrides map[string]any) map[stri
 
 func dialBuiltinAgyForInbox(t *testing.T, n *Node, instance string, capOverrides map[string]any) (*fakeRuntime, *runtimeConn) {
 	t.Helper()
-	n.runtimeHost.agy.mu.Lock()
-	n.runtimeHost.agy.instance = instance
-	n.runtimeHost.agy.mu.Unlock()
+	n.runtimeHost.agy().mu.Lock()
+	n.runtimeHost.agy().instance = instance
+	n.runtimeHost.agy().mu.Unlock()
 	fr := dialRuntime(t, n, builtinAgyInboxHello(instance, capOverrides))
 	var conn *runtimeConn
 	waitFor(t, "built-in agy registered", func() bool {
@@ -405,9 +405,9 @@ func TestAgyInboxTrustGateRefusesUnverifiedRuntimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n, hub := runtimeNode(t)
 			assistantHub(hub)
-			n.runtimeHost.agy.mu.Lock()
-			n.runtimeHost.agy.instance = tc.builtinInst
-			n.runtimeHost.agy.mu.Unlock()
+			n.runtimeHost.agy().mu.Lock()
+			n.runtimeHost.agy().instance = tc.builtinInst
+			n.runtimeHost.agy().mu.Unlock()
 			hello := builtinAgyInboxHello(tc.helloInst, tc.capOverrides)
 			hello["companion_hash"] = builtinAgyPackageHash() // Exercise origin attestation independently of companion version.
 			fr := dialRuntime(t, n, hello)
@@ -1171,9 +1171,9 @@ func TestAgyInboxAdversarialLifecycleAndMajorInvariants(t *testing.T) {
 		}
 
 		// Revoke inbox trust (change builtin instance) -> CodeLauncherIncompatible and zero mutation.
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = "different-instance"
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = "different-instance"
+		n.runtimeHost.agy().mu.Unlock()
 		err := n.updateModes(context.Background(), sid, "acceptEdits", "", nil, nil, nil)
 		var re *rpc.Error
 		if !errors.As(err, &re) || re.Code != proto.CodeLauncherIncompatible {
@@ -1377,15 +1377,15 @@ func TestAgyInboxAdversarialLifecycleAndMajorInvariants(t *testing.T) {
 		}
 
 		// GO-MINOR-3: runtimeSupportsInbox rejects built-in agy when recorded agy.pid mismatches conn.pid
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.pid = os.Getpid() + 999999
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().pid = os.Getpid() + 999999
+		n.runtimeHost.agy().mu.Unlock()
 		if n.runtimeSupportsInbox(conn) {
 			t.Fatal("runtimeSupportsInbox accepted conn whose PID mismatched recorded builtin agy PID")
 		}
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.pid = os.Getpid()
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().pid = os.Getpid()
+		n.runtimeHost.agy().mu.Unlock()
 		if !n.runtimeSupportsInbox(conn) {
 			t.Fatal("runtimeSupportsInbox rejected conn with matching recorded builtin agy PID")
 		}
@@ -1634,9 +1634,9 @@ func TestAgyInboxCompactionAttestationAndFailClosed(t *testing.T) {
 		mu.Lock()
 		sends = nil
 		mu.Unlock()
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = "revoked-instance"
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = "revoked-instance"
+		n.runtimeHost.agy().mu.Unlock()
 		_, err := n.startRuntimeCompactionLocked(context.Background(), conn, preSID, true, true, false)
 		var re *rpc.Error
 		if !errors.As(err, &re) || re.Code != proto.CodeLauncherIncompatible {
@@ -2171,7 +2171,7 @@ func TestAgyInboxOriginTokenTTLQueueTimeoutAndRetry(t *testing.T) {
 			t.Fatalf("consumeOriginStart = (%v, %v)", consumedRec, err)
 		}
 		n.runtimes.revokeOriginStartsForSession(conn, sid)
-		if err := n.runtimes.bindAttestedAssistantWorkerWithEpoch(conn, sid, workerPID, false, true, consumedRec.epoch); !errors.Is(err, errOriginTokenRevoked) {
+		if err := n.runtimes.bindAttestedAssistantWorkerWithEpoch(conn, sid, workerPID, false, true, consumedRec.Epoch()); !errors.Is(err, errOriginTokenRevoked) {
 			t.Fatalf("bindAttestedAssistantWorkerWithEpoch after revocation = %v, want errOriginTokenRevoked", err)
 		}
 

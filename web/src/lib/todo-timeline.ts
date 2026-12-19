@@ -1,5 +1,6 @@
-import { api, ApiError, enc } from "./api";
+import { ApiError, enc } from "./api";
 import { ownerHeaders } from "./manager-choice";
+import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import type { TodoRound, TodoTimeline } from "./todo-view-wire";
 
 const TIMELINE_PAGE_LIMIT = 100;
@@ -51,8 +52,18 @@ export async function fetchTodoTimeline(
   signal?: AbortSignal,
   options: Omit<TodoTimelineReadOptions, "signal"> = {},
 ): Promise<TodoTimeline | null> {
-  const path = `/todos/${enc(todoId)}/timeline`;
-  const headers = ownerHeaders(options.manager);
+  const encodedId = enc(todoId);
+  // W2-S3 (#34925): /tasks/{id}/rounds is the canonical paged conversation-rounds endpoint with the same
+  // {rounds,more} wire shape as the legacy /todos/{id}/timeline. It is a different contract from
+  // /tasks/{id}/timeline, which serves the Core lifecycle event stream {id, manager, events} (readTaskTimeline in
+  // features/tasks/api.ts): a 200 from that route has no rounds field and must never feed this reader.
+  const taskPath = `/tasks/${encodedId}/rounds`;
+  // N-1 hubs and older managers only know the legacy route. apiTaskTwin replays it once, solely when the new route is
+  // provably absent before its handler ran (a non-JSON/standard-text 404, or the tasks_contracts_unavailable gate).
+  const legacyPath = `/todos/${encodedId}/timeline`;
+  // An explicit manager keeps the existing ownerHeaders semantics; otherwise reuse the list-stamped owner note so the
+  // /tasks relay selects the right manager (the legacy /todos route could resolve ownership from its table).
+  const headers = options.manager ? ownerHeaders(options.manager) : taskOwnerHeaders(encodedId);
   // Pages newest-first by fetch order (latest page first, then older windows); reversed at the end to oldest-first.
   const pages: TodoRound[][] = [];
   let before = options.before;
@@ -61,7 +72,9 @@ export async function fetchTodoTimeline(
   for (;;) {
     try {
       for (;;) {
-        const raw = await api<unknown>(path, { query: query(before), headers, signal });
+        const raw = await apiTaskTwin<unknown>(taskPath, legacyPath, {
+          query: query(before), signal, ...(headers ? { headers } : {}),
+        });
         const page = normalizeTimeline(raw);
         // An empty page, or one whose oldest round is the cursor just asked with, means no older data is coming: stop
         // without merging a duplicate instead of paging in a loop.

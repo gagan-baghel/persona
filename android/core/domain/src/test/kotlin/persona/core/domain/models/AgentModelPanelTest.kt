@@ -2,9 +2,16 @@ package persona.core.domain.models
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.BuiltinDrivers
+import persona.core.contracts.DriverBehaviorsWire
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverEffortLevel
+import persona.core.contracts.DriverFamily
+import persona.core.contracts.DriverRuntimeWire
 import persona.core.contracts.PendingSwitch
 import persona.core.contracts.Session
 import persona.core.contracts.ServiceTier
@@ -467,5 +474,70 @@ class AgentModelPanelTest {
             assertFalse("expected canSwitchModel=false for $other", AgentModelPanel.canSwitchModel(other))
             assertEquals(false to false, AgentModelPanel.switches(other))
         }
+    }
+
+    @Test fun driverDescriptorControlsEngineEffortsAndTypedModelWithoutDefaultingUnknownToClaude() {
+        val futureDriver = DriverDescriptorWire(
+            family = DriverFamily.Unknown("future-driver"),
+            runtimeId = "rt-future",
+            displayName = "Future Agent",
+            aliases = listOf("future-cli"),
+            effortLevels = listOf(DriverEffortLevel.Low, DriverEffortLevel.High, DriverEffortLevel.Unknown("turbo")),
+            runtime = DriverRuntimeWire(managed = true),
+            behaviors = DriverBehaviorsWire(modelCatalog = true),
+        )
+        val futureSession = Session(
+            machineId = "m1", sessionId = "s-future", agent = null, launcher = "future-cli",
+            model = "future-1", status = "idle", state = "idle", sourceKind = "runtime",
+            capabilities = SessionCapabilities(read = true, send = true, model = true),
+            driver = futureDriver,
+        )
+        assertEquals("rt-future", AgentModelPanel.engine(futureSession))
+        assertTrue(AgentModelPanel.typedModelOffered("rt-future", null, futureDriver))
+        assertFalse(AgentModelPanel.typedModelOffered("rt-future", null, futureDriver.copy(runtime = DriverRuntimeWire(managed = false))))
+        assertFalse(AgentModelPanel.typedModelOffered("traex", null, BuiltinDrivers.Traex))
+
+        val futureLaunchers = listOf(AgentLauncher("future-cli", agentType = "future-driver", driver = futureDriver))
+        val panel = AgentModelPanel.panel(futureSession, futureLaunchers, { ModelList(read = true, list = null) }, emptySet())
+        val provider = panel.providers.single()
+        assertEquals("rt-future", provider.engine)
+        assertEquals("Future Agent", provider.name)
+        assertTrue(provider.typable)
+        // Unknown effort token "turbo" is filtered out; known descriptor efforts survive.
+        assertEquals(listOf("low", "high"), provider.models?.single()?.efforts)
+    }
+
+    // #33387 review P2: a shared descriptor runtime_id such as "paseo" must not collapse distinct Paseo providers
+    // (grok, kimi) into one engine; each stays keyed by its launcher id so cross-provider switches keep the engine flow.
+    @Test fun paseoProvidersKeepPerProviderEngineEvenWithSharedDescriptorRuntimeId() {
+        val paseoRuntime = DriverDescriptorWire(
+            family = DriverFamily.Unknown("paseo-provider"),
+            runtimeId = "paseo",
+            displayName = "Paseo",
+        )
+        val grok = Session(
+            machineId = "m1", sessionId = "grok-1", agent = "paseo", launcher = "grok",
+            agentLabelHint = "My Grok", status = "idle", state = "idle", sourceKind = "runtime",
+            capabilities = SessionCapabilities(read = true, send = true), driver = paseoRuntime,
+        )
+        val kimi = grok.copy(sessionId = "kimi-1", launcher = "kimi", agentLabelHint = "Kimi")
+
+        assertEquals("grok", AgentModelPanel.engine(grok))
+        assertEquals("kimi", AgentModelPanel.engine(kimi))
+        assertNotEquals(AgentModelPanel.engine(grok), AgentModelPanel.engine(kimi))
+        assertEquals("grok", AgentModelPanel.launcherEngine("grok", "paseo", paseoRuntime))
+        assertEquals("kimi", AgentModelPanel.launcherEngine("kimi", "paseo", paseoRuntime))
+
+        // The panel groups the two providers under distinct engines despite the shared runtime id.
+        val launchers = listOf(
+            AgentLauncher("grok", agentType = "paseo", driver = paseoRuntime),
+            AgentLauncher("kimi", agentType = "paseo", driver = paseoRuntime),
+        )
+        val panel = AgentModelPanel.panel(
+            grok, launchers,
+            { ModelList(read = true, list = LauncherModels("paseo", listOf(AgentModel("grok-5", "Grok 5")))) },
+            emptySet(),
+        )
+        assertEquals(listOf("grok", "kimi"), panel.providers.map { it.engine })
     }
 }

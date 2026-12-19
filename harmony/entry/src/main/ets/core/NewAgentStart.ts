@@ -5,6 +5,13 @@
  */
 
 import { conversationPermissionModes } from './PhoneSettingsPermissions.ts';
+import {
+  DRIVER_FAMILY_CODEX,
+  DRIVER_FAMILY_TRAEX,
+  parseDriverDescriptor,
+  resolveDriver
+} from './DriverDescriptor.ts';
+import type { DriverDescriptorWire } from './DriverDescriptor.ts';
 
 export type AgentStartBlockerKind =
   | 'hubOffline'
@@ -85,6 +92,8 @@ export interface NewAgentLauncherMeta {
   readonly agentType?: string;
   readonly source?: string;
   readonly permissionModes?: readonly string[];
+  readonly promptOptional?: boolean;
+  readonly driver?: DriverDescriptorWire | Record<string, Object>;
 }
 
 export interface NewAgentPermissionChoice {
@@ -317,16 +326,39 @@ export function isNativeOmpLauncher(launcher: NewAgentLauncherMeta | undefined):
 
 export function isTerminalTraexLauncher(launcher: NewAgentLauncherMeta | undefined): boolean {
   if (!launcher) return false;
-  const runtime = (launcher.agentType || launcher.agent || '').trim().toLowerCase();
   const source = (launcher.source || '').trim().toLowerCase();
-  return runtime === 'traex' && (source === 'zshrc' || source === '');
+  const parsed = launcher.driver ? parseDriverDescriptor(launcher.driver as Object) : undefined;
+  const resolved = resolveDriver({
+    agent: launcher.agentType || launcher.agent,
+    launcher: launcher.name,
+    driver: parsed
+  });
+  if (parsed && parsed.refuses_start_permission_modes === true && resolved.family === DRIVER_FAMILY_TRAEX) {
+    return source === 'zshrc' || source === '';
+  }
+  return resolved.family === DRIVER_FAMILY_TRAEX && (source === 'zshrc' || source === '');
 }
 
 export function isCodexLauncher(launcher: NewAgentLauncherMeta | undefined): boolean {
   if (!launcher) return false;
-  const runtime = (launcher.agentType || launcher.agent || '').trim().toLowerCase();
-  const name = launcher.name.trim().toLowerCase();
-  return runtime === 'codex' || name === 'codex' || name === 'codex-app';
+  const resolved = resolveDriver({
+    agent: launcher.agentType || launcher.agent,
+    launcher: launcher.name,
+    driver: launcher.driver
+  });
+  return resolved.family === DRIVER_FAMILY_CODEX;
+}
+
+export function supportsFirstMessageDirectStart(launcher: NewAgentLauncherMeta | undefined): boolean {
+  if (!launcher) return false;
+  // prompt_optional is an omitempty bool on the wire (server/internal/proto/launcher.go):
+  // an absent key is the zero value false, so only an explicit true lets a Codex
+  // launcher start without a first message. The family descriptor's
+  // behaviors.first_message_direct_start is a family default and must not supply the
+  // missing per-launcher value: codex-app omits the flag and the node rejects a blank
+  // start with codex_needs_prompt. Non-Codex launchers keep their existing default.
+  if (launcher.promptOptional === true) return true;
+  return !isCodexLauncher(launcher);
 }
 
 export function supportsFirstMessageAttachments(launcher: NewAgentLauncherMeta | undefined): boolean {
@@ -337,10 +369,33 @@ export function supportsFirstMessageAttachments(launcher: NewAgentLauncherMeta |
 
 /**
  * Listed permission modes offered on New Agent beside `""` (Use Launcher's).
- * Aligns with `apple/Persona/Views/NewChat/StartModes.swift`.
+ * Aligns with `apple/Persona/Views/NewChat/StartModes.swift` and `DriverDescriptorWire`.
  */
 export function resolveNewAgentPermissionModes(launcher: NewAgentLauncherMeta | undefined): NewAgentPermissionChoice[] {
-  if (isTerminalTraexLauncher(launcher) || isNativeOmpLauncher(launcher)) {
+  if (isNativeOmpLauncher(launcher)) {
+    return [];
+  }
+  const parsed = launcher?.driver ? parseDriverDescriptor(launcher.driver as Object) : undefined;
+  if (parsed) {
+    if (parsed.refuses_start_permission_modes === true) return [];
+    const explicit = launcher?.permissionModes || [];
+    const sourceModes: readonly string[] = explicit.length > 0
+      ? explicit
+      : resolveDriver({ agent: launcher?.agentType || launcher?.agent, launcher: launcher?.name, driver: parsed }).permissionModes;
+    if (sourceModes.length > 0) {
+      const out: NewAgentPermissionChoice[] = [];
+      for (const mode of sourceModes) {
+        if (!mode || mode === 'launcher_default') continue;
+        if (conversationPermissionModes.includes(mode)) {
+          out.push({ id: mode });
+        } else {
+          out.push({ id: mode, customLabel: mode });
+        }
+      }
+      return out;
+    }
+  }
+  if (isTerminalTraexLauncher(launcher)) {
     return [];
   }
   const listed = launcher?.permissionModes || [];
@@ -565,4 +620,144 @@ export class AgentReconnectRetryCoordinator {
     }
     return false;
   }
+}
+
+export interface FailedLaunchDiscardInput {
+  readonly hasFailure: boolean;
+  readonly creating: boolean;
+  readonly uncertain: boolean;
+  readonly desktopSetupIncomplete: boolean;
+  readonly definitive?: boolean;
+  readonly operationBlocked?: boolean;
+}
+
+export interface UnsentFailedLaunchContentInput {
+  readonly prompt: string;
+  readonly stagedAttachmentCount: number;
+  readonly hasForwardedContent: boolean;
+}
+
+export interface AgentLaunchFailureInput {
+  readonly message: string;
+  readonly code?: string;
+  readonly status?: number;
+  readonly resultUnknown?: boolean;
+  readonly resultPending?: boolean;
+  readonly operationBlocked?: boolean;
+}
+
+export interface AgentLaunchFailureClassification {
+  readonly uncertain: boolean;
+  readonly desktopSetupIncomplete: boolean;
+  readonly definitive: boolean;
+}
+
+export interface AgentLaunchDiscardSnapshot {
+  readonly ownerScope: string;
+  readonly generation: number;
+  readonly formRevision: number;
+  readonly draftKey: string;
+  readonly fingerprint: string;
+}
+
+export function matchesDiscardSnapshot(
+  snapshot: AgentLaunchDiscardSnapshot,
+  current: AgentLaunchDiscardSnapshot
+): boolean {
+  return snapshot.ownerScope === current.ownerScope &&
+    snapshot.generation === current.generation &&
+    snapshot.formRevision === current.formRevision &&
+    snapshot.draftKey === current.draftKey &&
+    snapshot.fingerprint === current.fingerprint;
+}
+
+const DEFINITIVE_LAUNCH_ERROR_CODES: Set<string> = new Set<string>([
+  'codex_needs_prompt',
+  'agent_speed_invalid',
+  'launcher_missing',
+  'worktree_path_taken',
+  'invalid_directory',
+  'invalid_cwd',
+  'invalid_launcher',
+  'invalid_model',
+  'invalid_effort',
+  'invalid_permission_mode',
+  'invalid_prompt',
+  'invalid_worktree',
+  'folder_not_found',
+  'folder_invalid',
+  'permission_denied',
+  'forbidden',
+  'bad_request',
+  'quota_exceeded'
+]);
+
+const UNCERTAIN_LAUNCH_ERROR_RE: RegExp =
+  /(result_unknown|unknown|pending|timeout|timed_out|etimedout|econnreset|network|offline|connection_lost|conn_reset|uncertain|socket|fetch_failed|aborted)/i;
+
+/**
+ * Fail-closed classifier for failed Agent launches (#34321).
+ * Discard is permitted ONLY when the launch failure is definitively rejected before start
+ * (confirmed non-uncertain 4xx in {400, 401, 403, 404, 422}, or an exact recognized pre-start rejection code).
+ * Any unknown, pending, blocked, 409/425/499, network/transport, malformed response, or unrecognized failure
+ * stays non-discardable.
+ */
+export function classifyAgentLaunchFailure(
+  error: AgentLaunchFailureInput | string,
+  operationBlocked: boolean = false
+): AgentLaunchFailureClassification {
+  const input: AgentLaunchFailureInput = typeof error === 'string'
+    ? { message: error, operationBlocked }
+    : error;
+  const msg = (input.message || '').trim().toLowerCase();
+  const code = (input.code || '').trim().toLowerCase();
+  const status = typeof input.status === 'number' && Number.isFinite(input.status) ? Math.floor(input.status) : 0;
+  const blocked = input.operationBlocked === true || operationBlocked === true;
+  const desktopSetupIncomplete =
+    code === 'desktop_setup_incomplete' ||
+    code.includes('desktop_setup') ||
+    msg === 'desktop_setup_incomplete' ||
+    msg.includes('desktop_setup');
+  const explicitUncertain = blocked ||
+    input.resultUnknown === true ||
+    input.resultPending === true ||
+    status === 408 ||
+    status === 409 ||
+    status === 425 ||
+    status === 429 ||
+    status === 499 ||
+    status >= 500 ||
+    UNCERTAIN_LAUNCH_ERROR_RE.test(code) ||
+    UNCERTAIN_LAUNCH_ERROR_RE.test(msg);
+  if (desktopSetupIncomplete) {
+    return { uncertain: explicitUncertain, desktopSetupIncomplete: true, definitive: false };
+  }
+  if (explicitUncertain) {
+    return { uncertain: true, desktopSetupIncomplete: false, definitive: false };
+  }
+  const definitiveStatus = status === 400 || status === 401 || status === 403 || status === 404 || status === 422;
+  const definitiveCode = (!!code && DEFINITIVE_LAUNCH_ERROR_CODES.has(code)) ||
+    (!!msg && DEFINITIVE_LAUNCH_ERROR_CODES.has(msg));
+  if (definitiveStatus || definitiveCode) {
+    return { uncertain: false, desktopSetupIncomplete: false, definitive: true };
+  }
+  // Fail closed: unrecognized failure strings/statuses cannot authorize destructive discard.
+  return { uncertain: true, desktopSetupIncomplete: false, definitive: false };
+}
+
+/** True only for a definitively failed launch that can be safely forgotten without hiding a live session (#34321). */
+export function canDiscardFailedAgentLaunch(input: FailedLaunchDiscardInput): boolean {
+  return input.hasFailure &&
+    !input.creating &&
+    !input.uncertain &&
+    !input.desktopSetupIncomplete &&
+    input.operationBlocked !== true &&
+    input.definitive === true;
+}
+
+/** True when discarding a failed launch will remove unsent prompt text, staged attachments, or forwarded content. */
+export function hasUnsentFailedLaunchContent(input: UnsentFailedLaunchContentInput): boolean {
+  return (input.prompt || '').trim().length > 0 ||
+    input.stagedAttachmentCount > 0 ||
+    input.hasForwardedContent;
 }

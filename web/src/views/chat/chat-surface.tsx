@@ -4,9 +4,9 @@
 // binding is the real implementation; tests that mock ./ChatView or ./Composer replace the same module the binding
 // reads, and a provider may override the surface for a standalone composition.
 import { createContext, useContext } from "react";
-import { ChatHeaderActions, ChatHeaderContribution } from "./ChatHeaderActions";
-import { ChatView } from "./ChatView";
-import { Composer } from "./Composer";
+import { ChatHeaderActions, ChatHeaderContribution } from "../shell/chat/ChatHeaderActions";
+import { ChatView } from "../shell/chat/ChatView";
+import { Composer } from "../shell/chat/Composer";
 
 export interface ChatSurface {
   ChatView: typeof ChatView;

@@ -40,7 +40,12 @@ func (f *File) FoldBackgroundPlaceholdersWith(items []proto.Item, tag func([]pro
 			before = tag(before)
 		}
 		before = overlayEchoIdentity(before, items[:i])
-		if _, _, background := lastBackgroundInputGroup(before); background {
+		start, end, background := lastBackgroundInputGroup(before)
+		fold := background
+		if !fold && start >= 0 {
+			fold = foregroundPlaceholderFoldable(before[start:end], before[end:])
+		}
+		if fold {
 			if out == nil {
 				out = slices.Clone(items)
 			}
@@ -51,6 +56,40 @@ func (f *File) FoldBackgroundPlaceholdersWith(items []proto.Item, tag func([]pro
 		return items
 	}
 	return out
+}
+
+// foregroundPlaceholderFoldable decides whether a placeholder on a direct owner input turn is the
+// synthetic sentinel left after real work rather than a bare, intentionally visible reply. Background
+// rounds are handled separately by the caller. Provenance-backed or owner-protected inputs (a quoted
+// relay, a subscribed notice card) keep their exact reply behavior, and a wake is an automated round.
+func foregroundPlaceholderFoldable(opening, turn []proto.Item) bool {
+	if slices.ContainsFunc(opening, func(it proto.Item) bool { return it.Wake }) {
+		return false
+	}
+	if source, _ := backgroundGroupSource(opening); source != nil {
+		return false
+	}
+	return foregroundTurnHasWork(turn)
+}
+
+// foregroundTurnHasWork reports whether the turn already produced substantive work or interaction
+// before its terminal placeholder: tool calls and results, images, thoughts, folds, declarative views,
+// question replies or real non-placeholder words. A bare input answered only by the sentinel has none.
+func foregroundTurnHasWork(turn []proto.Item) bool {
+	for _, it := range turn {
+		switch it.Kind {
+		case proto.KindToolUse, proto.KindToolResult, proto.KindThinking, proto.KindFold, proto.KindImage:
+			return true
+		}
+		if len(it.ToolViews) > 0 || len(it.QuestionReplies) > 0 {
+			return true
+		}
+		if it.Role == "assistant" && it.Kind == proto.KindText &&
+			strings.TrimSpace(it.Text) != "" && !ReplyPlaceholder(it.Text) {
+			return true
+		}
+	}
+	return false
 }
 
 func overlayEchoIdentity(before, tagged []proto.Item) []proto.Item {

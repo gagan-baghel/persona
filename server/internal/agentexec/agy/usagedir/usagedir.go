@@ -54,8 +54,9 @@ const (
 	KeepLogs = 12
 )
 
-// agy's file names in antigravity-cli (node/modelrun_agy_account.go has the same): the legacy token, agy 1.5.30's
-// unified token and the flag that makes agy read it.
+// agy's file names in antigravity-cli (agentexec/agy/account.go holds the canonical
+// exported constants): the legacy token, agy 1.5.30's unified token and the flag
+// that makes agy read it.
 const (
 	legacyToken    = "antigravity-oauth-token"
 	unifiedToken   = "antigravity-oauth-token-unified"

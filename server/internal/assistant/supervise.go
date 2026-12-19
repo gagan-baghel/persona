@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -94,7 +96,10 @@ type Supervision struct {
 	// pending_review and on every new review round.
 	CardlessToldAt *time.Time `json:"cardless_told_at,omitempty"`
 	ResumedAt      *time.Time `json:"resumed_at,omitempty"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	// QuietUntil/QuietSince are the bounded Agent-declared quiet window and its cumulative anchor.
+	QuietUntil *time.Time `json:"quiet_until,omitempty"`
+	QuietSince *time.Time `json:"quiet_since,omitempty"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 	// Progress: what its agent last reported to the supervisor (report_to_supervisor, agent_control.go). A live
 	// reading kept in memory only (the next report brings it back after a restart), and apart from UpdatedAt, which
 	// names the review a task waits for.
@@ -354,6 +359,8 @@ func (v *Supervision) clone() *Supervision {
 	out.FollowedUpAt = taskapp.CloneTime(v.FollowedUpAt)
 	out.CardlessToldAt = taskapp.CloneTime(v.CardlessToldAt)
 	out.ResumedAt = taskapp.CloneTime(v.ResumedAt)
+	out.QuietUntil = taskapp.CloneTime(v.QuietUntil)
+	out.QuietSince = taskapp.CloneTime(v.QuietSince)
 	out.Investigation = v.Investigation.clone()
 	out.Parked = out.parked()
 	return &out
@@ -524,7 +531,7 @@ func (s *Service) supervisionDB() supervisionStore {
 }
 func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
 	v := &Supervision{Supervisor: r.Supervisor, SupervisorSource: r.SupervisorSource, DoneWhen: r.DoneWhen, Criteria: r.Criteria, ExpectMinutes: r.ExpectMinutes, State: r.State, Round: r.Round,
-		PendingSince: r.PendingSince, CardlessToldAt: r.CardlessToldAt, FollowedUpAt: r.FollowedUpAt, ResumedAt: r.ResumedAt, UpdatedAt: r.UpdatedAt}
+		PendingSince: r.PendingSince, CardlessToldAt: r.CardlessToldAt, FollowedUpAt: r.FollowedUpAt, ResumedAt: r.ResumedAt, QuietUntil: r.QuietUntil, QuietSince: r.QuietSince, UpdatedAt: r.UpdatedAt}
 	_ = json.Unmarshal(r.Reviews, &v.Reviews)
 	if len(r.OwnerWork) > 0 {
 		_ = json.Unmarshal(r.OwnerWork, &v.OwnerWork)
@@ -589,7 +596,7 @@ func (v *Supervision) row(todoID string) db.TodoSupervisionRow {
 	}
 	row := db.TodoSupervisionRow{TodoID: todoID, InvestigationFindings: investigation, Supervisor: v.Supervisor, SupervisorSource: v.SupervisorSource, DoneWhen: v.DoneWhen, Criteria: v.Criteria, ExpectMinutes: v.ExpectMinutes,
 		State: v.State, Round: v.Round, Reviews: raw, AutoReview: auto, Waits: waits, OwnerWork: ownerWork,
-		PendingSince: v.PendingSince, CardlessToldAt: v.CardlessToldAt, FollowedUpAt: v.FollowedUpAt, ResumedAt: v.ResumedAt, UpdatedAt: v.UpdatedAt,
+		PendingSince: v.PendingSince, CardlessToldAt: v.CardlessToldAt, FollowedUpAt: v.FollowedUpAt, ResumedAt: v.ResumedAt, QuietUntil: v.QuietUntil, QuietSince: v.QuietSince, UpdatedAt: v.UpdatedAt,
 		StateGuard: db.TodoSupervisionGuard{PriorAt: &v.UpdatedAt}}
 	if len(v.Reviews) > 0 && v.decisionAskKey != "" {
 		last := v.Reviews[len(v.Reviews)-1]
@@ -634,19 +641,30 @@ func (s *Service) superviseTodo(ctx context.Context, id, supervisor string, done
 // more work sent to an accepted task's Agent, a message on its card, a Reopen by hand. A to-do with no ledger gets
 // none here, and a ledger in any other state is the current round's already.
 func (s *Service) startSupervisionRound(ctx context.Context, id string) {
-	if t, ok := s.todoNow(id); !ok || t.Supervision == nil {
+	t, ok := s.todoNow(id)
+	if !ok || t.Supervision == nil {
 		return
 	}
 	s.clearDriftCheck(id)
 	s.clearPlaceholderState(ctx, id, false)
+	wasParked := t.Supervision.parking() != nil
 	if _, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
 		changed := false
 		if v.State == reviewAccepted || v.State == reviewCancelled {
 			v.State, v.Round, v.StalledReworkRounds, v.Waits, v.ResumedAt = "", 0, 0, nil, nil
 			changed = true
 		}
-		// A new Agent round is distinct evidence even when a scope already cleared the terminal state, so there is no
-		// database field left to change. This process-local epoch still prevents a failed takeover restoring acceptance.
+		if p := v.parking(); p != nil { // replacement round ends the park (incl. command-watch); hook stamps ParkEndedAt
+			p.WatchStopped = true
+			v.State = parkwatch.EndedParkState(v.Round)
+			changed = true
+		}
+		// A new Agent round is distinct evidence even when a scope already cleared the terminal state; the epoch
+		// still prevents a failed takeover restoring acceptance.
+		if v.QuietUntil != nil || v.QuietSince != nil {
+			v.QuietUntil, v.QuietSince = nil, nil
+			changed = true
+		}
 		if s.supervise.roundEpochs == nil {
 			s.supervise.roundEpochs = map[string]uint64{}
 		}
@@ -654,7 +672,23 @@ func (s *Service) startSupervisionRound(ctx context.Context, id string) {
 		return changed
 	}); err != nil {
 		s.logf("task %s: new supervision round: %v", id, err)
+		return
 	}
+	if wasParked {
+		s.dropPendingSignals(id, sigParkedDue)
+	}
+}
+
+func (s *Service) dropPendingSignals(id string, kinds ...string) { // named in-process/durable pending keys
+	keys := make([]string, len(kinds))
+	b := &s.supervise
+	b.mu.Lock()
+	for i, kind := range kinds {
+		keys[i] = id + "|" + kind
+		delete(b.pending, keys[i])
+	}
+	b.mu.Unlock()
+	s.forgetSupervisePending(keys...)
 }
 func pendingSince(before, after string, since *time.Time, now time.Time) *time.Time {
 	return taskapp.PendingSince(before, after, since, now)
@@ -881,6 +915,10 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 	}
 	s.todos.mu.Unlock()
 	s.todosChanged(ctx)
+	after := t // a review or an owner wait opened a round (a judgment closes its own)
+	if after.Supervision = v; roundbind.RoundOpened(roundOpens(after)).After(roundbind.RoundOpened(roundOpens(t))) {
+		go s.markRound(s.runCtx(), id, time.Time{})
+	}
 	return *v, true, supervisionProgressEvent(t, before, *v), nil
 }
 func supervisionProgressEvent(t Todo, beforeState string, v Supervision) taskapp.TerminalEvent {

@@ -73,7 +73,7 @@ func (h nativearchiveHost) NodeCall(ctx context.Context, machine, method string,
 
 // PhysicalSession reads the physical node's cached list (physicalDevices), without the logical devices' overlay.
 func (h nativearchiveHost) PhysicalSession(machine, session string) (proto.Session, bool) {
-	if d := h.s.physicalDevices(); d != nil {
+	if d := h.s.logicalHistory().PhysicalDevices(); d != nil {
 		return d.Session(machine, session)
 	}
 	return proto.Session{}, false
@@ -97,5 +97,5 @@ func (r loadedArchiveSnapshot) Lookup(key string) (s proto.Session, archived, pe
 		return proto.Session{}, false, false, false
 	}
 	p, ok := (*r.m)[key]
-	return p.Session, p.Archived, p.personaOnly(), ok
+	return p.Session, p.Archived, p.PersonaOnly(), ok
 }

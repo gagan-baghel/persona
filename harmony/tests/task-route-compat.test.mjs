@@ -190,3 +190,44 @@ test('canonicalMutationPath folds legacy journal paths to /tasks for cross-upgra
   // Explicit GET must not remap a bare item path (defensive; journals never store GETs).
   assert.equal(canonicalMutationPath('/api/v1/todos/t1', 'GET'), '/api/v1/todos/t1');
 });
+
+test('canonicalMutationPath folds a redundant scope manager query onto legacy no-query records', () => {
+  // The W2 P2: old widget journal "/todos/t1" vs new "/tasks/t1?manager=work" in the same
+  // [hub, work] MutationStore scope must dedupe to one key.
+  assert.equal(
+    canonicalMutationPath('/api/v1/todos/t1', 'PATCH', 'work'),
+    '/api/v1/tasks/t1'
+  );
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=work', 'PATCH', 'work'),
+    '/api/v1/tasks/t1'
+  );
+  assert.equal(
+    canonicalMutationPath('/api/v1/todos/t1?manager=work', 'PATCH', 'work'),
+    '/api/v1/tasks/t1'
+  );
+  // Other parameters survive the manager fold.
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=work&x=1', 'PATCH', 'work'),
+    '/api/v1/tasks/t1?x=1'
+  );
+  // A query naming a DIFFERENT manager is real cross-manager routing and must stay distinct.
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=other', 'PATCH', 'work'),
+    '/api/v1/tasks/t1?manager=other'
+  );
+  assert.equal(
+    canonicalMutationPath('/api/v1/todos/t1?manager=other', 'PATCH', 'work'),
+    '/api/v1/tasks/t1?manager=other'
+  );
+  // Without a scope manager the legacy behavior is preserved (query untouched).
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=work', 'PATCH', ''),
+    '/api/v1/tasks/t1?manager=work'
+  );
+  // Sub-resource twins get the same fold.
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1/retry?manager=work', 'POST', 'work'),
+    '/api/v1/tasks/t1/retry'
+  );
+});

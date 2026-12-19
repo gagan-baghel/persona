@@ -165,7 +165,7 @@ describe("对话列宽", () => {
     expect(css).toContain(':root[data-chat-width="focus"] { --chat-stream-max: 760px; }');
     expect(css).toContain(':root[data-chat-width="wide"] { --chat-stream-max: 1160px; }');
     expect(css).toContain(':root[data-chat-composer="wide"] { --chat-composer-max: calc(var(--chat-stream-max) + 64px); }');
-    expect(css).toContain("[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }");
+    expect(css).toContain("[data-chat-call][data-chat-covered] [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }");
   });
 });
 

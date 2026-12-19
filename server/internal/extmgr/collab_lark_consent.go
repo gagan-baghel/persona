@@ -2,15 +2,12 @@ package extmgr
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/channel"
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -67,42 +64,25 @@ type collabLarkChange struct {
 	Discard         string              `json:"discard_summary"`
 }
 
+// valid delegates the neutral change-shape rule to collabport and applies the
+// legacy enable_requests alias resolution back to this request.
 func (in *collabLarkChange) valid() bool {
-	// New clients use enable_requests so an older hub will reject the operation
-	// instead of interpreting it as blanket posting permission.
-	if in.EnableRequests != nil {
-		if in.Enabled != nil {
-			return false
-		}
-		in.Enabled = in.EnableRequests
+	enabled, ok := collabport.LarkChangeValid(in.Enabled, in.EnableRequests, in.TemplateGroupID != nil,
+		in.Approve, in.Reject, in.Revoke, in.Share, in.Discard)
+	if !ok {
+		return false
 	}
-	n := 0
-	for _, id := range []string{in.Approve, in.Reject, in.Revoke, in.Share, in.Discard} {
-		if id != "" {
-			n++
-		}
-	}
-	if in.Enabled != nil || in.TemplateGroupID != nil {
-		return n == 0
-	}
-	return n == 1
-}
-
-func collabLarkDigest(v any) string {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	in.Enabled = enabled
+	return true
 }
 
 // An owner who unpairs and pairs again must approve anew, even with the same bot.
+// The pure fingerprint rule takes neutral strings; the bot-settings shape stays here.
 func collabLarkPair(set FeishuBotSettings) string {
-	if !set.Enabled || set.AppID == "" || set.Owner == nil || set.Owner.OpenID == "" {
+	if set.Owner == nil {
 		return ""
 	}
-	return collabLarkDigest([]string{set.AppID, set.Domain, set.Owner.OpenID, set.Owner.At.UTC().Format(time.RFC3339Nano)})
+	return collabport.LarkPair(set.Enabled, set.AppID, set.Domain, set.Owner.OpenID, set.Owner.At)
 }
 
 func (h *Manager) collabLarkClient(ctx context.Context, pair, chat string) botport.Client {
@@ -116,55 +96,18 @@ func (h *Manager) collabLarkClient(ctx context.Context, pair, chat string) botpo
 	return api
 }
 
-// Pin endpoint identity as well as display name. Group identity and join time
-// differ between the template and the private group created from it.
-func collabLarkRoster(seats []collabwire.GroupMember) string {
-	roster := slices.Clone(seats)
-	for i := range roster {
-		roster[i].GroupID = ""
-		roster[i].JoinedAt = time.Time{}
-	}
-	return collabLarkDigest(roster)
-}
-
-func (r collabLarkRequest) selected(seats []collabwire.GroupMember) []collabwire.GroupMember {
-	return slices.DeleteFunc(slices.Clone(seats), func(m collabwire.GroupMember) bool {
-		return m.ParticipantID != r.Chair && !slices.Contains(r.Order, m.ParticipantID)
-	})
-}
-
-func newCollabLarkRequest(ctx context.Context, eng *collab.Engine, template collabwire.GroupID, topic string, names []string) (collabLarkRequest, error) {
+func newCollabLarkRequest(ctx context.Context, eng collabport.Engine, template collabwire.GroupID, topic string, names []string) (collabLarkRequest, error) {
 	var req collabLarkRequest
-	seats, err := collabLarkSeats(ctx, eng, template)
+	seats, err := collabport.LarkSeats(ctx, eng, template)
 	if err != nil {
 		return req, err
 	}
 	req.ID, req.Topic = feishuSendUUID(), topic
-	add := func(m collabwire.GroupMember) {
-		if m.Role != collabwire.GroupMemberRoleChair && m.Role != collabwire.GroupMemberRoleObserver && !slices.Contains(req.Order, m.ParticipantID) {
-			req.Order = append(req.Order, m.ParticipantID)
-			req.Members = append(req.Members, m.DisplayName)
-		}
+	chair, order, members, roster, err := collabport.BuildLarkRequestPlan(seats, names)
+	if err != nil {
+		return req, err
 	}
-	for _, m := range seats {
-		if m.Role == collabwire.GroupMemberRoleChair {
-			req.Chair = m.ParticipantID
-			req.Members = append(req.Members, m.DisplayName)
-		} else if names == nil {
-			add(m)
-		}
-	}
-	for _, name := range names {
-		m, ok := collabLarkFind(seats, name)
-		if !ok {
-			return req, errCollabLarkTemplate
-		}
-		add(m)
-	}
-	req.Roster = collabLarkRoster(req.selected(seats))
-	if len(req.Order) == 0 || req.Roster == "" {
-		return req, errCollabLarkTemplate
-	}
+	req.Chair, req.Order, req.Members, req.Roster = chair, order, members, roster
 	return req, nil
 }
 
@@ -281,8 +224,8 @@ func (h *Manager) collabLarkApprove(ctx context.Context, template collabwire.Gro
 	if err != nil {
 		return err
 	}
-	seats, err := collabLarkSeats(ctx, eng, template)
-	if err != nil || collabLarkRoster(req.selected(seats)) != req.Roster {
+	seats, err := collabport.LarkSeats(ctx, eng, template)
+	if err != nil || collabport.LarkRoster(collabport.LarkSelectedSeats(req.Chair, req.Order, seats)) != req.Roster {
 		return errCollabLarkTemplate
 	}
 	group, made, err := h.collabLarkGroup(ctx, eng, template, req)
@@ -337,7 +280,7 @@ func (h *Manager) collabLarkApprove(ctx context.Context, template collabwire.Gro
 }
 
 func (b collabLarkBinding) owns(id collabwire.GroupRunID) bool {
-	return id != "" && (id == b.RunID || id == b.FollowupID)
+	return collabport.LarkOwnsRun(b.RunID, b.FollowupID, id)
 }
 
 // Withdraw the destination first. EndRun checks the exact active ID again

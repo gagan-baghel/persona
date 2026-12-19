@@ -18,11 +18,7 @@ import (
 
 func TestForceArchiveConfirmationDatabase(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	ft := newFleetTestOn(t, database)
 	setSettings(t, ft.s, func(v *Settings) { v.Main = "conv1" })
 	ft.f.sessions["mac"] = nil
@@ -193,11 +189,7 @@ func (s *forceArchiveWindowStore) PutSetting(ctx context.Context, key string, va
 
 func TestForceArchiveCloseWriteWindowDatabase(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	ft := newFleetTestOn(t, database)
 	setSettings(t, ft.s, func(v *Settings) { v.Main = "conv1" })
 	ft.f.sessions["mac"] = nil
@@ -285,11 +277,7 @@ func TestForceArchiveCloseWriteWindowDatabase(t *testing.T) {
 func TestForceArchiveCloseFailureClearsFenceDatabase(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	ft := newFleetTestOn(t, database)
 	setSettings(t, ft.s, func(v *Settings) { v.Main = "conv1" })
 	ft.f.sessions["mac"] = nil

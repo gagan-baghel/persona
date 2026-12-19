@@ -181,6 +181,7 @@ export struct AssistantWatchesPage {
       watch.last_triggered_at,
       watch.updated_at,
       String(watch.trigger_count),
+      watch.kinds.join(','),
       watch.senders.join(','),
       watch.keywords.join(','),
       watch.mentions.join(','),

@@ -1,5 +1,5 @@
 // Inside the progress summary the hub pins (#23000; since #25535 in the Summary entry's tray,
-// views/assistant/AssistantTrayContents.tsx), the shared renderer draws a few things as the owner chose for that card
+// views/shell/overlays/AssistantTrayContents.tsx), the shared renderer draws a few things as the owner chose for that card
 // (option B): a section's title in its icon's color, smaller rows whose badge leads a line of theirs, no hairlines between
 // rows, a button as a tinted capsule the card's width, and a mark under each block. Everywhere else (an extension's
 // page) the renderer draws as it always has.

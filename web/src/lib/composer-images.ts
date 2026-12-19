@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { t } from "../i18n";
 import { credentialOwner, onCredentialChange, subscribeCredentialOwner } from "./api";
 import { base64File, releaseAttachments } from "./attachments";
 import { forgetImageDraftMarker, hasImageDraft, imageDraftMarkers, imageDraftOwner, imageDraftPrefix } from "./composer-images-index";
@@ -6,6 +7,7 @@ import { conversationDeletionScope, conversationKeyDeleted, onConversationDelete
 import type { DraftImage } from "./drafts";
 import { uuid } from "./format";
 import type { EditedImage } from "./image-edit";
+import type { PictureSlice } from "./image-slices";
 import { MountReferences } from "./mount-references";
 
 export interface Attachment extends DraftImage {
@@ -14,6 +16,64 @@ export interface Attachment extends DraftImage {
   edited?: EditedImage;
   /** A picked file can have a full-size original and a smaller send payload. */
   original?: Blob;
+  /** A long picture cut into slices (#35106): the pictures sent, in reading order (`data` is the first). */
+  slices?: PictureSlice[];
+  /** How many slices it was cut into; more than `slices` when only the first ones fit the message. */
+  sliceTotal?: number;
+}
+
+/** A long picture's slices as a fitted picture carries them (lib/image-scale.ts MessagePicture). */
+export type SlicedImage = DraftImage & Pick<Attachment, "slices" | "sliceTotal">;
+
+/** The pictures an attachment sends, in order: a long one's slices, else itself. */
+export function attachmentPictures(image: SlicedImage): PictureSlice[] {
+  return image.slices?.length ? image.slices : [{ mime: image.mime, data: image.data }];
+}
+
+/** How many pictures `images` put in a message, a long one counting each slice: where pictures added after them (a
+ *  comment's) are numbered from (#35218). */
+export function sentPictureCount(images: readonly SlicedImage[]): number {
+  return images.reduce((n, image) => n + attachmentPictures(image).length, 0);
+}
+
+/** Whether a picture can be marked up: not a long one cut into slices (#35218). The editor redraws one whole picture,
+ *  which would drop the slices and their order note, as Android does not offer it either. */
+export function canMarkUp(image: SlicedImage): boolean {
+  return !image.slices?.length;
+}
+
+/** `images` with the picture `id` replaced by its edit `updated`; unchanged when that picture is a long one (canMarkUp). */
+export function withMarkedUp<T extends SlicedImage & { id: string }>(images: readonly T[], id: string, updated: T): T[] {
+  return images.map((image) => (image.id === id && canMarkUp(image) ? updated : image));
+}
+
+/** The picture an open markup stage moves to when `image` is added: it, unless it is a long one the stage does not
+ *  show (#35244); then the stage stays where it was. */
+export function stageOnAdd<T extends SlicedImage & { id: string }>(image: T): string | undefined {
+  return canMarkUp(image) ? image.id : undefined;
+}
+
+/** The picture the markup stage moves to when `id` leaves `images`, counted among the pictures it shows (canMarkUp):
+ *  the next one, else the one before; undefined when none is left (#35244). */
+export function stageAfterRemove<T extends SlicedImage & { id: string }>(images: readonly T[], id: string): string | undefined {
+  const shown = images.filter(canMarkUp);
+  const at = shown.findIndex((image) => image.id === id);
+  const rest = shown.filter((image) => image.id !== id);
+  return rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)].id : undefined;
+}
+
+/** The words with a line for each long picture cut into slices (#35106), in the pictures' order, as a paragraph after
+ *  them: the Agent reads the slices as one picture in order, and knows when only the first ones came. */
+export function withSliceNotes(words: string, images: readonly SlicedImage[]): string {
+  const notes = images.flatMap(({ slices, sliceTotal }) => {
+    if (!slices?.length) return [];
+    const total = sliceTotal ?? slices.length;
+    return slices.length < total
+      ? [t("chat-composer.long_image_partial", { count: slices.length, total })]
+      : [t("chat-composer.long_image_split", { count: total })];
+  });
+  if (!notes.length) return words;
+  return words.trim() ? `${words}\n\n${notes.join("\n")}` : notes.join("\n");
 }
 
 export interface PreparingAttachment {
@@ -139,7 +199,7 @@ export function cancelPreparingComposerImage(id: string): boolean {
 }
 
 /** Promote a preparing image to a ready attachment in-place, reusing its id and object URL without double-revoking. */
-export function finishPreparingComposerImage(id: string, image: DraftImage, original?: Blob): Attachment | null {
+export function finishPreparingComposerImage(id: string, image: SlicedImage, original?: Blob): Attachment | null {
   const key = preparingComposerImageKey(id);
   if (!key) return null;
   const draft = preparingDrafts.get(key);
@@ -161,7 +221,12 @@ export function finishPreparingComposerImage(id: string, image: DraftImage, orig
 
 function draftBytes(draft: ImageDraft): number {
   return draft.images.reduce((sum, image) =>
-    sum + 2 * (image.data.length + image.name.length + image.mime.length) + (image.original?.size ?? 0), 0);
+    sum + 2 * (image.data.length + image.name.length + image.mime.length + slicesLength(image)) + (image.original?.size ?? 0), 0);
+}
+
+/** The base64 characters a long picture's slices hold beyond `data` (the first slice). */
+function slicesLength(image: SlicedImage): number {
+  return (image.slices ?? []).slice(1).reduce((sum, slice) => sum + slice.data.length, 0);
 }
 
 /** Evicts unmounted, settled drafts oldest first. The newest draft and in-flight disk reads/writes are retained. */

@@ -6,7 +6,7 @@ import { openAgentMore } from "../../test/agent-menu";
 import { act, useEffect, useReducer } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Outgoing } from "./Composer";
+import type { Outgoing } from "../shell/chat/Composer";
 import { openFirstScreenGateForRoute } from "../../lib/first-screen-gate";
 import type { AssistantInfo, Item, Machine, Session } from "../../lib/types";
 
@@ -37,8 +37,8 @@ const captured = vi.hoisted(() => ({
   machines: undefined as Machine[] | undefined,
 }));
 
-vi.mock("./Composer", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./Composer")>(),
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../shell/chat/Composer")>(),
   Composer: ({ onSend, ...props }: NonNullable<typeof captured.composer> & { onSend: (out: Outgoing) => Promise<boolean> }) => {
     captured.onSend = onSend;
     captured.composer = props;
@@ -116,7 +116,7 @@ vi.mock("../../ui/atoms", async (importOriginal) => ({
   toast: vi.fn(),
 }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { toast } = await import("../../ui/atoms");
 const { t } = await import("../../i18n");
 const { applyCompleteSessions, getSession, getState, onHubEvent, send, setOutbox, subscribe } = await import("../../lib/store");
@@ -128,7 +128,7 @@ configureMessageFeedback({ getSession, send, onHubEvent, subscribe, receiptsAllo
 const { SESSIONS_LOOKUP_FEATURE } = await import("../../lib/runtime-list");
 // ChatView's own React.lazy notice must be ready before the missing-chat assertions, not only lazyPage's registry.
 await import("./NotFoundNotice");
-const { preloadQueuePanel } = await import("./QueueStrip");
+const { preloadQueuePanel } = await import("../shell/chat/QueueStrip");
 await preloadQueuePanel();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -342,6 +342,32 @@ describe("the working chat's outgoing queue", () => {
   afterEach(() => {
     captured.session = previousSession;
     captured.assistant = undefined;
+  });
+
+  it.each([false, true])("offers Send now once from a queue receipt before projection (assistant=%s)", async (assistant) => {
+    await open(assistant ? { ...working, assistant, agent: undefined } : working, assistant);
+    const text = "Review the itinerary";
+    const sent = sendFromBox({ text, images: [] });
+    await flush();
+    const [row] = rows();
+    expect.soft(host.querySelector("[data-queue-header]")?.textContent).toContain(t("chat-segmentview.sending"));
+    expect(row.querySelector("[data-send-now]")).toBeNull();
+
+    await finish(0, sent, json({ ok: true, queued: true }));
+    expect(rows()).toEqual([row]);
+    expect.soft(sending(row)).toBeNull();
+    const send = row.querySelector<HTMLButtonElement>("[data-send-now]")!;
+    expect(send).not.toBeNull();
+    expect(send.textContent).toContain(t("chat-queuepanel.send_now"));
+    act(() => { send.click(); send.click(); });
+    await flush();
+    await pushQueue([text]);
+    expect(host.querySelector("[data-send-now]:enabled")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/queue/send-now"))).toHaveLength(1);
+    expect(bodies).toHaveLength(1);
+    await pushQueue([]);
+    expect(rows()).toHaveLength(0);
+    expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(1);
   });
 
   it.each(["push", "HTTP"] as const)("keeps one row when the %s arrives first", async (first) => {
@@ -784,7 +810,7 @@ describe("a message that did not go, in an agent's chat (#1122)", () => {
     // The message menu is a lazy chunk since #8714: wait for it, as MessagePick.test.tsx does.
     await act(async () => {
       words.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-      await import("./ReplyBar");
+      await import("../shell/chat/ReplyBar");
       await vi.dynamicImportSettled();
     });
     const last = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!;

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Check the format of spec/features.yaml, the feature registry.
 
-The registry lists every feature switch with its stage (dev, beta, stable, deprecated, removed). This checker reads only
-that file: it never scans source code, so it holds no other change to the registry.
+The registry lists every feature switch with its stage (dev, beta, stable, deprecated, removed). This checker reads that
+file. The one thing it looks up elsewhere is each `stored: {setting: <key>}`: the key must be a string literal in the
+server's Go code (not its tests), so a mistyped key is refused. It never looks for switches the registry lacks, so it
+holds no other change to the registry.
 
 Usage:
     python3 scripts/ci/feature_registry.py [--spec spec/features.yaml]
 """
 import argparse
 import datetime
+import os
 from pathlib import Path
 import re
 import sys
@@ -30,6 +33,7 @@ TOP_LEVEL_KEYS = frozenset({"schema_version", "features"})
 LIVE_REQUIRED = frozenset({"id", "summary", "stage", "audience", "scope", "clients", "refs"})
 LIVE_OPTIONAL = frozenset({
     "stored", "lock", "file_default", "requires", "kind", "cost", "data_when_off", "beta_since", "stable_since",
+    "labs_window",
 })
 REMOVED_REQUIRED = frozenset({"id", "summary", "stage", "removed"})
 REMOVED_OPTIONAL = frozenset({"refs"})
@@ -40,9 +44,20 @@ NEEDS_STABLE_SINCE = frozenset({"stable", "deprecated"})
 ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
 MODULE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 MANAGER_JSON_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
+# A manager settings key outside the assistant settings document, such as agents.example_switch.
+SETTING_RE = MANAGER_JSON_RE
+# Where stored.setting keys are looked up: the server's Go code, tests left out.
+SETTINGS_CODE = Path("server")
 ENV_RE = re.compile(r"^PERSONA_[A-Z0-9_]+$")
 RELEASE_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 LEDGER_RE = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$")
+# The accountable area or team handle for a Labs trial: a privacy-safe lowercase slug, never a person's name.
+OWNER_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+# A named settings destination: dotted slug segments, each kebab- or snake-case, such as agents.highlights or
+# appearance.sidebar-keep-place. It is an abstract key clients resolve to their own settings page and anchor.
+SETTINGS_TARGET_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$")
+# The exact keys a labs_window block may hold. Every one is required when the block is declared.
+LABS_WINDOW_KEYS = frozenset({"owner", "labs_until", "settings_target"})
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -99,6 +114,37 @@ def _check_lock(where, value, errors):
         errors.append(f"{where}.env must be a PERSONA_ environment variable")
 
 
+def _check_labs_window(where, window, beta, errors):
+    """Validate the optional Labs discovery window block.
+
+    The block is opt-in: an entry without it keeps its old behavior. When present it must name the owner, the calendar
+    day the Labs showcase ends and the named advanced settings target it settles into; no other key is accepted.
+    """
+    where = f"{where}.labs_window"
+    if not isinstance(window, dict):
+        errors.append(f"{where} must be a mapping with owner, labs_until and settings_target")
+        return
+    unknown = sorted(set(window) - LABS_WINDOW_KEYS)
+    missing = sorted(LABS_WINDOW_KEYS - set(window))
+    if unknown:
+        errors.append(f"{where}: unknown keys {', '.join(unknown)}")
+    if missing:
+        errors.append(f"{where}: missing {', '.join(missing)}")
+    if unknown or missing:
+        return
+    owner = window["owner"]
+    if not _text(owner) or not OWNER_RE.match(owner):
+        errors.append(f"{where}.owner must be a lowercase slug such as agents or web")
+    until = window["labs_until"]
+    if not _is_date(until):
+        errors.append(f"{where}.labs_until must be a calendar date (YYYY-MM-DD)")
+    elif _is_date(beta) and until < beta:
+        errors.append(f"{where}.labs_until is before beta_since")
+    target = window["settings_target"]
+    if not _text(target) or not SETTINGS_TARGET_RE.match(target):
+        errors.append(f"{where}.settings_target must be a dotted named destination such as agents.highlights")
+
+
 def _check_live(where, entry, stage, errors):
     if entry["audience"] not in AUDIENCES:
         errors.append(f"{where}.audience must be one of {', '.join(AUDIENCES)}")
@@ -114,10 +160,12 @@ def _check_live(where, entry, stage, errors):
             or any(isinstance(r, bool) or not isinstance(r, int) or r <= 0 for r in refs):
         errors.append(f"{where}.refs must be a non-empty list of distinct issue or pull request numbers")
     if "stored" in entry:
-        key = _one_of(f"{where}.stored", entry["stored"], ("field", "local"), errors)
-        wanted = "field" if scope == "manager" else "local"
-        if key is not None and scope in SCOPES and key != wanted:
-            errors.append(f"{where}.stored: a {scope} feature stores its choice under {wanted}")
+        key = _one_of(f"{where}.stored", entry["stored"], ("field", "setting", "local"), errors)
+        wanted = ("field", "setting") if scope == "manager" else ("local",)
+        if key is not None and scope in SCOPES and key not in wanted:
+            errors.append(f"{where}.stored: a {scope} feature stores its choice under {' or '.join(wanted)}")
+        if key == "setting" and (not isinstance(entry["stored"][key], str) or not SETTING_RE.match(entry["stored"][key])):
+            errors.append(f"{where}.stored.setting must be a dotted settings key such as agents.example")
     if "lock" in entry:
         _check_lock(f"{where}.lock", entry["lock"], errors)
     if "file_default" in entry:
@@ -153,6 +201,8 @@ def _check_live(where, entry, stage, errors):
                 errors.append(f"{where}: stable_since.date is before beta_since")
             if not isinstance(stable["release"], str) or not RELEASE_RE.match(stable["release"]):
                 errors.append(f"{where}.stable_since.release must be a stable release tag such as v1.2.3")
+    if "labs_window" in entry:
+        _check_labs_window(where, entry["labs_window"], beta, errors)
 
 
 def _check_removed(where, entry, errors):
@@ -250,13 +300,35 @@ def validate(doc):
     return errors
 
 
-def check_file(path):
+def missing_settings(doc, root):
+    """Errors for each stored.setting key in a well-formed registry that no Go file under root/server (tests left out)
+    holds as a string literal."""
+    wanted = {}
+    for index, entry in enumerate(doc["features"]):
+        setting = entry.get("stored", {}).get("setting") if isinstance(entry.get("stored"), dict) else None
+        if isinstance(setting, str):
+            wanted.setdefault(f'"{setting}"', []).append(f"features[{index}] ({entry.get('id')})")
+    pending = set(wanted)
+    for folder, _, files in os.walk(Path(root) / SETTINGS_CODE):
+        if not pending:
+            break
+        for name in files:
+            if pending and name.endswith(".go") and not name.endswith("_test.go"):
+                text = (Path(folder) / name).read_text(encoding="utf-8", errors="replace")
+                pending -= {literal for literal in pending if literal in text}
+    return [f"{where}.stored.setting: no Go file under {SETTINGS_CODE}/ holds the key {literal}"
+            for literal in sorted(pending) for where in wanted[literal]]
+
+
+def check_file(path, root=ROOT):
     path = Path(path)
     try:
         doc = load_text(path.read_text(encoding="utf-8"), str(path))
     except (OSError, ValueError) as exc:
         return [str(exc)], 0
     errors = validate(doc)
+    if not errors:
+        errors = missing_settings(doc, root)
     count = len(doc["features"]) if isinstance(doc, dict) and isinstance(doc.get("features"), list) else 0
     return errors, count
 

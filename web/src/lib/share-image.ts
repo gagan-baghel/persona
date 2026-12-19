@@ -1,5 +1,5 @@
 // What a local share-image export draws (#26108): the source types every entry hands the dialog. The entries that open
-// it (openShareImage, openShareMessage, openShareSelection) are views/chat/share-image.ts, since they load the ExportImage
+// it (openShareImage, openShareMessage, openShareSelection) are views/shell/chat/share-image.ts, since they load the ExportImage
 // view and lib/ may not import views/ (core/no-panel-imports.lint.test.ts, #26208). A new kind of source adds its type
 // here and its entry there.
 import type { ForwardChat, ForwardPick } from "./forward";

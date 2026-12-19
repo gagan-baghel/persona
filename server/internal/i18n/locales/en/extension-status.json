@@ -122,6 +122,7 @@
   "market_warning": "The extension market has a warning",
   "sandbox_unavailable": "The sandbox is unavailable",
   "settings_moved": "The settings changed while this was being checked. Nothing was saved; try again",
+  "pending_permissions": "Approve this extension's new permissions on the computer running the Persona server (personad extension upgrade <id> --approve-builtin) before using or changing it",
   "translation_skipped": "{file} is left out: {err}; the manifest's own text is shown instead",
   "entry_translation_skipped": "{id}: the index entry's l10n is left out: {err}; the manifest's own text is shown instead",
   "missing_secret_provider": "Secret “{title}”: no extension that is on supplies {scheme} references",

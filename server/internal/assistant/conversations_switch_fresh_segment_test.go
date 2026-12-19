@@ -67,8 +67,7 @@ func newFreshAgyRig(t *testing.T, summary string) *conversationSwitchTestRig {
 	model := "test-model"
 	r.f.mu.Lock()
 	r.f.known["agy-chat"] = true
-	r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{
-		SessionID: "agy-chat", MachineID: "server", Assistant: true, Agent: "agy", Launcher: "gem-agy",
+	r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{SessionID: "agy-chat", MachineID: "server", Assistant: true, Agent: "agy", Launcher: "gem-agy",
 		Model: model, RequestedModel: &model, Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100,
 	})
 	r.f.mu.Unlock()
@@ -193,10 +192,8 @@ func TestAutoFreshCompactionFailedSessionsChanged(t *testing.T) {
 			if r.s.autoFreshSegmentPolicy().Enabled() {
 				t.Fatal("routine rotation must default to off")
 			}
-			row := proto.Session{MachineID: "server", SessionID: sid, Assistant: true, Agent: "agy", Launcher: "gem-agy",
-				Model: "test-model", Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100, UpdatedAt: now,
-				Compaction: &proto.Compaction{StartedAt: now.Add(-time.Minute), FinishedAt: &now, State: proto.CompactionFailed,
-					Error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument."}}
+			row := proto.Session{MachineID: "server", SessionID: sid, Assistant: true, Agent: "agy", Launcher: "gem-agy", Model: "test-model", Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100, UpdatedAt: now,
+				Compaction: &proto.Compaction{StartedAt: now.Add(-time.Minute), FinishedAt: &now, State: proto.CompactionFailed, Error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument."}}
 			if sid == "main-chat" {
 				running := row
 				running.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: row.Compaction.StartedAt}
@@ -246,7 +243,7 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 	const target = `"conversation_ids":["busy-chat"],"launcher":"sub","model":"old-model","effort":"medium"`
 	report := freshSegmentSwitchToolCall(t, r.s, `{`+target+`,"fresh_segment":true}`)
 	item := report.Items[0]
-	if report.BatchID != "" || item.Outcome != convswitch.Refused || item.Code != assistantwire.CodeConversationBusy || item.OperationID != "" {
+	if report.BatchID != "" || item.Outcome != convswitch.Refused || item.Code != convswitch.ReasonNeedsYou || item.OperationID != "" {
 		t.Fatalf("pending interaction allowed a fresh segment: %+v", report)
 	}
 	if logical, err := r.d.LogicalConversation(t.Context(), "server", "busy-chat"); err != nil || logical != nil {
@@ -259,6 +256,21 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 	if ordinary.BatchID == "" || ordinary.Items[0].Outcome != convswitch.Queued || ordinary.Items[0].FreshSegment {
 		t.Fatalf("ordinary busy switch no longer queues: %+v", ordinary)
 	}
+	// Both blocked checks compare physical machine ids; an empty card id and empty machine do not match each other.
+	r.s.devs = &aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"connected": "server"}}
+	for _, tc := range []struct {
+		card, machine string
+		want          bool
+	}{{"connected", "server", true}, {"", "", false}} {
+		r.s.fleet.mu.Lock()
+		r.s.fleet.interactions = map[string]*pending{"ix_alias": {ix: proto.Interaction{ID: "ix_alias", SessionID: "busy-chat", MachineID: tc.card}}}
+		r.s.fleet.mu.Unlock()
+		ordinaryBlocked := r.s.conversationSwitchBlocked(tc.machine, "busy-chat", proto.Session{})
+		hostBlocked, _ := (convswitchHost{s: r.s}).ConversationSwitchBlocked(tc.machine, "busy-chat", proto.Session{}, false)
+		if ordinaryBlocked != tc.want || hostBlocked != tc.want {
+			t.Fatalf("blocked with card %q and machine %q: ordinary=%v host=%v, want %v", tc.card, tc.machine, ordinaryBlocked, hostBlocked, tc.want)
+		}
+	}
 }
 
 func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
@@ -267,13 +279,9 @@ func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
 		r := newFreshAgyRig(t, checkpointSummary)
 		ctx := t.Context()
 		// Seed Postgres conversation_histories with SummaryKnown=true and empty summary (as recorded before agy checkpoint extraction).
-		mustDo(t, r.d.PutConversationPage(ctx, db.ConversationPage{
-			MachineID: "server", SessionID: "agy-chat", History: "h1", Revision: 100,
-			FromSeq: 0, ThroughSeq: 2, Tail: true,
-			Items: []proto.Item{
-				{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "earlier question"},
-				{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "earlier answer"},
-			},
+		mustDo(t, r.d.PutConversationPage(ctx, db.ConversationPage{MachineID: "server", SessionID: "agy-chat", History: "h1", Revision: 100, FromSeq: 0, ThroughSeq: 2, Tail: true, Items: []proto.Item{
+			{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "earlier question"}, {ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "earlier answer"},
+		},
 		}))
 		mustDo(t, r.d.PutConversationSummary(ctx, "server", "agy-chat", "h1", 100, ""))
 		started := freshSegmentSwitchToolCall(t, r.s, `{"conversation_ids":["agy-chat"],"launcher":"gem-agy","model":"test-model","fresh_segment":true}`)
@@ -313,8 +321,7 @@ func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
 	t.Run("in-place switch omits summary_source and summary_fallback for backward compatibility", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
 		r.setTurn(proto.StatusIdle)
-		text, err := r.s.runTool(ownerConfirmed(context.Background()), "server", "main-chat", "conversations_switch",
-			json.RawMessage(`{"conversation_ids":["fresh-chat"],"launcher":"sub","model":"old-model","effort":"high"}`))
+		text, err := r.s.runTool(ownerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(`{"conversation_ids":["fresh-chat"],"launcher":"sub","model":"old-model","effort":"high"}`))
 		mustDo(t, err)
 		if strings.Contains(text, `"summary_source"`) || strings.Contains(text, `"summary_fallback"`) {
 			t.Fatalf("in-place switch must omit handoff summary fields: %s", text)
@@ -352,8 +359,7 @@ func TestAutoFreshInputWinsAtActivation(t *testing.T) {
 	r := newFreshAgyRig(t, "")
 	ctx, now := t.Context(), time.Now()
 	const sid = "main-chat"
-	row := proto.Session{MachineID: "server", SessionID: sid, Assistant: true, Agent: "agy", Launcher: "gem-agy", Model: "test-model",
-		Status: proto.StatusIdle, State: proto.StateIdle, ContextTokens: 100, Rev: 100, UpdatedAt: now.Add(-time.Hour)}
+	row := proto.Session{MachineID: "server", SessionID: sid, Assistant: true, Agent: "agy", Launcher: "gem-agy", Model: "test-model", Status: proto.StatusIdle, State: proto.StateIdle, ContextTokens: 100, Rev: 100, UpdatedAt: now.Add(-time.Hour)}
 	r.f.setSessions("server", row)
 	sw := r.s.convswitch()
 	policy := segmentrotate.NewPolicy(true, 10, 0, 0, 60, 30, true, false).WithTaskBoundary(0, 50)

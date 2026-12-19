@@ -218,6 +218,7 @@
     </plurals>
     <string name="settings_hub_update_compat_confirm_title">升级后，以下设备需要更新 App</string>
     <string name="settings_hub_update_compat_confirm_body">新版 Hub 将不再支持这些 App。建议先更新 App，再升级 Hub。</string>
+    <string name="settings_hub_update_compat_self_lockout">当前正在操作的这台设备自身将被断开且无法回滚，建议优先更新本机 App。</string>
     <string name="settings_hub_update_compat_confirm_footer">如果现在升级 Hub，这些设备需要更新 App 才能继续使用。</string>
     <string name="settings_hub_update_compat_update_apps_first">先更新 App</string>
     <string name="settings_hub_update_compat_upgrade_anyway">仍要升级 Hub</string>

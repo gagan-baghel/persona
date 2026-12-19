@@ -68,7 +68,7 @@ vi.mock("../../lib/store", async (orig) => {
     },
   };
 });
-vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => null }));
+vi.mock("../../views/shell/chat/ChatView", () => ({ ChatView: () => null }));
 
 import { Toasts } from "../../ui/atoms";
 import { setRosterDefault } from "../../lib/manager-choice";

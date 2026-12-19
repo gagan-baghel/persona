@@ -29,31 +29,34 @@ class Slice:
     sdk_platform: str
     deployment: str
     variant: str = ""
+    arch: str = "arm64"
 
     @property
     def identifier(self):
-        return f"{self.platform}-arm64" + (f"-{self.variant}" if self.variant else "")
+        return f"{self.platform}-{self.arch}" + (f"-{self.variant}" if self.variant else "")
 
     @property
     def zig_target(self):
-        target = f"aarch64-{self.platform}.{self.deployment}"
+        zig_arch = "aarch64" if self.arch == "arm64" else self.arch
+        target = f"{zig_arch}-{self.platform}.{self.deployment}"
         return target + (f"-{self.variant}" if self.variant else "")
 
     @property
     def clang_target(self):
-        target = f"arm64-apple-{self.platform}{self.deployment}"
+        target = f"{self.arch}-apple-{self.platform}{self.deployment}"
         return target + (f"-{self.variant}" if self.variant else "")
 
 
 def selected_slices(system, simulator_only):
     ios = os.environ.get("IPHONEOS_DEPLOYMENT_TARGET") or "18.0"
-    simulator = Slice("ios", "iphonesimulator", "iPhoneSimulator", ios, "simulator")
+    host_arch = "x86_64" if system == "Darwin" and platform.machine() == "x86_64" else "arm64"
+    simulator = Slice("ios", "iphonesimulator", "iPhoneSimulator", ios, "simulator", arch=host_arch)
     if simulator_only:
         return [simulator]
     slices = [Slice("ios", "iphoneos", "iPhoneOS", ios), simulator]
     if system == "Darwin":
         macos = os.environ.get("MACOSX_DEPLOYMENT_TARGET") or "15.0"
-        slices.append(Slice("macos", "macosx", "MacOSX", macos))
+        slices.append(Slice("macos", "macosx", "MacOSX", macos, arch=host_arch))
     return slices
 
 
@@ -137,7 +140,7 @@ def write_portable(directory, slices, archives, headers):
     for item in slices:
         entry = {
             "BinaryPath": LIBRARY, "HeadersPath": "Headers", "LibraryIdentifier": item.identifier,
-            "LibraryPath": LIBRARY, "SupportedArchitectures": ["arm64"], "SupportedPlatform": item.platform,
+            "LibraryPath": LIBRARY, "SupportedArchitectures": [item.arch], "SupportedPlatform": item.platform,
         }
         if item.variant:
             entry["SupportedPlatformVariant"] = item.variant
@@ -224,7 +227,7 @@ def verify_libsystem(framework, slices, sdk_paths, tmp, env):
         names = [entry.strip().split(" (", 1)[0] for entry in dylibs]
         if names != ["/usr/lib/libSystem.B.dylib"]:
             raise RuntimeError(f"{item.identifier} force-load link has unexpected dependencies: {names}")
-        if item.platform == "macos" and platform.machine() == "arm64":
+        if item.platform == "macos" and item.arch == platform.machine():
             subprocess.run([executable], check=True, env=env)
         print(f"persona-terminal-vt-apple: {item.identifier} force-load PASS ({names[0]} only)")
 

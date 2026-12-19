@@ -518,7 +518,7 @@ class InventoryTests(unittest.TestCase):
     def test_slot_roles_survive_client_specific_adapters(self):
         data = json.loads((ROOT / slots.PATH).read_text(encoding="utf-8"))
         self.assertIn("slots", data)
-        self.assertLessEqual(set(data), {"slots", "migrations"})
+        self.assertLessEqual(set(data), {"slots", "migrations", "retirements"})
         catalog = slots.local()
         self.assertIsNotNone(catalog.web)
         for client in ("apple", "android", "harmony"):

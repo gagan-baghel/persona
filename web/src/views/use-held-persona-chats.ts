@@ -59,20 +59,25 @@ export function useHeldPersonaChats(
   if (!frozen || held.current.size === 0 || (openId !== undefined && live.has(openId) && !held.current.has(openId))) held.current = live;
   const order = held.current;
 
+  const shownConversations = useMemo(
+    () => (order === live ? conversations : conversations.filter((c) => order.has(c.session_id) || Boolean(pinnedIds?.has(c.session_id)))),
+    [conversations, order, live, pinnedIds],
+  );
+
   useLayoutEffect(() => {
     if (!snapshot.active) return;
-    const sortedIds = [...conversations].sort(snapshot.compare).map((c) => c.session_id);
+    const sortedIds = [...shownConversations].sort(snapshot.compare).map((c) => c.session_id);
     snapshot.noteOrder(sortedIds);
-  }, [conversations, snapshot]);
+  }, [shownConversations, snapshot]);
 
   return useMemo(() => {
     const compare = snapshot.active ? snapshot.compare : undefined;
-    if (order === live) return compare ? { conversations, compare } : { conversations };
+    if (order === live) return compare ? { conversations: shownConversations, compare } : { conversations: shownConversations };
     return {
-      conversations: conversations.filter((c) => order.has(c.session_id) || Boolean(pinnedIds?.has(c.session_id))),
+      conversations: shownConversations,
       timeOf: (c) => (order.has(c.session_id) ? order.get(c.session_id)!.time : c.updated_at),
       kindOf: (c) => (order.has(c.session_id) ? order.get(c.session_id)!.kind : alwaysKind(c, mutes, treeRunningIds?.has(c.session_id))),
       ...(compare ? { compare } : {}),
     };
-  }, [conversations, order, live, mutes, treeRunningIds, pinnedIds, snapshot]);
+  }, [shownConversations, order, live, mutes, treeRunningIds, snapshot]);
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -126,9 +127,10 @@ func launcherKindSnapshot(discovered, overrides []assistantwire.ConfiguredLaunch
 		}
 	}
 	if kind == "" {
-		switch name {
-		case "claude", "codex", "traex", "agy":
-			kind = name
+		// The descriptor table is the single source of recognized built-in
+		// names (canonical names and aliases); an unknown wrapper stays unproven.
+		if d, ok := builtin.DescriptorForFamily(name); ok {
+			kind = string(d.Identity.Family)
 		}
 	}
 	return kind

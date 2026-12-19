@@ -24,8 +24,17 @@ nonisolated enum StartModes {
     /// A known terminal Traex, discovered in the shell or explicitly typed without another runtime source. It takes no
     /// Claude Code start choices; Paseo, desktop and unknown runtime sources keep their own paths (#1842).
     static func terminalTraex(_ launcher: Launcher?) -> Bool {
-        guard let launcher, launcher.runtimeAgent == "traex" else { return false }
+        guard let launcher, launcher.isTraex else { return false }
         return launcher.source == "zshrc" || launcher.source?.isEmpty != false
+    }
+
+    /// Whether a launcher refuses Persona start permission modes: descriptor-declared `refusesStartPermissionModes`
+    /// first (when not overridden by runtime-listed modes such as Paseo), else legacy `terminalTraex` / `startsOmp`.
+    static func refusesStartModes(_ launcher: Launcher?) -> Bool {
+        if launcher?.startsOmp == true { return true }
+        if listed(launcher) != nil { return false }
+        if launcher?.driver?.refusesStartPermissionModes == true { return true }
+        return terminalTraex(launcher)
     }
 
     /// It takes its own modes, not Claude Code's: it lists them (`listed`), or, from a computer older than that list, it
@@ -35,16 +44,20 @@ nonisolated enum StartModes {
         if listed(launcher) != nil { return true }
         guard let launcher, launcher.source == MachineEngine.paseo.rawValue else { return false }
         let agent = launcher.agent ?? ""
-        return !(agent.isEmpty || agent == "claude" || agent == "codex")
+        return !agent.isEmpty && !launcher.isClaude && !launcher.isCodex
     }
 
-    /// The permission modes offered besides the launcher's own (Use Launcher's): Claude Code's five; what a launcher that
-    /// lists its own has besides its own approval (Allow Everything, which says it can be switched back in the chat);
+    /// The permission modes offered besides the launcher's own (Use Launcher's): runtime-listed modes first; else the
+    /// driver descriptor's declared vocabulary (empty when `refusesStartPermissionModes`); else Claude Code's five or
     /// Allow Everything for a limited launcher from an older computer. Empty: no choice to make.
     static func modes(for launcher: Launcher?) -> [SessionModes.Option] {
-        if terminalTraex(launcher) || launcher?.startsOmp == true { return [] }
+        if launcher?.startsOmp == true { return [] }
         if let listed = listed(launcher) {
             return listed.filter { $0 != SessionModes.ModeID.launcherDefault }.map { SessionModes.listedOption($0) }
+        }
+        if refusesStartModes(launcher) { return [] }
+        if let driver = launcher?.driver, let known = driver.knownPermissionModes, !known.isEmpty {
+            return SessionModes.permissionOptions(for: driver)
         }
         guard limited(launcher) else { return SessionModes.permissionModes }
         return SessionModes.permissionModes.filter { $0.id == SessionModes.ModeID.bypass }
@@ -62,23 +75,33 @@ nonisolated enum StartModes {
     }
 
     /// The efforts offered: when the server supplies `effort_options` or `effort_rule`, those options are rendered
-    /// directly without per-agent derivation; otherwise falls back to the legacy launcher rule (all start levels when
-    /// unknown, or none for a limited launcher). None for native omp or terminal Traex.
+    /// directly without per-agent derivation; otherwise prefers the driver descriptor's known effort vocabulary, falling
+    /// back to the legacy launcher rule (all start levels when unknown, or none for a limited launcher). None for native
+    /// omp or launchers that refuse start modes.
     static func efforts(
         known: [String]?,
         for launcher: Launcher?,
         rule: String? = nil,
         serverSupplied: Bool = false
     ) -> [SessionModes.Option] {
-        if terminalTraex(launcher) || launcher?.startsOmp == true { return [] }
+        if refusesStartModes(launcher) { return [] }
         if rule == "none" { return [] }
         guard let known else {
             if rule == "listed" { return [] }
             if rule == "any" { return SessionModes.startEffortLevels }
-            return limited(launcher) ? [] : SessionModes.startEffortLevels
+            if limited(launcher) { return [] }
+            if let driverEfforts = SessionModes.effortOptions(for: launcher?.driver, includeAuto: false) {
+                return driverEfforts
+            }
+            return SessionModes.startEffortLevels
         }
         if serverSupplied || rule != nil {
             return known.map { SessionModes.startEffortOption($0) }
+        }
+        if let driverEfforts = launcher?.driver?.knownEffortLevels, !driverEfforts.isEmpty {
+            return driverEfforts
+                .filter { known.contains($0.rawValue) }
+                .map { SessionModes.startEffortOption($0.rawValue) }
         }
         return SessionModes.startEffortLevels.filter { known.contains($0.id) }
     }

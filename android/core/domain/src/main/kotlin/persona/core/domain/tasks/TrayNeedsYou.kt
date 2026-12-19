@@ -40,6 +40,11 @@ fun conversationTaskKeys(todos: List<Todo>, conversation: SessionKey): Set<Sessi
  * The cards [conversation]'s Needs you tray may show, out of [pending] (the hub's cards, the ones answered here left
  * out): in its group, its own, its tasks' Agents' ([taskKeys]) and the Agents of the manager it belongs to ([owner];
  * an Agent with no manager is [defaultManager]'s).
+ *
+ * [includeSessionlessOwnerCards] homes cards with no asking session (an unattributed connector/MCP call or a
+ * `personad ask` outside a terminal) to the main Persona conversation, matching the server `persona_cards` tally
+ * (D18): only owner-held, non-mirror cards count. The Agents tab keeps its own `card:<id>` row independently, so the
+ * card appears on both surfaces with one count per surface. Only the main conversation passes true.
  */
 fun trayRequests(
     conversation: SessionKey,
@@ -48,6 +53,7 @@ fun trayRequests(
     taskKeys: Set<SessionKey>,
     owner: String,
     defaultManager: String,
+    includeSessionlessOwnerCards: Boolean = false,
 ): List<Interaction> {
     val namespace = GroupKeys.namespaceOf(conversation.machineId)
     val ownedAgents = sessions.asSequence()
@@ -55,10 +61,26 @@ fun trayRequests(
         .map { it.key }
         .toHashSet()
     return pending.filter { request ->
-        GroupKeys.namespaceOf(request.machineId) == namespace &&
-            (request.sessionKey == conversation || request.sessionKey in taskKeys || GroupKeys.rawKey(request.sessionKey) in ownedAgents)
+        val inGroup = GroupKeys.namespaceOf(request.machineId) == namespace
+        val ownsCard = (request.manager ?: defaultManager) == owner
+        inGroup && (
+            request.sessionKey == conversation ||
+                request.sessionKey in taskKeys ||
+                GroupKeys.rawKey(request.sessionKey) in ownedAgents ||
+                (includeSessionlessOwnerCards && ownsCard && request.isSessionlessOwnerDecision)
+        )
     }
 }
+
+/**
+ * Whether a sessionless card is still the owner's to answer rather than held by the assistant or a supervisor or a
+ * display copy. Mirrors the server fleetcount `PersonaCards` filter (`HoldingForTheOwner` and a standing card): a
+ * delegating question is held by Persona and a delegating non-question by its supervisor, both excluded; a mirror is
+ * a display copy. The pending list already excludes answered cards.
+ */
+val Interaction.isSessionlessOwnerDecision: Boolean
+    get() = sessionId.isEmpty() && !delegating && !isDisplayMirror
+
 
 /** One row of a conversation's Needs you tray. */
 sealed interface TrayNeedsYouRow {
@@ -137,6 +159,7 @@ fun trayNeedsYou(
     requests: List<Interaction>,
     inbox: List<AssistantInboxDraft>,
     groupByOrigin: Boolean,
+    includeSessionlessOwnerCards: Boolean = false,
 ): TrayNeedsYou {
     val needs = entries.needsYou
     val asking = needs.filter { (it as? NeedsYouEntry.Task)?.asks?.isNotEmpty() == true || (it as? NeedsYouEntry.Agent)?.asks?.isNotEmpty() == true }
@@ -144,8 +167,12 @@ fun trayNeedsYou(
     return TrayNeedsYou(
         conversation = conversation,
         asking = asking,
-        // the conversation's own cards (Persona asking) are always the user's
-        own = requests.filter { it.sessionId == conversation && !it.isDisplayMirror && !it.isSupervisorHeld },
+        // the conversation's own cards (Persona asking) are always the user's; the main conversation also homes
+        // sessionless owner decisions (D20), already restricted by trayRequests.
+        own = requests.filter {
+            (!it.isDisplayMirror && !it.isSupervisorHeld) &&
+                (it.sessionId == conversation || (includeSessionlessOwnerCards && it.isSessionlessOwnerDecision))
+        },
         plans = needs.filterIsInstance<NeedsYouEntry.Plan>(),
         deciding = needs.filterIsInstance<NeedsYouEntry.Task>().filter { it.key !in askingKeys },
         drafts = trayDrafts(inbox, needs.filterIsInstance<NeedsYouEntry.Message>().map { it.item }),

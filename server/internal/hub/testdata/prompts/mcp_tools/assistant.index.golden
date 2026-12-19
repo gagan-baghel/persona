@@ -115,6 +115,8 @@ bgjob_register
 bgjob_update
 bgjob_status
 bgjob_ack
+kb_graph
+kb_relations
 task_list
 task_get
 task_create

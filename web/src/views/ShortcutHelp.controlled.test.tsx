@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import type { Bindings, LabeledLocalShortcut, LabeledShortcutDef, Platform, ShortcutPrefs } from "../lib/shortcuts";
-import type { ShortcutHelpDeps } from "./ShortcutHelp";
+import type { ShortcutHelpDeps } from "./shell/overlays/ShortcutHelp";
 
 const mocks = vi.hoisted(() => ({
   helpOpen: false,
@@ -53,7 +53,7 @@ vi.mock("../lib/router", async (original) => ({
   navigate: (to: unknown) => mocks.navigate(to),
 }));
 
-const { ShortcutHelp, ShortcutHelpView } = await import("./ShortcutHelp");
+const { ShortcutHelp, ShortcutHelpView } = await import("./shell/overlays/ShortcutHelp");
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;

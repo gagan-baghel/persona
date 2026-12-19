@@ -1,5 +1,6 @@
 // The pure parts of the overlays in atoms.tsx (#1996): where Tab goes in a dialog, where a menu sits on screen.
 import { useEffect, useRef, type RefObject } from "react";
+import { currentMacTitlebarInset } from "../lib/mac-chrome";
 import { NARROW, PHONE, useMedia } from "../lib/viewport";
 
 /** A phone-width screen: Dialog is a bottom sheet, Settings a list of categories (Tailwind's max-sm). */
@@ -118,21 +119,31 @@ export interface MenuPlace {
  *  both sides it opens over the anchor, as tall as the window. */
 const MENU_MIN_ROOM = 160;
 
-/** Where a menu of height `h` opens next to `anchor`, kept 8px inside the area it may use: the window, or on a phone
- *  the visible viewport (`view`: its top and height, from --kb-top / --kb-h) the soft keyboard leaves. A menu that fits
- *  in the window shows whole, moved over its anchor when neither side has room for it. `beside` (Menu on a wide screen,
- *  which holds itself to `maxHeight` and scrolls): one taller than the window, which has to scroll anyway, opens on the
- *  roomier side of its anchor, as tall as that room, where over the anchor it hid the button that opened it. */
+/** The band a placed overlay may use, 8px inside: the visible viewport on a phone (`view`), else the window below the
+ *  macOS titlebar (`ceiling`, read from the window's chrome when omitted). `capped` when that band is smaller than the
+ *  window, so the overlay has to hold itself to `hi - lo` and scroll. */
+function placeBand(o: { screenH: number; view?: { top: number; height: number }; ceiling?: number }): { lo: number; hi: number; capped: boolean } {
+  const ceiling = Math.max(0, o.ceiling ?? currentMacTitlebarInset());
+  const lo = Math.max(o.view?.top ?? 0, ceiling) + 8;
+  const hi = o.view ? o.view.top + o.view.height - 8 : o.screenH - 8;
+  return { lo, hi, capped: Boolean(o.view) || ceiling > 0 };
+}
+
+/** Where a menu of height `h` opens next to `anchor`, kept 8px inside the area it may use: the window below the macOS
+ *  titlebar (`ceiling`), or on a phone the visible viewport (`view`: its top and height, from --kb-top / --kb-h) the
+ *  soft keyboard leaves. A menu that fits in the window shows whole, moved over its anchor when neither side has room
+ *  for it. `beside` (Menu on a wide screen, which holds itself to `maxHeight` and scrolls): one taller than the window,
+ *  which has to scroll anyway, opens on the roomier side of its anchor, as tall as that room, where over the anchor it
+ *  hid the button that opened it. */
 export function placeMenu(
   anchor: { left: number; right: number; top: number; bottom: number },
   h: number,
-  o: { width: number; align: "left" | "right"; side: "top" | "bottom"; screenW: number; screenH: number; view?: { top: number; height: number }; gap?: number; beside?: boolean },
+  o: { width: number; align: "left" | "right"; side: "top" | "bottom"; screenW: number; screenH: number; view?: { top: number; height: number }; ceiling?: number; gap?: number; beside?: boolean },
 ): MenuPlace {
   const width = Math.min(o.width, o.screenW - 16);
   const left = Math.max(8, Math.min(o.align === "left" ? anchor.left : anchor.right - width, o.screenW - width - 8));
-  const lo = (o.view?.top ?? 0) + 8;
-  const hi = o.view ? o.view.top + o.view.height - 8 : o.screenH - 8;
-  const maxHeight = o.view ? Math.max(0, hi - lo) : undefined;
+  const { lo, hi, capped } = placeBand(o);
+  const maxHeight = capped ? Math.max(0, hi - lo) : undefined;
   const fit = Math.min(h, maxHeight ?? h);
   const gap = o.gap ?? 6; // a menu at the cursor has none: it opens at the pointer
   if (o.beside && !o.view) {
@@ -144,7 +155,7 @@ export function placeMenu(
   let top = o.side === "bottom" ? anchor.bottom + gap : anchor.top - fit - gap;
   if (o.side === "bottom" && top + fit > hi) top = anchor.top - fit - gap;
   if (top < lo) top = lo;
-  if (o.view && top + fit > hi) top = Math.max(lo, hi - fit);
+  if (capped && top + fit > hi) top = Math.max(lo, hi - fit);
   return maxHeight === undefined ? { left, top, width } : { left, top, width, maxHeight };
 }
 
@@ -154,16 +165,15 @@ export function placeMenu(
 export function placeSubmenu(
   row: { left: number; right: number; top: number; bottom: number },
   h: number,
-  o: { width: number; screenW: number; screenH: number; view?: { top: number; height: number } },
+  o: { width: number; screenW: number; screenH: number; view?: { top: number; height: number }; ceiling?: number },
 ): MenuPlace {
   const width = Math.min(o.width, o.screenW - 16);
   const overlap = 4;
   let left = row.right - overlap;
   if (left + width > o.screenW - 8) left = row.left - width + overlap;
   left = Math.max(8, Math.min(left, o.screenW - width - 8));
-  const lo = (o.view?.top ?? 0) + 8;
-  const hi = o.view ? o.view.top + o.view.height - 8 : o.screenH - 8;
-  const maxHeight = o.view ? Math.max(0, hi - lo) : undefined;
+  const { lo, hi, capped } = placeBand(o);
+  const maxHeight = capped ? Math.max(0, hi - lo) : undefined;
   const fit = Math.min(h, maxHeight ?? h);
   let top = row.top - overlap; // the menu's own padding: the first row lines up with the one that opened it
   if (top + fit > hi) top = hi - fit;

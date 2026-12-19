@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/domainkit/domaintest"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -70,6 +71,27 @@ func testModule(t *testing.T, reply string, items []proto.Item, eligible bool) (
 		return assistantwire.SessionRef{MachineID: "box", SessionID: "main"}
 	}
 	return NewModule(base, host, ids), base, host
+}
+
+func TestPromiseCheckNoticeDoesNotQueueAnotherReminder(t *testing.T) {
+	notice := &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"}
+	check := func(item proto.Item, want int) {
+		t.Helper()
+		m, _, h := testModule(t, "I'll check daily.", []proto.Item{item}, true)
+		m.Check(t.Context(), "box", "main")
+		if got := h.count(); got != want {
+			t.Errorf("queued %d reminders, want %d for %+v", got, want, item)
+		}
+	}
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		for _, text := range []string{prompts.RenderPromiseCheckReminder(lang), prompts.RenderCadenceCheck(lang)} {
+			check(proto.Item{Role: "user", Kind: proto.KindText, Source: notice, Text: text}, 0)
+			check(proto.Item{Role: "user", Kind: proto.KindText, Text: prompts.RelayMessageText(text, notice, "relay-1")}, 0)
+			check(proto.Item{Role: "user", Kind: proto.KindText, Text: text}, 1)
+		}
+	}
+	check(proto.Item{Source: &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "promise_check"}}, 0)
+	check(proto.Item{Role: "user", Kind: proto.KindText, Source: notice, Text: prompts.RenderWaitCorrection("en")}, 1)
 }
 
 func TestPromiseCheckSettledLifecycle(t *testing.T) {

@@ -561,9 +561,9 @@ func (n *Node) portDial(ctx context.Context, params json.RawMessage) (any, error
 		c = &watchedConn{Conn: c, done: awake.watch()}
 	}
 	if p.Port == screenPort && p.Pair != "" {
-		c = n.screens.observe(p.Pair, c) // follow Screen Sharing's login so screen.dial can bind to it (#3954)
-		if n.screenStart != nil {
-			n.askScreenPermission(p.Pair, nil) // once it signs in: macOS asks for the helper's grant, once per version
+		if media := n.screenMedia(); media != nil {
+			c = media.Observe(p.Pair, c)     // follow Screen Sharing's login so screen.dial can bind to it (#3954)
+			media.AskPermission(p.Pair, nil) // once it signs in: macOS asks for the helper's grant, once per version
 		}
 		if n.inputs != nil {
 			c = n.inputs.wrap(p.Pair, c) // the phone's scroll records out of the stream, to Persona Input (#7775)

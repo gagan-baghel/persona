@@ -26,8 +26,8 @@ const captured = vi.hoisted(() => ({
   ownerOffline: undefined as string | undefined,
 }));
 
-vi.mock("./Composer", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./Composer")>(),
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../shell/chat/Composer")>(),
   Composer: () => <textarea aria-label="composer" data-composer-input />,
 }));
 // one transcript for every render; a test swaps its items and draws again
@@ -57,8 +57,8 @@ vi.mock("../../lib/panel", async (importOriginal) => ({
   usePanel: () => null,
   openPanel: openPanelSpy,
 }));
-vi.mock("../ManagerParts", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../ManagerParts")>(),
+vi.mock("../manager-hooks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../manager-hooks")>(),
   useManagerOffline: () => captured.ownerOffline,
 }));
 vi.mock("../../lib/router", async (importOriginal) => ({
@@ -85,7 +85,7 @@ vi.mock("../../ui/atoms", async (importOriginal) => ({
   toast: vi.fn(),
 }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { toast } = await import("../../ui/atoms");
 const { onModelPicker } = await import("../../lib/model-switch");
 const { onPermissionPicker } = await import("../../lib/permissions-command");

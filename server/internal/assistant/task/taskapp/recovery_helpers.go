@@ -15,6 +15,12 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
+// FindListedMachineSession is FindListedSession among the rows of list on machine (or on none named).
+func FindListedMachineSession(list []proto.Session, machine, id string) (proto.Session, bool) {
+	other := func(c proto.Session) bool { return c.MachineID != "" && c.MachineID != machine }
+	return FindListedSession(slices.DeleteFunc(slices.Clone(list), other), id)
+}
+
 // FindListedSession finds the row in list with SessionID == id, else the unique row whose Aliases name id.
 func FindListedSession(list []proto.Session, id string) (proto.Session, bool) {
 	var aliasMatch proto.Session
@@ -44,7 +50,7 @@ func FastDoneSessionReady(
 		c.State == proto.StateNeedsYou || c.PendingInteractions > 0 ||
 		c.State == proto.StateWorking && !c.BackgroundWorking ||
 		len(c.Queued) > 0 || c.QueuedRelayed > 0 || hasPendingInput || queuedOut ||
-		c.PendingSwitch != nil || c.PendingEffort != nil || c.BypassPending || c.UltracodePending ||
+		c.PendingSwitchValue() != nil || c.PendingEffort != nil || c.BypassPending || c.UltracodePending ||
 		strings.TrimSpace(c.TurnError) != "" || c.TurnErrorKind != "" || c.TurnErrorResumes ||
 		rateLimited || limitWaiting || hasTurnError || taskprojection.AliveBackgroundWork(c, now) {
 		return false

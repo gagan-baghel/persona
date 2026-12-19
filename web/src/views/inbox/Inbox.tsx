@@ -8,7 +8,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { TodoDialogHost } from "./InboxTodoDialog";
 import { InboxTaskDialogsHost } from "./InboxTaskDialogsHost";
-import { useInbox, refreshInbox, loadRoutedItem, needFullInbox, type InboxItem } from "../../lib/inbox";
+import { useInbox, reloadInbox, refreshInbox, loadRoutedItem, needInboxPage, markInbox, type InboxItem } from "../../lib/inbox";
 import type { InboxChatStack } from "../../lib/inbox-groups";
 import { useScope } from "../../lib/current-assistant";
 import { ItemManager, otherManager, sameManager } from "../../lib/manager-choice";
@@ -31,7 +31,7 @@ import { lazyDialog } from "../LazyOverlay";
 import { HandOffToasts } from "./InboxHandOff";
 import { InboxShortcutsHost, openInboxShortcuts } from "./InboxShortcuts";
 import { inboxKey } from "../../lib/inbox-keys";
-import { reloadScoped, useInboxScopePolling } from "../../lib/inbox-scopes";
+import { reloadScoped, useInboxScopePolling, useInboxScopes } from "../../lib/inbox-scopes";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { NARROW, useMedia } from "../../lib/viewport";
 import { ScopeMenu, useScopeSessionPick } from "./InboxScopes";
@@ -72,7 +72,10 @@ export function routedItem(items: InboxItem[], id: string | undefined, manager: 
 }
 
 export function Inbox({ id, manager, view: tab, focus, onToggleSidebar }: { id?: string; manager?: string; view?: "history"; focus?: string; onToggleSidebar: () => void }) {
-  useLayoutEffect(needFullInbox, []);
+  useLayoutEffect(() => {
+    needInboxPage();
+    markInbox("mounted");
+  }, []);
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
   const toolbarPlacement = useMemo(
@@ -87,12 +90,22 @@ export function Inbox({ id, manager, view: tab, focus, onToggleSidebar }: { id?:
   // the list's copy, else Done's history's: the list carries only the newest done items (#5549)
   const item = useInbox((s) => routedItem(s.items, id, manager) ?? routedItem(s.history, id, manager));
   const loaded = useInbox((s) => s.loaded);
+  const fullPending = useInbox((s) => s.fullPending);
   const loading = useInbox((s) => s.loading);
+  const readError = useInbox((s) => s.error);
+  const storeLoaded = useStore((s) => s.loaded);
+  const scopeReady = useInboxScopes((s) => s.pick === null || (s.status === "ok" && s.members !== null));
+  const canSelect = loaded && storeLoaded && !fullPending && scopeReady;
   // neither has it (a link to an item done past what the list carries): the hub's copy, once
   const routing = useInbox((s) => s.routing.length > 0);
   useEffect(() => {
     if (id && loaded && !item) void loadRoutedItem(id, manager);
   }, [id, manager, loaded, item]);
+  const retryRouted = !item && fullPending && readError && !routing && !loading;
+  const handleRetry = () => {
+    if (id) void loadRoutedItem(id, manager);
+    void reloadInbox();
+  };
   // a new mail is the current assistant's (docs/assistant/managers.md "Clients"): its own mail accounts, sent through it
   const scope = useScope("installed");
   const showTodoShortcut = canAddInboxTodo(useInboxWorkScope()(item ? item.manager : manager ?? scope.id));
@@ -115,10 +128,10 @@ export function Inbox({ id, manager, view: tab, focus, onToggleSidebar }: { id?:
   const [chatStack, setChatStack] = useState<InboxChatStack>();
   const picking = picked !== null;
   useEffect(() => {
-    if (!toolbarPlacement.showSelectionActions && picking) {
+    if ((!toolbarPlacement.showSelectionActions || !canSelect) && picking) {
       setPicked(null);
     }
-  }, [toolbarPlacement.showSelectionActions, picking]);
+  }, [toolbarPlacement.showSelectionActions, canSelect, picking]);
   useEffect(() => {
     if (!picking) return;
     const onKey = (e: KeyboardEvent) => {
@@ -223,7 +236,7 @@ export function Inbox({ id, manager, view: tab, focus, onToggleSidebar }: { id?:
             {toolbarPlacement.showSelectionActions && (
               <span data-ui-placement={INBOX_SELECTION_ACTIONS} className={cx("inline-flex", !picking && id && "@max-3xl:hidden")}>
                 {/* renders the projected Inbox selection workflow trigger */}
-                <Button ref={selectButton} tone="quiet" onClick={() => setPicked(picking ? null : new Set())}>
+                <Button ref={selectButton} disabled={!canSelect && !picking} tone="quiet" onClick={() => setPicked(picking ? null : new Set())}>
                   {picking ? t("inbox-inbox.select_done") : t("inbox-inbox.select")}
                 </Button>
               </span>
@@ -260,7 +273,12 @@ export function Inbox({ id, manager, view: tab, focus, onToggleSidebar }: { id?:
           {!id && <HandOffToasts className="@3xl:hidden" />}
         </section>
         <section ref={detailBox} tabIndex={-1} aria-label={t("inbox-inbox.detail")} className={cx("relative min-h-0 min-w-0 flex-1 flex-col outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent @3xl:flex", id ? "flex" : "hidden")}>
-          {id ? <InboxDetail item={item} loaded={loaded && !routing} keys={!picking} chatStack={chatStack} /> : <DetailPlaceholder />}
+          {id ? retryRouted ? (
+            <div role="status" className="m-auto flex flex-col items-center gap-3 text-muted">
+              <p>{t("inbox-inboxlist.failed_title")}</p>
+              <Button tone="secondary" icon="retry" className="touch-hit" onClick={handleRetry}>{t("inbox-inboxlist.retry")}</Button>
+            </div>
+          ) : <InboxDetail item={item} loaded={loaded && !routing && !fullPending} keys={!picking} chatStack={chatStack} /> : <DetailPlaceholder />}
           <HandOffToasts />
         </section>
       </div>

@@ -228,7 +228,7 @@ func (s *Service) taskCloseActivitySnapshotErrorExcept(t Todo, now time.Time, ex
 
 // taskCloseInteractionPending checks the cached node state and the hub's interaction registry at the close boundary.
 func (s *Service) taskCloseInteractionPending(machine, session string) bool {
-	if c, ok := s.nodeSessionNoDB(machine, session); ok && (c.PendingInteractions > 0 || c.State == proto.StateNeedsYou) {
+	if c, ok := s.logicalHistory().NodeSessionNoDB(machine, session); ok && (c.PendingInteractions > 0 || c.State == proto.StateNeedsYou) {
 		return true
 	}
 	s.fleet.mu.Lock()

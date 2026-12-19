@@ -3,11 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
-	"path"
-	"slices"
-	"strings"
-	"time"
-
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/missingreply"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -15,17 +11,18 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"path"
+	"slices"
+	"strings"
+	"time"
 )
 
 const (
 	cardWakeKeep               = 24 * time.Hour
-	cardWakeContextRunes       = 300
 	cardWakeTitleQuestionRunes = 120
 )
 
 // cardWake keeps the input the hub sent, keyed by its transcript delivery ID.
-// The queue owns transport retries. This record owns the single follow-up after
-// a delivered turn ends, including across a manager restart.
 type cardWake struct {
 	To       string   `json:"to"`
 	Delivery string   `json:"delivery,omitempty"`
@@ -40,7 +37,6 @@ type routedWake struct {
 	At     time.Time `json:"at"`
 	Routed bool      `json:"routed,omitempty"`
 }
-
 type routedWakeKey struct{}
 
 func (s *Service) checkRoutedWake(ctx context.Context, method string) error {
@@ -54,13 +50,11 @@ func (s *Service) checkRoutedWake(ctx context.Context, method string) error {
 	}
 	return nil
 }
-
 func (m relayMsg) watchesCardWake() bool {
 	return m.Tool == askAnswerTool && m.Owner || m.standalonePermission()
 }
 
 // cardWakesForRelay also takes the exact cards included in a supervision
-// digest. A retry for one card must never replay the whole digest.
 func (s *Service) cardWakesForRelay(to, delivery string, msg relayMsg) map[string]cardWake {
 	if msg.watchesCardWake() {
 		return map[string]cardWake{delivery: {To: to, Msg: msg}}
@@ -78,8 +72,7 @@ func (s *Service) cardWakesForRelay(to, delivery string, msg relayMsg) map[strin
 		}
 		for _, card := range signal.Cards {
 			p := s.fleet.interactions[card.ID]
-			if p == nil || p.claimed || p.route == nil || p.route.at() != to || p.route.todo != signal.Todo ||
-				(p.ix.Kind != proto.IxQuestion && p.ix.Kind != proto.IxPermission && p.ix.Kind != proto.IxPlan) {
+			if p == nil || p.claimed || p.route == nil || p.route.at() != to || p.route.todo != signal.Todo || (p.ix.Kind != proto.IxQuestion && p.ix.Kind != proto.IxPermission && p.ix.Kind != proto.IxPlan) {
 				continue
 			}
 			if wakes == nil {
@@ -98,7 +91,6 @@ func (s *Service) cardWakesForRelay(to, delivery string, msg relayMsg) map[strin
 	}
 	return wakes
 }
-
 func (s *Service) keepCardWakes(ctx context.Context, wakes map[string]cardWake) error {
 	b := &s.relays
 	b.mu.Lock()
@@ -140,7 +132,6 @@ func (w cardWake) retired() cardWake {
 }
 
 // queuedRoutedWake recovers the route proof of a wake queued by an older manager.
-// Its once_id is the key already saved before the original send entered the logical queue.
 func (s *Service) queuedRoutedWake(ctx context.Context, to string, params map[string]any) (*routedWake, error) {
 	id, _ := params["once_id"].(string)
 	if id == "" {
@@ -186,90 +177,6 @@ func (s *Service) retireRoutedCardWakes(ctx context.Context, to, card string, ro
 		s.saveRelayBestEffortLocked()
 	}
 }
-
-// cardWakeTurns reads the exact automated input and its output. Never treat a
-// queued input, a user quote or output from the next turn as this wake's work.
-func cardWakeTurns(items []proto.Item) map[string][]proto.Item {
-	out := make(map[string][]proto.Item)
-	start, id := 0, ""
-	for i, item := range items {
-		input := item.Role == "user" && item.ToolUseID == "" &&
-			(item.Kind == proto.KindText || item.Kind == proto.KindImage)
-		if !input && !item.Wake {
-			continue
-		}
-		if id != "" && i > start {
-			out[id] = items[start:i]
-		}
-		start, id = i+1, ""
-		logicalRelay := strings.HasPrefix(item.ClientMsgID, proto.SegmentOnceIDPrefix+"relay-")
-		if input && !item.Queued && (item.ClientMsgID == "" || logicalRelay) {
-			id = prompts.RelayMessageID(item.Text)
-		}
-	}
-	if id != "" && (start < len(items) || out[id] == nil) {
-		out[id] = items[start:]
-	}
-	return out
-}
-
-func askAnswerSummary(ix proto.Interaction, r proto.Resolution) (question, answer string) {
-	question = clip(oneLine(questionLine(ix)), cardWakeContextRunes)
-	var pairs []prompts.AskTodoChoice
-	for _, q := range ix.Questions {
-		if ans, ok := r.Answers[q.Question]; ok {
-			pairs = append(pairs, prompts.AskTodoChoice{
-				Question: strings.TrimSpace(q.Question),
-				Choice:   strings.TrimSpace(ans),
-			})
-		}
-	}
-	if len(pairs) == 0 {
-		return question, ""
-	}
-	if len(ix.Questions) == 1 && len(pairs) == 1 {
-		return question, clip(oneLine(pairs[0].Choice), cardWakeContextRunes)
-	}
-	parts := make([]string, 0, len(pairs))
-	for _, p := range pairs {
-		parts = append(parts, p.Question+" → "+p.Choice)
-	}
-	return question, clip(oneLine(strings.Join(parts, " / ")), cardWakeContextRunes)
-}
-
-func cardWakeQA(msg relayMsg) (question, answer string) {
-	question = strings.TrimSpace(msg.CardQuestion)
-	answer = strings.TrimSpace(msg.CardAnswer)
-	if question != "" && answer != "" {
-		return question, answer
-	}
-	pairs := prompts.ParseAskLaterAnswers(msg.Text)
-	if len(pairs) == 0 {
-		return question, answer
-	}
-	if question == "" {
-		qs := make([]string, 0, len(pairs))
-		for _, p := range pairs {
-			if p.Question != "" {
-				qs = append(qs, p.Question)
-			}
-		}
-		question = clip(oneLine(strings.Join(qs, " / ")), cardWakeContextRunes)
-	}
-	if answer == "" {
-		if len(pairs) == 1 {
-			answer = clip(oneLine(pairs[0].Choice), cardWakeContextRunes)
-		} else {
-			parts := make([]string, 0, len(pairs))
-			for _, p := range pairs {
-				parts = append(parts, p.Question+" → "+p.Choice)
-			}
-			answer = clip(oneLine(strings.Join(parts, " / ")), cardWakeContextRunes)
-		}
-	}
-	return question, answer
-}
-
 func usableChatTitle(c proto.Session) string {
 	t := strings.TrimSpace(transcript.Title(c.Title))
 	if t == "" || t == "Claude Code" {
@@ -280,7 +187,6 @@ func usableChatTitle(c proto.Session) string {
 	}
 	return t
 }
-
 func (s *Service) cardWakeChatName(ctx context.Context, lang i18n.Lang, machine string, sess proto.Session, wake cardWake) string {
 	if s.isMain(ctx, wake.To) {
 		return i18n.T(lang, "assistant-pages.reserved_main_chat")
@@ -307,20 +213,15 @@ func (s *Service) cardWakeChatName(ctx context.Context, lang i18n.Lang, machine 
 	}
 	return i18n.T(lang, "assistant-ask_todo.followup_chat_unnamed")
 }
-
 func (s *Service) cardWakeFollowupCopy(ctx context.Context, lang i18n.Lang, machine string, sess proto.Session, wake cardWake, reason int) (title, details string) {
-	question, answer := cardWakeQA(wake.Msg)
+	question, answer := cardpolicy.WakeQA(wake.Msg.CardQuestion, wake.Msg.CardAnswer, wake.Msg.Text)
 	if question != "" {
-		title = i18n.T(lang, "assistant-ask_todo.followup_title_question", i18n.Args{
-			"question": i18n.Verbatim(clip(oneLine(question), cardWakeTitleQuestionRunes)),
-		})
+		title = i18n.T(lang, "assistant-ask_todo.followup_title_question", i18n.Args{"question": i18n.Verbatim(clip(oneLine(question), cardWakeTitleQuestionRunes))})
 	} else {
 		title = i18n.T(lang, "assistant-ask_todo.followup_title")
 	}
 	chat := s.cardWakeChatName(ctx, lang, machine, sess, wake)
-	lines := []string{
-		i18n.T(lang, "assistant-ask_todo.followup_chat", i18n.Args{"chat": i18n.Verbatim(chat)}),
-	}
+	lines := []string{i18n.T(lang, "assistant-ask_todo.followup_chat", i18n.Args{"chat": i18n.Verbatim(chat)})}
 	if question != "" {
 		lines = append(lines, i18n.T(lang, "assistant-ask_todo.followup_question", i18n.Args{"question": i18n.Verbatim(question)}))
 	}
@@ -342,10 +243,8 @@ func (s *Service) cardWakeFollowupCopy(ctx context.Context, lang i18n.Lang, mach
 	}
 	return title, strings.Join(lines, "\n") + "\n\n" + strings.Join(action, "\n")
 }
-
 func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess proto.Session) {
-	if missingreply.Stopped(sess) || sess.Status == proto.StatusWorking || sess.Starting ||
-		sess.TurnError != "" && sess.TurnErrorKind != proto.TurnErrorNoOutput || backgroundRunning(sess) || len(sess.Queued) > 0 {
+	if missingreply.Stopped(sess) || sess.Status == proto.StatusWorking || sess.Starting || sess.TurnError != "" && sess.TurnErrorKind != proto.TurnErrorNoOutput || backgroundRunning(sess) || len(sess.Queued) > 0 {
 		return
 	}
 	recipient := sess.SessionID
@@ -355,7 +254,6 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 	}
 	b := &s.relays
 	// A fast retry can itself settle while the first reconciliation is
-	// publishing. Wait for that observer instead of dropping its turn end.
 	b.cardWakeActions.acquire(to)
 	defer b.cardWakeActions.release(to)
 	b.mu.Lock()
@@ -373,16 +271,14 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 	if len(wakes) == 0 {
 		return
 	}
-
 	ctx, cancel := context.WithTimeout(ctx, relayCheckWait)
 	defer cancel()
 	var page struct{ Items []proto.Item }
 	if err := s.historySource(ctx, machine, DeviceSessionItems, map[string]any{
-		"session_id": recipient, "turns": 3, "lazy_images": true,
-	}, &page); err != nil || len(page.Items) >= handoffTurnMost {
+		"session_id": recipient, "turns": 3, "lazy_images": true}, &page); err != nil || len(page.Items) >= handoffTurnMost {
 		return
 	}
-	turns := cardWakeTurns(page.Items)
+	turns := cardpolicy.CardWakeTurns(page.Items)
 	for id, wake := range wakes {
 		delivery := wake.Delivery
 		if delivery == "" {
@@ -424,12 +320,8 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 			if msg.CardRouted {
 				retryID = relayMsgID(to, msg) + "-retry"
 			}
-			retry := relayMsg{From: msg.From, FromTitle: msg.FromTitle, Tool: msg.Tool,
-				At: msg.At, Owner: msg.Owner, Internal: msg.Internal, Card: msg.Card,
-				CardQuestion: msg.CardQuestion, CardAnswer: msg.CardAnswer,
-				OnceID: retryID, CardRetried: true, CardRouted: msg.CardRouted, Text: prompts.RenderCardWakeRetry(prompts.CardWakeRetry{
-					Language: s.lang(ctx).Name(), Original: msg.Text, OwnerAnswer: msg.Owner, TodoID: todo,
-				})}
+			retry := relayMsg{From: msg.From, FromTitle: msg.FromTitle, Tool: msg.Tool, At: msg.At, Owner: msg.Owner, Internal: msg.Internal, Card: msg.Card, CardQuestion: msg.CardQuestion, CardAnswer: msg.CardAnswer, OnceID: retryID, CardRetried: true, CardRouted: msg.CardRouted, Text: prompts.RenderCardWakeRetry(prompts.CardWakeRetry{
+				Language: s.lang(ctx).Name(), Original: msg.Text, OwnerAnswer: msg.Owner, TodoID: todo})}
 			if s.finishCardWake(ctx, id, wake, &retry) {
 				s.logf("card wake %s in %s: retrying after a turn without action", id, short(to))
 				s.drainAfter(machine, to, 0)
@@ -444,7 +336,6 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 }
 
 // finishCardWake makes the retry and retirement of the original input one
-// durable write, so repeated turn-end events cannot start another retry.
 func (s *Service) finishCardWake(ctx context.Context, id string, wake cardWake, retry *relayMsg) bool {
 	b := &s.relays
 	b.mu.Lock()
@@ -477,29 +368,19 @@ func (s *Service) finishCardWake(ctx context.Context, id string, wake cardWake, 
 	}
 	return true
 }
-
 func (s *Service) escalateCardWake(ctx context.Context, machine string, wake cardWake) bool {
 	return s.escalateCardWakeWithContext(ctx, machine, proto.Session{}, wake, turnread.CardAnswerNoReply)
 }
-
 func (s *Service) escalateCardWakeWithContext(ctx context.Context, machine string, sess proto.Session, wake cardWake, reason int) bool {
 	msg := wake.Msg
 	if msg.Owner {
 		// The original question is already answered. Surface a distinct review
-		// item using the existing question-to-do path, without another authorization.
 		lang := s.lang(ctx)
 		title, details := s.cardWakeFollowupCopy(ctx, lang, machine, sess, wake, reason)
 		ix := proto.Interaction{
-			ID: "ix_followup_" + msg.From, MachineID: machine, SessionID: wake.To, CreatedAt: msg.At,
-			Kind: proto.IxQuestion,
-			Questions: []proto.Question{{
-				Question: title,
-				Options: []proto.QuestionOption{{
-					Label:       i18n.T(lang, "assistant-ask_todo.followup_reviewed"),
-					Description: details,
-				}},
-			}},
-		}
+			ID: "ix_followup_" + msg.From, MachineID: machine, SessionID: wake.To, CreatedAt: msg.At, Kind: proto.IxQuestion, Questions: []proto.Question{{
+				Question: title, Options: []proto.QuestionOption{{
+					Label: i18n.T(lang, "assistant-ask_todo.followup_reviewed"), Description: details}}}}}
 		if _, err := s.questionTodo(ctx, ix, details); err != nil {
 			s.logf("card answer %s: could not record the unhandled follow-up: %v", msg.From, err)
 			return false
@@ -508,7 +389,6 @@ func (s *Service) escalateCardWakeWithContext(ctx context.Context, machine strin
 		return true
 	}
 	// An internal card falls back to the in-app controls. No approval is
-	// inferred and no out-of-app notification is sent.
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[msg.Card]
 	now := time.Now()

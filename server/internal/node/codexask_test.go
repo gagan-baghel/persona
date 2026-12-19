@@ -663,7 +663,7 @@ func TestCodexSyncListsSameIDReplacementWithoutAnEmptySync(t *testing.T) {
 	// A targeted answer scan observed A gone, but no empty full sync ran before B
 	// appeared. Only A's occurrence cache is cleared; its ID remains in cx.sent.
 	n.cx.mu.Lock()
-	delete(n.cx.created, first.ID)
+	n.cx.created.ClearID(first.ID)
 	n.cx.mu.Unlock()
 	f.setScreen(cxPane, approval)
 	n.syncCodexCards(context.Background())

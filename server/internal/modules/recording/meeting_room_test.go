@@ -66,8 +66,11 @@ func TestMeetingRoomStarts(t *testing.T) {
 	if rec, ok, err := r.s.roomOf(context.Background(), "server", sid); err != nil || !ok || rec != meetingRec {
 		t.Fatalf("room book %s %v %v", rec, ok, err)
 	}
-	if !r.s.isRoom(sid) || !r.s.meetingTurnNow("server", sid) {
-		t.Fatal("the room's turns are not side exchanges")
+	if !r.s.isRoom(sid) {
+		t.Fatal("the room is not registered as a meeting room")
+	}
+	if r.s.session.turnOpen("server", sid) {
+		t.Fatal("a room's turn is a side exchange and must not carry a normal meeting-turn mark")
 	}
 	origins, _ := r.s.conversationOrigins()
 	if o := origins[sid]; o.origin != OriginMeeting || o.ref != meetingRec {
@@ -338,7 +341,7 @@ func TestMeetingRoomFed(t *testing.T) {
 		!strings.Contains(text, "Ada: we keep the cap.") || !strings.Contains(text, "then write nothing.") {
 		t.Fatalf("batch %v", batch)
 	}
-	if running, _ := r.s.meetingTurnRunning(context.Background(), "server", sid); running {
+	if running, _ := r.s.session.SessionTurnRunning(context.Background(), "server", sid); running {
 		t.Fatal("a meeting-turn mark on the room")
 	}
 	if l, _, _ := writersOf(r.engine()).LiveRead(meetingRec); l.Fed != 1 || l.FedTo == nil || l.FedTo.SessionID != sid {

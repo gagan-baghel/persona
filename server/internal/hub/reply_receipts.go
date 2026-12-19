@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/proto"
 	"io"
 	"net/http"
 )
@@ -18,13 +19,18 @@ func (h *Hub) withReplyReceipt(kind string, next http.HandlerFunc) http.HandlerF
 			next(w, r)
 			return
 		}
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		limit := int64(1 << 20)
+		if kind == "inbox_handoff" {
+			limit = proto.MessageBodyLimit
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		_ = r.Body.Close()
 		if err != nil {
 			writeBodyErr(w, err, err)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
+		r.ContentLength = int64(len(raw))
 		var in struct {
 			ClientID string `json:"client_id"`
 		}

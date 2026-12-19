@@ -15,7 +15,7 @@ import { resetHomeSpaces } from "../lib/space-name";
 import { connect, reset } from "../lib/store";
 import type { PanesResponse } from "../lib/terminals";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;

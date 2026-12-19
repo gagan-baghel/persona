@@ -349,7 +349,7 @@ func TestProjectContextSummaryUsesLongProjectBudget(t *testing.T) {
 	if start < 0 || end < 0 || end <= start {
 		t.Fatalf("summary section = %q", got)
 	}
-	summary := strings.TrimSpace(got[start+len("Project summary:\n") : end])
+	_, summary, _ := strings.Cut(strings.TrimSpace(got[start+len("Project summary:\n"):end]), "\n")
 	if len([]rune(summary)) != projectSummaryLongRunes || !strings.HasSuffix(summary, "…") {
 		t.Fatalf("summary has %d runes, want %d with an ellipsis", len([]rune(summary)), projectSummaryLongRunes)
 	}

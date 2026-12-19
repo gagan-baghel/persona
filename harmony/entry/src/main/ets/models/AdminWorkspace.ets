@@ -12,6 +12,11 @@ import {
   parseMemoryDreamingValue,
   verifyMemoryDreamingEcho
 } from '../core/MemoryDreaming';
+import {
+  parseDoneCloseMinutes,
+  validateDoneCloseMinutesInput,
+  validateIdleCloseHoursInput
+} from '../core/IdleCloseSettings';
 import type { MemoryCardDraft, MemoryCardEntry } from '../core/MemoryDreaming';
 import { HttpFailure } from '../platform/HubTransport';
 import { ResourceRow, Wire } from './Wire';
@@ -481,13 +486,19 @@ export class AdminWorkspace {
     this.root?.syncNextSuggestions?.(result);
     this.root?.syncInterjectBackground?.(result);
     if (this.page === 'conversation_options') return;
-    this.setRemoteForm(Wire.payload(['machine_id', 'launcher', 'timezone', 'notes', 'main_tasks_quiet', 'agent_tasks', 'inbox_signals',
-      'interject_background', 'kb_topics', 'idle_close_hours', 'archive_closed_days', 'recording_days', 'minutes_days'], [
+    const formKeys: string[] = ['machine_id', 'launcher', 'timezone', 'notes', 'main_tasks_quiet', 'agent_tasks', 'inbox_signals',
+      'interject_background', 'kb_topics', 'idle_close_hours', 'archive_closed_days', 'recording_days', 'minutes_days'];
+    const formValues: Object[] = [
       Wire.text(result, 'machine_id'), Wire.text(result, 'launcher'), Wire.text(result, 'timezone'), Wire.text(result, 'notes'),
       Wire.bool(result, 'main_tasks_quiet', true), Wire.bool(result, 'agent_tasks'), Wire.bool(result, 'inbox_signals'),
       Wire.bool(result, 'interject_background'), Wire.bool(result, 'kb_topics', true), String(Wire.number(result, 'idle_close_hours', 12)),
       String(Wire.number(result, 'archive_closed_days', 3)), String(Wire.number(result, 'recording_days', 14)), String(Wire.number(result, 'minutes_days'))
-    ]));
+    ];
+    if (typeof result['done_close_minutes'] === 'number') {
+      formKeys.push('done_close_minutes');
+      formValues.push(String(Wire.number(result, 'done_close_minutes', 0)));
+    }
+    this.setRemoteForm(Wire.payload(formKeys, formValues));
   }
 
   private async refreshMemory(snapshot: AdminSnapshot): Promise<void> {
@@ -718,13 +729,25 @@ export class AdminWorkspace {
     const form = this.form(), body: Record<string, Object> = {};
     const sentRevision = this.draftRevision;
     const editable = ['machine_id', 'launcher', 'timezone', 'notes', 'main_tasks_quiet', 'agent_tasks', 'inbox_signals', 'interject_background',
-      'kb_topics', 'idle_close_hours', 'archive_closed_days', 'recording_days', 'minutes_days'];
+      'kb_topics', 'idle_close_hours', 'done_close_minutes', 'archive_closed_days', 'recording_days', 'minutes_days'];
     for (const key of editable) {
       if (!Object.keys(form).includes(key)) continue;
       if (key === 'interject_background' && !Wire.has(this.assistantData, 'interject_background')) continue;
+      if (key === 'done_close_minutes' && typeof this.assistantData['done_close_minutes'] !== 'number') continue;
       let value: Object = form[key];
-      if (['idle_close_hours', 'archive_closed_days', 'recording_days', 'minutes_days'].includes(key)) {
-        const number = Number(value); if (!Number.isInteger(number)) { this.error = 'admin_invalid_number'; return false; }
+      if (key === 'done_close_minutes') {
+        const check = validateDoneCloseMinutesInput(String(value ?? ''));
+        if (!check.ok) { this.error = 'admin_invalid_number'; return false; }
+        value = check.value;
+      } else if (key === 'idle_close_hours') {
+        const check = validateIdleCloseHoursInput(String(value ?? ''));
+        if (!check.ok) { this.error = 'admin_invalid_number'; return false; }
+        value = check.value;
+      } else if (['archive_closed_days', 'recording_days', 'minutes_days'].includes(key)) {
+        const rawText = String(value ?? '').trim();
+        if (!rawText) { this.error = 'admin_invalid_number'; return false; }
+        const number = Number(rawText);
+        if (!Number.isInteger(number)) { this.error = 'admin_invalid_number'; return false; }
         value = number;
       }
       const previous: Object | undefined = this.assistantData[key];
@@ -737,15 +760,48 @@ export class AdminWorkspace {
     const result = await this.write(snapshot, '/api/v1/assistant', 'PUT', body);
     if (!result) return false;
     if (!this.admits(snapshot)) return true;
-    this.assistantData = result;
-    this.root?.syncInterjectBackground?.(result);
+    let verified = result;
+    if (Object.keys(body).includes('done_close_minutes')) {
+      const requested = body['done_close_minutes'];
+      if (!Object.keys(verified).includes('done_close_minutes')) {
+        try {
+          const root = this.root;
+          if (root) {
+            const fetched = await root.repo().call(
+              '/api/v1/assistant',
+              'GET',
+              undefined,
+              '',
+              (): boolean => this.admits(snapshot)
+            );
+            if (!this.admits(snapshot)) return true;
+            if (fetched) verified = fetched;
+          }
+        } catch (_) {}
+      }
+      if (!this.admits(snapshot)) return true;
+      if (parseDoneCloseMinutes(verified) !== requested) {
+        this.error = 'request_updated';
+        this.writeState = 'failed';
+        return false;
+      }
+    }
+    this.assistantData = verified;
+    this.root?.syncInterjectBackground?.(verified);
     if (sentRevision !== this.draftRevision) return true;
-    this.draftDirty = false; this.setRemoteForm(Wire.payload(['machine_id', 'launcher', 'timezone', 'notes', 'main_tasks_quiet', 'agent_tasks',
-      'inbox_signals', 'interject_background', 'kb_topics', 'idle_close_hours', 'archive_closed_days', 'recording_days', 'minutes_days'], [
-      Wire.text(result, 'machine_id'), Wire.text(result, 'launcher'), Wire.text(result, 'timezone'), Wire.text(result, 'notes'),
-      Wire.bool(result, 'main_tasks_quiet', true), Wire.bool(result, 'agent_tasks'), Wire.bool(result, 'inbox_signals'), Wire.bool(result, 'interject_background'),
-      Wire.bool(result, 'kb_topics', true), String(Wire.number(result, 'idle_close_hours', 12)), String(Wire.number(result, 'archive_closed_days', 3)),
-      String(Wire.number(result, 'recording_days', 14)), String(Wire.number(result, 'minutes_days'))]));
+    this.draftDirty = false;
+    const savedKeys: string[] = ['machine_id', 'launcher', 'timezone', 'notes', 'main_tasks_quiet', 'agent_tasks',
+      'inbox_signals', 'interject_background', 'kb_topics', 'idle_close_hours', 'archive_closed_days', 'recording_days', 'minutes_days'];
+    const savedValues: Object[] = [
+      Wire.text(verified, 'machine_id'), Wire.text(verified, 'launcher'), Wire.text(verified, 'timezone'), Wire.text(verified, 'notes'),
+      Wire.bool(verified, 'main_tasks_quiet', true), Wire.bool(verified, 'agent_tasks'), Wire.bool(verified, 'inbox_signals'), Wire.bool(verified, 'interject_background'),
+      Wire.bool(verified, 'kb_topics', true), String(Wire.number(verified, 'idle_close_hours', 12)), String(Wire.number(verified, 'archive_closed_days', 3)),
+      String(Wire.number(verified, 'recording_days', 14)), String(Wire.number(verified, 'minutes_days'))];
+    if (parseDoneCloseMinutes(verified) !== undefined) {
+      savedKeys.push('done_close_minutes');
+      savedValues.push(String(Wire.number(verified, 'done_close_minutes', 0)));
+    }
+    this.setRemoteForm(Wire.payload(savedKeys, savedValues));
     await this.clearPersistedDraft(snapshot);
     return true;
   }

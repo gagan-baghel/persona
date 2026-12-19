@@ -391,7 +391,7 @@ describe("a decision in the Needs you tray", () => {
     expect(fifth.textContent).toBe("E" + "E happens");
     act(() => fifth.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "E" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "E" } }]);
   });
 
   it("opens the custom answer on request and keeps what was typed when Escape is pressed (#23364)", async () => {
@@ -495,7 +495,7 @@ describe("a decision in the Needs you tray", () => {
     expect(optionButtons()[0].querySelector("svg")).not.toBeNull(); // the armed press sends: it shows the send mark
     act(() => optionButtons()[0].click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
   });
 
   it("posts the option chosen with the round, once, and says it was answered", async () => {
@@ -504,7 +504,7 @@ describe("a decision in the Needs you tray", () => {
     act(() => second.click());
     act(() => second.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "Everyone now" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "Everyone now" } }]);
     expect(row().querySelector("[data-decision-done]")!.textContent).toBe(t("assistant-decisionrow.chosen", { option: "Everyone now" }));
     expect(optionButtons()).toEqual([]);
   });
@@ -571,7 +571,7 @@ describe("a decision in the Needs you tray", () => {
     const response = menuRow(t("assistant-decisionrow.not_what_i_asked"));
     act(() => response.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, response: "not_what_i_asked" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, response: "not_what_i_asked" } }]);
     expect(row().querySelector("[data-decision-done]")!.textContent).toBe(t("assistant-decisionrow.responded"));
   });
 
@@ -738,7 +738,7 @@ describe("a decision in the Needs you tray", () => {
     expect(resend.getAttribute("aria-busy")).toBe("true");
     expect(dismiss.disabled).toBe(true);
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toContain("/todos/decision-task/accept");
+    expect(posts[0].path).toContain("/tasks/decision-task/accept");
     await act(async () => releaseResend());
     await flush();
     expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.chosen", { option: decision.options![1].label }));
@@ -899,7 +899,7 @@ describe("a decision in the Needs you tray", () => {
     act(() => { optionButtons()[0].click(); send.click(); });
     expect(input.disabled).toBe(true);
     expect(send.disabled).toBe(true);
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
     await act(async () => release());
     expect(row().querySelector("[data-decision-reply]")).toBeNull();
     expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.chosen", { option: "10% first" }));

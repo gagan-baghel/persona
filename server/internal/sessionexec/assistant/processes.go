@@ -41,6 +41,25 @@ func (d *Processes[P]) Forget(id, key string, p P) bool {
 	return false
 }
 
+// ForgetProc removes p by identity from the session index and from every
+// provisional key bound to exactly p, so a discard that holds the proc but not
+// its key cannot leave a stale index entry. A same-id replacement survives:
+// only entries whose value is p are removed. It reports whether the session
+// index held p.
+func (d *Processes[P]) ForgetProc(id string, p P) bool {
+	removed := false
+	if current, ok := d.bySession[id]; ok && current == p {
+		delete(d.bySession, id)
+		removed = true
+	}
+	for key, current := range d.byKey {
+		if current == p {
+			delete(d.byKey, key)
+		}
+	}
+	return removed
+}
+
 // Drain transfers session ownership and drops all provisional keys.
 func (d *Processes[P]) Drain() map[string]P {
 	active := d.bySession

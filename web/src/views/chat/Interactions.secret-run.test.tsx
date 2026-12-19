@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The assistant's password card (`secret_run`, #1137, #1581) on the web: it shows the computer, the purpose and every
 // command exactly as they will run, a password field, Decline and Run. Run sends the typed password once, inside the
-// answer, and empties the field; Enter never sends; the password is never in storage, the store, the URL or a log, and
+// answer, and empties the field. Enter in the field never sends. The password is never in storage, the store, the URL or a log, and
 // the field is emptied on Decline, when the card changes and when it goes. No Allow, no Always allow, no hand back; the
 // quick paths (a row's answers, a notification's Allow) never take it, and the one way out to the hub (answerCard) sends
 // only a bare decline or an allow with the password alone. The hub is faked (apiOp).
@@ -24,6 +24,7 @@ import { InteractionCard, preloadInteractionCards } from "./Interactions";
 beforeAll(() => preloadInteractionCards());
 import { setToken } from "../../lib/api";
 import { answerCard } from "../../lib/card-answer";
+import { COMPOSITION_TAIL_MS } from "../../lib/ime";
 import { NOTE_MESSAGE, planClick } from "../../lib/notification-answer";
 import { quickAnswers } from "../../lib/quick-answers";
 import { applyCompleteSessions, getState } from "../../lib/store";
@@ -46,6 +47,22 @@ const type = (value: string) =>
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), value);
     field().dispatchEvent(new Event("input", { bubbles: true }));
   });
+const enter = (el: HTMLElement, init: KeyboardEventInit & { keyCode?: number } = {}) => {
+  const event = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...init });
+  if (init.keyCode !== undefined) Object.defineProperty(event, "keyCode", { value: init.keyCode });
+  act(() => { el.dispatchEvent(event); });
+  return event.defaultPrevented;
+};
+const guardedKeys = [{ ctrlKey: true }, { shiftKey: true }, { altKey: true }, { metaKey: true },
+  { isComposing: true }, { keyCode: 229 }];
+const expectBlurOnly = () => {
+  act(() => field().focus());
+  expect(document.activeElement).toBe(field());
+  enter(field());
+  expect(document.activeElement).not.toBe(field());
+  expect(document.activeElement).not.toBe(button("运行"));
+  expect(calls).toEqual([]);
+};
 
 const PW = "correct horse 7";
 const REFUSED = "请在卡片上操作：输入密码后点击「运行」，或点击「拒绝」。";
@@ -155,6 +172,7 @@ describe("密码卡片（secret_run）", () => {
   it("没填密码时运行点不了，填了才能点，删空又点不了", async () => {
     render(card());
     expect(button("运行")!.disabled).toBe(true);
+    expectBlurOnly();
     await act(async () => button("运行")!.click());
     expect(calls).toEqual([]);
     type(PW);
@@ -164,6 +182,7 @@ describe("密码卡片（secret_run）", () => {
     // the hub refuses a password of spaces alone
     type("   ");
     expect(button("运行")!.disabled).toBe(true);
+    expectBlurOnly();
   });
 
   it("tool_input 没有命令时用 summary 代替；连 summary 也没有时运行点不了", () => {
@@ -174,6 +193,7 @@ describe("密码卡片（secret_run）", () => {
     render(card({ commands: undefined }, { id: "ix_secret_2", summary: undefined }));
     type(PW);
     expect(button("运行")!.disabled).toBe(true);
+    expectBlurOnly();
   });
 
   it("运行只发一次 allow:true 和填的密码，发出时密码框就清空", async () => {
@@ -188,18 +208,57 @@ describe("密码卡片（secret_run）", () => {
     expect(field().value).toBe("");
   });
 
-  it("在密码框里按 Enter 不会发出，只把焦点移开", async () => {
-    render(card());
+  it.each(["stdin", "env"])("%s 密码框回车只聚焦运行，松开后再次主动按下才可发送", async (delivery) => {
+    render(card({ delivery, commands: delivery === "env" ? ENV_COMMANDS : COMMANDS }));
     type(PW);
     await act(async () => field().focus());
     expect(document.activeElement).toBe(field());
-    await act(async () => {
-      field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
-    });
+    expect(enter(field())).toBe(true);
     await flush();
     expect(calls).toEqual([]);
-    expect(document.activeElement).not.toBe(field());
+    const run = button("运行")!;
+    expect(run.matches(":disabled")).toBe(false);
+    expect(document.activeElement).toBe(run);
     expect(field().value).toBe(PW);
+    // Holding the original key retargets repeat events to Run. Cancel the browser's activation.
+    expect(enter(run, { repeat: true })).toBe(true);
+    act(() => { run.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); });
+    for (const flags of guardedKeys) expect(enter(run, flags)).toBe(true);
+    expect(document.activeElement).toBe(run);
+    expect(calls).toEqual([]);
+    // jsdom does not generate the native button click for an uncanceled Enter.
+    expect(enter(run)).toBe(false);
+    expect(calls).toEqual([]);
+    await act(async () => run.click());
+    await flush();
+    expect(calls).toEqual([{
+      path: "/interactions/ix_secret/resolve", body: { allow: true, values: { password: PW } },
+      ...(delivery === "env" ? { headers: { "X-Persona-Features": "secret_run_env" } } : {}),
+    }]);
+    expect(field().value).toBe("");
+  });
+
+  it("修饰键、长按、输入法选词与 Safari 组字结束后的回车都不移焦或发送", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+    render(card());
+    type(PW);
+    const input = field();
+    act(() => input.focus());
+    for (const flags of [...guardedKeys, { repeat: true }]) {
+      enter(input, flags);
+      expect(document.activeElement).toBe(input);
+    }
+    act(() => { input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    enter(input);
+    expect(document.activeElement).toBe(input);
+    act(() => { input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
+    clock.mockReturnValue(1000 + COMPOSITION_TAIL_MS - 1);
+    enter(input);
+    expect(document.activeElement).toBe(input);
+    clock.mockReturnValue(1000 + COMPOSITION_TAIL_MS + 1);
+    enter(input);
+    expect(document.activeElement).toBe(button("运行"));
+    expect(calls).toEqual([]);
   });
 
   it("拒绝只发 allow:false，已填的密码清空", async () => {
@@ -214,9 +273,14 @@ describe("密码卡片（secret_run）", () => {
   it("换成另一张卡时，上一张填的密码不留下", () => {
     render(card());
     type(PW);
+    act(() => field().focus());
+    enter(field());
+    expect(document.activeElement).toBe(button("运行"));
     render(card({}, { id: "ix_secret_2" }));
     expect(field().value).toBe("");
     expect(button("运行")!.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(button("运行"));
+    expect(calls).toEqual([]);
   });
 
   it("卡片离开页面时，密码框里的值也清空", () => {
@@ -349,7 +413,7 @@ describe("密码卡片（secret_run）", () => {
     expect(host.innerHTML).not.toContain(PW);
   });
 
-  it("env 不能由快捷答复、通知、Always、其他答复形状或键盘批准", async () => {
+  it("env 不能由快捷答复、通知、Always、其他答复形状或卡片快捷键批准", async () => {
     const ix = card({ delivery: "env", commands: ENV_COMMANDS }, { always_label: "Always allow these commands" });
     for (const candidate of [ix, card({ delivery: "env", commands: ENV_COMMANDS }, { fields: [] })]) {
       expect(quickAnswers(candidate)).toBeNull();

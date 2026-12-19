@@ -39,7 +39,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { navIcon } from "./extensions/ExtensionSlots";
 import { NEW_ICON_GLYPH } from "./extensions/icon-map";
 import { ROW_ICON } from "./extensions/ViewBody";
-import { AgentsList, type NavPage, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
+import { AgentsList, type NavPage, Sidebar, SidebarRail, useNavPages } from "./shell/navigation/Sidebar";
 import { HISTORY_ICON } from "./SidebarParts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

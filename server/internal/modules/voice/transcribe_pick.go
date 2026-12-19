@@ -25,55 +25,42 @@ func trNorm(s string) []rune {
 		if r >= 0xFF01 && r <= 0xFF5E {
 			r -= 0xFEE0
 		}
-		if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
-			continue
+		if trTextRune(r) {
+			out = append(out, unicode.ToLower(r))
 		}
-		out = append(out, unicode.ToLower(r))
 	}
 	return out
 }
 
-// trHasText: s has a letter or a digit.
-func trHasText(s string) bool {
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			return true
-		}
+func trTextRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+
+// trHasText reports whether a caption has a letter or number.
+func trHasText(s string) bool { return strings.ContainsFunc(s, trTextRune) }
+
+// trSameCaption tolerates formatting changes in words. For numbers and symbols,
+// keep internal punctuation and spacing so 1.2 differs from 12 and C++ from C.
+func trSameCaption(a, b string) bool {
+	text := trNorm(a)
+	if len(text) == 0 || !slices.Equal(text, trNorm(b)) {
+		return false
 	}
-	return false
+	const end = " .!?。！？" // i18n-ignore: sentence-ending punctuation set for transcript comparison
+	a, b = strings.TrimRight(a, end), strings.TrimRight(b, end)
+	sensitive := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsSpace(r) && r != '-' }
+	return strings.EqualFold(a, b) || (!strings.ContainsFunc(a, sensitive) && !strings.ContainsFunc(b, sensitive))
 }
 
 // normDistance is the edit distance between a and b in characters, normalized (trNorm) and divided by the longer's
 // length: 0 the same, 1 nothing in common. Two empty texts are the same.
 func normDistance(a, b string) float64 {
 	x, y := trNorm(a), trNorm(b)
-	n := max(len(x), len(y))
-	if n == 0 {
+	if len(x) < len(y) {
+		x, y = y, x
+	}
+	if len(x) == 0 {
 		return 0
 	}
-	return float64(levenshtein(x, y)) / float64(n)
-}
-
-func levenshtein(a, b []rune) int {
-	if len(a) < len(b) {
-		a, b = b, a
-	}
-	prev, cur := make([]int, len(b)+1), make([]int, len(b)+1)
-	for j := range prev {
-		prev[j] = j
-	}
-	for i := 1; i <= len(a); i++ {
-		cur[0] = i
-		for j := 1; j <= len(b); j++ {
-			cost := 1
-			if a[i-1] == b[j-1] {
-				cost = 0
-			}
-			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
-		}
-		prev, cur = cur, prev
-	}
-	return prev[len(b)]
+	return float64(trDistances(x, y, false)[len(y)]) / float64(len(x))
 }
 
 // trCaptionRevise: a caption frame revises the caption before it when their beginnings are at most this share of
@@ -111,14 +98,14 @@ func trRevises(prev, next string, fresh bool) bool {
 }
 
 // prefixDistance is the least edit distance between a and a beginning of b (any length, none included).
-func prefixDistance(a, b []rune) int { return trAlign(a, b, false) }
+func prefixDistance(a, b []rune) int { return slices.Min(trDistances(a, b, false)) }
 
 // infixDistance is the least edit distance between a and a stretch of b (anywhere, of any length).
-func infixDistance(a, b []rune) int { return trAlign(a, b, true) }
+func infixDistance(a, b []rune) int { return slices.Min(trDistances(a, b, true)) }
 
-// trAlign is the least edit distance between all of a and a part of b that ends anywhere and starts at b's beginning,
-// or anywhere when anyStart.
-func trAlign(a, b []rune, anyStart bool) int {
+// trDistances returns the edit distance from a to every prefix b[:j]. With anyStart, the
+// match may also skip leading characters of b for free. A full match takes the last cell.
+func trDistances(a, b []rune, anyStart bool) []int {
 	prev, cur := make([]int, len(b)+1), make([]int, len(b)+1)
 	for j := range prev {
 		if !anyStart {
@@ -136,12 +123,12 @@ func trAlign(a, b []rune, anyStart bool) int {
 		}
 		prev, cur = cur, prev
 	}
-	return slices.Min(prev)
+	return prev
 }
 
 // medoid is which of keep (indexes into texts) is closest to the others: the least summed distance. A tie goes to the
 // one closer to anchor when there is one (of two, the one closer to the captions or the reference), then to the longer
-// (more letters and digits: of two that agree, the one that missed less), then the first.
+// (more letters and digits: of two that agree, the one that missed less), then the first. An empty keep returns -1.
 func medoid(texts []string, keep []int, anchor *string) int {
 	best, bestSum, bestAnchor, bestLen := -1, 0.0, 0.0, 0
 	for _, i := range keep {
@@ -209,9 +196,6 @@ func pickLive(caption string, texts []string) (pick int, dropped []bool) {
 				keep = append(keep, i)
 			}
 		}
-		if len(keep) == 0 {
-			return -1, dropped
-		}
 		return medoid(texts, keep, &caption), dropped
 	}
 	switch len(texts) {
@@ -223,11 +207,8 @@ func pickLive(caption string, texts []string) (pick int, dropped []bool) {
 	keep := trAgree(texts, all)
 	if len(texts) >= 3 {
 		for _, i := range all {
-			dropped[i] = !containsInt(keep, i)
+			dropped[i] = !slices.Contains(keep, i)
 		}
-	}
-	if len(keep) == 0 {
-		return -1, dropped
 	}
 	return medoid(texts, keep, nil), dropped
 }
@@ -318,15 +299,6 @@ func refShort(ref string, texts []string, said []int, speech float64) bool {
 	slices.Sort(lens)
 	median, n := float64(lens[(len(lens)-1)/2]), float64(len(trNorm(ref)))
 	return n < trRefShortShare*median || (n < trRefPerSecond*speech && n < median)
-}
-
-func containsInt(s []int, v int) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 // trSentence is one sentence sent to the manager, in recording seconds.

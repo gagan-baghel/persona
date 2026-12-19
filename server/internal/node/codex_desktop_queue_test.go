@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // A Codex App chat's rollout, with lines appended as the App writes them.
@@ -68,23 +70,21 @@ func oneTurn(t *testing.T, bus *fakeCodexBus) string {
 	}
 }
 
-// The case behind the report: a message sent while the App's chat runs a turn reached the agent twice, steered into
-// the turn and then again as a turn of its own. It must go in once, after the turn, and the send says it is queued.
+// The legacy bus holds one volatile copy until the active turn ends.
 func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	fastCodexDesktopHold(t)
 	home, bus := startFakeCodexBus(t, "thread-busy")
 	path, write := appRollout(t, turnStarted)
 	n := &Node{dir: t.TempDir()}
-	ctx, queued := withSendQueued(context.Background())
 	src := codexSource{home: home, thread: "thread-busy", path: path}
-	if err := n.sendCodexDesktop(ctx, src, "finish the import", nil); err != nil {
-		t.Fatal(err)
-	}
-	if !*queued {
-		t.Fatal("the send did not say the message waits behind the turn")
+	for range 2 {
+		ctx, queued := sessionexec.WithQueueReceipt(runtimeextras.WithOnceID(t.Context(), "relay-held"))
+		err := n.sendCodexDesktop(ctx, src, "finish the import", nil)
+		if got := n.assistantSendResult("", *queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
+			t.Fatalf("legacy bus hold must be volatile: %v, %v", got, err)
+		}
 	}
 	noTurn(t, bus, 200*time.Millisecond) // nothing steered into the running turn
-
 	write(turnComplete)
 	if got := oneTurn(t, bus); got != "finish the import" {
 		t.Fatalf("turn text = %q", got)

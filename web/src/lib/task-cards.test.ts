@@ -130,3 +130,38 @@ describe("taskInConversation supervisor membership (#28499)", () => {
     expect(taskInConversation(todo, "main", true)).toBe(true);
   });
 });
+
+describe("expired ask_user question homes to its asking conversation (#1617)", () => {
+  const expiredAsk: Todo = {
+    id: "todo_ask_ix123",
+    title: "Choose a plan",
+    created_at: at,
+    updated_at: at,
+    // deliberately no origin and no supervision: it is no task
+    ask: { verdict: "Choose a plan", outcome: "decide", asked_at: at, ask_conversation: "c-asker" },
+  };
+
+  it("belongs to the conversation the card came from", () => {
+    expect(taskInConversation(expiredAsk, "c-asker")).toBe(true);
+  });
+
+  it("does not leak into another conversation", () => {
+    expect(taskInConversation(expiredAsk, "c-other")).toBe(false);
+  });
+
+  it("does not home a plain task by the ask field alone; only the todo_ask_ id convention qualifies", () => {
+    const ordinary: Todo = { ...expiredAsk, id: "t-ordinary" };
+    expect(taskInConversation(ordinary, "c-asker")).toBe(false);
+    expect(taskInConversation({ ...ordinary, origin: "c-asker" }, "c-asker")).toBe(true);
+  });
+
+  it("stops matching once the ask is answered and its ask_conversation is gone", () => {
+    expect(taskInConversation({ ...expiredAsk, ask: undefined }, "c-asker")).toBe(false);
+  });
+
+  it("builds a slot for the asking conversation only", () => {
+    const slots = taskCardSlots("c-asker", [], [], {}, [expiredAsk]);
+    expect(slots.map((s) => s.todo_id)).toEqual(["todo_ask_ix123"]);
+    expect(taskCardSlots("c-other", [], [], {}, [expiredAsk])).toEqual([]);
+  });
+});

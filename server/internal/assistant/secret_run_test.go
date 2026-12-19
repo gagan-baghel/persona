@@ -27,21 +27,17 @@ const testPassword = "hunter2-SECRET-xyz"
 
 // secretRig is a manager with the fleet on, the assistant's computer "server" and the target "mac" (a desktop machine), a node there that answers secret.run, and everything the manager writes, logs or tells kept for a look.
 type secretRig struct {
-	t   *testing.T
-	s   *Service
-	f   *fakeHub
-	mem *fleetMem
-
-	mu       sync.Mutex
-	logs     strings.Builder
-	checks   int
-	runs     []proto.SecretRunParams
-	checkErr error
-	runErr   error
-	results  func(p proto.SecretRunParams) []proto.SecretRunResult // the node's results (nil: each command exits 0, echoing the password)
-	ended    []string                                              // what the channels were told (fleetEnded), as JSON
-	resolved []string                                              // what the assistant was told (InteractionResolved), as JSON
-	owner    int                                                   // interactions.owner_action calls
+	t                *testing.T
+	s                *Service
+	f                *fakeHub
+	mem              *fleetMem
+	mu               sync.Mutex
+	logs             strings.Builder
+	checks, owner    int
+	runs             []proto.SecretRunParams
+	checkErr, runErr error
+	results          func(p proto.SecretRunParams) []proto.SecretRunResult // the node's results (nil: each command exits 0, echoing the password)
+	ended, resolved  []string                                              // what channels (fleetEnded) and assistant (InteractionResolved) were told, as JSON
 }
 
 // newSecretRig is a secretRig on store st (nil: its in-memory interactions table, mem).
@@ -788,18 +784,22 @@ func TestSecretRunNamesTheComputerUnambiguously(t *testing.T) {
 			r.f.mu.Lock()
 			r.f.devices = append(r.f.devices, other)
 			r.f.mu.Unlock()
-			r.call(secretArgs)
-			ix := r.card()
-			var input struct {
-				MachineName string `json:"machine_name"`
-			}
-			_ = json.Unmarshal(ix.ToolInput, &input)
-			want := "Mac mini (mac)"
-			if name == "no other match" {
+			args, want := secretArgs, "Mac mini (mac)"
+			if name == "same name" {
+				if res := <-r.call(secretArgs); !res.IsError || !strings.Contains(resultText(res), "unknown machine") {
+					t.Fatalf("duplicate name = %+v, want refusal", res)
+				}
+				r.wantNoRun()
+				args = strings.Replace(secretArgs, `"Mac mini"`, `"mac"`, 1)
+			} else if name == "no other match" {
 				want = "Mac mini"
 			}
-			if input.MachineName != want || !strings.Contains(ix.Summary, want) {
-				t.Fatalf("machine_name %q, summary %q; want %q", input.MachineName, ix.Summary, want)
+			r.call(args)
+			ix := r.card()
+			var input map[string]any
+			_ = json.Unmarshal(ix.ToolInput, &input)
+			if input["machine_name"] != want || !strings.Contains(ix.Summary, want) {
+				t.Fatalf("machine_name %q, summary %q; want %q", input["machine_name"], ix.Summary, want)
 			}
 		})
 	}

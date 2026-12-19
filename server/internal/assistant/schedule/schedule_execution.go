@@ -569,8 +569,10 @@ func MergeTaskEditRuntime(task *Task, before, current Task) error {
 	} else if !reflect.DeepEqual(before.StateNote, current.StateNote) {
 		return errTaskStateChanged
 	}
-	task.RunMachineID, task.RunSessionID = current.RunMachineID, current.RunSessionID
-	task.RunLauncher, task.RunExecution = current.RunLauncher, current.RunExecution
+	if before.Visitor == task.Visitor { // else a conversation not the owner's changed it, which let go of them (markNotOwner)
+		task.RunMachineID, task.RunSessionID = current.RunMachineID, current.RunSessionID
+		task.RunLauncher, task.RunExecution = current.RunLauncher, current.RunExecution
+	}
 	task.LastRun, task.StatusRun = current.LastRun, current.StatusRun
 	task.LastPhase, task.LastPhaseAt = current.LastPhase, time.Time{}
 	task.LastSessionID, task.LastStatus, task.LastError = current.LastSessionID, current.LastStatus, current.LastError

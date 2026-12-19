@@ -8,8 +8,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { loadPages } from "../../lib/lazy-page";
 import { parseUserText } from "../../lib/turns";
 import type { Workspace } from "../../lib/workspace-board";
-import { Composer, type Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import { changeComposerField, composerField, composerFieldText } from "./composer-test-field";
 
 const WORKSPACES: Workspace[] = [

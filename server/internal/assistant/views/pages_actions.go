@@ -199,8 +199,12 @@ func (c *Component) deliverPageTap(parent context.Context, id string) {
 // sendPageTap sends tap a of page p to its conversation (the main one for a page of the main conversation, or for
 // one whose conversation is gone), as the owner's message waiting for the turn under way; d is its outcome.
 func (c *Component) sendPageTap(ctx context.Context, p *db.AssistantPageRow, a *db.AssistantPageActionRow, d db.AssistantPageDelivery) db.AssistantPageDelivery {
+	if !pageOwnerSupported(p) {
+		d.Status, d.Error = db.AssistantPageTapFailed, pageWord(c.host.Lang(ctx), "unavailable")
+		return d
+	}
 	machine, conversation := p.OwnerMachine, p.OwnerRef
-	toMain := p.OwnerKind != db.AssistantPageOwnerConversation
+	toMain := p.OwnerKind == db.AssistantPageOwnerMain
 	if !toMain {
 		_, found, err := c.pageConversation(ctx, machine, conversation)
 		switch {

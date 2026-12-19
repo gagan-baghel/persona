@@ -20,7 +20,7 @@ import type { RunStep } from "../../lib/run-step";
 import type { SessionLive } from "../../lib/types";
 import { clearRateHistories } from "../../lib/token-rate";
 import { COUNT_MS, FADE_OUT_MS, LINGER_MS } from "../../ui/motion";
-import { RunningStatusView } from "./RunningStatusBar";
+import { RunningStatusView } from "../shell/chat/RunningStatusBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

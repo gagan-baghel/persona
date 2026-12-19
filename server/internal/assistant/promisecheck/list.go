@@ -3,7 +3,10 @@ package promisecheck
 import (
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,8 +24,23 @@ var listExcluded = lazyre.New(`(?i)方案对比|备选方案|以下方案|列(?:
 
 func reminderTurn(items []proto.Item) bool {
 	for _, it := range items {
-		if it.From == "promise_check" || it.Source != nil && it.Source.ConversationID == "promise_check" {
+		source := it.Source
+		if source == nil && it.Role == "user" && it.Kind == proto.KindText {
+			source = prompts.DeliveredSource(it.Text)
+		}
+		if it.From == "promise_check" || source != nil && source.ConversationID == "promise_check" {
 			return true
+		}
+		// Notices carry no sender ID. Only our two reminder templates suppress a new check.
+		if source == nil || source.Kind != proto.SourceNotice {
+			continue
+		}
+		_, end := compat.FindLeadingContextBlocks(it.Text)
+		body := strings.TrimSpace(it.Text[end:])
+		for _, lang := range i18n.Langs {
+			if body == strings.TrimSpace(prompts.RenderPromiseCheckReminder(string(lang))) || body == prompts.RenderCadenceCheck(string(lang)) {
+				return true
+			}
 		}
 	}
 	return false

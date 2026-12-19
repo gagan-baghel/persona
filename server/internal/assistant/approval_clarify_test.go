@@ -15,6 +15,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -105,11 +106,8 @@ func TestClarifiedApprovalConcurrentAllowClaimsOnce(t *testing.T) {
 	}()
 	select {
 	case err := <-second:
-		if err == nil {
-			t.Fatal("a concurrent second Allow was accepted")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a concurrent second Allow entered apply instead of losing the final claim")
+		t.Fatalf("second Allow settled before first Apply finished: %v", err)
+	case <-time.After(40 * time.Millisecond):
 	}
 	if got := applies.Load(); got != 1 {
 		t.Fatalf("apply count while the first Allow is in flight = %d, want one", got)
@@ -117,6 +115,9 @@ func TestClarifiedApprovalConcurrentAllowClaimsOnce(t *testing.T) {
 	release()
 	if err := <-first; err != nil {
 		t.Fatalf("first Allow: %v", err)
+	}
+	if err := <-second; !errors.Is(err, errNotPending) {
+		t.Fatalf("second Allow = %v, want errNotPending", err)
 	}
 	if got := applies.Load(); got != 1 {
 		t.Fatalf("final apply count = %d, want exactly one", got)
@@ -431,15 +432,15 @@ func TestRestoredOwnerClaimPreservesUncertainApply(t *testing.T) {
 	// Recovery has made the interrupted apply's outcome durable, but its terminal
 	// interaction finalization has not won before the restored owner claim.
 	ft.s.approvals.mu.Lock()
-	i := slices.IndexFunc(ft.s.approvals.list, func(a approvalJournalEntry) bool { return a.ID == ix.ID })
+	i := slices.IndexFunc(ft.s.approvals.journal.List(), func(a approvaldurable.JournalEntry) bool { return a.ID == ix.ID })
 	if i < 0 {
 		ft.s.approvals.mu.Unlock()
 		t.Fatal("missing applying journal")
 	}
-	ft.s.approvals.list[i].Status = "failed"
-	ft.s.approvals.list[i].Result = approvalResultText(ix.ID, "failed", "The earlier execution outcome is uncertain; do not assume it did nothing.")
-	ft.s.approvals.list[i].Finalized = false
-	ft.s.approvals.list[i].live = false
+	ft.s.approvals.journal.List()[i].Status = "failed"
+	ft.s.approvals.journal.List()[i].Result = approvalResultText(ix.ID, "failed", "The earlier execution outcome is uncertain; do not assume it did nothing.")
+	ft.s.approvals.journal.List()[i].Finalized = false
+	ft.s.approvals.journal.List()[i].Live = false
 	ft.s.approvals.mu.Unlock()
 	ft.s.fleet.mu.Lock()
 	p := ft.s.fleet.interactions[ix.ID]

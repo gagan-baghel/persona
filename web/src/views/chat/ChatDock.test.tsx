@@ -4,14 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Interaction, Item, Session } from "../../lib/types";
 import { getState, type AnsweredCard } from "../../lib/store";
-import { Header, spaceAgentsItem } from "./ChatView";
+import { Header, spaceAgentsItem } from "../shell/chat/ChatView";
 import { t } from "../../i18n";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import { PendingCards, permissionFrom } from "./Interactions";
 import { restoreQueued } from "./queue-restore";
 import { getComposerFiles, removeFile } from "../../lib/composer-files";
-import { QueuePanel } from "./QueuePanel";
+import { QueuePanel } from "../shell/chat/QueuePanel";
 import { onDraftEvent, type DraftEvent } from "../../lib/drafts";
 import { getContexts, removeContext, withContexts } from "../../lib/links";
 import { parseQueued } from "../../lib/queue";
@@ -20,7 +20,7 @@ import { parseAPIError } from "../../lib/api-errors";
 import { ErrorBanner } from "./Lines";
 import { setSideFold } from "../../lib/side-fold";
 import { loadPages } from "../../lib/lazy-page";
-import { SidePanelView } from "../SidePanel";
+import { SidePanelView } from "../shell/overlays/SidePanel";
 
 await loadPages();
 

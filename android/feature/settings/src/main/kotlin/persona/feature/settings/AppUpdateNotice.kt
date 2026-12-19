@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -20,14 +21,45 @@ import persona.core.designsystem.icons.PhIcons
 
 /** Only the visible app checks; no background service or periodic mobile scheduling is promised. */
 @Composable
-fun AppUpdateHost(controller: AppUpdateState, updates: AppUpdates, enabled: Boolean, content: @Composable () -> Unit) {
+fun AppUpdateHost(
+    controller: AppUpdateState,
+    updates: AppUpdates,
+    enabled: Boolean,
+    appTooOld: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val state by controller.state.collectAsState()
     LaunchedEffect(controller, enabled) { if (enabled) controller.check() }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { if (enabled) scope.launch { controller.check() } }
     Column(Modifier.fillMaxSize()) {
-        if (enabled && state.notice) AppUpdateNotice(state, controller::dismiss) { AppUpdateInstallButton(controller) }
+        when {
+            enabled && state.notice -> AppUpdateNotice(state, controller::dismiss) { AppUpdateInstallButton(controller) }
+            enabled && appTooOld && state.result == AppUpdateState.Result.NoApk -> AppUpdateUnavailableNotice()
+        }
         Box(Modifier.weight(1f)) { content() }
+    }
+}
+
+@Composable
+internal fun AppUpdateUnavailableNotice() {
+    JCard(
+        Modifier
+            .statusBarsPadding()
+            .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s)
+            .testTag("app-update-unavailable-notice"),
+    ) {
+        Text(
+            stringResource(R.string.settings_update_app_too_old_title),
+            style = PersonaTheme.type.headline,
+            color = PersonaTheme.palette.ink,
+        )
+        Spacer(Modifier.height(Tokens.Space.xs))
+        Text(
+            stringResource(R.string.settings_update_no_apk_detail),
+            style = PersonaTheme.type.caption,
+            color = PersonaTheme.palette.ink2,
+        )
     }
 }
 

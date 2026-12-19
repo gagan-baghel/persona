@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 func TestBindPlanRepairsOpenSupervisedTarget(t *testing.T) {
@@ -81,5 +83,75 @@ func TestOpenUnsupervisedFollowUpStillRejected(t *testing.T) {
 		FollowUp("todo_9", true, true, false, false, false, false).Build())
 	if len(got) != 1 || got[0].Kind() != KindFollowUpUnsupervised {
 		t.Fatalf("open unsupervised follow-up must still be rejected, got %+v", got)
+	}
+}
+
+func TestFollowUpCriteriaSatisfyAndCompletedMet(t *testing.T) {
+	next := "Fix retry backoff"
+	metCriteria := []db.TodoCriterion{{
+		Criterion: "PR merged and verified",
+		State:     "met",
+		Evidence:  "PR #42 merged",
+		By:        "supervisor:conv1",
+	}}
+	// Open bound follow-up with supervisor-verified criteria satisfies closure check.
+	openBound := NewFollowUp("todo_child", "todo_parent", "todo_parent", "Fix retry", "Finding: "+next, "", "",
+		[]string{"PR merged and verified"}, metCriteria, nil, nil, false, false, true)
+	if !openBound.CriteriaSatisfy(next) {
+		t.Fatal("bound follow-up with supervisor-verified criteria must satisfy CriteriaSatisfy")
+	}
+	// Unverified criteria (or agent-only criteria) must stay blocked.
+	agentOnly := NewFollowUp("todo_child", "todo_parent", "todo_parent", "Fix retry", "Finding: "+next, "", "",
+		[]string{"PR merged and verified"}, []db.TodoCriterion{{Criterion: "PR merged and verified", State: "met", Evidence: "done", By: "agent"}},
+		nil, nil, false, false, true)
+	if agentOnly.CriteriaSatisfy(next) {
+		t.Fatal("agent-only criteria must not satisfy CriteriaSatisfy")
+	}
+	// If next itself is a done_when criterion, it must be met explicitly.
+	explicitUnmet := NewFollowUp("todo_child", "todo_parent", "todo_parent", "Fix retry", "", "", "",
+		[]string{next}, []db.TodoCriterion{{Criterion: next, State: "open"}}, nil, nil, false, false, true)
+	if explicitUnmet.CriteriaSatisfy(next) {
+		t.Fatal("unmet explicit next criterion must not satisfy CriteriaSatisfy")
+	}
+	// Completed via task_complete (doneBy="") with supervisor-verified criteria satisfies CompletedMet,
+	// while auto-closed (doneBy="auto") or cancelled never qualifies.
+	now := time.Now().UTC()
+	completedTool := NewFollowUp("todo_child", "todo_parent", "todo_parent", "Fix retry", "Finding: "+next, "", "",
+		[]string{"PR merged and verified"}, metCriteria, nil, &now, false, false, true)
+	if !completedTool.CompletedMet(next) {
+		t.Fatal("supervisor-verified follow-up completed via tool should satisfy CompletedMet")
+	}
+	autoClosed := NewFollowUp("todo_child", "todo_parent", "todo_parent", "Fix retry", "Finding: "+next, db.DoneByAuto, "",
+		[]string{"PR merged and verified"}, metCriteria, nil, &now, false, false, true)
+	if autoClosed.CompletedMet(next) {
+		t.Fatal("auto-closed follow-up must not satisfy CompletedMet")
+	}
+}
+
+func TestBindPlanPieceUsesRequestRoot(t *testing.T) {
+	next := "Inspect missing logs"
+	unbound := NewFollowUp("todo_follow", "todo_piece", "", "Follow-up", "generic notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithBindRoot("todo_root")
+	plan := unbound.BindPlanFor(next)
+	if !plan.SetPartOf() {
+		t.Fatal("unbound follow-up under a piece must request PartOf binding to the root")
+	}
+	if !strings.Contains(plan.Note(), next) {
+		t.Fatalf("missing exact next in notes must still be appended, got %q", plan.Note())
+	}
+
+	sibling := NewFollowUp("todo_follow", "todo_piece", "todo_root", "Follow-up", "generic notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithBindRoot("todo_root")
+	if sibling.BindPlanFor(next).SetPartOf() {
+		t.Fatal("sibling already bound to request root must not rewrite PartOf")
+	}
+	if !sibling.HandoffBound(next) {
+		t.Fatal("sibling bound to request root must satisfy HandoffBound")
+	}
+
+	rootTarget := NewFollowUp("todo_root", "todo_piece", "", "Request root", "generic notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithBindRoot("todo_root")
+	if rootTarget.BindPlanFor(next).SetPartOf() {
+		t.Fatal("follow-up targeting the request root itself must not set self PartOf")
 	}
 }

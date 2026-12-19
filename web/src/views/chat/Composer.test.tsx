@@ -11,8 +11,8 @@ import { addQuote, getQuotes, parseQuotes, sendDraft, setQuotes, splitQuotes, st
 import { addContext, newContext, removeContext } from "../../lib/links";
 import { addComposerPasted, getComposerPasted, removeComposerPasted } from "../../lib/composer-pasted";
 import { toast } from "../../ui/atoms";
-import { Composer, type Outgoing } from "./Composer";
-import { CollapsibleComposer } from "./CollapsibleComposer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import { CollapsibleComposer } from "../shell/chat/CollapsibleComposer";
 import { onPermissionPicker } from "../../lib/permissions-command";
 import { t } from "../../i18n";
 import { setPublishedImageLimits } from "../../lib/image-limits";
@@ -1454,7 +1454,7 @@ describe("the / palette", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: DeferredComposer } = await import("./Composer");
+      const { Composer: DeferredComposer } = await import("../shell/chat/Composer");
       await act(async () => {
         root.render(<DeferredComposer
           draftKey="assistant-chunk"
@@ -1509,7 +1509,7 @@ describe("Composer suggestion chunk", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: DeferredComposer } = await import("./Composer");
+      const { Composer: DeferredComposer } = await import("../shell/chat/Composer");
       await act(async () => {
         root.render(<DeferredComposer draftKey="deferred-pill" placeholder="" suggestion="late suggestion" onSend={async () => true} />);
       });

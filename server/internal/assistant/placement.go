@@ -466,7 +466,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 	launcher := s.models().StartLauncher(ctx, t.Launcher)
 	lim := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), t.Machine, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
 	if t.PlacementConstraints != nil {
-		lim.workload = t.PlacementConstraints.Workload
+		lim.Workload = t.PlacementConstraints.Workload
 	}
 	spill := admissionline.SpillMode(cfg)
 	movable := t.canReroute() || spill != admissionline.SpillOff && loadadmit.Movable(t.MachinePolicy, t.machineLocalWorkspace()) && len(admissionline.DedicatedCapabilitiesFor(cfg, t.Machine, s.canonical)) == 0
@@ -488,10 +488,10 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 	if violation == nil {
 		return release, nil
 	}
-	if stage == placementPlan && movable && !sharedAdmissionLimit(violation) {
+	if stage == placementPlan && movable && !admissionline.SharedLimit(violation) {
 		if from, ok := s.machineByName(ctx, t.Machine); ok {
 			firstBlocked := ""
-			for _, ranked := range s.rankedAdmissionCandidates(ctx, from.ID, nil, lim.workload) {
+			for _, ranked := range s.rankedAdmissionCandidates(ctx, from.ID, nil, lim.Workload) {
 				alt := ranked.d
 				if !t.canReroute() && s.isHubDevice(ctx, alt) {
 					continue // spill-only movement keeps the hub excluded; ordinary flexible fallback is unchanged
@@ -500,7 +500,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 					continue
 				}
 				altLimits := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), alt.ID, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
-				altLimits.workload = lim.workload
+				altLimits.Workload = lim.Workload
 				verdict, hasVerdict := s.currentPlacementMachineVerdict(alt.ID, s.placementNow())
 				var refused *i18n.Message
 				if hasVerdict && verdict.Level == placementMachineVerdictBlocked && t.placementForceReason() == "" {
@@ -517,7 +517,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 						return release, nil
 					}
 				}
-				if refused != nil && sharedAdmissionLimit(refused) {
+				if refused != nil && admissionline.SharedLimit(refused) {
 					return nil, s.admissionRefused(ctx, t, direction, launcher, refused)
 				}
 			}
@@ -530,10 +530,6 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 		}
 	}
 	return nil, s.admissionRefused(ctx, t, direction, launcher, violation)
-}
-
-func sharedAdmissionLimit(violation *i18n.Message) bool {
-	return violation.Key == admissionGroupFullKey || violation.Key == "assistant-tasks.admission_direction_full"
 }
 
 func (s *Service) admissionRerouteCompatible(ctx context.Context, task PlanTask, from, alt Device, launcher string) bool {
@@ -551,7 +547,7 @@ func (s *Service) admissionRerouteCompatible(ctx context.Context, task PlanTask,
 			return false
 		}
 	}
-	if task.Launcher == "" && task.Tier != "" {
+	if task.Tier != "" || task.Runtime != "" || task.Channel != "" || task.Speed != "" {
 		resolved, err := s.fallbackTaskLauncher(ctx, task, alt.ID)
 		if err != nil {
 			p.hit(alt.ID, "tier_unavailable", i18n.Args{"tier": task.Tier})
@@ -570,7 +566,7 @@ func (s *Service) admissionRerouteCompatible(ctx context.Context, task PlanTask,
 		}
 		if facts, managed, why := s.machineFacts(alt.ID); managed && why == nil {
 			for _, v := range loadadmit.PoolViolations(facts.Pools(), launcher) {
-				p.violation(alt.ID, admissionMessage(v.Key(), v.Args()))
+				p.violation(alt.ID, admissionline.Message(v.Key(), v.Args()))
 				return false
 			}
 		}

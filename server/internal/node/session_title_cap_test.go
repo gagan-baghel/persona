@@ -58,7 +58,7 @@ func TestListedRowsCarryBoundedTitlesAndPreviews(t *testing.T) {
 		t.Errorf("a short last_text is left as it is, for the manager to read: %q, asks_read %v", short.LastText, short.AsksRead)
 	}
 
-	n.publish(n.sessionList(t.Context(), false))
+	n.publish(n.sessionList(t.Context(), false), false)
 	waitFor(t, "sessions.changed with the rows", func() bool {
 		hub.mu.Lock()
 		defer hub.mu.Unlock()

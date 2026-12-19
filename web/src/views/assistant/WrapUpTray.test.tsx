@@ -9,7 +9,7 @@ import type { AssistantEntries } from "../../lib/assistant-entries";
 import type { InboxItem } from "../../lib/inbox";
 import { loadPages } from "../../lib/lazy-page";
 import { reset } from "../../lib/store";
-import { AssistantTrayContents } from "./AssistantTrayContents";
+import { AssistantTrayContents } from "../shell/overlays/AssistantTrayContents";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => loadPages(), 60_000);

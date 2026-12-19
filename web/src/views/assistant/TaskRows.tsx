@@ -288,6 +288,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const opens = !!todo && !!steps && (steps.steps.length > 0 || (!usageLimitMark && ((steps.planItems?.length ?? 0) > 0 || !!original)));
   const row = (
     <TaskRowFrame
+      className="rounded-control"
       data-task-slot={card.id}
       data-counts-open={countsOpen ? "true" : "false"}
       aria-expanded={opens ? open : undefined}
@@ -345,7 +346,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
       {waitInfo}
       {opens && todo && (
         <DisclosureBody open={open} lazy id={stepsId}>
-          <RowStepsBody todoId={todo.id} steps={steps} original={original} />
+          <RowStepsBody todoId={todo.id} steps={steps} original={original} hasSession={taskChatAgents(todo).length > 0} />
         </DisclosureBody>
       )}
     </div>
@@ -491,14 +492,23 @@ export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenC
   if (item.kind === "message") return <MessageCard item={item.item} />;
   const taskOpenAttr = item.kind === "task" && !nested ? { "data-counts-open": item.countsOpen ? "true" : "false" } : {};
   if (item.asks.length) {
-    const title = item.kind === "agent" ? waitingSessionTitle(item.session) : item.todo.title;
-    const open = () => item.kind === "agent" ? openWaitingSession(item.session) : openTask(item.todo.id);
+    const title = item.kind === "agent"
+      ? waitingSessionTitle(item.session)
+      : item.kind === "task"
+        ? item.todo.title
+        : "";
+    const open = () => {
+      if (item.kind === "agent") openWaitingSession(item.session);
+      else if (item.kind === "task") openTask(item.todo.id);
+    };
     return <div data-needs-row={rowKey} {...taskOpenAttr}>
-      {!nested && <button type="button" onClick={open} className="block max-w-full truncate px-1 text-left text-sm font-semibold hover:underline">{title}</button>}
+      {!nested && (item.kind !== "card" && <button type="button" onClick={open} className="block max-w-full truncate px-1 text-left text-sm font-semibold hover:underline">{title}</button>)}
       {item.asks.map((ix) => <InteractionCard key={ix.id} ix={ix} />)}
       {nested && item.kind === "task" && <OpenEntry title={title} onOpen={open} />}
     </div>;
   }
+  // Sessionless cards always carry one ask and return through the shared asks branch above.
+  if (item.kind === "card") return null;
   if (item.kind === "agent") {
     const { session } = item;
     return <button type="button" data-needs-row={rowKey} onClick={() => openWaitingSession(session)} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-sm">

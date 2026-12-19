@@ -18,6 +18,10 @@ const (
 	WeeklyReviewKey  = "assistant.weekly_review"
 )
 
+// ModuleSettingKeys are the profile-backed module settings bound by the assistant root. Keeping the list here lets
+// the root bind them in one loop instead of repeating five literals in its settings slice.
+var ModuleSettingKeys = []string{BriefingWaitsKey, WeeklyReviewKey, modapi.OwnerWordsProgressAwayKey, modapi.OwnerWordsTriageEnabledKey, modapi.OwnerWordsTriageEveryKey}
+
 var profileSettings = map[string]struct{ card, applied string }{
 	BriefingWaitsKey:                  {"change_briefing_waits", BriefingWaitsKey + " updated; the next briefing's deterministic wait lists use it."},
 	modapi.OwnerWordsProgressAwayKey:  {"change_progress_away", modapi.OwnerWordsProgressAwayKey + " updated."},

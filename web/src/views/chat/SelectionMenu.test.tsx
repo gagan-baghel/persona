@@ -105,7 +105,7 @@ describe("selectionMenuEntries", () => {
 });
 
 describe("SelectionMenu.tsx is a renderer only", () => {
-  const source = readFileSync(join(__dirname, "SelectionMenu.tsx"), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  const source = readFileSync(join(__dirname, "../shell/chat/SelectionMenu.tsx"), "utf8").replace(/^\s*\/\/.*$/gm, "");
 
   it("names no action, label or handler and adds no row", () => {
     expect(source).not.toMatch(/\bt\(/); // no copy of its own

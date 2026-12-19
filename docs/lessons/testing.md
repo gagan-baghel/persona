@@ -1795,3 +1795,12 @@ Adding a click handler in a test only proves that action discovery works. A mark
 without a handler, and a row can switch its existing icon based on membership without adding a view.
 Exercise both changes on the shipped row builders. Keep a style-only edit in the same test so that a
 broader detector cannot pass by flagging every icon change.
+
+## A subpackage test that imports the root compiles the root once more (#34675)
+
+Go builds the assistant root once for its own tests and once more for every subpackage whose external tests import
+it, because those tests are linked with the subpackage's test variant. At about a million lines each extra variant
+is a full compile in every test build of `server/internal`. Keep those tests in `<subpackage>/integration`, a
+test-only package next to the subpackage; the compiler then resolves the root once for all of them. `briefingadapt`
+still needs its in-package test scaffolding (`NewInstalledTestRunner` and the fakes behind it) extracted before its
+tests can move.

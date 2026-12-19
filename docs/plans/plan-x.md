@@ -184,3 +184,11 @@ This repository: this plan and the `x` row in `docs/extensions/connectors.md`.
 4. Default budget 200 resources/day (≈ $30–60/month): too high or too low for a first install?
 5. Is a digest-only `nav_page` an acceptable exception to "don't build browsing pages for one source", or should it move to `extension_page` / an `overview_card`?
 6. Do xAI's SuperGrok / X Premium+ terms allow automated, scheduled headless use of `grok` for a personal digest, and at what volume? The defaults (a refresh every 6 hours, at most 30 runs a day) are a guess until that is known.
+
+## Local OAuth and public-data implementation
+
+The external X extension now has separate Bearer, public-client PKCE, confidential-client PKCE and legacy OAuth 1.0a paths. Bearer login probes public account lookup and excludes user identity, home timeline, following and mentions. PKCE uses S256, random state and verifier, the host's fixed redirect URI, and serialized refresh token rotation saved through the sealed connector secret store. Existing four-key secrets remain readable.
+
+Public-account feeds retain username lookups and per-author cursors. `x_user_posts`, official recent-search `x_search`, and OAuth 2.0 `x_bookmarks` use the shared resource budget reservation and short-lived post cache. Grok search stays available under the Grok source. Connection testing appears on the navigation and extension settings pages and uses an isolated client, leaving credentials, cached posts, sync status and local budgets unchanged. The provider may charge its probe request.
+
+Validation uses synthetic HTTP backends for state rejection, S256, confidential authentication, concurrent refresh rotation, account caching, author cursors, budget refusal, bookmark authorization and classified failures. These local checks do not prove a live developer app's enrollment, paid API entitlements or registered redirect URI; those require a user-controlled developer account. No remote publication or live Hub deployment is part of this local implementation.

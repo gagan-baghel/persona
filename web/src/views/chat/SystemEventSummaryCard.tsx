@@ -5,7 +5,7 @@ import { useLinkManager } from "../../lib/manager-choice";
 import { Icon } from "../../ui/icons";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import type { ContextLinkClick, ContextLinkProps } from "./ContextDetails";
-import { keepLineBreaks } from "./Messages";
+import { keepLineBreaks } from "../shell/chat/Messages";
 import { splitSystemEventSummaries, type SystemEventSummary } from "./system-event-summary";
 
 export interface SystemEventSummaryTextProps extends ContextLinkProps {

@@ -38,7 +38,7 @@ func parkFollowUpSignals(t Todo, now time.Time) []superviseSignal {
 		}
 	}
 	o := p.ExternalPR
-	if o != nil && o.URL == externalParkPRURL(p) && o.State == "open" && o.HeadOID != "" &&
+	if o != nil && o.Delivers && o.URL == externalParkPRURL(p) && o.State == "open" && o.HeadOID != "" && // its own PR
 		o.CurrentHeadReviewed != nil && !*o.CurrentHeadReviewed && !o.ReadySince.IsZero() &&
 		o.CheckedAt.Sub(o.ReadySince) >= parkPRReviewAfter && !now.Before(o.CheckedAt) &&
 		now.Sub(o.CheckedAt) <= deployRecheck+time.Minute {

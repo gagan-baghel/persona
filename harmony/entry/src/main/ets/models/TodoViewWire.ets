@@ -669,6 +669,11 @@ export interface TodoAskAnswer {
    * they are, and kept with its decisions.
    */
   text?: string;
+  /**
+   * With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
+   * existing session cannot continue. Does not switch a live or resumed session.
+   */
+  successor_runtime?: string;
   outcome?: TodoAskAnswerOutcome;
   /** With outcome undo: the receipt the decline answered. */
   receipt?: string;

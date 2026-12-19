@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -16,7 +17,6 @@ import (
 const supervisionFinishNoopMessage = "This turn is not an active supervision wake-up; no finish disposition is needed. End normally."
 
 var (
-	errSupervisionFinishPromoted  = errors.New("this supervision turn was already made visible by notify_user, ask_user, task_review or another owner-facing action; it cannot be hidden. Finish with visibility=\"user\" if you need a visible disposition, or end normally")
 	errSupervisionFinishExpired   = errors.New("the supervision hold for this turn expired or was cleared, so a silent finish cannot hide it. End normally without calling supervision_finish")
 	errSupervisionFinishInactive  = errors.New("no active supervision hold matches this exact turn, so a finish disposition cannot be recorded. End normally; if this is a supervision retry, start a new supervision wake-up instead")
 	errSupervisionFinishUncertain = errors.New("the current turn could not be verified against its supervision hold, so the finish was refused. Retry when the conversation history is readable; do not use it on an ordinary user turn")
@@ -32,13 +32,9 @@ func supervisionFinishNoopReceipt() (string, error) {
 // supervisionFinishRefusal separates "there is no supervision wake-up here" from a real conflict with an existing
 // one. The no-op receipt deliberately has no visibility field: transcript folding accepts only a successful
 // visibility="silent" receipt, so a stale or misdirected call can never hide the turn.
-func supervisionFinishRefusal(initial, selected supervisionHold, now time.Time,
-	activeCount int, hasPending, needCheck, readOK bool, visibility string) (bool, error) {
+func supervisionFinishRefusal(initial supervisionHold, now time.Time, activeCount int, hasPending, needCheck, readOK bool) (bool, error) {
 	if !initial.At.IsZero() && !initial.active(now) {
 		return false, errSupervisionFinishExpired
-	}
-	if visibility == "silent" && (selected.Visible || initial.Visible) {
-		return false, errSupervisionFinishPromoted
 	}
 	if initial.At.IsZero() && activeCount == 0 && !hasPending && !needCheck {
 		// This is an ordinary turn with no supervision wake-up to finish. The harmless receipt has no visibility
@@ -457,7 +453,11 @@ func (s *Service) toolSupervisionFinish(ctx context.Context, self string, args j
 			b.mu.Unlock()
 			return "", errSupervisionFinishInactive
 		}
-		noop, reason := supervisionFinishRefusal(initialHold, hold, now, activeCount, hasPending, needCheck, readOK, a.Visibility)
+		if a.Visibility == "silent" && hold.active(recheckNow) && hold.Visible {
+			b.mu.Unlock()
+			return supervisepure.PromotedSilentFinishReceipt(a.Summary)
+		}
+		noop, reason := supervisionFinishRefusal(initialHold, now, activeCount, hasPending, needCheck, readOK)
 		b.mu.Unlock()
 		if noop {
 			return supervisionFinishNoopReceipt()
@@ -476,6 +476,5 @@ func (s *Service) toolSupervisionFinish(ctx context.Context, self string, args j
 		return "", err
 	}
 	b.mu.Unlock()
-	body, err := json.Marshal(map[string]string{"visibility": a.Visibility, "summary": a.Summary, "level": level})
-	return string(body), err
+	return supervisepure.FinishReceipt(a.Visibility, a.Summary, level)
 }

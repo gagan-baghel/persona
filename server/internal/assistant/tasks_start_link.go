@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -50,7 +51,7 @@ func (e startLinkLost) Unwrap() error { return e.err }
 // so), or the wait ran out and the machine is not reachable from here now. A wait that ran out while the machine
 // stayed connected is a node that did not answer in time (busy), not this.
 func (s *Service) startLinkDown(ctx context.Context, machine string, err error) bool {
-	if transientStartErr(err) {
+	if taskapp.TransientStartErr(err) {
 		return true
 	}
 	return models.StartWaitEnded(err) && !s.machineUp(context.WithoutCancel(ctx), machine)

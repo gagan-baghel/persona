@@ -56,7 +56,7 @@ import {
   MESSAGE_WORK_STEPS,
   projectMessageProcessBlocks,
 } from "./message-process-blocks-placements";
-import { messageStream } from "./MessageStream";
+import { messageStream } from "../shell/chat/MessageStream";
 import { SegmentView } from "./SegmentView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

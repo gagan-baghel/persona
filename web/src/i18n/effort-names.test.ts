@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initI18n, t } from ".";
+import { initI18n, t } from "./";
 import { optionText } from "../lib/agent-settings";
 import { codexEfforts, efforts, effortTitle } from "../lib/session-actions";
 

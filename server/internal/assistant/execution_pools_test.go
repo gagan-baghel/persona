@@ -368,8 +368,8 @@ func TestExecutionPoolStickyContinuesAndAdmissionCap(t *testing.T) {
 	}
 
 	// 3. Pool concurrency cap integrates with admission limits + claimIfAllowed.
-	lim := s.withPoolLimit(ctx, admissionLimits{directionCap: 8}, "coding", "gw-codex")
-	if len(lim.groups) != 1 || lim.groups[0].Name() != "pool:coding" || lim.groups[0].Cap() != 1 {
+	lim := s.withPoolLimit(ctx, admissionLimits{DirectionCap: 8}, "coding", "gw-codex")
+	if len(lim.Groups) != 1 || lim.Groups[0].Name() != "pool:coding" || lim.Groups[0].Cap() != 1 {
 		t.Fatalf("withPoolLimit = %+v", lim)
 	}
 	release1, why1 := s.claimIfAllowed(ctx, "m1", "", lim)

@@ -37,7 +37,7 @@ afterEach(() => {
 
 describe("the incoming call host", () => {
   it("draws nothing until a call rings, then the call", async () => {
-    const { IncomingCallHost } = await import("./IncomingCallHost");
+    const { IncomingCallHost } = await import("../shell/overlays/IncomingCallHost");
     act(() => root.render(<IncomingCallHost />));
     await flush();
     expect(host.innerHTML).toBe("");
@@ -51,7 +51,7 @@ describe("the incoming call host", () => {
 
   it("opens the call a notification's link names, and takes ?call out of the address", async () => {
     history.replaceState(null, "", "/persona/conv_1?call=call_7&at=x");
-    const { IncomingCallHost } = await import("./IncomingCallHost");
+    const { IncomingCallHost } = await import("../shell/overlays/IncomingCallHost");
     act(() => root.render(<IncomingCallHost />));
     await flush();
     expect(host.querySelector('[data-testid="incoming"]')?.getAttribute("data-id")).toBe("call_7");

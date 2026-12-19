@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -244,39 +245,27 @@ func errExists(name string) error {
 	return &rpc.Error{Code: proto.CodeExists, Message: fmt.Sprintf("%s already exists", name), Data: data}
 }
 
-// renameIfFree is renameExcl where the system has no such rename. A file is first linked at the new name, which fails
-// if the name is taken, and then removed at the old one, so a file appearing meanwhile is never replaced. Where a link
-// cannot be made (another disk, a file system without links), the old name cannot be removed, and for folders, links
-// and the like, it is a check just before the rename: racy, a file appearing in between would be replaced.
-func renameIfFree(from, to string) error {
-	exists := &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrExist}
-	if _, err := os.Lstat(to); err == nil {
-		return exists
-	}
-	if renameFreeCheckedHook != nil {
-		renameFreeCheckedHook()
-	}
-	if st, err := os.Lstat(from); err == nil && st.Mode().IsRegular() {
-		err := os.Link(from, to)
-		if errors.Is(err, os.ErrExist) {
-			return exists
-		}
-		if err == nil {
-			if os.Remove(from) == nil {
-				return nil
-			}
-			// The old name cannot be removed (a read-only file on Windows, which a rename still moves): take the
-			// link back, so the file is not left in both places, and rename it as before.
-			if err := os.Remove(to); err != nil {
-				return err
-			}
-		}
-	}
-	return os.Rename(from, to)
-}
+// The exclusive-rename foundation (platform renameat2 / RenameatxNp /
+// MoveFileEx plus the link-and-remove fallback) converged into
+// node/workspace in W8-1a (#33387). The node root keeps these thin lowercase
+// shims so the file/edit/memory call sites and their white-box tests are
+// unchanged; the sentinel is the same value, so errors.Is still matches.
 
-// errNoReplaceRename: the system or the file system has no rename that refuses to replace (renameNoReplace).
-var errNoReplaceRename = errors.New("no rename that refuses to replace here")
+// errNoReplaceRename is workspace.ErrNoReplaceRename.
+var errNoReplaceRename = workspace.ErrNoReplaceRename
 
 // renameFreeCheckedHook, when set (by tests), runs in renameIfFree between the check and the move.
 var renameFreeCheckedHook func()
+
+func renameIfFree(from, to string) error {
+	workspace.SetRenameFreeCheckedHook(renameFreeCheckedHook)
+	return workspace.RenameIfFree(from, to)
+}
+
+func renameExcl(from, to string) error { return workspace.RenameExclusive(from, to) }
+
+func renameNoReplace(from, to string) error { return workspace.RenameNoReplace(from, to) }
+
+func rootRenameNoReplace(root *os.Root, from, to string) error {
+	return workspace.RootRenameNoReplace(root, from, to)
+}

@@ -3,8 +3,11 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,13 +17,16 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type clientOpsStore struct {
 	sharedStore
-	mu   sync.Mutex
-	ops  map[string]db.ClientOp
-	read chan struct{}
+	mu         sync.Mutex
+	ops        map[string]db.ClientOp
+	read       chan struct{}
+	failFinish error
+	failClaim  error
 }
 
 func (s *clientOpsStore) BeginClientOp(_ context.Context, op db.ClientOp) (*db.ClientOp, bool, error) {
@@ -53,10 +59,23 @@ func (s *clientOpsStore) ClientOp(_ context.Context, id string) (*db.ClientOp, e
 func (s *clientOpsStore) FinishClientOp(_ context.Context, id, state string, result json.RawMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failFinish != nil {
+		return s.failFinish
+	}
 	op := s.ops[id]
 	op.State, op.Result = state, result
 	s.ops[id] = op
 	return nil
+}
+
+func (s *clientOpsStore) ClaimSend(ctx context.Context, id, machine, session string) (string, error) {
+	if s.failClaim != nil {
+		return "", s.failClaim
+	}
+	if s.sharedStore != nil {
+		return s.sharedStore.ClaimSend(ctx, id, machine, session)
+	}
+	return "", nil
 }
 
 // SettleClientOps does what db.SettleClientOps does to the receipts kept here: the unknown ones of kinds whose result
@@ -83,6 +102,47 @@ func TestClientOps(t *testing.T) {
 	clientoptest.CheckMessage(t, func(next http.HandlerFunc) http.HandlerFunc {
 		return (&Hub{store: store}).withClientOp("message", next)
 	}, store.read)
+	failStore := &clientOpsStore{ops: map[string]db.ClientOp{}, failFinish: errors.New("db timeout")}
+	clientoptest.CheckFinishPersistFailure(t, func(next http.HandlerFunc) http.HandlerFunc {
+		return (&Hub{store: failStore}).withClientOp("message", next)
+	})
+	h := newTestHub(t)
+	h.store = &clientOpsStore{sharedStore: newMemStore(), ops: map[string]db.ClientOp{}, failClaim: errors.New("db timeout")}
+	var sends atomic.Int32
+	pipeNode(t, h, "box", func(context.Context) error { sends.Add(1); return nil })
+	postTo := func(h *Hub, mux http.Handler, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, sendPath, strings.NewReader(body))
+		r.RemoteAddr, r.Header = "127.0.0.1:12345", http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	mux := h.routes()
+	clientoptest.CheckClaimSendFailClosed(t, func(body string) *httptest.ResponseRecorder { return postTo(h, mux, body) }, sends.Load)
+	// Assistant/main conversation must also fail closed on ClaimSend error and never deliver unguarded.
+	hAsst := newTestHub(t)
+	hAsst.store = &clientOpsStore{sharedStore: newMemStore(), ops: map[string]db.ClientOp{}, failClaim: errors.New("db timeout")}
+	var asstSends atomic.Int32
+	pipeNode(t, hAsst, "box", func(context.Context) error { asstSends.Add(1); return nil })
+	editSessions(hAsst.byID["box"], func([]proto.Session) []proto.Session { return []proto.Session{{SessionID: "s1", Assistant: true}} })
+	hAsst.bus.idents = &memIdents{}
+	helloAssistant(t, hAsst, serveTestBusHub(t, hAsst), func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != assistantwire.MethodSendParams {
+			return map[string]any{}, nil
+		}
+		var sp assistantwire.SendParams
+		_ = json.Unmarshal(raw, &sp)
+		return map[string]any{"params": sp.Params}, nil
+	})
+	eventually(t, 5*time.Second, "manager connected", func() bool { return hAsst.busConnOf(assistantwire.AssistantID) != nil })
+	muxAsst := hAsst.routes()
+	clientoptest.CheckClaimSendFailClosed(t, func(body string) *httptest.ResponseRecorder { return postTo(hAsst, muxAsst, body) }, asstSends.Load)
+	// Timeout/unknown error retains in-memory dedupe key and replays unknown without resending.
+	hTimeout := newTestHub(t)
+	var timeoutSends atomic.Int32
+	pipeNode(t, hTimeout, "box", func(context.Context) error { timeoutSends.Add(1); return context.DeadlineExceeded })
+	muxTimeout := hTimeout.routes()
+	clientoptest.CheckTimeoutRetainsDedupe(t, func(body string) *httptest.ResponseRecorder { return postTo(hTimeout, muxTimeout, body) }, timeoutSends.Load)
 }
 
 // The cleanup loop recovers pending operations first and keeps exactly 30 UTC days.
@@ -105,79 +165,12 @@ func (s *clientOpsCleanupStore) CleanupClientOps(_ context.Context, before time.
 func TestClientOpsCleanupRetention(t *testing.T) {
 	store := &clientOpsCleanupStore{cuts: make(chan time.Time, 1)}
 	h := &Hub{store: store}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	before := time.Now().Add(-30 * 24 * time.Hour)
-	if err := h.startClientOps(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !store.recovered {
-		t.Fatal("pending operations were not recovered")
-	}
-	select {
-	case cut := <-store.cuts:
-		after := time.Now().Add(-30 * 24 * time.Hour)
-		if cut.Location() != time.UTC {
-			t.Errorf("cleanup cut location = %v, want UTC", cut.Location())
-		}
-		if cut.Before(before) || cut.After(after) {
-			t.Errorf("cleanup cut = %v, want between %v and %v", cut, before, after)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("client operations were not cleaned up at startup")
-	}
+	clientoptest.CheckCleanupRetention(t, h.startClientOps, func() bool { return store.recovered }, store.cuts)
 }
 
 // #13360: which answers release an operation's receipt for retry vs stay recorded.
 func TestClientOpRetryNodeGotNothing(t *testing.T) {
-	const (
-		offline      = `{"code":"assistant_offline","error":"the assistant is offline"}`
-		inDoubt      = `{"code":"assistant_in_doubt","delivered":"unknown","retryable":false}`
-		gotNothing   = `{"code":"node_unreachable","delivered":"none","retryable":true,"error":"machine is offline"}`
-		reconnecting = `{"code":"node_reconnecting","delivered":"none","retryable":true,"error":"reconnecting"}`
-		prepDeadline = `{"code":"deadline","delivered":"none","retryable":true,"stage":"preparation_timeout"}`
-		bareDeadline = `{"code":"deadline","error":"deadline"}`
-		canceledNone = `{"code":"deadline","delivered":"none","retryable":false}`
-		askNothing   = `{"code":"bad_request","delivered":"none","retryable":true,"error":"machine is offline"}` // a question's ErrOffline (400)
-		itemDone     = `{"code":"inbox_item_done","delivered":"none","retryable":false}`
-		busy         = `{"code":"conversation_busy","delivered":"none","retryable":false}`
-		sourceFailed = `{"code":"inbox_send_failed","delivered":"none","retryable":true}`
-		mayHave      = `{"code":"node_unreachable","delivered":"unknown","retryable":true}`
-		typed        = `{"code":"send_in_doubt","delivered":"yes","retryable":true}`
-		noDelivered  = `{"code":"search_changed","retryable":true}`
-		noRetryable  = `{"code":"forbidden","delivered":"none"}`
-		retryText    = `{"code":"node_unreachable","delivered":"none","retryable":"true"}`
-		started      = `{"session":{"machine_id":"m1","session_id":"s1"}}`
-		notJSON      = `node unreachable`
-	)
-	bodies := []string{offline, inDoubt, gotNothing, reconnecting, prepDeadline, bareDeadline, canceledNone, askNothing, itemDone, busy, sourceFailed, mayHave, typed, noDelivered,
-		noRetryable, retryText, started, notJSON, ``}
-	released := map[string][]string{
-		"assistant_start":   {gotNothing, reconnecting, prepDeadline, askNothing, sourceFailed},
-		"modes":             {offline, gotNothing, reconnecting, prepDeadline, askNothing, sourceFailed},
-		"clarify":           {offline, inDoubt, gotNothing, reconnecting, prepDeadline, askNothing, sourceFailed},
-		"inbox_handoff":     {offline, inDoubt, gotNothing, reconnecting, prepDeadline, askNothing, sourceFailed},
-		"inbox_reply":       {offline, inDoubt}, // a source's refusal is replayed as it is (protocol.md "Lark API")
-		"choose":            {offline},
-		meetingJustMeOp:     {offline},
-		meetingFollowupOp:   {offline},
-		todoAnswerOp:        {offline},
-		todoRouteOp:         {offline},
-		todoCreateOp:        {offline},
-		"resolve":           nil,
-		"message":           {offline},
-		"start":             nil,
-		"worktree_create":   nil,
-		"lark_send":         nil,
-		"lark_thread_reply": nil,
-	}
-	for kind, want := range released {
-		for _, body := range bodies {
-			if got, want := clientOpRetry(kind, []byte(body)), slices.Contains(want, body); got != want {
-				t.Errorf("%s: clientOpRetry(%s) = %v, want %v", kind, body, got, want)
-			}
-		}
-	}
+	clientoptest.CheckRetryRules(t, clientOpRetry, meetingJustMeOp, meetingFollowupOp, todoAnswerOp, todoRouteOp, todoCreateOp)
 }
 
 func newGroupReceiptHub(t *testing.T) (*Hub, *receiptStore) {

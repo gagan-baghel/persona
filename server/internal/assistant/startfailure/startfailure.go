@@ -90,7 +90,7 @@ func WordsText(l i18n.Lang, machine, launcher, text string) string {
 // hub suggests instead (retry_with) is a different start.
 func RetryCannotHelp(code string) bool {
 	switch code {
-	case DirectoryMissing, proto.CodeDirectoryUntypable, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn,
+	case DirectoryMissing, proto.CodeDirectoryUntypable, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
 		proto.CodeClaudeMissing, proto.CodeLauncherMissing, proto.CodeLauncherIncompatible:
 		return true
 	}
@@ -134,7 +134,7 @@ type SignInRecords interface {
 // codex_not_logged_in) and records hold a passing check of the launcher it ran on machine (its id) since failedAt
 // (#24471): the hub's verdict that signing in there helped, never the owner's word. f as it is otherwise.
 func (f *Failure) SignedInAgain(ctx context.Context, records SignInRecords, machine string, failedAt *time.Time) *Failure {
-	signedOut := f != nil && (f.code == proto.CodeClaudeNotLoggedIn || f.code == proto.CodeCodexNotLoggedIn)
+	signedOut := f != nil && (f.code == proto.CodeClaudeNotLoggedIn || f.code == proto.CodeCodexNotLoggedIn || f.code == proto.CodeAgyNotLoggedIn)
 	if !signedOut || f.retry || !f.open || failedAt == nil || machine == "" || f.args["launcher"] == "" ||
 		!records.SignedInSince(ctx, machine, f.args["launcher"], *failedAt) {
 		return f
@@ -166,9 +166,14 @@ var permanentWords = lazyre.New(`(?i)does not exist|no such file|not a directory
 	`\binvalid\b|unknown (?:launcher|permission|effort|agent)|unsupported|not installed|unauthori[sz]ed|forbidden|` +
 	`authenticat|api key|usage limit|quota`)
 
+// ReadsPermanent reports whether text contains definite failure markers (permanentWords) that retrying cannot fix.
+func ReadsPermanent(text string) bool {
+	return permanentWords.MatchString(text)
+}
+
 // ReadsPassing: text reads as a failure that passes (transientWords) and says nothing definite (permanentWords).
 func ReadsPassing(text string) bool {
-	return !permanentWords.MatchString(text) && transientWords.MatchString(text)
+	return !ReadsPermanent(text) && transientWords.MatchString(text)
 }
 
 // WaitWords is how long a start waited in its queue, for people: "30 minutes", "2 hours", "1 hour 30 minutes";

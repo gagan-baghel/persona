@@ -72,6 +72,7 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   inbox_signals?: boolean;
   inbox_todo_forward?: boolean;
   idle_close_hours?: number;
+  done_close_minutes?: number;
   archive_closed_days?: number;
   main_supervises_own_tasks?: boolean;
   auto_supervision_messages?: boolean;
@@ -102,6 +103,7 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
 
 const MAX_ARCHIVE_DAYS = 3650;
 const MAX_IDLE_HOURS = 8760;
+const MAX_DONE_MINUTES = 525600;
 const DELIVERY_GATES = ["off", "merged", "live"] as const;
 const SUPERVISION_MODES = ["all", "outcomes", "off"] as const;
 const LEGACY_SUPERVISION_MODES = ["all", "off"] as const;
@@ -397,6 +399,7 @@ function AutomationPageInner({
       || typeof info.inbox_signals === "boolean"
       || typeof info.inbox_todo_forward === "boolean"
       || typeof info.idle_close_hours === "number"
+      || typeof info.done_close_minutes === "number"
       || typeof info.archive_closed_days === "number"
     ),
   );
@@ -909,6 +912,22 @@ function AutomationPageInner({
                 onCommit={(hours) => void patchOptimistic("idle_close_hours", { idle_close_hours: hours })}
               />
               <span className="whitespace-nowrap">{t("settings-assistantsettings.idle_close_unit")}</span>
+            </Row>
+          )}
+          {typeof info.done_close_minutes === "number" && (
+            <Row
+              label={t("settings-assistantsettings.done_close")}
+              hint={t("settings-assistantsettings.done_close_hint")}
+              wrapHint
+            >
+              <IntegerField
+                value={info.done_close_minutes}
+                max={MAX_DONE_MINUTES}
+                label={t("settings-assistantsettings.done_close")}
+                disabled={busyField === "done_close_minutes"}
+                onCommit={(minutes) => void patchOptimistic("done_close_minutes", { done_close_minutes: minutes })}
+              />
+              <span className="whitespace-nowrap">{t("settings-assistantsettings.done_close_unit")}</span>
             </Row>
           )}
           {typeof info.archive_closed_days === "number" && (

@@ -13,6 +13,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
@@ -28,7 +29,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -303,7 +303,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 			func(v *Settings) **bool { return &v.PromptRuntimeSlim }),
 		{Setting: settings.ManagerEntry(settings.ExtensionInstructionsModeKey, getSet),
 			get: func(ctx context.Context) (string, error) {
-				return settings.NormalizeExtensionInstructionsMode(s.settings(ctx).ExtensionInstructionsMode), nil
+				return instprep.NormalizeExtensionInstructionsMode(s.settings(ctx).ExtensionInstructionsMode), nil
 			},
 			set: s.setExtensionInstructionsMode},
 		s.compactSetting(settings.CompactInstructionsModeKey, func(c prompts.CompactInstructionsConfig) string { return c.Mode }),
@@ -448,9 +448,9 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 				return minutesDaysLabel(s.lang(ctx), s.minutesDays(ctx)), nil
 			},
 			set: s.setMinutesDays},
-		{Setting: settings.ManagerEntry("assistant.kb_topics", getSet),
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.kbTopics(ctx)), nil },
-			set: s.setKBTopics},
+		{Setting: settings.ManagerEntry("assistant.kb_topics", getSet), set: s.setKBTopics,
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.kbTopics(ctx)), nil }},
+		{Setting: settings.ManagerEntry(settings.KBRewritePacingKey, getSet), get: settings.KBRewritePacingGet(s.Store), set: settings.KBRewritePacingSet(s.Store, adaptSettingsChange)},
 		{Setting: settings.ManagerEntry("assistant.main_background_folded", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainBackgroundFolded(ctx)), nil },
 			set: s.setMainBackgroundFolded},
@@ -489,11 +489,6 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.leaders", getSet),
 			get: s.getLeaders,
 			set: s.setLeaders},
-		bindModuleSetting(s, settings.BriefingWaitsKey),
-		bindModuleSetting(s, settings.WeeklyReviewKey),
-		bindModuleSetting(s, modapi.OwnerWordsProgressAwayKey),
-		bindModuleSetting(s, modapi.OwnerWordsTriageEnabledKey),
-		bindModuleSetting(s, modapi.OwnerWordsTriageEveryKey),
 		{Setting: settings.ManagerEntry("assistant.interject_background", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.interjectBackground(ctx)), nil },
 			set: s.setInterjectBackground},
@@ -686,6 +681,11 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 			set: s.setMemoryHandoffStanding},
 		s.trustSetting(),
 	}
+	for _, key := range settings.ModuleSettingKeys {
+		own = append(own, bindModuleSetting(s, key))
+	}
+	own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.RecordingDayAudioUploadKey, getSet), get: settings.RecordingDayAudioUploadGet(s.Store), set: settings.RecordingDayAudioUploadSet(s.Store, adaptSettingsChange, s.settingsChanged)})
+	own = append(own, s.inboxRunSettings()...)
 	if layout := s.layoutSetting(); layout.Available(ctx) {
 		own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.UIPlacementsKey, []string{"get", "set", "reset"}), get: layout.Get,
 			change: func(ctx context.Context, action string, v json.RawMessage) (*ownChange, error) {
@@ -836,16 +836,17 @@ func (s *Service) lookupManagedOwnSetting(ctx context.Context, key string) (ownS
 }
 
 func (s *Service) checkPersonaSettingLocation(ctx context.Context, call ToolCall, a personaSettingsInput) error {
-	if (a.Key == standingAuthorizationsKey || a.Key == agentCommunicationKey) && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main || call.MachineID != s.settings(ctx).MachineID) {
-		return errors.New("only the main conversation may change standing authorizations")
-	}
-	if _, ok := directionPromptSettingID(a.Key); ok && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main) {
-		return errors.New("only the main conversation may change direction prompts")
-	}
-	if _, ok := directionAutoReviewPolicySettingID(a.Key); ok && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main) {
-		return errors.New("only the main conversation may change direction auto-review policies")
-	}
-	return nil
+	cfg := s.settings(ctx)
+	return settings.CheckSettingLocation(a.Action, a.Key, call.MachineID, call.SessionID, cfg.Main, cfg.mainRouteMachine(), s.sameMachine, func(id string) bool {
+		seat, ok := s.activeSupervisor(ctx, id)
+		d, host := s.directionOf(id), s.directionMachine(ctx, cfg, id)
+		if call.SessionID != id || !ok || !seat.IsDirection() || d == nil || d.EndedAt != nil || d.Outside != nil ||
+			host != "" && !s.sameMachine(call.MachineID, host) {
+			return false
+		}
+		inactive, err := s.inactiveDirectionLeaders(ctx, []string{id})
+		return err == nil && len(inactive) == 0
+	})
 }
 
 func (s *Service) toolPersonaSettings(ctx context.Context, call ToolCall, args json.RawMessage) proto.ToolResult {
@@ -1074,11 +1075,6 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 	if change.apply == nil {
 		return change.summary, nil // nothing to change
 	}
-	toolName := o.toolName
-	if toolName == "" {
-		toolName = "persona_settings"
-	}
-	now := time.Now().UTC()
 	class := change.decisionClass
 	if !class.Valid() {
 		class = proto.SettingDecisionClass(o.Key, action, false)
@@ -1089,46 +1085,43 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 		source := settings.ReversibleSource(o.Key, s.reversibleSettingsEnabled(ctx), s.hello(ctx).Assistant.InternalFleetAutonomy)
 		return s.applyAutomaticReversibleSetting(ctx, call, o.Key, action, source, class, cardSummary, change.reversible)
 	}
+	card, op := s.buildOwnSettingCardOp(ctx, call, o, action, value, change, l, proposal, expectedDigest, sensitive, cardSummary, title, class, "")
+	return settings.Confirm(ctx, settingsHost{s, s}, card, op)
+}
+
+func (s *Service) buildOwnSettingCardOp(ctx context.Context, call ToolCall, o ownSetting, action string, value json.RawMessage, change *ownChange, l i18n.Lang, proposal, expectedDigest string, sensitive bool, cardSummary, title string, class proto.DecisionClass, cardID string) (proto.Interaction, approvalops.Operation) {
+	toolName := o.toolName
+	if toolName == "" {
+		toolName = "persona_settings"
+	}
+	now := time.Now().UTC()
+	if cardID == "" {
+		cardID = "ix_" + randomHex(6)
+	}
 	footer := settingcard.Text(ctx, l, title, o.Key, class, sensitive)
 	shown := settings.CardToolInput(toolName, o.Key, title, action, value, change.approvalPreview(l, title, footer, sensitive), sensitive)
-	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: call.MachineID, SessionID: call.SessionID,
-		Kind: proto.IxPermission, ToolName: toolName, Summary: cardSummary + footer,
-		ToolInput: shown, SessionTitle: "Persona", Private: s.justMeNow(call.MachineID, call.SessionID),
-		DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
+	card := proto.Interaction{ID: cardID, MachineID: call.MachineID, SessionID: call.SessionID, Kind: proto.IxPermission, ToolName: toolName, Summary: cardSummary + footer, ToolInput: shown, SessionTitle: "Persona", Private: s.justMeNow(call.MachineID, call.SessionID), DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
 	replacement := call.MachineID + "\x00" + call.SessionID + "\x00setting\x00" + o.Key
 	deniedText := "The user declined the change: nothing changed."
 	unansweredText := prompts.RenderSettingUnanswered()
-	op := approvalops.Operation{
-		LayoutRestore: change.layoutRestore,
-		Replacement:   replacement,
-		Denied:        deniedText,
-		Unanswered:    unansweredText,
-		Durable:       s.buildAssistantSettingDurable(call, toolName, action, o.Key, value, l, proposal, expectedDigest, sensitive, change.applyChecksProposal, card, replacement, deniedText, unansweredText),
-		Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
-			if change.applyChecksProposal {
-				// This apply already re-reads and compares the approved revision
-				// under its state lock; do not rebase it onto a newer revision.
-				return change.apply(ctx)
-			}
-			// Rebuild from current state: only the exact complete proposal the owner
-			// approved may execute, checked against both visible summary and full-content digest.
-			fresh, err := s.prepareOwnSettingAction(ctx, o, action, value)
-			if err != nil {
-				// The setter only rebuilds and validates a fresh operation here;
-				// fresh.apply below is the first possible side effect.
-				return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
-			}
-			if fresh == nil || fresh.apply == nil {
-				return "", approvalops.ErrStale
-			}
-			freshProposal := fresh.card(l)
-			if freshProposal != proposal || fresh.effectiveDigest(o.Key, action, freshProposal) != expectedDigest {
-				return "", approvalops.ErrStale
-			}
-			return fresh.apply(ctx)
-		},
-	}
-	return settings.Confirm(ctx, settingsHost{s, s}, card, op)
+	op := approvalops.Operation{LayoutRestore: change.layoutRestore, Replacement: replacement, Denied: deniedText, Unanswered: unansweredText, Durable: s.buildAssistantSettingDurable(call, toolName, action, o.Key, value, l, proposal, expectedDigest, sensitive, change.applyChecksProposal, card, replacement, deniedText, unansweredText), Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
+		if change.applyChecksProposal {
+			return change.apply(ctx)
+		}
+		fresh, err := s.prepareOwnSettingAction(ctx, o, action, value)
+		if err != nil {
+			return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
+		}
+		if fresh == nil || fresh.apply == nil {
+			return "", approvalops.ErrStale
+		}
+		freshProposal := fresh.card(l)
+		if freshProposal != proposal || fresh.effectiveDigest(o.Key, action, freshProposal) != expectedDigest {
+			return "", approvalops.ErrStale
+		}
+		return fresh.apply(ctx)
+	}}
+	return card, op
 }
 
 func (s *Service) trustedInternalCaller(ctx context.Context, machine, session string) bool {
@@ -1610,11 +1603,11 @@ func (s *Service) setSupervisedTasksQuietUnread(ctx context.Context, v json.RawM
 }
 
 func (s *Service) setExtensionInstructionsMode(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	mode, err := settings.ParseExtensionInstructionsModeSetting(raw)
+	mode, err := instprep.ParseExtensionInstructionsModeSetting(raw)
 	if err != nil {
 		return nil, err
 	}
-	before := settings.NormalizeExtensionInstructionsMode(s.settings(ctx).ExtensionInstructionsMode)
+	before := instprep.NormalizeExtensionInstructionsMode(s.settings(ctx).ExtensionInstructionsMode)
 	if mode == before {
 		return &ownChange{summary: settings.ExtensionInstructionsModeKey + " is unchanged"}, nil
 	}

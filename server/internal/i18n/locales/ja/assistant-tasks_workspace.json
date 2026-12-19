@@ -31,7 +31,7 @@
   "scratch_path": "そのコンピューターの Persona が絶対パスの scratch ディレクトリを返しませんでした。Agent は開始していません",
   "space_cross": "別の Space のディレクトリは、この Space のタスクから使用できません。この Space 内のフォルダーか外部プロジェクトのディレクトリを選択してください。Agent は開始していません",
   "space_dir_unknown": "Persona は Space ホストのコンピューターでこの Space のディレクトリを見つけられませんでした。Agent は開始していません",
-  "space_host_required": "この Space タスクは選択したコンピューターを使えません。機密性の高い Space と Health はそれぞれのホストに固定されます。別のコンピューターを使う場合は、オンラインで確認済み、かつ旧来の work-machine 指定に含まれない必要があります。利用可能なコンピューターを選ぶか、workspace \"scratch\" を使ってください。",
+  "space_host_required": "この Space タスクは選択したコンピューターを使えません。機密性の高い Space と Health はそれぞれのホストに固定されます。別のコンピューターを使う場合は、オンラインで確認済み、Space ドキュメント同期に対応し、かつ旧来の work-machine 指定に含まれない必要があります。利用可能なコンピューターを選ぶか、workspace \"scratch\" を使ってください。",
   "space_workdir_required": "選択したコンピューター上で、この Space の作業フォルダ（既定は work）またはその中のフォルダを選んでください。Agent は開始していません。",
   "space_system_path": "Space タスクは助手の管理ファイル（.space、.claude、CLAUDE.md、AGENTS.md）内で実行または書き込みできません。ユーザーのプロジェクト用サブディレクトリを選択してください。Agent は開始していません",
   "worktree_in_use_task": "{machine} のワークスペース {path} はタスク {id}（{title}）が使用中です。完了を待つかキャンセルするか、別のワークスペースで開始してください。",

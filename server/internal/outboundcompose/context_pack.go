@@ -395,13 +395,12 @@ type ContextPack struct {
 	recipientCount       int
 	isGroup              bool
 	audienceRegister     visiblewrite.AudienceRegister
-	dialectHits          []DialectHit
 	filteredSnippetCount int
 }
 
 // BuildContextPack filters rawSnippets fail-closed against (targetScope, targetAccountScope) FIRST
-// (so out-of-scope snippets never leak into DialectHits or prompt text), detects source-diff agent
-// dialect terms (A \ H \ L) and 14-day thread cold-start, and bounds the retained decoding snippets.
+// (so out-of-scope snippets never leak into prompt text), detects 14-day thread cold-start, and
+// bounds the retained decoding snippets.
 func BuildContextPack(
 	draft string,
 	targetScope visiblewrite.PrivacyScope,
@@ -426,12 +425,11 @@ func BuildContextPack(
 		cfg.isGroup = true
 	}
 
-	// Enforce snippet-level PrivacyScope and AccountScope filtering BEFORE any dialect or prompt work.
+	// Enforce snippet-level PrivacyScope and AccountScope filtering BEFORE any prompt work.
 	allowed, filteredCount := FilterSnippets(rawSnippets, targetScope, targetAccountScope)
-	dialectHits := DetectAgentDialect(draft, allowed, humanCorpus)
 	coldStart := DetectColdStart(draft, entityLabels, humanCorpus)
 
-	selected := selectBoundedSnippets(draft, allowed, dialectHits, maxContextPackSnippets)
+	selected := selectBoundedSnippets(draft, allowed, maxContextPackSnippets)
 
 	return ContextPack{
 		targetScope:          targetScope,
@@ -441,7 +439,6 @@ func BuildContextPack(
 		recipientCount:       cfg.recipientCount,
 		isGroup:              cfg.isGroup,
 		audienceRegister:     cfg.audienceRegister,
-		dialectHits:          dialectHits,
 		filteredSnippetCount: filteredCount,
 	}
 }
@@ -453,13 +450,12 @@ func (p ContextPack) ColdStart() bool                                 { return p
 func (p ContextPack) RecipientCount() int                             { return p.recipientCount }
 func (p ContextPack) IsGroup() bool                                   { return p.isGroup }
 func (p ContextPack) AudienceRegister() visiblewrite.AudienceRegister { return p.audienceRegister }
-func (p ContextPack) DialectHits() []DialectHit                       { return slices.Clone(p.dialectHits) }
 func (p ContextPack) FilteredSnippetCount() int                       { return p.filteredSnippetCount }
 
 // bindForTarget enforces fail-closed compatibility between a ContextPack and the target Envelope's
-// (PrivacyScope, AccountScope) at Composer.Compose entry (Invariant I6). If the pack was built for
-// an invalid, less-restrictive, or different account scope, every snippet and dialect hit is
-// re-filtered fail-closed against the envelope's scope/account.
+// (PrivacyScope, AccountScope) at compose entry (Invariant I6). If the pack was built for an
+// invalid, less-restrictive, or different account scope, every snippet is re-filtered
+// fail-closed against the envelope's scope/account.
 func (p ContextPack) bindForTarget(targetScope visiblewrite.PrivacyScope, targetAccountScope string) ContextPack {
 	envAcct := strings.TrimSpace(targetAccountScope)
 	packAcct := strings.TrimSpace(p.targetAccountScope)
@@ -484,36 +480,22 @@ func (p ContextPack) bindForTarget(targetScope visiblewrite.PrivacyScope, target
 	if !targetScope.Valid() {
 		rebound.filteredSnippetCount += len(p.snippets)
 		rebound.snippets = nil
-		rebound.dialectHits = nil
 		return rebound
 	}
 	allowed, extraFiltered := FilterSnippets(p.snippets, targetScope, envAcct)
 	rebound.snippets = allowed
 	rebound.filteredSnippetCount += extraFiltered
-	if len(p.dialectHits) > 0 {
-		allowedTexts := make(map[string]struct{}, len(allowed))
-		for _, s := range allowed {
-			allowedTexts[s.text] = struct{}{}
-		}
-		var kept []DialectHit
-		for _, h := range p.dialectHits {
-			if _, ok := allowedTexts[h.snippet]; ok {
-				kept = append(kept, h)
-			}
-		}
-		rebound.dialectHits = kept
-	}
 	return rebound
 }
 
 // AllowedSnippetTexts returns the deduplicated sanitized text of every in-scope ContextPack snippet
-// and dialect-hit snippet for visiblewrite.ValidateComposedOutput's ASCII subset guard.
+// for visiblewrite.ValidateComposedOutput's ASCII subset guard.
 func (p ContextPack) AllowedSnippetTexts() []string {
-	if len(p.snippets) == 0 && len(p.dialectHits) == 0 {
+	if len(p.snippets) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(p.snippets)+len(p.dialectHits))
-	out := make([]string, 0, len(p.snippets)+len(p.dialectHits))
+	seen := make(map[string]struct{}, len(p.snippets))
+	out := make([]string, 0, len(p.snippets))
 	for _, s := range p.snippets {
 		if s.text == "" {
 			continue
@@ -523,56 +505,24 @@ func (p ContextPack) AllowedSnippetTexts() []string {
 			out = append(out, s.text)
 		}
 	}
-	for _, h := range p.dialectHits {
-		if h.snippet == "" {
-			continue
-		}
-		if _, dup := seen[h.snippet]; !dup {
-			seen[h.snippet] = struct{}{}
-			out = append(out, h.snippet)
-		}
-	}
 	return out
 }
 
-// DetectResidualDialect reports which flagged input DialectHits still appear unexpanded in the
-// prose of candidate (fail-open telemetry check). Checking input hits directly avoids falsely
-// penalizing plain-Chinese explanations legitimately grounded in the decoding snippets.
-func (p ContextPack) DetectResidualDialect(candidate string) []DialectHit {
-	if len(p.dialectHits) == 0 || strings.TrimSpace(candidate) == "" {
-		return nil
-	}
-	cleaned := stripNonProseForDialect(candidate)
-	var residual []DialectHit
-	for _, h := range p.dialectHits {
-		if h.term != "" && strings.Contains(cleaned, h.term) {
-			residual = append(residual, h)
-		}
-	}
-	return residual
-}
-
-func selectBoundedSnippets(draft string, allowed []ContextSnippet, hits []DialectHit, limit int) []ContextSnippet {
+func selectBoundedSnippets(draft string, allowed []ContextSnippet, limit int) []ContextSnippet {
 	if len(allowed) <= limit {
 		return allowed
 	}
-	dialectTexts := make(map[string]struct{}, len(hits))
-	for _, h := range hits {
-		dialectTexts[h.snippet] = struct{}{}
-	}
 	asciiRuns := visiblewrite.ExtractASCIIRuns(draft)
-	var dialectBucket, asciiBucket, rest []ContextSnippet
+	var asciiBucket, rest []ContextSnippet
 	for _, s := range allowed {
-		if _, isDialect := dialectTexts[s.text]; isDialect {
-			dialectBucket = append(dialectBucket, s)
-		} else if snippetMatchesAnyASCII(s.text, asciiRuns) {
+		if snippetMatchesAnyASCII(s.text, asciiRuns) {
 			asciiBucket = append(asciiBucket, s)
 		} else {
 			rest = append(rest, s)
 		}
 	}
 	out := make([]ContextSnippet, 0, limit)
-	for _, bucket := range [][]ContextSnippet{dialectBucket, asciiBucket, rest} {
+	for _, bucket := range [][]ContextSnippet{asciiBucket, rest} {
 		for _, s := range bucket {
 			if len(out) >= limit {
 				return out

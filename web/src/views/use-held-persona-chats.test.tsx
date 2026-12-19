@@ -6,14 +6,25 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentMutes } from "../lib/agent-groups";
 import { groupPreview } from "../lib/conversation-groups";
+import { resetSidebarTimeSort, setSidebarTimeSort } from "../lib/sidebar-time-sort";
 import type { AssistantInfo, Session } from "../lib/types";
 import { personaChatOrder } from "./sidebar-persona-order";
 import { useHeldPersonaChats, type HeldPersonaChats } from "./use-held-persona-chats";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
-beforeEach(() => { host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-afterEach(() => { act(() => root.unmount()); host.remove(); });
+beforeEach(() => {
+  localStorage.clear();
+  resetSidebarTimeSort();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  resetSidebarTimeSort();
+});
 
 const chat = (id: string, minute: number, over: Partial<Session> = {}): Session => ({
   machine_id: "hub", session_id: id, title: id, cwd: "/", status: "idle", state: "idle", assistant: true,
@@ -27,10 +38,11 @@ function Held({ chats, frozen, open, running, out }: { chats: Session[]; frozen:
   return null;
 }
 
-function order(chats: Session[], frozen: boolean, open?: string, o: { running?: ReadonlySet<string>; recentCount?: number } = {}) {
+function order(chats: Session[], frozen: boolean, open?: string, o: { running?: ReadonlySet<string>; recentCount?: number; conversationOrder?: string[] } = {}) {
   const out = { current: { conversations: [] } as HeldPersonaChats };
   act(() => root.render(createElement(Held, { chats, frozen, open, running: o.running, out })));
-  const plan = personaChatOrder({ assistant, conversations: out.current.conversations, preview: groupPreview(assistant), recentCount: o.recentCount ?? 5, mutes, treeRunningIds: o.running, timeOf: out.current.timeOf, kindOf: out.current.kindOf }).plan;
+  const info = o.conversationOrder ? { ...assistant, conversation_order: o.conversationOrder } : assistant;
+  const plan = personaChatOrder({ assistant: info, conversations: out.current.conversations, preview: groupPreview(info), recentCount: o.recentCount ?? 5, mutes, treeRunningIds: o.running, timeOf: out.current.timeOf, kindOf: out.current.kindOf, compareRecent: out.current.compare }).plan;
   return { waiting: plan.waiting, recent: plan.recent, ids: [...plan.waiting, ...plan.recent].map((c) => c.session_id) };
 }
 
@@ -72,5 +84,25 @@ describe("useHeldPersonaChats", () => {
   it("never freezes an empty initial conversation list while the pointer rests over the sidebar during load", () => {
     expect(order([], true).ids).toEqual([]);
     expect(order([chat("a", 3), chat("b", 2)], true).ids).toEqual(["a", "b"]);
+  });
+
+  it("keeps cross-bucket descending order with unread chats first and intra-bucket stability despite stale conversation_order (#35503)", () => {
+    setSidebarTimeSort("hour");
+    const chats = [
+      chat("old-dec15", 0, { updated_at: "2026-12-15T10:00:00Z" }),
+      chat("mid-dec18", 0, { updated_at: "2026-12-18T15:08:00Z" }),
+      chat("unread-dec18", 0, { updated_at: "2026-12-18T17:28:00Z", state: "unread", status: "done" }),
+    ];
+    expect(order(chats, false, undefined, { conversationOrder: ["old-dec15", "mid-dec18"] }).ids)
+      .toEqual(["unread-dec18", "mid-dec18", "old-dec15"]);
+
+    // Same-hour update to mid-dec18 stays below unread-dec18 and never swaps back to stale order.
+    const sameBucket = [
+      chats[0]!,
+      chat("mid-dec18", 0, { updated_at: "2026-12-18T15:55:00Z" }),
+      chats[2]!,
+    ];
+    expect(order(sameBucket, false, undefined, { conversationOrder: ["old-dec15", "mid-dec18"] }).ids)
+      .toEqual(["unread-dec18", "mid-dec18", "old-dec15"]);
   });
 });

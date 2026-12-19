@@ -12,17 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// With Claude Code's automatic refusal fallback off (CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK, a gateway-shaped provider
-// whose model list lacks a fallback model, #7319) a refused turn ends on its refusal: a model_refusal_no_fallback row
-// and Claude Code's synthetic reply with stop_reason "refusal", not a 404 from a fallback model the gateway does not
-// serve. The assistant's recovery still takes that ending as a safeguards refusal, whichever way the record gives the
-// failure.
+// With Claude Code's automatic refusal fallback off (CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK; a gateway-shaped provider whose model list lacks a fallback, #7319), a refused turn ends on a model_refusal_no_fallback row plus Claude Code's synthetic stop_reason "refusal" reply rather than a 404 for an unserved fallback; recovery still takes that ending as a safeguards refusal whichever way the record gives the failure.
 const (
 	refusalStopPrompt = `{"type":"user","uuid":"u1","timestamp":"2026-01-01T12:00:00Z","isSidechain":false,"message":{"role":"user","content":"Sample request"}}`
 	refusalStopRow    = `{"type":"system","subtype":"model_refusal_no_fallback","uuid":"r1","parentUuid":"u1","timestamp":"2026-01-01T12:00:01Z","isSidechain":false,"trigger":"refusal","originalModel":"primary-model","apiRefusalCategory":"synthetic-policy","apiRefusalExplanation":"Upstream refused the request","refusedUserMessageUuid":"u1"}`
 	refusalStopText   = "API Error: Opus 5.5's safeguards flagged this message"
-	// The newer frontier refusal banner: it names no safeguard and asks for a new session. Its synthetic reply says
-	// refusal in stop_details instead of stop_reason.
+	// The newer frontier refusal banner names no safeguard and asks for a new session; its synthetic reply says refusal in stop_details instead of stop_reason.
 	refusalFrontierText = "API Error: Opus 5.5 can't help with this. Start a new session to continue."
 )
 
@@ -87,9 +82,7 @@ func TestAssistantRecoversARefusalStopWithoutFallback(t *testing.T) {
 	}
 }
 
-// Claude Code's own fallback to a model the gateway does not serve ends in a 404 that stays the user's to fix
-// (model_fallback_unavailable, #2203): what the automatic switch leaves behind a gateway that does not serve the
-// fallback model where the switch stays on (a provider with no model list, or one whose list names the model anyway).
+// Claude Code's own fallback to a model the gateway does not serve ends in a 404 that stays the user's to fix (model_fallback_unavailable, #2203): the automatic switch leaves behind a gateway that does not serve the fallback where the switch stays on (provider with no model list, or one whose list names it anyway).
 func TestAssistantLeavesAnUnservedFallbackToTheUser(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	const missing = "API Error: 404 fallback-model is not available"
@@ -112,8 +105,7 @@ func TestAssistantLeavesAnUnservedFallbackToTheUser(t *testing.T) {
 	}
 }
 
-// The whole step as the result handler takes it (assistant.go): the kinds read from the transcript, then the chain,
-// which moves a Claude safeguards refusal straight to the launcher's next model (#4283).
+// The whole step as the result handler takes it (assistant.go): kinds read from the transcript, then the chain moves a Claude safeguards refusal straight to the launcher's next model (#4283).
 func TestAssistantRefusalStopMovesToTheNextModel(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string

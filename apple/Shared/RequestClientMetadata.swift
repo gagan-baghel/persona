@@ -84,6 +84,9 @@ nonisolated struct RequestClientMetadata: Equatable, Sendable {
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
+        if appBuild == nil {
+            request.setValue(nil, forHTTPHeaderField: Self.appBuildHeader)
+        }
     }
 
     private static func version(in bundle: Bundle) -> String {

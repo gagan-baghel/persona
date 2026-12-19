@@ -6,13 +6,13 @@ import (
 	"io"
 	"net"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/testhome"
 )
 
 // The relay pipes both ways to whatever listens on the attach socket, and says "not relayed" when nothing does.
@@ -217,29 +217,9 @@ func TestAttachServesExtraConnections(t *testing.T) {
 
 // shortHome sets HOME to a short temp dir: a unix socket path is limited to 104 bytes on macOS, and t.TempDir() under
 // /var/folders makes ~/.persona/node-attach.sock longer than that. Windows has no /tmp; its temp directory is short.
-func shortHome(t *testing.T) string {
-	t.Helper()
-	base := "/tmp"
-	if runtime.GOOS == "windows" {
-		base = ""
-	}
-	home, err := os.MkdirTemp(base, "jn")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(home) })
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
-	clearPersonaHome(t)
-	return home
-}
+func shortHome(t *testing.T) string { return testhome.ShortHome(t) }
 
-func clearPersonaHome(t *testing.T) {
-	t.Helper()
-	current, legacy := compat.EnvNames("PERSONA_HOME")
-	t.Setenv(current, "")
-	t.Setenv(legacy, "")
-}
+func clearPersonaHome(t *testing.T) { testhome.ClearPersonaHome(t) }
 
 func TestAttachSocketPathIsolateFromPersonaHome(t *testing.T) {
 	current, legacy := compat.EnvNames("PERSONA_HOME")

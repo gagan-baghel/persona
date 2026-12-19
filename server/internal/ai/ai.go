@@ -40,6 +40,7 @@ type Client struct {
 	cfg          Config
 	http         *http.Client
 	resolve      func(context.Context) (*Client, error)
+	delegate     func(context.Context, Request) (Reply, error)
 	run          func(context.Context, Request) (Reply, error)
 	onResult     func(Reply, error)
 	onCallResult func(Reply, error, bool)
@@ -50,6 +51,14 @@ type Client struct {
 // NewResolved resolves the execution configuration at the start of every request.
 func NewResolved(resolve func(context.Context) (*Client, error)) *Client {
 	return &Client{resolve: resolve}
+}
+
+// NewDelegate returns a client that delegates each request to a custom executor
+// (for example, a sequential fallback chain of concrete clients). Because the
+// delegated concrete clients perform their own spending-cap admission and
+// accounting, NewDelegate propagates spendSource into ctx without double-counting.
+func NewDelegate(cfg Config, delegate func(context.Context, Request) (Reply, error)) *Client {
+	return &Client{cfg: cfg, delegate: delegate}
 }
 
 // Config returns the immutable connection configuration, never an API response.
@@ -416,6 +425,9 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 			ctx = spendcap.WithCaller(ctx, class, c.spendSource)
 		}
 	}
+	if c.delegate != nil {
+		return c.delegate(ctx, r)
+	}
 	if c.run != nil {
 		finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, "model_cli")
 		if capErr != nil {
@@ -444,11 +456,23 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	// Every client of one address and key goes through the same gate, which holds requests back while the upstream
-	// is out of quota or busy (limit.go).
-	g := gateForAPI(c.cfg.API, c.cfg.BaseURL, key)
+	// Admit on the per-model gate first, then enforce any credential-wide hold (org/project/spend limits) with
+	// single-probe recovery across sibling models sharing this credential (limit.go).
+	g := gateForAPIModel(c.cfg.API, c.cfg.BaseURL, key, c.cfg.Model)
 	t, err := g.admit(ctx)
 	if err != nil {
+		return Reply{}, err
+	}
+	var (
+		sharedGateConn *gate
+		sharedProbe    bool
+	)
+	// Every configured HTTP request enforces credential-wide holds, including one with a blank model; its own
+	// model gate is separate, so an ordinary 429 cannot be mistaken for an account-wide limit.
+	sharedGateConn = gateForAPI(c.cfg.API, c.cfg.BaseURL, key)
+	sharedProbe, err = sharedGateConn.admitShared(ctx)
+	if err != nil {
+		_ = g.done(t, t.probe, false, context.Canceled)
 		return Reply{}, err
 	}
 	hc := c.http
@@ -457,14 +481,21 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 		copied.Timeout = 0
 		hc = &copied
 	}
-	var found *probeAnswer // this request finds out whether a pause is over: the gate goes at its 200 (limit.go)
-	if t.probe && hc != nil {
-		found = &probeAnswer{next: hc.Transport, g: g}
+	var found *probeAnswer // this request finds out whether a pause is over: the gate(s) go at its 200 (limit.go)
+	if (t.probe || sharedProbe) && hc != nil {
+		found = &probeAnswer{next: hc.Transport}
+		if t.probe {
+			found.g = g
+		}
+		if sharedProbe {
+			found.shared = sharedGateConn
+		}
 		copied := *hc
 		copied.Transport = found
 		hc = &copied
 	}
 	finding := func() bool { return t.probe && !(found != nil && found.let.Load()) } // still the one finding out
+	findingShared := func() bool { return sharedProbe && !(found != nil && found.sharedLet.Load()) }
 	// The turn goes back however the exchange ends, a panic included. One that unwound through here used to skip
 	// done, and where its caller recovers and carries on (the knowledge base loop's kbRun, its job pool) the gate
 	// kept counting the request as out for good: under a cap its slot was never free again, and as the request
@@ -473,6 +504,9 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	returned := false
 	defer func() {
 		if !returned {
+			if sharedGateConn != nil {
+				sharedGateConn.doneShared(findingShared(), false, false, "", 0)
+			}
 			_ = g.done(t, finding(), false, errUnwound)
 		}
 	}()
@@ -497,7 +531,17 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	if err == nil && reply.Truncated {
 		logTruncatedReply(c.cfg.API, reply.Model, r.MaxTokens, r.DisableThinking, reply, breakdown)
 	}
+	rawErr := err
 	err = g.done(t, finding(), answered, err)
+	if sharedGateConn != nil {
+		credWide := !answered && isCredentialWideLimit(rawErr)
+		var reason string
+		var after time.Duration
+		if credWide {
+			reason, after, _ = classify(rawErr)
+		}
+		sharedGateConn.doneShared(findingShared(), answered, credWide, reason, after)
+	}
 	ran := reply.Usage != (Usage{}) || (!IsPaused(err) && !errors.Is(err, context.Canceled))
 	finishCap(reply.Model, reply.Usage, ran, err != nil)
 	return reply, err
@@ -1139,44 +1183,53 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		req["text"] = r.Schema.responsesFormat()
 		defer func() { reply.Unstructured = unstructured }()
 	}
-	var resp *http.Response
 	for {
-		body, _ := json.Marshal(req)
-		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiEndpoint(c.cfg.BaseURL, "responses"), bytes.NewReader(body))
-		if err != nil {
-			return reply, false, err
-		}
-		c.setCustomHeaders(hreq)
-		hreq.Header.Set("content-type", "application/json")
-		hreq.Header.Set("accept", "text/event-stream")
-		hreq.Header.Set("authorization", "Bearer "+key)
-		c.setGatewayHeaders(ctx, hreq, r)
-		r.reportEffort(effort)
-		resp, err = hc.Do(hreq)
-		if err != nil {
-			return reply, false, fmt.Errorf("ai: %w", err)
-		}
-		if resp.StatusCode == http.StatusOK {
-			break
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		resp.Body.Close()
-		if readErr == nil && ctx.Err() == nil && resp.StatusCode == http.StatusBadRequest && ResponsesRejectsOff(raw, effort) {
+		got, answered, retryWithoutOff, err := c.responsesAttempt(ctx, hc, key, r, req, &effort, &unstructured)
+		if retryWithoutOff {
 			delete(req, "reasoning")
 			delete(req, "temperature")
 			effort = "" // a second rejection is final
+			if p := HeldActive(c.cfg); p != nil {
+				return Reply{}, false, &PausedError{*p}
+			}
 			continue
 		}
-		if readErr == nil && ctx.Err() == nil && resp.StatusCode == http.StatusBadRequest && !unstructured && req["text"] != nil &&
-			rejectsSchema(raw) {
-			delete(req, "text")
-			unstructured = true // a second rejection is final
-			logf("ai: responses: the upstream refused text.format (structured output); asking once more without it")
-			continue
-		}
-		return reply, false, c.newHTTPError(resp, raw, key)
+		return got, answered, err
+	}
+}
+
+func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key string, r Request, req map[string]any, effort *string, unstructured *bool) (reply Reply, answered bool, retryWithoutOff bool, err error) {
+	body, _ := json.Marshal(req)
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiEndpoint(c.cfg.BaseURL, "responses"), bytes.NewReader(body))
+	if err != nil {
+		return reply, false, false, err
+	}
+	c.setCustomHeaders(hreq)
+	hreq.Header.Set("content-type", "application/json")
+	hreq.Header.Set("accept", "text/event-stream")
+	hreq.Header.Set("authorization", "Bearer "+key)
+	c.setGatewayHeaders(ctx, hreq, r)
+	r.reportEffort(*effort)
+	resp, err := hc.Do(hreq)
+	if err != nil {
+		return reply, false, false, fmt.Errorf("ai: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		if readErr == nil && ctx.Err() == nil && resp.StatusCode == http.StatusBadRequest && ResponsesRejectsOff(raw, *effort) {
+			return reply, false, true, nil
+		}
+		if readErr == nil && ctx.Err() == nil && resp.StatusCode == http.StatusBadRequest && !*unstructured && req["text"] != nil &&
+			rejectsSchema(raw) {
+			delete(req, "text")
+			*unstructured = true // a second rejection is final
+			logf("ai: responses: the upstream refused text.format (structured output); asking once more without it")
+			return c.responsesAttempt(ctx, hc, key, r, req, effort, unstructured)
+		}
+		return reply, false, false, c.newHTTPError(resp, raw, key)
+	}
+
 	var b strings.Builder
 	var bd outputBreakdown
 	refused := false // a refusal content part came: the model declined, whatever else the stream says
@@ -1184,9 +1237,9 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 	var partial Reply
 	// event acts on one event's data, and done says it ended the stream, with the reply and error to return. ended
 	// returns them: a limit the stream reported is no answer, so it holds the gate like the HTTP 429 it stands for.
-	ended := func(got Reply, err error) (Reply, bool, error) {
+	ended := func(got Reply, err error) (Reply, bool, bool, error) {
 		var limit *streamLimit
-		return got, !errors.As(err, &limit), err
+		return got, !errors.As(err, &limit), false, err
 	}
 	event := func(data string) (reply Reply, done bool, err error) {
 		var ev struct {
@@ -1194,6 +1247,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 			Delta   string          `json:"delta"`
 			Message json.RawMessage `json:"message"`
 			Code    json.RawMessage `json:"code"` // an error event's
+			Param   json.RawMessage `json:"param"`
 			Error   json.RawMessage `json:"error"`
 			// Part is the content part of response.content_part.added/done: type output_text or refusal.
 			Part struct {
@@ -1225,15 +1279,26 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		finished := func() Reply {
 			return Reply{Text: b.String(), Model: ev.Response.Model, Usage: ev.Response.Usage.usage()}
 		}
-		failureDetails := func() (code, msg string) {
-			code, msg = decodeErrorCode(ev.Code), decodeErrorString(ev.Message)
+		errorParam := func(raw json.RawMessage) string {
+			var obj struct {
+				Param string `json:"param"`
+			}
+			if len(raw) > 0 && json.Unmarshal(raw, &obj) == nil {
+				return obj.Param
+			}
+			return ""
+		}
+		failureDetails := func() (code, param, msg string) {
+			code, param, msg = decodeErrorCode(ev.Code), decodeErrorString(ev.Param), decodeErrorString(ev.Message)
 			if _, nestedCode, nestedMsg, ok := errorOf(ev.Error); ok {
 				code, msg = cmp.Or(nestedCode, code), cmp.Or(nestedMsg, msg)
 			}
+			param = cmp.Or(errorParam(ev.Error), param)
 			if _, responseCode, responseMsg, ok := errorOf(ev.Response.Error); ok { // response.error is most specific
 				code, msg = cmp.Or(responseCode, code), cmp.Or(responseMsg, msg)
 			}
-			return code, msg
+			param = cmp.Or(errorParam(ev.Response.Error), param)
+			return code, param, msg
 		}
 		eventType := decodeErrorString(ev.Type)
 		switch eventType {
@@ -1273,10 +1338,14 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 				fin := finished()
 				logTruncatedReply("responses", cmp.Or(fin.Model, c.cfg.Model), r.MaxTokens, r.DisableThinking, fin, bd)
 			}
-			code, msg := failureDetails()
+			code, _, msg := failureDetails()
 			return reply, true, streamFailureError(eventType, code, msg)
 		case "response.failed", "error":
-			code, msg := failureDetails()
+			code, param, msg := failureDetails()
+			if ctx.Err() == nil && b.Len() == 0 && !refused && responsesStreamRejectsOff(code, param, msg, *effort) {
+				retryWithoutOff = true
+				return reply, true, nil
+			}
 			return reply, true, streamFailureError(eventType, code, msg)
 		}
 		return reply, false, nil
@@ -1286,16 +1355,22 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		gotErr  error
 		stopped bool
 	)
-	if err := SSEEvents(resp.Body, func(data string) bool {
+	if readErr := SSEEvents(resp.Body, func(data string) bool {
 		got, stopped, gotErr = event(data)
 		return stopped
-	}); err != nil {
-		return partial, true, fmt.Errorf("ai: read stream: %w", err)
+	}); readErr != nil {
+		if retryWithoutOff {
+			return reply, false, true, nil
+		}
+		return partial, true, false, fmt.Errorf("ai: read stream: %w", readErr)
+	}
+	if retryWithoutOff {
+		return reply, false, true, nil
 	}
 	if stopped {
 		return ended(got, gotErr)
 	}
-	return reply, true, streamCut(b.Len() > 0, "response") // no terminal event
+	return reply, true, false, streamCut(b.Len() > 0, "response") // no terminal event
 }
 
 // JSON asks for a JSON object and decodes the first one in the reply into out.

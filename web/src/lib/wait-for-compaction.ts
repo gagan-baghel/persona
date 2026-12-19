@@ -1,8 +1,14 @@
-import { parseAPIError } from "./api-errors";
-import { COMPACTED_TEXT, isCompaction } from "./compaction";
-import { activityOf } from "./format";
+import { api, errorText } from "./api";
+import { CONTEXT_STALLED_CODE, inlineMediaBudgetError, MEDIA_BUDGET_CODE, parseAPIError } from "./api-errors";
+import { canResendFailedTurn, failedTurnHasCompletedWork, failedTurnToResend, resolveFailedTurnPayload, type CompactResendMode, type FailedTurnCandidate, type OutgoingPayload } from "./compact-resend";
+import { COMPACTED_TEXT, compactBody, compactPath, isCompaction } from "./compaction";
+import { openPickerCommand } from "./composer-commands";
+import { startFreshSegmentRecovery } from "./conversation-switch";
+import { activityOf, uuid } from "./format";
 import { getSession, subscribe } from "./store";
-import type { Compaction, Item } from "./types";
+import type { ChatLine } from "./turns";
+import type { Compaction, Item, Session } from "./types";
+import { t } from "../i18n";
 
 function isBoundaryItem(it: Item): boolean {
   return isCompaction(it) || (it.kind === "notice" && !it.task && !it.wake && (it.text ?? "").trim() === COMPACTED_TEXT);
@@ -242,4 +248,118 @@ export function waitForTerminalCompaction(
   const watcher = watchTerminalCompaction(mid, sid, snapshot, getItems, subscribeItems, signal, timeoutMs, settleMs);
   watcher.markDelivered();
   return watcher.promise;
+}
+
+export interface CompactAndResendParams {
+  mid: string;
+  sid: string;
+  draftKey: string;
+  bannerErrorId: string;
+  bannerCompactKind: string | null;
+  mode: CompactResendMode;
+  session: Session;
+  hubSupportsAssistantSegments: boolean;
+  tailKey?: string;
+  signal: AbortSignal;
+  lines: readonly ChatLine[];
+  candidate?: FailedTurnCandidate | null;
+  internalCompactIds: Set<string>;
+  deliveredPayloads: ReadonlyMap<string, OutgoingPayload>;
+  getItems: () => readonly Item[];
+  subscribeItems: (fn: () => void) => () => void;
+  deliver: (payload: OutgoingPayload, id: string) => Promise<boolean>;
+  sendMessageNow: (payload: OutgoingPayload) => Promise<boolean>;
+  backToComposer: () => void;
+  setErrorRetried: (next: string | undefined | ((cur: string | undefined) => string | undefined)) => void;
+  notify: (message: string, kind: "ok" | "error") => void;
+}
+
+/** Runs the lazy "Compact and send again" recovery workflow so ChatView's first-screen chunk stays lean. */
+export async function runCompactAndResend(params: CompactAndResendParams): Promise<void> {
+  const {
+    mid, sid, draftKey, bannerErrorId, bannerCompactKind, mode, session, hubSupportsAssistantSegments,
+    tailKey: key, signal, lines, internalCompactIds, deliveredPayloads, getItems, subscribeItems,
+    deliver, sendMessageNow, backToComposer, setErrorRetried, notify,
+  } = params;
+  const candidate = params.candidate !== undefined
+    ? params.candidate
+    : failedTurnToResend(lines, bannerErrorId, { internalCompactIds, captured: deliveredPayloads });
+  const isFreshSegmentMode = mode === "assistant-fresh-segment";
+  const hasCompletedWork = failedTurnHasCompletedWork(lines, bannerErrorId, session);
+  if (!isFreshSegmentMode && !canResendFailedTurn(candidate)) return;
+  try {
+    // Capture/recover full original payload (raw text + contexts/files + image bytes) BEFORE compaction/rotation starts.
+    // When the failed turn already completed tool calls, do NOT resend the prompt so completed actions are never repeated.
+    let resendPayload: OutgoingPayload | null = null;
+    // A timeout leaves delivery unknown even if no tool output was exported.
+    if (bannerCompactKind !== CONTEXT_STALLED_CODE && !hasCompletedWork && canResendFailedTurn(candidate)) {
+      const resolved = await resolveFailedTurnPayload(candidate, mid, sid, undefined, signal);
+      if (signal.aborted) return;
+      if (!resolved.ok) {
+        if (!isFreshSegmentMode) {
+          notify(t("chat-lines.compact_resend_unrecoverable"), "error");
+          return;
+        }
+      } else {
+        resendPayload = resolved.payload;
+      }
+    }
+    if (isFreshSegmentMode) {
+      await startFreshSegmentRecovery(session, signal);
+      if (signal.aborted) return;
+      if (hasCompletedWork || !resendPayload) {
+        if (key) setErrorRetried(key);
+        backToComposer();
+        notify(t("chat-lines.clean_context_ready"), "ok");
+        return;
+      }
+    } else if (mode === "assistant") {
+      const before = getSession(mid, sid)?.compaction;
+      await api(compactPath(sid), { method: "POST", json: compactBody(mid) });
+      window.dispatchEvent(new CustomEvent("persona:compact-requested", { detail: { mid, sid } }));
+      const outcome = await waitForAssistantCompaction(mid, sid, before, signal);
+      if (signal.aborted) return;
+      if (outcome !== "done") {
+        const cur = getSession(mid, sid);
+        const compactHitMediaBudget =
+          inlineMediaBudgetError(cur?.compaction?.error) ||
+          inlineMediaBudgetError(cur?.turn_error) ||
+          cur?.turn_error_code === MEDIA_BUDGET_CODE;
+        if (!compactHitMediaBudget || !hubSupportsAssistantSegments) return;
+        await startFreshSegmentRecovery(cur ?? session, signal);
+        if (signal.aborted) return;
+        if (hasCompletedWork || !resendPayload) {
+          if (key) setErrorRetried(key);
+          backToComposer();
+          notify(t("chat-lines.clean_context_ready"), "ok");
+          return;
+        }
+      }
+    } else {
+      const compactId = uuid();
+      internalCompactIds.add(compactId);
+      const snapshot = snapshotTerminalCompaction(getItems(), compactId);
+      const watcher = watchTerminalCompaction(mid, sid, snapshot, getItems, subscribeItems, signal);
+      const sent = await deliver({ text: "/compact", images: [] }, compactId);
+      if (!sent || signal.aborted) {
+        watcher.cancel();
+        return;
+      }
+      watcher.markDelivered();
+      const outcome = await watcher.promise;
+      if (signal.aborted || outcome !== "done") return;
+    }
+    if (!resendPayload) return;
+    // Local composer picker commands (/model, /permissions) open their picker without marking errorRetried or posting.
+    if (openPickerCommand(draftKey, resendPayload.text, resendPayload.images.length)) {
+      backToComposer();
+      return;
+    }
+    if (key) setErrorRetried(key);
+    backToComposer();
+    const went = await sendMessageNow(resendPayload);
+    if (!went && key) setErrorRetried((cur) => (cur === key ? undefined : cur));
+  } catch (error) {
+    if (!signal.aborted) notify(t("assistant-assistantchat.compact_start_failed", { error: errorText(error) }), "error");
+  }
 }

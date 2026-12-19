@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -162,14 +163,14 @@ func (b *inboxBook) mergeMigratedDocumentInto(survivor, it *InboxItem, now time.
 			continue
 		}
 		b.roundWrite(member)
-		member.MergedInto = survivor.ID
+		b.mergeMember(member, survivor.ID)
 		addRef(ref)
 		if !containsItem(changed, member) {
 			changed = append(changed, member)
 		}
 	}
 	it.MergedFrom = nil
-	it.MergedInto = survivor.ID
+	b.mergeMember(it, survivor.ID)
 	if it.DoneAt == nil {
 		b.file(it, now, "superseded")
 	}
@@ -192,6 +193,7 @@ func inMigratedThread(it *InboxItem, key string) bool {
 
 // applyMigrated is applyConnector for the things with Extra of a migrated connector, under b.mu.
 func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now time.Time) []*InboxItem {
+	rc := b.roundEntityRecon()
 	var changed []*InboxItem
 	for _, t := range things {
 		changed = append(changed, b.adoptMigratedDocumentAccount(id, t, now)...)
@@ -222,6 +224,7 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 			if open != nil && b.settleThing(open, t, now) {
 				if len(open.ExternalPath) == 0 {
 					b.setConnectorExternalPath(open, t)
+					rc.index.Note(open.ID)
 				}
 				index.note(open)
 				if !containsItem(changed, open) {
@@ -229,7 +232,7 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 				}
 			}
 			if b.batch == nil || b.batch.only == nil {
-				changed = b.applyConnectorTerminalEntityLocked(source, open, done, t, now, changed)
+				changed = b.applyConnectorTerminalEntityLocked(rc, source, open, done, t, now, changed)
 			}
 			continue
 		}
@@ -242,6 +245,7 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 				wrote = true
 				fillMigrated(open, t)
 				b.setConnectorExternalPath(open, t)
+				rc.index.Note(open.ID)
 				b.noteReceived(open, prev, nil)
 				if t.Tier != "" {
 					b.noteTriaged(open)
@@ -308,12 +312,13 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 			b.noteTriaged(it)
 		}
 		b.add(id, it)
+		rc.index.Note(it.ID)
 		b.roundNew(it)
 		index.note(it)
 		changed = append(changed, it)
 	}
 	if b.batch == nil || b.batch.only == nil {
-		changed = b.reconcileExternalEntityStateItemsLocked(changed, nil, now, true, b.roundEntityRecon())
+		changed = b.reconcileExternalEntityStateItemsLocked(changed, nil, now, true, rc)
 	}
 	return changed
 }
@@ -379,7 +384,7 @@ func (s *Service) replyMigrated(ctx context.Context, r inboxReplyReq) (bool, err
 			clientID = namedClientID(r.id + "\n" + r.text)
 		}
 		b.mu.Lock()
-		sent := !suggestionSendOnly(ctx) && r.once.repeated(r.live, clientID)
+		sent := !suggestionSendOnly(ctx) && r.once.Repeated(clientID, r.live.DoneBy == "replied", r.live.open())
 		b.mu.Unlock()
 		if sent {
 			return true, nil
@@ -393,6 +398,10 @@ func (s *Service) replyMigrated(ctx context.Context, r inboxReplyReq) (bool, err
 		return false, i18n.ErrEnglish("inbox-errors.document_only")
 	}
 	if err := s.deliverInboxReply(ctx, r, func(ctx context.Context) error {
+		if it.Lark != nil {
+			inThread := it.Lark.IsTopic || it.Lark.ThreadKind == LarkThreadTopic || it.Lark.ThreadKind == LarkThreadThread
+			ctx = approvaldurable.WithInboxReplyScope(ctx, max(it.Lark.AccountID, 1), it.Kind, it.Lark.ReplyTo, inThread)
+		}
 		_, err := s.connectorReply(ctx, migratedConnectorID, connector.InboxReply{Thread: migratedThread(&it), ItemID: it.ID, Last: it.Last,
 			Text: r.text, Mentions: r.mentions, ClientID: clientID, Changes: changes}, r.sendID)
 		return err
@@ -400,7 +409,7 @@ func (s *Service) replyMigrated(ctx context.Context, r inboxReplyReq) (bool, err
 		return false, err
 	}
 	if clientID != "" {
-		r.once.clientID = clientID
+		r.once.SetClientID(clientID)
 	}
 	return false, nil
 }

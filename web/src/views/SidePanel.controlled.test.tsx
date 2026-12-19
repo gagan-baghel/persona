@@ -103,7 +103,7 @@ vi.mock("./session/FilesPanel", () => ({
 }));
 
 import { closePanel as rawClosePanel, openPanel, useSidePanelBack } from "../lib/panel";
-import { SidePanel, SidePanelView, type SidePanelRenderActions, type SidePanelViewProps } from "./SidePanel";
+import { SidePanel, SidePanelView, type SidePanelRenderActions, type SidePanelViewProps } from "./shell/overlays/SidePanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

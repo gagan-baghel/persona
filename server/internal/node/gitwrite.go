@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/node/githunk"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -188,7 +188,7 @@ func gitRefusal(sub, stdout, stderr string, err error, data map[string]any) erro
 		if data == nil {
 			data = map[string]any{}
 		}
-		if files := githunk.ConflictFiles(stderr + "\n" + stdout); len(files) > 0 {
+		if files := workspace.ConflictFiles(stderr + "\n" + stdout); len(files) > 0 {
 			data["files"] = files
 		}
 	case strings.Contains(low, "authentication failed") || strings.Contains(low, "permission denied") ||
@@ -238,7 +238,7 @@ func (n *Node) gitStageHunk(ctx context.Context, cwd string, paths []string, pat
 		return nil, err
 	}
 	defer done()
-	if out, errOut, err := githunk.Apply(ctx, gitCmd, root, patch, paths, unstage, discard, func(p string) error { return n.guardRepoPath(root, p) }); err != nil {
+	if out, errOut, err := workspace.Apply(ctx, gitCmd, root, patch, paths, unstage, discard, func(p string) error { return n.guardRepoPath(root, p) }); err != nil {
 		return nil, gitRefusal("apply", out, errOut, err, nil)
 	}
 	return n.settled(ctx, root, &gitResult{})

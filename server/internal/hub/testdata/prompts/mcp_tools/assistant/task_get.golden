@@ -1,6 +1,6 @@
 {
   "name": "task_get",
-  "description": "按 ID 查看任务状态、运行情况和验收标准。可用 task_list 查找 ID。",
+  "description": "按 ID 读任务；默认 summary，full 完整。",
   "input_schema": {
     "type": "object",
     "additionalProperties": false,
@@ -10,6 +10,13 @@
     "properties": {
       "id": {
         "type": "string"
+      },
+      "view": {
+        "type": "string",
+        "enum": [
+          "summary",
+          "full"
+        ]
       }
     }
   }

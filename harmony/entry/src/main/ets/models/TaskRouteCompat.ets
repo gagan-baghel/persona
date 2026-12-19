@@ -131,6 +131,10 @@ export function isRouteAbsenceFailure(evidence: RouteAbsenceEvidence | undefined
   const body = parseErrorBody(raw);
   if (body) {
     if (body.code && PRE_HANDLER_FALLBACK_CODES.includes(body.code)) return true;
+    if (status === 404 && body.code === '' && body.error === '') {
+      const parsedObj = asRecord(safeJsonParse(raw));
+      if (parsedObj && Object.keys(parsedObj).length === 0) return true;
+    }
     if (status === 404 && (body.code === 'not_found' || body.code === '')) {
       return GENERIC_NOT_FOUND_TEXT.includes(body.error);
     }
@@ -141,7 +145,9 @@ export function isRouteAbsenceFailure(evidence: RouteAbsenceEvidence | undefined
   }
 
   // The raw Go mux answer is text/plain; HttpFailure keeps the bytes in rawBody (and its errorCode
-  // maps the non-JSON body to code 'http_error').
+  // maps the non-JSON body to code 'http_error'). An explicit empty JSON object `{}` 404 is treated
+  // as pre-handler route absence above (#34614); a bare 404 with no body fails closed because it
+  // cannot be distinguished from a handler refusal without a retained response body.
   const trimmed = raw.trim();
   if (status === 404) return GENERIC_NOT_FOUND_TEXT.includes(trimmed);
   if (status === 405) return GENERIC_METHOD_NOT_ALLOWED_TEXT.includes(trimmed);
@@ -210,6 +216,17 @@ export function legacyPathForTaskPath(taskPath: string, method: string = 'GET'):
     return undefined;
   }
   const rest = segments.slice(1);
+  if (rest[0] === 'rounds' && rest.length === 1 && (verb === 'GET' || verb === 'HEAD')) {
+    // GET /tasks/{id}/rounds is the canonical twin of legacy GET /todos/{id}/timeline (#34925, #35250).
+    // Never map /tasks/{id}/timeline (Core lifecycle events) onto /todos/{id}/timeline (conversation rounds).
+    return TODO_PREFIX + '/' + segments[0] + '/timeline' + query;
+  }
+  if (rest[0] === 'deliverables' && rest.length === 1 && (verb === 'GET' || verb === 'HEAD')) {
+    return TODO_PREFIX + '/' + segments[0] + '/deliverables' + query;
+  }
+  if (rest[0] === 'thread' && rest.length === 1 && verb === 'DELETE') {
+    return TODO_PREFIX + '/' + segments[0] + '/thread' + query;
+  }
   if (!hasLegacyTwinTail(rest)) return undefined;
 
   let legacyTail = tail;
@@ -279,13 +296,21 @@ export function taskPathForTodoPath(legacyPath: string): string | undefined {
  * bare write `PATCH/PUT/DELETE/POST /todos/{id}`. Query strings (for example `?manager=`) are
  * preserved. Already-canonical `/tasks` paths and non-migrated paths (sessions, the wide `/todos`
  * collection create, unmapped sub-resources) are returned unchanged.
+ *
+ * `scopeManager` is the MutationStore's own manager scope (the store is keyed by
+ * `[hubId, managerId]`). Within one scope a `?manager=<scopeManager>` query is redundant with the
+ * transport's default `X-Persona-Manager` header and with a legacy record that had no query, so it
+ * is folded away to close the old-no-query vs new-`?manager=` upgrade gap. An explicit query naming
+ * a *different* manager is preserved so genuine cross-manager routing never collapses. When
+ * `scopeManager` is empty the query is left untouched (pure-function/default behavior).
  */
-export function canonicalMutationPath(path: string, method: string = ''): string {
+export function canonicalMutationPath(path: string, method: string = '', scopeManager: string = ''): string {
   if (!path) return path;
   const canonicalTwin = taskPathForTodoPath(path);
-  if (canonicalTwin) return canonicalTwin;
+  if (canonicalTwin) return normalizeScopeManagerQuery(canonicalTwin, scopeManager);
   const split = splitPath(path);
   const verb = (method || '').toUpperCase();
+  let canonicalPath = path;
   // Mutation journals only contain writes (GET bypasses the journal), so a bare /todos/{id}
   // record is always a PATCH/PUT/DELETE/POST even when the caller omits the method. An explicit
   // GET/HEAD must not be remapped.
@@ -294,11 +319,41 @@ export function canonicalMutationPath(path: string, method: string = ''): string
     const segments = tail.split('/').filter((segment: string): boolean => segment.length > 0);
     // Bare /todos/{id} write (no sub-resource): map to /tasks/{id}. The collection itself has an
     // empty segment list and stays on /todos because create classification is not migrated.
+    // DELETE /todos/{id}/thread twins DELETE /tasks/{id}/thread without leaking GET /tasks/{id}/thread.
     if (segments.length === 1) {
-      return TASK_PREFIX + '/' + segments[0] + split.query;
+      canonicalPath = TASK_PREFIX + '/' + segments[0] + split.query;
+    } else if (segments.length === 2 && segments[1] === 'thread' && verb === 'DELETE') {
+      canonicalPath = TASK_PREFIX + '/' + segments[0] + '/thread' + split.query;
     }
   }
-  return path;
+  return normalizeScopeManagerQuery(canonicalPath, scopeManager);
+}
+
+/**
+ * Remove a redundant `manager` query that names the store's own scope manager (or collapse it to
+ * the empty query when there are no other parameters). Other query parameters and a manager that
+ * differs from the scope are preserved.
+ */
+function normalizeScopeManagerQuery(path: string, scopeManager: string): string {
+  const manager = (scopeManager || '').trim();
+  if (!manager) return path;
+  const split = splitPath(path);
+  if (!split.query) return path;
+  const params = split.query.slice(1).split('&');
+  const kept: string[] = [];
+  let droppedScopeManager = false;
+  for (const param of params) {
+    if (param.startsWith('manager=')) {
+      const value = decodeURIComponent(param.slice('manager='.length));
+      if (value === manager) {
+        droppedScopeManager = true;
+        continue;
+      }
+    }
+    kept.push(param);
+  }
+  if (!droppedScopeManager) return path;
+  return split.pathname + (kept.length > 0 ? '?' + kept.join('&') : '');
 }
 
 /**

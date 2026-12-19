@@ -128,7 +128,7 @@ func (f *File) navigationItems(ctx context.Context, from, through int) ([]proto.
 		start := from
 		if w.codex {
 			// A completed native item may appear twice in a turn. Recreate the deduplication state from its start.
-			start = max(1, f.findTurn(fh, w, from, w.starts[from], 0))
+			start = max(1, f.findTurn(fh, w, from, w.lineStart(from+1, w.end), 0))
 		}
 		ids := map[string]bool{}
 		if err := readNavigationLines(ctx, fh, w, start, last, func(_ int, line []byte) {
@@ -136,7 +136,7 @@ func (f *File) navigationItems(ctx context.Context, from, through int) ([]proto.
 		}); err != nil {
 			return nil, err
 		}
-		meta := f.seeded(fh, w, start, w.starts[last], ids)
+		meta := f.seeded(fh, w, start, w.lineStart(last+1, w.end), ids)
 		if err := readNavigationLines(ctx, fh, w, start, last, func(seq int, line []byte) {
 			items := ParseLine(seq, line, &meta)
 			if seq < from {
@@ -182,9 +182,11 @@ func (f *File) openNavigationFile() (*os.File, error) {
 	return fh, nil
 }
 
-// readNavigationLines seeks directly to the first complete line. Memory is bounded by the largest line read.
+// readNavigationLines seeks directly to the first complete line. This is the explicit from_seq/through_seq path:
+// unlike PageTurns it has no paging byte budget, and ReadBytes allocates the largest requested line (the caller's
+// range limit bounds how many lines are read, not how large one line may be).
 func readNavigationLines(ctx context.Context, fh *os.File, w *window, first, last int, visit func(int, []byte)) error {
-	start, end := w.starts[first-1], w.starts[last]
+	start, end := w.starts[first-1], w.lineStart(last+1, w.end)
 	reader := bufio.NewReader(io.NewSectionReader(fh, start, end-start))
 	for seq := first; seq <= last; seq++ {
 		if err := ctx.Err(); err != nil {

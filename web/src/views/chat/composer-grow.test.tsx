@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { onOverlayEntry } from "../../lib/back-close";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import { COMPOSER_LINES, lineCount, offersExpand } from "./composer-grow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -259,7 +259,7 @@ describe("the expanded composer chunk", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: DeferredComposer } = await import("./Composer");
+      const { Composer: DeferredComposer } = await import("../shell/chat/Composer");
       await act(async () => {
         root.render(<DeferredComposer draftKey="deferred-expand" placeholder="" onSend={async () => true} />);
       });

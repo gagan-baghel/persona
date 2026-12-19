@@ -1570,12 +1570,12 @@ func checkLegacyDraftRejectedWhileSendWaits(t *testing.T, v replyPolicySchema) {
 			}
 			text := currentSuggestion(it).Text
 			entered := make(chan struct{})
-			once := &inboxReply{beforeLock: func() { close(entered) }}
-			once.mu.Lock()
+			once := newInboxReply(func() { close(entered) })
+			once.Lock()
 			unlocked := false
 			defer func() {
 				if !unlocked {
-					once.mu.Unlock()
+					once.Unlock()
 				}
 			}()
 			h.Service.inbox.replies.Store(it.ID, once)
@@ -1593,7 +1593,7 @@ func checkLegacyDraftRejectedWhileSendWaits(t *testing.T, v replyPolicySchema) {
 			if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true); err != nil {
 				t.Fatalf("rejecting the mirrored draft failed: %v", err)
 			}
-			once.mu.Unlock()
+			once.Unlock()
 			unlocked = true
 			select {
 			case err := <-result:

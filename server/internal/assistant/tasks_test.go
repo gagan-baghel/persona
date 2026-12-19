@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -77,25 +76,6 @@ func TestTaskStartRetriesADroppedLink(t *testing.T) {
 	waitFor(t, "the receipt", func() bool { return strings.Contains(feedKinds(s2, "conv1"), "receipt") })
 	if len(f2.starts) != 0 {
 		t.Fatalf("%d starts reached a machine that was down", len(f2.starts))
-	}
-}
-
-func TestTransientStartErr(t *testing.T) {
-	for _, c := range []struct {
-		err  error
-		want bool
-	}{
-		{rpc.ErrClosed, true},
-		{fmt.Errorf("box: %w", apierr.ErrOffline), true},
-		{fmt.Errorf("wrapped: %w", rpc.ErrClosed), true},
-		{&rpc.Error{Message: "rpc: connection closed"}, true}, // a link further on dropped
-		{&rpc.Error{Code: proto.CodeTerminalNotReady, Message: "pane_send_failed: …"}, true},
-		{&rpc.Error{Message: "session.start: no such launcher"}, false},
-		{errors.New("launcher not found"), false},
-	} {
-		if got := transientStartErr(c.err); got != c.want {
-			t.Errorf("transientStartErr(%v) = %v", c.err, got)
-		}
 	}
 }
 

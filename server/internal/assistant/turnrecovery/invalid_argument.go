@@ -128,8 +128,10 @@ func StoppedLine(l i18n.Lang, key, errText string) string {
 }
 
 // StoppedTransientLine returns the stopped work-state summary line for a transient error whose retry budget ended.
-func StoppedTransientLine(l i18n.Lang, assistant, rateLimited, capacityUnavailable, upstreamUnavailable bool, errText string) string {
+func StoppedTransientLine(l i18n.Lang, assistant, rateLimited, capacityUnavailable, upstreamUnavailable bool, errText string, repeatedNoProgress bool) string {
 	switch {
+	case repeatedNoProgress:
+		return textfmt.Clip(textfmt.OneLine(i18n.T(l, "assistant-agents_work.upstream_repeated_no_progress_stopped", i18n.Args{"error": errText})), 300)
 	case rateLimited && !assistant:
 		return i18n.T(l, "assistant-agents_work.rate_limit_switch_launcher")
 	case rateLimited:
@@ -139,7 +141,7 @@ func StoppedTransientLine(l i18n.Lang, assistant, rateLimited, capacityUnavailab
 	case capacityUnavailable:
 		return i18n.T(l, "assistant-agents_work.capacity_queued_stopped")
 	case upstreamUnavailable:
-		return textfmt.Clip(textfmt.OneLine(i18n.T(l, "assistant-agents_work.upstream_unavailable_stopped", i18n.Args{"error": errText})), 120)
+		return textfmt.Clip(textfmt.OneLine(i18n.T(l, "assistant-agents_work.upstream_unavailable_stopped", i18n.Args{"error": errText})), 300)
 	default:
 		return textfmt.Clip(textfmt.OneLine(i18n.T(l, "assistant-agents_work.model_error", i18n.Args{"error": errText})), 60)
 	}

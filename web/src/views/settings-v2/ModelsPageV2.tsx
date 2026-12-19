@@ -123,7 +123,7 @@ function ModelsAutoCompactInner({ manager }: { manager: string }) {
 
   return (
     <div className="sv2-models-compaction" data-sv2-models-compaction="">
-      <Group title={t("settings-v2.section_context_compaction")} anchor="auto-compaction">
+      <Group title={t("settings-v2.section_context_compaction")} anchor="auto-compaction" collapsible>
         <div className="sv2-flat-groups" data-sv2-flat-groups="">
           <AutoCompactSettings
             key={manager}

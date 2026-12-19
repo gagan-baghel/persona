@@ -3,11 +3,9 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,10 +23,7 @@ func (n *Node) defaultCodexHomesLocked(pass *codexListPass) (def, legacy string)
 }
 
 func isDefaultCodexHome(canon, def, legacy string) bool {
-	if canon == "" {
-		return false
-	}
-	return (def != "" && sameDir(canon, def)) || (legacy != "" && sameDir(canon, legacy))
+	return codexhome.IsDefaultHome(canon, def, legacy)
 }
 
 func (n *Node) codexDirBlockedBy(raw, canon, def, legacy string, patterns []string, pass *codexListPass) bool {
@@ -92,8 +87,8 @@ func (n *Node) setBlockedCodexDirs(patterns []string) {
 	}
 	patterns = proto.CleanCodexDirPatterns(patterns)
 
-	var closedRemotes []*codexRemote
 	var prunedHomes []string
+	var closedRemotes []*codexRemote
 	r.mu.Lock()
 	before := r.blockedDirs
 	changed := !slices.Equal(before, patterns)
@@ -102,90 +97,107 @@ func (n *Node) setBlockedCodexDirs(patterns []string) {
 	isBlocked := func(home string) bool {
 		return n.codexDirBlockedBy(home, canonicalCodexHome(home, n.home), def, legacy, patterns, nil)
 	}
+	prunedHomes, closedRemotes = n.removeCodexHomesLocked(isBlocked)
+	r.mu.Unlock()
+	n.finishCodexHomeRemoval(prunedHomes, closedRemotes, changed || len(prunedHomes) > 0 || len(closedRemotes) > 0, changed || len(prunedHomes) > 0 || len(closedRemotes) > 0)
+}
 
+// removeCodexHomesLocked detaches every registry, session and connection state for homes selected by shouldRemove.
+// The caller holds r.mu and must call finishCodexHomeRemoval after unlocking to close connections and index scans.
+func (n *Node) removeCodexHomesLocked(shouldRemove func(string) bool) ([]string, []*codexRemote) {
+	r := n.codices
+	var homes []string
+	var closed []*codexRemote
+	serverIDs := map[string]bool{}
 	r.config.Homes = slices.DeleteFunc(r.config.Homes, func(h string) bool {
-		if isBlocked(h) {
-			prunedHomes = append(prunedHomes, h)
-			return true
+		if !shouldRemove(h) {
+			return false
 		}
-		return false
+		homes = append(homes, h)
+		return true
 	})
-	prunedServers := map[string]bool{}
 	r.config.Servers = slices.DeleteFunc(r.config.Servers, func(s proto.CodexServer) bool {
-		if isBlocked(s.Home) {
-			prunedServers[s.ID] = true
-			prunedHomes = append(prunedHomes, s.Home)
-			return true
+		if !shouldRemove(s.Home) {
+			return false
 		}
-		return false
+		serverIDs[s.ID] = true
+		delete(r.remoteDiags, s.Endpoint)
+		homes = append(homes, s.Home)
+		return true
 	})
+	for id := range serverIDs {
+		delete(r.retries, id)
+		delete(r.config.Joined, id)
+	}
 	for sid, inst := range r.config.Joined {
-		if prunedServers[inst] {
+		if serverIDs[inst] {
 			delete(r.config.Joined, sid)
 		}
 	}
 	for id, src := range r.threads {
-		if isBlocked(src.home) {
-			delete(r.threads, id)
-			delete(r.lastRows, id)
-			delete(r.liveRollouts, id)
-			delete(r.liveEndpoints, id)
-			delete(r.liveCanQuit, id)
-			delete(r.desktopAsks, id)
-			delete(r.config.Joined, id)
+		if !shouldRemove(src.home) {
+			continue
 		}
+		homes = append(homes, src.home)
+		delete(r.threads, id)
+		delete(r.lastRows, id)
+		delete(r.liveRollouts, id)
+		delete(r.liveEndpoints, id)
+		delete(r.liveCanQuit, id)
+		delete(r.desktopAsks, id)
+		delete(r.unknownDesktopAsks, id)
+		delete(r.config.Joined, id)
 	}
-	for home := range r.appThreadsGen {
-		if isBlocked(home) {
-			delete(r.appThreadsGen, home)
-		}
-	}
-	for home := range r.stdioHomes {
-		if isBlocked(home) {
-			delete(r.stdioHomes, home)
-		}
-	}
-	for home := range r.desktopHomes {
-		if isBlocked(home) {
-			delete(r.desktopHomes, home)
-		}
-	}
+	codexhome.DropHomeKeys(r.appThreadsGen, shouldRemove)
+	codexhome.DropHomeKeys(r.rolloutSnaps, shouldRemove)
+	codexhome.DropHomeKeys(r.stdioHomes, shouldRemove)
+	codexhome.DropHomeKeys(r.desktopHomes, shouldRemove)
+	codexhome.DropHomeKeys(r.daemonRestarts, shouldRemove)
 	for pane, home := range r.byPane {
-		if isBlocked(home) {
+		if shouldRemove(home) {
 			delete(r.byPane, pane)
 			delete(r.byPanePID, pane)
 			delete(r.byPanePIDStart, pane)
 		}
 	}
 	for id, c := range r.remotes {
-		if c != nil && isBlocked(c.spec.Home) {
-			closedRemotes = append(closedRemotes, c)
-			delete(r.remotes, id)
+		if c == nil || !shouldRemove(c.spec.Home) {
+			continue
 		}
+		homes = append(homes, c.spec.Home)
+		closed = append(closed, c)
+		delete(r.remotes, id)
+		delete(r.retries, id)
+		delete(r.remoteDiags, c.spec.Endpoint)
 	}
-	r.mu.Unlock()
+	return homes, closed
+}
 
-	for _, c := range closedRemotes {
+// finishCodexHomeRemoval closes detached remotes and drops caches whose locks must not be taken under r.mu.
+func (n *Node) finishCodexHomeRemoval(homes []string, closed []*codexRemote, notify, remember bool) {
+	r := n.codices
+	for _, c := range closed {
 		c.close()
 	}
-	if len(prunedHomes) > 0 {
-		codexNativeQueueCache.Delete(prunedHomes...)
+	if len(homes) > 0 {
+		codexNativeQueueCache.Delete(homes...)
 		r.index.mu.Lock()
-		for _, h := range prunedHomes {
+		for _, h := range homes {
 			delete(r.index.homes, h)
 			delete(r.index.probes, h)
 		}
 		r.index.mu.Unlock()
 	}
-	if changed || len(prunedHomes) > 0 || len(closedRemotes) > 0 {
-		// The pruned inventory goes to the hub at once (rememberCodex), so the copy it keeps loses the blocked homes
-		// now, not at the inventory's next change.
+	if !notify {
+		return
+	}
+	if remember {
 		n.rememberCodex()
-		n.notifySessionsSoon()
-		select {
-		case r.reconnect <- struct{}{}:
-		default:
-		}
+	}
+	n.notifySessionsSoon()
+	select {
+	case r.reconnect <- struct{}{}:
+	default:
 	}
 }
 
@@ -263,17 +275,4 @@ func (n *Node) listCodexDirs() []proto.CodexDir {
 	return out
 }
 
-func countCodexRolloutFiles(home string) int {
-	sessDir := filepath.Join(home, "sessions")
-	if _, err := os.Stat(sessDir); err != nil {
-		return 0
-	}
-	matches, _ := filepath.Glob(filepath.Join(sessDir, "*", "*", "*", "rollout-*.jsonl*"))
-	n := 0
-	for _, p := range matches {
-		if strings.HasSuffix(p, ".jsonl") || strings.HasSuffix(p, ".jsonl.zst") {
-			n++
-		}
-	}
-	return n
-}
+func countCodexRolloutFiles(home string) int { return codexhome.CountRolloutFiles(home) }

@@ -26,9 +26,9 @@ type indexStore interface {
 	SearchIndexRowsAfter(ctx context.Context, machine, session string, afterSeq int, afterItemID string, limit int) ([]db.SearchItemRow, error)
 	SearchStageIndexRowsAfter(ctx context.Context, machine, session string, afterSeq int, afterItemID string, limit int) ([]db.SearchItemRow, error)
 	PutSearchPage(ctx context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error
-	PutSearchStagePage(ctx context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error
+	PutSearchStagePage(ctx context.Context, generation, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error
 	PruneSearchTail(ctx context.Context, machine, session, history string, divergeSeq int, prefixHash string) error
-	PruneSearchStageTail(ctx context.Context, machine, session, history string, divergeSeq int, prefixHash string) error
+	PruneSearchStageTail(ctx context.Context, generation, machine, session, history string, divergeSeq int, prefixHash string) error
 	UpdateSearchHistory(ctx context.Context, machine, session, history string, prefixHash string) error
 	UpdateSearchStageHistory(ctx context.Context, machine, session, history string, prefixHash string) error
 	SearchStageCursors(ctx context.Context) ([]db.SearchCursorRow, error)
@@ -47,8 +47,24 @@ func sourceRowChecksum(r db.SearchItemRow) string {
 	return db.SearchRowChecksum(r.Seq, r.ItemID, r.Role, r.Body, r.Folded)
 }
 
+// searchTimestampAtDBPrecision normalizes a timestamp to the precision PostgreSQL timestamptz stores: microseconds,
+// rounded to the nearest value (Postgres rounds, it does not truncate). The content digest deliberately excludes the
+// timestamp, so timestamp parity is compared separately at this precision rather than folded into the checksum.
+func searchTimestampAtDBPrecision(t time.Time) time.Time {
+	return t.UTC().Round(time.Microsecond)
+}
+
+func sameSearchTimestamp(stored, source time.Time) bool {
+	return searchTimestampAtDBPrecision(stored).Equal(searchTimestampAtDBPrecision(source))
+}
+
 func sameSearchRow(stored, source db.SearchItemRow) bool {
 	if stored.Seq != source.Seq || stored.ItemID != source.ItemID {
+		return false
+	}
+	// A timestamp correction (e.g. a cross-day fix) must diverge even though the body digest is unchanged. Compare at
+	// database precision so a microsecond round-trip does not look like a rewrite.
+	if !sameSearchTimestamp(stored.TS, source.TS) {
 		return false
 	}
 	checksum := sourceRowChecksum(source)
@@ -162,6 +178,12 @@ type verifyOutcome struct {
 	divergeSeq int
 	history    string
 	chain      string
+	// rawTail is the highest raw source seq (searchable rows included, non-searchable tool/turn rows too) of the
+	// fully verified source stream on an identical completion. It lets a rewind that removed only non-searchable
+	// tail rows move the source cursor back to the new real tail instead of leaving it past it. rawTailKnown
+	// distinguishes a verified zero tail (an emptied source) from the early return that leaves rawTail unset.
+	rawTail      int
+	rawTailKnown bool
 	// page, when non-nil, is a source page already fetched from seq divergeSeq-1 that can be written next without
 	// another source read.
 	page *searchPage
@@ -237,7 +259,8 @@ func (s *Component) verifyPrefix(ctx context.Context, st indexStore, machine, se
 					continue
 				}
 				if len(state.stored) == 0 {
-					return &verifyOutcome{identical: true, history: state.newHistory, chain: state.chain}, nil, nil
+					return &verifyOutcome{identical: true, history: state.newHistory, chain: state.chain,
+						rawTail: state.srcAfter, rawTailKnown: true}, nil, nil
 				}
 				return divergenceOutcome(state, state.stored[0].Seq), nil, nil
 			}
@@ -353,6 +376,14 @@ func (s *Component) staging() bool {
 	return s.search.rebuild
 }
 
+// currentRebuildGeneration returns the generation the active staged rebuild is writing for, or "" in live mode. Stage
+// writes fence on it in the database so a rebuild that was replaced mid-flight rejects the stale worker.
+func (s *Component) currentRebuildGeneration() string {
+	s.search.mu.Lock()
+	defer s.search.mu.Unlock()
+	return s.search.rebuildGen
+}
+
 func (s *Component) reconcileHistory(ctx context.Context, st indexStore, c proto.Session, cur searchCursor, trigger *searchPage, staging bool) (*verifyOutcome, *verifyState, error) {
 	k := searchKey{c.MachineID, c.SessionID}
 	s.search.mu.Lock()
@@ -374,7 +405,7 @@ func (s *Component) pruneTail(ctx context.Context, st indexStore, c proto.Sessio
 	writeCtx, cancel := backgroundWriteCtx(ctx)
 	defer cancel()
 	if staging {
-		return st.PruneSearchStageTail(writeCtx, c.MachineID, c.SessionID, history, divergeSeq, prefixHash)
+		return st.PruneSearchStageTail(writeCtx, s.currentRebuildGeneration(), c.MachineID, c.SessionID, history, divergeSeq, prefixHash)
 	}
 	return st.PruneSearchTail(writeCtx, c.MachineID, c.SessionID, history, divergeSeq, prefixHash)
 }
@@ -471,7 +502,7 @@ func (s *Component) applyPageChunks(ctx context.Context, st indexStore, c proto.
 		if err == nil {
 			writeCtx, cancel := backgroundWriteCtx(ctx)
 			if staging {
-				err = st.PutSearchStagePage(writeCtx, c.MachineID, c.SessionID, history, after, chain, rows)
+				err = st.PutSearchStagePage(writeCtx, s.currentRebuildGeneration(), c.MachineID, c.SessionID, history, after, chain, rows)
 			} else {
 				err = st.PutSearchPage(writeCtx, c.MachineID, c.SessionID, history, after, chain, rows)
 			}
@@ -548,6 +579,13 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 			if outcome.identical {
 				cur.history = outcome.history
 				s.setCursorPrefix(k, outcome.chain)
+				// The indexed (searchable) prefix is unchanged, but the verified raw source tail can be lower: a
+				// rewind removed only non-searchable rows (tool calls), or the source emptied completely. Move the
+				// source cursor back to that real tail (including zero) so a later searchable append reusing a freed
+				// sequence is not skipped by a cursor past the source end.
+				if outcome.rawTailKnown && outcome.rawTail < cur.afterSeq {
+					cur.afterSeq = outcome.rawTail
+				}
 				if page.History != "" && page.History != outcome.history {
 					continue // the source changed again; refetch from the preserved cursor
 				}

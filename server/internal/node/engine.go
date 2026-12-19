@@ -411,7 +411,7 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	terms := n.terms
 	n.terms = nil
 	n.mu.Unlock()
-	n.sent.forget() // the new engine's list goes once even when the old one's was the same (sessions_sent.go)
+	n.sent.Forget() // the new engine's list goes once even when the old one's was the same (sessions_sent.go)
 	traexCache.Lock()
 	traexCache.panes, traexCache.status = map[int]string{}, map[string]traexState{}
 	traexCache.Unlock()
@@ -430,12 +430,12 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	n.engLists.Add(1)
 	go func() {
 		defer n.engLists.Done()
-		list := n.sessionList(rpc.ConnContext(ctx), true)
+		list, incomplete := n.sessionListWithCompleteness(rpc.ConnContext(ctx), true)
 		n.mu.Lock()
 		current := n.engEpoch == epoch
 		n.mu.Unlock()
 		if current {
-			n.publish(list)
+			n.publish(list, incomplete)
 		}
 	}()
 	return nil

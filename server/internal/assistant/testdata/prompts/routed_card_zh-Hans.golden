@@ -4,7 +4,7 @@ interaction_id=ix_outbound kind=permission machine=server session_id=side-chat t
 目标 Agent machine="node" session_id="owned-agent"
 进行中的待办 todo_id="todo_example" caller_owns_or_supervises=false main_owns_or_supervises=true
 
-调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。allow 为 true 表示允许，为 false 表示拒绝。仅用文字回复会让卡片继续等待。处理后调用 supervision_finish（visibility="silent"）静默结束，不要再给用户写回复。
+调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。allow 为 true 表示允许，为 false 表示拒绝。仅用文字回复会让卡片继续等待。处理后调用 supervision_finish（visibility="silent"）；工具返回后仍要输出一句极短收尾（简要复述处理结果）再结束，切勿返回空正文——Gemini/Antigravity 会把空终结判为生成错误并连续重试失败。该收尾句按 silent 折叠、不会推送。
 {"interaction_id":"ix_outbound","machine":"server","session_id":"side-chat","allow":true,"reason":"<reason>"}
 
 ---
@@ -13,7 +13,7 @@ interaction_id=ix_outbound kind=permission machine=server session_id=side-chat t
 interaction_id=ix_permission kind=permission machine=server tool=enkeep_rerun
 Rerun extraction
 
-调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。allow 为 true 表示允许，为 false 表示拒绝。仅用文字回复会让卡片继续等待。处理后调用 supervision_finish（visibility="silent"）静默结束，不要再给用户写回复。
+调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。allow 为 true 表示允许，为 false 表示拒绝。仅用文字回复会让卡片继续等待。处理后调用 supervision_finish（visibility="silent"）；工具返回后仍要输出一句极短收尾（简要复述处理结果）再结束，切勿返回空正文——Gemini/Antigravity 会把空终结判为生成错误并连续重试失败。该收尾句按 silent 折叠、不会推送。
 {"interaction_id":"ix_permission","machine":"server","session_id":"","allow":true,"reason":"<reason>"}
 
 ---
@@ -22,7 +22,7 @@ Rerun extraction
 interaction_id=ix_question kind=question machine=server session_id=worker tool=ask_user
 - Which branch?（选项：main）
 
-调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。在 answers 中填每个问题的选项；无选项时填自由文本。仅用文字回复会让卡片继续等待。处理后调用 supervision_finish（visibility="silent"）静默结束，不要再给用户写回复。
+调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。在 answers 中填每个问题的选项；无选项时填自由文本。仅用文字回复会让卡片继续等待。处理后调用 supervision_finish（visibility="silent"）；工具返回后仍要输出一句极短收尾（简要复述处理结果）再结束，切勿返回空正文——Gemini/Antigravity 会把空终结判为生成错误并连续重试失败。该收尾句按 silent 折叠、不会推送。
 {"interaction_id":"ix_question","machine":"server","session_id":"worker","answers":{"<question>":"<option>"},"reason":"<reason>"}
 
 ---

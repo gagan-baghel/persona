@@ -497,3 +497,92 @@ func TestVisibleWriteObserveChannelAndMentionPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeSentVisiblePolicyDocumentsAndObserveOnlyLedgerSkip(t *testing.T) {
+	cases := []struct {
+		method   string
+		path     string
+		wantOK   bool
+		wantTool string
+	}{
+		{"POST", "/documents/edit", true, "larkcli:docs.update"},
+		{"POST", "/documents/edit/table", true, "larkcli:docs.update"},
+		{"PATCH", "/documents/edit/blocks", true, "larkcli:docs.update"},
+		{"POST", "/documents/comments", true, "larkcli:docs.comment"},
+		{"POST", "/documents/comments/123/replies", true, "larkcli:docs.comment"},
+		{"POST", "/documents/comments/123/resolve", true, "larkcli:docs.comment"},
+		{"POST", "/open-apis/docx/v1/documents/doxcn1/comments", true, "larkcli:docs.comment"},
+		{"DELETE", "/documents/comments/123", false, ""},
+		{"GET", "/documents/comments", false, ""},
+		{"GET", "/documents/edit/table", false, ""},
+	}
+	for _, tc := range cases {
+		pol, ok := nodeSentVisiblePolicy(tc.method, tc.path)
+		if ok != tc.wantOK || (ok && pol.ToolName() != tc.wantTool) {
+			t.Fatalf("nodeSentVisiblePolicy(%s, %s) = (%v, %q), want (%v, %q)", tc.method, tc.path, ok, pol.ToolName(), tc.wantOK, tc.wantTool)
+		}
+	}
+
+	// Observe-only doc-write reports succeed without inserting a fake row into sent_as_user,
+	// while non-document observe-only reports are rejected.
+	h, st := larkSentManager(t)
+	if _, err := h.RecordNodeSent(context.Background(), "box", larkSentParams(t, proto.LarkSent{
+		Command:    "lark-cli",
+		Method:     "POST",
+		Path:       "/docs/+create",
+		DocRef:     "https://team.feishu.cn/docx/doxcnObs1",
+		LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve},
+	}, nil)); err != nil {
+		t.Fatalf("observe-only doc write returned error: %v", err)
+	}
+	if len(st.all()) != 0 {
+		t.Fatalf("observe-only doc write must not insert into sent_as_user, got %d rows", len(st.all()))
+	}
+	if _, err := h.RecordNodeSent(context.Background(), "box", larkSentParams(t, proto.LarkSent{
+		Command:    "ex",
+		Method:     "POST",
+		Path:       "/conversations/c1/messages",
+		Text:       "hello",
+		LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve},
+	}, nil)); err == nil {
+		t.Fatal("observe-only IM message route must be rejected")
+	}
+	for _, method := range []string{"DELETE", "OPTIONS", "GET", "HEAD"} {
+		if _, err := h.RecordNodeSent(context.Background(), "box", larkSentParams(t, proto.LarkSent{
+			Command:    "lark-cli",
+			Method:     method,
+			Path:       "/docs/doxcn1",
+			LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve},
+		}, nil)); err == nil {
+			t.Fatalf("observe-only %s must be rejected", method)
+		}
+	}
+	for _, badPath := range []string{
+		"/docs/../conversations/c1/messages",
+		"/documents/edit/../../im",
+		"/open-apis/docx/v1/documents/doxcn1/../../im",
+		"/docs/%2e%2e/im",
+		"/docs/%2e%2e%2fim",
+		"/docs/doxcn1#frag",
+		"/docs//doxcn1",
+		"//docs/doxcn1",
+		"/docs/doxcn1\n",
+		"/docs/doxcn1\x00",
+		`/docs\doxcn1`,
+		"/docs/" + strings.Repeat("a", 520),
+		"/open-apis/docx/v1/documents/blocks/convert",
+		"/open-apis/doc/v1/convert",
+	} {
+		if _, err := h.RecordNodeSent(context.Background(), "box", larkSentParams(t, proto.LarkSent{
+			Command:    "lark-cli",
+			Method:     "POST",
+			Path:       badPath,
+			LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve},
+		}, nil)); err == nil {
+			t.Fatalf("observe-only bad path %q must be rejected", badPath)
+		}
+	}
+	if len(st.all()) != 0 {
+		t.Fatalf("rejected observe-only calls must not insert rows, got %d", len(st.all()))
+	}
+}

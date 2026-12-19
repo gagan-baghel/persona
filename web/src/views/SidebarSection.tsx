@@ -156,7 +156,7 @@ export function NeedsCount({ n }: { n: number }) {
  *  rows), never a button's pill: the paged list's "Load more" looked like no other row (#6662, the owner). */
 export function ShowMoreRow({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="relative z-10 w-full whitespace-nowrap rounded-row px-2 py-1 text-left text-label text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11">
+    <button type="button" onClick={onClick} className="relative z-10 w-full truncate rounded-row px-2 py-1 text-left text-label text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11">
       {label}
     </button>
   );

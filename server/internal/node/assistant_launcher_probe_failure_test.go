@@ -34,41 +34,41 @@ func TestAssistantLauncherProbeFailureClosesStart(t *testing.T) {
 			t.Cleanup(func() { launcherProbeTimeout = old })
 			writeFile(t, filepath.Join(n.home, ".zshrc"), tc.rc+"\n")
 			settleFile(t, filepath.Join(n.home, ".zshrc"))
-			refused := func(err error) {
+			refused := func(err error, start bool) { // start: a start's step, whose timeout sent nothing and may go again (#34479)
 				t.Helper()
 				if err == nil || !strings.Contains(err.Error(), "probe did not answer") || !strings.Contains(err.Error(), "probe_failure") || !strings.Contains(err.Error(), tc.cause) {
 					t.Fatalf("probe failure lost its launcher or cause: %v", err)
+				}
+				if start && tc.name == "timeout" && (refusalCode(err) != "deadline" || !strings.Contains(refusalJSON(err), `"delivered":"none","retryable":true`)) {
+					t.Fatalf("a start's probe that ran out of time is not a coded, retryable refusal: %v (%s)", err, refusalJSON(err))
 				}
 			}
 			for _, resume := range []bool{false, true} {
 				for _, asked := range []string{"", "default", "legacy", t.TempDir()} {
 					got, err := n.assistantProfileSelection(t.Context(), "", "probe_failure", asked, resume)
-					refused(err)
+					refused(err, true)
 					if got != "" {
 						t.Fatalf("failed probe selected %q", got)
 					}
 				}
 			}
-			if got, _, err := n.assistantAuthProfile(t.Context(), "probe_failure", "", ""); got != "" {
-				t.Fatalf("auth selected %q", got)
-			} else {
-				refused(err)
+			authGot, _, err := n.assistantAuthProfile(t.Context(), "probe_failure", "", "")
+			if refused(err, true); authGot != "" {
+				t.Fatalf("auth selected %q", authGot)
 			}
-			if got, err := n.checkProfile(t.Context(), "probe_failure", "", ""); got != "" {
-				t.Fatalf("check selected %q", got)
-			} else {
-				refused(err)
+			checkGot, err := n.checkProfile(t.Context(), "probe_failure", "", "")
+			if refused(err, true); checkGot != "" {
+				t.Fatalf("check selected %q", checkGot)
 			}
-			if agent, err := n.assistantAgent(t.Context(), "probe_failure"); agent != "" {
+			agent, err := n.assistantAgent(t.Context(), "probe_failure")
+			if refused(err, true); agent != "" {
 				t.Fatalf("failed probe resolved to %q", agent)
-			} else {
-				refused(err)
 			}
-			refused(n.codexFunctionLauncher(t.Context(), "probe_failure", true))
-			_, err := nodeCall(t, n, "assistant.send", map[string]any{"launcher": "probe_failure", "cwd": filepath.Join(n.dir, "assistant"), "text": "hello", "model_fingerprint": "probe-test"})
-			refused(err)
+			refused(n.codexFunctionLauncher(t.Context(), "probe_failure", true), false)
+			_, err = nodeCall(t, n, "assistant.send", map[string]any{"launcher": "probe_failure", "cwd": filepath.Join(n.dir, "assistant"), "text": "hello", "model_fingerprint": "probe-test"})
+			refused(err, true)
 			_, err = n.spawnClaude("probe-refused", filepath.Join(n.dir, "assistant"), "probe_failure", false, false, cliExec())
-			refused(err)
+			refused(err, false)
 			if f.file("cli-argv") != "" || f.file("stdin.jsonl") != "" {
 				t.Fatal("failed probe started a conversation or delivered input")
 			}
@@ -139,7 +139,7 @@ func TestLauncherProbeFailureIsNotCached(t *testing.T) {
 	if agent, err := n.launcherModelCheck(t.Context(), "probe_failure", "test-model"); agent != "" || err == nil || !strings.Contains(err.Error(), "probe did not answer") {
 		t.Fatalf("model probe failure: %q, %v", agent, err)
 	}
-	first := n.launcherProbeCached(t.Context(), "probe_failure")
+	first, _ := n.launcherProbeCached(t.Context(), "probe_failure")
 	if first.Error == "" || first.Agent != "" {
 		t.Fatalf("failed discovery = %+v", first)
 	}
@@ -149,7 +149,7 @@ func TestLauncherProbeFailureIsNotCached(t *testing.T) {
 	if agent, err := n.launcherModelCheck(t.Context(), "probe_failure", "test-model"); agent != "claude" || err != nil {
 		t.Fatalf("model probe failure was cached: %q, %v", agent, err)
 	}
-	second := n.launcherProbeCached(t.Context(), "probe_failure")
+	second, _ := n.launcherProbeCached(t.Context(), "probe_failure")
 	if second.Error != "" || second.Agent != "claude" {
 		t.Fatalf("failure was cached: %+v", second)
 	}

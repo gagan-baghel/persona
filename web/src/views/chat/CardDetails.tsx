@@ -43,11 +43,12 @@ export function CardDetails({ id, title, children, className, testId, trigger }:
   };
   const bodyId = useId();
   const body = <div id={bodyId} className="flex min-w-0 flex-col gap-3" data-card-details={id}>{children}</div>;
+  const hasLeadingMargin = className ? /(?:^|\s)!?-?ml-/.test(className) : false;
   return (
     <>
       {trigger
         ? trigger({ open, toggle, controls: open ? bodyId : undefined })
-        : <DisclosureButton kind="details" open={open} onToggle={toggle} controls={open ? bodyId : undefined} className={cx("-ml-2 self-start", className)} testId={testId} />}
+        : <DisclosureButton kind="details" open={open} onToggle={toggle} controls={open ? bodyId : undefined} className={cx(!hasLeadingMargin && "-ml-2", "self-start", className)} testId={testId} />}
       {sheet && <Dialog open={sheetOpen} onClose={() => setSheetOpen(false)} title={title} width={560}>{body}</Dialog>}
       {!sheet && inPanel && shown?.target && createPortal(body, shown.target)}
     </>

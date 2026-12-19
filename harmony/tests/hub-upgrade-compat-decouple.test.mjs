@@ -242,6 +242,14 @@ test('PR10: evaluateHubCompat enforces min_client_protocol, min_app_build, and m
   assert.equal(hubCompat.evaluateHubCompat({ protocol: 0, min_client_protocol: 2 }, 170, 1, 1), 'appTooOld');
   assert.equal(hubCompat.evaluateHubCompat({ protocol: 0, min_app_build: 200 }, 170, 1, 1), 'appTooOld');
 
+  // Server parity: min_app_build > 0 rejects unknown/unreadable local build <= 0 as appTooOld
+  assert.equal(hubCompat.evaluateHubCompat({ protocol: 2, min_app_build: 200 }, 0), 'appTooOld');
+  assert.equal(hubCompat.evaluateHubCompat({ protocol: 2, min_app_build: 200 }, -1), 'appTooOld');
+  assert.equal(hubCompat.evaluateHubCompat({ protocol: 2, min_app_build: 200 }, Number.NaN), 'appTooOld');
+  assert.equal(hubCompat.evaluateHubCompat({ protocol: 2, min_app_build: 200 }), 'appTooOld');
+  assert.equal(hubCompat.evaluateHubCompat({ protocol: 2, min_app_build: 0 }, 0), 'ok');
+  assert.equal(hubCompat.evaluateHubCompat({ protocol: 2 }, 0), 'ok');
+
   // Hub below MIN_HUB_PROTOCOL => hubTooOld
   assert.equal(hubCompat.evaluateHubCompat({ protocol: 0, min_client_protocol: 0 }, 170, 1, 1), 'hubTooOld');
   assert.equal(hubCompat.evaluateHubCompat({ protocol: 1, min_client_protocol: 1 }, 170, 2, 2), 'hubTooOld');
@@ -436,6 +444,7 @@ test('PR10: AdminWorkspace handles two-level risk, online-first & long-offline f
   assert.equal(decision.hardBlocked, false);
   assert.equal(decision.requiresClientConfirmation, true);
   assert.equal(decision.autoPausedForClientCompat, true);
+  assert.equal(decision.affectsInitiatingClient, false);
   assert.equal(decision.newlyIncompatibleCount, 2);
   assert.equal(decision.previouslyIncompatibleCount, 1);
   assert.deepEqual(decision.visibleClients.map((c) => c.name), ['My Phone', 'Home Mac']);
@@ -543,8 +552,30 @@ test('PR10: AdminWorkspace handles two-level risk, online-first & long-offline f
   assert.equal(n1Decision.hardBlocked, false);
   assert.equal(n1Decision.requiresClientConfirmation, false);
   assert.equal(n1Decision.autoPausedForClientCompat, false);
+  assert.equal(n1Decision.affectsInitiatingClient, false);
   assert.deepEqual(n1Decision.visibleClients, []);
   assert.deepEqual(n1Decision.collapsedClients, []);
+
+  // Self-lockout detection when upgrade.checks includes initiating_client
+  const selfLockoutDecision = hubCompat.parseHubUpgradeDecision({
+    version: '0.20.0',
+    channel: 'release',
+    can_update: true,
+    state: 'available',
+    confirm_client_compat: 'tok-self-lockout',
+    upgrade: {
+      epoch: '0123456789abcdef0123456789abcdef',
+      revision: 3,
+      risk: 'client_compat_warning',
+      checks: [
+        { category: 'client', severity: 'blocking', code: 'client_incompatible', affected: ['initiating_client'], next_step: 'update_client' },
+        { category: 'client', severity: 'blocking', code: 'client_incompatible', affected: ['active_clients'], next_step: 'update_client' }
+      ]
+    }
+  });
+  assert.equal(selfLockoutDecision.risk, 'client_compat_warning');
+  assert.equal(selfLockoutDecision.requiresClientConfirmation, true);
+  assert.equal(selfLockoutDecision.affectsInitiatingClient, true);
 });
 
 test('PR10: L2 todos_v2 decoupling, L3 boundary preservation, UI guards, and 4-locale hub_upgrade_compat.json parity', () => {
@@ -576,16 +607,31 @@ test('PR10: L2 todos_v2 decoupling, L3 boundary preservation, UI guards, and 4-l
   assert.ok(existsSync(new URL('../entry/src/main/ets/core/IntegrationsV2.ts', import.meta.url)));
   assert.ok(existsSync(new URL('../entry/src/main/ets/components/IntegrationsV2Page.ets', import.meta.url)));
 
-  // AgentListPage appTooOld banner replaces bare retry with clear update guidance
+  // Top-level shell (Index.ets -> ShellOverlayHost.ets) hosts hubCompatBanner so default Assistant
+  // home shows compat banner immediately without duplicating it inside AgentListPage.ets
+  const indexSrc = readEts('pages/Index.ets');
+  const shellOverlaySrc = readEts('components/ShellOverlayHost.ets');
   const agentListSrc = readEts('components/AgentListPage.ets');
-  assert.doesNotMatch(agentListSrc, /agents\.hub_compat\.retry/);
-  assert.match(agentListSrc, /agents\.hub_compat\.guide/);
-  assert.match(agentListSrc, /hub_compat_app_too_old_title/);
-  assert.match(agentListSrc, /hub_compat_app_too_old_guidance/);
-  assert.match(agentListSrc, /recheckHubCompatibility/);
+  assert.match(indexSrc, /ShellOverlayHost\([\s\S]*onOpenHubUpdate:\s*\(\)\s*=>\s*\{\s*this\.openSettings\('hub_update'\);\s*\}/);
+  assert.doesNotMatch(agentListSrc, /hubCompatBanner|agents\.hub_compat/);
+  assert.match(shellOverlaySrc, /this\.model\.showHubCompatBanner\(\)[\s\S]{0,120}this\.hubCompatBanner\(\)/);
+  assert.match(shellOverlaySrc, /shell\.hub_compat\.banner/);
+  assert.match(shellOverlaySrc, /shell\.hub_compat\.guide/);
+  assert.match(shellOverlaySrc, /shell\.hub_compat\.recheck/);
+  assert.match(shellOverlaySrc, /shell\.hub_compat\.update/);
+  assert.match(shellOverlaySrc, /shell\.hub_compat\.dismiss/);
+  assert.match(shellOverlaySrc, /hub_compat_app_too_old_title/);
+  assert.match(shellOverlaySrc, /hub_compat_app_too_old_guidance/);
+  assert.match(shellOverlaySrc, /hub_compat_guidance_dialog_body/);
+  assert.match(shellOverlaySrc, /recheckHubCompatibility/);
 
-  // AdminWorkspacePage wires two-level risk, auto-paused notice, collapsed long-offline toggle, and confirm sheet
+  // AdminWorkspacePage wires copyable notes, self-lockout warning, two-level risk, auto-paused notice,
+  // collapsed long-offline toggle, and confirm sheet
   const adminPageSrc = readEts('components/AdminWorkspacePage.ets');
+  assert.match(adminPageSrc, /'notes'\)[\s\S]{0,450}\.copyOption\(CopyOptions\.LocalDevice\)/);
+  assert.match(adminPageSrc, /affectsInitiatingClient[\s\S]{0,1200}hub_upgrade_confirm_self_lockout_title/);
+  assert.match(adminPageSrc, /hub_upgrade_confirm_self_lockout_body/);
+  assert.match(adminPageSrc, /admin\.hub_update\.compat_confirm\.self_lockout/);
   assert.match(adminPageSrc, /admin\.hub_update\.auto_paused/);
   assert.match(adminPageSrc, /admin\.hub_update\.hard_block/);
   assert.match(adminPageSrc, /admin\.hub_update\.client_compat/);

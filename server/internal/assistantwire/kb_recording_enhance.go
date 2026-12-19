@@ -45,11 +45,12 @@ const (
 // KBPutSpeakerTurnsParams is kb.put_speaker_turns' body. The extension cannot supply source, speaker names, embeddings
 // or arbitrary profile fields: the hub sets the source and the existing timeline rules assign speaker ids.
 type KBPutSpeakerTurnsParams struct {
-	ID      recordingwire.ID               `json:"id"`
-	Run     string                         `json:"run"`
-	Engine  string                         `json:"engine"`
-	Covered []recordingwire.SpeakerSpan    `json:"covered,omitempty"`
-	Turns   []recordingwire.RawSpeakerTurn `json:"turns"`
+	ID       recordingwire.ID                                                 `json:"id"`
+	Run      string                                                           `json:"run"`
+	Engine   string                                                           `json:"engine"`
+	Covered  []recordingwire.SpeakerSpan                                      `json:"covered,omitempty"`
+	Turns    []recordingwire.RawSpeakerTurn                                   `json:"turns"`
+	Speakers map[recordingwire.SpeakerClusterID]recordingwire.SpeakerRoleHint `json:"speakers,omitempty"`
 }
 
 // KBPutSpeakerTurnsResult says whether the import wrote a new timeline. An exact retry of the same run and body is
@@ -79,6 +80,10 @@ type KBReadRecordingAudioResult struct {
 	Bytes           int              `json:"bytes"`
 	Held            [][2]float64     `json:"held"`
 	NextFromSeconds *float64         `json:"next_from_seconds,omitempty"`
+	// Day-audio staging only: present while a day recording's staging window is active, omitted for meetings.
+	AudioUploadComplete *bool  `json:"audio_upload_complete,omitempty"`
+	AudioSealedAt       string `json:"audio_sealed_at,omitempty"`
+	AudioUntil          string `json:"audio_until,omitempty"`
 }
 
 // KBAckRecordingAudioParams echoes the complete held snapshot in seconds.
@@ -94,7 +99,8 @@ type KBAckRecordingAudioResult struct {
 // KBRegenerateRecapParams names the recording whose minutes (a meeting) or day recap (an all-day recording) should be
 // made again.
 type KBRegenerateRecapParams struct {
-	ID recordingwire.ID `json:"id"`
+	ID     recordingwire.ID `json:"id"`
+	Silent bool             `json:"silent,omitempty"`
 }
 
 // KBRegenerateRecapResult acknowledges that the existing asynchronous round was asked to regenerate the recap.

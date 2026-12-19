@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -254,6 +255,16 @@ func CheckModelCall(p assistantwire.ModelCompleteParams) (CheckedCall, error) {
 	default:
 		timeout = time.Duration(p.TimeoutSeconds) * time.Second
 	}
+	// The schema contracts temperature to [0, 2]. Reject the values that cannot
+	// be represented as a bounded sampling parameter (including NaN/Inf, which
+	// JSON cannot carry but in-process callers may pass); the ai layer still owns
+	// per-protocol ranges and thinking compatibility for values inside [0, 2].
+	if p.Temperature != nil {
+		temperature := *p.Temperature
+		if math.IsNaN(temperature) || math.IsInf(temperature, 0) || temperature < 0 || temperature > 2 {
+			return CheckedCall{}, invalidModelParams("temperature must be a finite number from 0 to 2")
+		}
+	}
 	if len(p.Label) > modelCallLabelMost {
 		return CheckedCall{}, invalidModelParams("label is at most %d bytes", modelCallLabelMost)
 	}
@@ -326,6 +337,10 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c Check
 	defer cancel()
 	req.CacheSystem = p.CacheSystem
 	req.System, req.Messages, req.MessageParts, req.MaxTokens = c.system, c.Turns, c.messageParts, p.MaxTokens
+	// Forward the optional sampling temperature as-is. The ai layer owns the
+	// per-protocol range and thinking-compatibility filtering, so an out-of-range
+	// or incompatible value is omitted there rather than rejected or forced.
+	req.Temperature = p.Temperature
 	add := func(u ai.Usage) {
 		usage.InputTokens += u.InputTokens
 		usage.OutputTokens += u.OutputTokens

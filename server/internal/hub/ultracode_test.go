@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 )
 
 func TestSessionModesHonorsRowCapability(t *testing.T) {
@@ -141,6 +142,60 @@ func TestSessionModesSplitsUltracode(t *testing.T) {
 				t.Fatalf("last response was dropped: %s", w.Body)
 			}
 		})
+	}
+}
+
+func TestSessionModesModelQueueForwarding(t *testing.T) {
+	for _, tc := range []struct {
+		name, request, response string
+		oldNode                 bool
+	}{
+		{"pick", `{"model":"opus","effort":"high","queue":true}`, `{"queued":true}`, false},
+		{"cancel", `{"cancel_queued_model":true}`, `{"applied":true}`, false},
+		{"old node", `{"model":"opus","queue":true}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			var want map[string]any
+			if err := json.Unmarshal([]byte(tc.request), &want); err != nil {
+				t.Fatal(err)
+			}
+			want["session_id"] = "s1"
+			var got map[string]any
+			var method string
+			modelsNode(t, h, MachineConfig{ID: "box"}, func(name string, params map[string]any) (any, error) {
+				method, got = name, params
+				return json.RawMessage(tc.response), nil
+			})
+			m := h.machineByID("box")
+			m.mu.Lock()
+			m.info.Protocol = 1
+			if !tc.oldNode {
+				m.info.Capabilities = []string{nodeproto.ModelQueue}
+			}
+			m.mu.Unlock()
+			w := modelsRequest(h, http.MethodPost, "/api/v1/sessions/box/s1/modes", tc.request)
+			if tc.oldNode {
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), proto.CodeNodeOutdated) || method != "" {
+					t.Fatalf("old node got %d %s, forwarded %q", w.Code, w.Body, method)
+				}
+				return
+			}
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != tc.response ||
+				method != "session.modes" || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %d %s, forwarded %s %v, expected %v", w.Code, w.Body, method, got, want)
+			}
+		})
+	}
+}
+
+func TestSessionModelQueueInSummary(t *testing.T) {
+	s := proto.Session{Capabilities: &proto.SessionCapabilities{ModelQueue: true}}
+	s.SetPendingChanges(nil, &proto.QueuedModel{Model: "opus"})
+	raw, err := json.Marshal(sessionlist.RuntimeSummary(s))
+	if err != nil || !strings.Contains(string(raw), `"model_queue":true`) ||
+		!strings.Contains(string(raw), `"pending_model":{"model":"opus"`) {
+		t.Fatalf("session summary = %s, %v", raw, err)
 	}
 }
 

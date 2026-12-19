@@ -3,6 +3,7 @@
 package all_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
@@ -45,9 +47,27 @@ func TestRecordingTrimAtRecordingDays(t *testing.T) {
 	if err := os.WriteFile(e.Store.Path(recordingwire.KindRecording, kept, "segments.json.tmp"), []byte("debris"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := e.core.RecordingSnapshot(kept)
+	// Assemble the committed-file snapshot the undo journal stores through the
+	// domain-neutral selective snapshot read (the Reader.RecordingSnapshot port
+	// method was removed in B2-5b). The journal must carry all three commit
+	// files, nil bytes for one absent, so Core recovery accepts its shape.
+	snap, err := e.core.KBDoc().ReadSnapshot(context.Background(), kbdoc.DomainID(kept),
+		kbdoc.DocMeta, kbdoc.DocSegments, kbdoc.DocTranscript)
 	if err != nil {
 		t.Fatal(err)
+	}
+	snapshot := recordingwire.Files{
+		recordingwire.FileMeta: nil, recordingwire.FileSegments: nil, recordingwire.FileTranscript: nil,
+	}
+	for _, p := range snap.Parts {
+		switch p.Kind {
+		case kbdoc.DocMeta:
+			snapshot[recordingwire.FileMeta] = p.Content
+		case kbdoc.DocSegments:
+			snapshot[recordingwire.FileSegments] = p.Content
+		case kbdoc.DocTranscript:
+			snapshot[recordingwire.FileTranscript] = p.Content
+		}
 	}
 	journal, _ := json.Marshal(recordingUndo{Version: 1, ID: kept, Files: snapshot})
 	if err := os.WriteFile(e.Store.Path(recordingwire.KindRecording, kept, recordingJournal), journal, 0o600); err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/memguard"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/procs"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/tunnel"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
@@ -63,6 +64,9 @@ func Assistant(ctx context.Context, build update.Build, args []string, stdin io.
 	// A soft memory limit from the container's, and snapshots of where the memory went past a threshold
 	// (docs/operations/profiling.md "Memory guard"): a runaway manager no longer takes its extensions down first.
 	memguard.Start(ctx, "assistant", filepath.Join(identity.HomeDir(), "logs", "diagnostics"), log.Printf)
+	// OTLP export when the environment or hub.json's "telemetry" names a Collector (internal/telemetry); the computers'
+	// names are added once the extensions' manager knows them (extmgr.Manager.Run).
+	defer telemetry.Start("persona-manager", build.Version, telemetry.HubBlock(identity.HomeDir()), nil, log.Printf).Stop()
 	deploy := identity.Getenv("PERSONA_ASSISTANT_DEPLOY")
 	if deploy == assistant.DeployService {
 		// A service of its own (its unit says so): on its binding, waiting when the hub refuses it. Not bound is a

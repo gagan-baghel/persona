@@ -194,19 +194,11 @@ func TestInferLauncherByConfigDir(t *testing.T) {
 		if err := os.WriteFile(file, []byte(`{"pid":4242,"sessionId":"`+id+`"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		launcherCache.Lock()
-		oldAt, oldList := launcherCache.at, launcherCache.list
-		launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{
-			{Name: "claude"},
-			{Name: "claude-profile", ConfigDir: profile},
-			{Name: "claude-other", ConfigDir: filepath.Join(n.home, "other")},
-		}
-		launcherCache.Unlock()
-		t.Cleanup(func() {
-			launcherCache.Lock()
-			launcherCache.at, launcherCache.list = oldAt, oldList
-			launcherCache.Unlock()
-		})
+		shellLaunchersOf(t,
+			proto.Launcher{Name: "claude"},
+			proto.Launcher{Name: "claude-profile", ConfigDir: profile},
+			proto.Launcher{Name: "claude-other", ConfigDir: filepath.Join(n.home, "other")},
+		)
 		if env, ok := n.sessionEnv(id); !ok || env != (procEnv{ConfigDir: profile}) {
 			t.Fatalf("sessionEnv = %+v (found %t), want only the profile directory", env, ok)
 		}
@@ -231,18 +223,10 @@ func TestInferLauncherPrefersManagedMatchOverCachedConfigDir(t *testing.T) {
 		"managed": {Name: "managed", BaseURL: gateway, Model: model},
 	}
 
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{
-		{Name: "shell-profile", BaseURL: gateway, Model: "shell-model", ConfigDir: profile},
-		{Name: "shell-other", BaseURL: gateway, Model: "other-model"},
-	}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t,
+		proto.Launcher{Name: "shell-profile", BaseURL: gateway, Model: "shell-model", ConfigDir: profile},
+		proto.Launcher{Name: "shell-other", BaseURL: gateway, Model: "other-model"},
+	)
 
 	if got := n.inferLauncher(id); got != "managed" {
 		t.Errorf("inferLauncher = %q, want managed", got)

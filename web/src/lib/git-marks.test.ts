@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { gitMark, type GitFile, type GitStatus } from "./files";
+import { type GitFile, type GitStatus } from "./files";
+import { gitMark } from "./file-panels";
 import { gitMarkIndex, markFor } from "./git-marks";
 
 const f = (path: string, index: string, worktree: string, orig_path?: string): GitFile => ({ path, index, worktree, added: 0, deleted: 0, ...(orig_path ? { orig_path } : {}) });

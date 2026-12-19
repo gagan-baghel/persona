@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -513,6 +513,25 @@ test('silent /compact keeps checkpoint, tool work and acknowledgement in one mai
   await until('prompt finished', () => !row()?.compaction && row()?.status === 'done')
   assert.deepEqual(node.all('session.compaction.settled'), [{ session_id: SESSION }])
   assert.equal(row().last_text, 'Before compact.')
+})
+
+test('a recognized compaction checkpoint logs only the transcript size and the delay since its last write (#35564)', async (t) => {
+  const lines = []
+  const setup = await setupCompactRuntime(t, { promptHandler: compactThenKeepWorking, runtimeOptions: { log: (line) => lines.push(String(line)) } })
+  const { node, row, transcriptPath } = setup
+  const { flag, answered } = compactFlags(setup)
+  await node.peer.call('session.send', { session_id: SESSION, text: '/compact', silent_compaction: true })
+  await until('compaction running', () => row()?.compaction?.state === 'running')
+  flag('.checkpoint')
+  await until('checkpoint observed', () => node.last('session.compaction.checkpoint'))
+  const seen = lines.filter((line) => line.includes('compaction checkpoint seen'))
+  assert.equal(seen.length, 1, lines.join('\n'))
+  const [, bytes, ms] = seen[0].match(/^agy compaction checkpoint seen: (\d+) B, (\d+) ms after the last transcript write$/)
+  assert.ok(Number(bytes) > 0 && Number(bytes) <= statSync(transcriptPath).size)
+  assert.ok(Number(ms) < 3000)
+  flag('.release')
+  await answered()
+  assert.equal(lines.filter((line) => line.includes('compaction checkpoint seen')).length, 1)
 })
 
 test('silent /compact settles once when queued input reaches the open prompt after its checkpoint', async (t) => {

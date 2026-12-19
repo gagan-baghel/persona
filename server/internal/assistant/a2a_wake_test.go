@@ -247,11 +247,7 @@ func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 		}
 	})
 	t.Run("burst window coalesces repeated offline wake attempts and FIFO queues second request", func(t *testing.T) {
-		database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(database.Close)
+		database := managerDB(t)
 		f := newFakeHub()
 		h := &a2aTestHub{fakeHub: f}
 		cfg := assistantwire.A2AConfig{Machines: []string{"mac", "box"}, PublicURL: "https://persona.example.com"}

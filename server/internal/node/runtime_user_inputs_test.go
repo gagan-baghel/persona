@@ -746,7 +746,7 @@ func TestRuntimeUserInputsSingleflightCoalescesIsolatesCancelAndInvalidates(t *t
 		})
 		hSend.hello.Caps.Send = true
 		hSend.hello.Caps.Interrupt = true
-		nSend := &Node{runtimes: newRuntimeRegistry()}
+		nSend := &Node{runtimes: newRuntimeRegistry(), state: newState()}
 		navParams := json.RawMessage(`{"session_id":"agy-sf-send","user_inputs":true,"meta_only":true,"highlights":true}`)
 
 		preOut := make(chan proto.UserInputIndex, 1)

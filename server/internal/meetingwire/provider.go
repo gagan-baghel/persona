@@ -114,6 +114,10 @@ type Occurrence struct {
 	OrganizerName string
 	// Private: the event is private in the owner's calendar: its title never goes into a notice.
 	Private bool
+	// Location is the in-person room or place name, when set.
+	Location string
+	// Attendees are display names of invited people (meeting room resources excluded), when available.
+	Attendees []string
 	// Declined: the owner declined this occurrence.
 	Declined bool
 	// Answer is the owner's answer to it otherwise: accepted, tentative or none yet; empty when the provider cannot say

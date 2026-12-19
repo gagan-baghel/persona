@@ -120,6 +120,10 @@ SERVER = {
     "mail": {"connectors": ["mail"], "extensions": ["mail"], "routes": ["/api/v1/mail/accounts"]},
     # its sessions run on the computers (internal/modules/all/node): nothing on the manager but its flag
     "screen-share": {},
+    # The ego browser program moved into computer-use (W8-2a): the manager contributes only its manifest and hello
+    # flag here; the browser routes live under /api/v1/machines/{id}/browser and answer 404 without a Mac or while the
+    # module is off, and this gate's hub has no computer. An empty row is therefore the honest one, as for screen-share.
+    "computer-use": {},
     # opt-in (modapi.OptInModules): the on phase writes the enabled list first; off, the pool routes answer 404
     "execution-pools": {"routes": ["/api/v1/execution/pools"]},
     # Briefing, Office and iPhone control have no HTTP surface of their own on a hub with no computer: the briefing's

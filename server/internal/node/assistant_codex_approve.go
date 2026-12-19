@@ -54,9 +54,10 @@ func (c *codexConn) serve(m codexMessage) {
 }
 
 // detachAssistantForRestart checks the process, its work and any required inventory revision at removal.
-func (n *Node) detachAssistantForRestart(p *assistantProc, tasksRevision *uint64, recovering bool) bool {
+func (n *Node) detachAssistantForRestart(p *assistantProc, tasksRevision *uint64, recovering bool) (detached bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	defer func() { n.retireAuthority(detached, p, true) }() // replacement: retire session only, keep the chain for the successor rebind (#33387 P1); runs after p unlock, while n is held (#33387)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if n.processes.Session(p.id) != p || p.compacting || p.manual || p.releaseCompaction || slices.ContainsFunc(p.written, p.holdsLocked) ||

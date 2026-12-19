@@ -12,7 +12,7 @@ import { resetManagerChoice } from "../lib/manager-choice";
 import { getState, reset } from "../lib/store";
 import { toast } from "../ui/atoms";
 import { storedValue } from "../lib/compatibility";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 vi.mock("../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
@@ -26,7 +26,7 @@ vi.hoisted(() => {
 });
 const events = vi.hoisted(() => ({ list: [] as { key: string; e: unknown }[], listen: true }));
 // the conversation's box, as far as drafts go: it hears its key's events while it is on the page
-vi.mock("./chat/ChatView", () => ({
+vi.mock("./shell/chat/ChatView", () => ({
   ChatView: (p: { mid: string; sid: string }) => {
     const key = `${p.mid}/${p.sid}`;
     useEffect(() => (events.listen ? onDraftEvent(key, (e: DraftEvent) => events.list.push({ key, e })) : undefined), [key]);

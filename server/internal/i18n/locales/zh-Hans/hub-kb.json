@@ -1,3 +1,12 @@
 {
-  "off": "这个助手没开知识库"
+  "off": "这个助手没开知识库",
+  "memory_by_user": "用户写入",
+  "memory_by_agent": "由 Agent（{agent}）报告",
+  "memory_by_agent_unknown": "由 Agent 报告",
+  "person_owner_fallback": "档案主人",
+  "person_relevance": "重要级 {importance} · 与 {owner} 的相关性 {relevance} · {tags}",
+  "person_private_chats": "## 和 {owner} 的私聊",
+  "person_confirmed_facts": "## 已确认的事实",
+  "person_projects": "## 项目",
+  "person_chats": "## 会话"
 }

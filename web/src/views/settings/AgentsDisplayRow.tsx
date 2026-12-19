@@ -12,6 +12,8 @@ import { CompactRowHints, Row, RowFailed, SettingsHint, Switch } from "./Setting
 
 // Only while botmux sessions are shown, and only from a hub that has it.
 const BotmuxOwnerField = lazy(() => import("./BotmuxOwnerField").then((m) => ({ default: m.BotmuxOwnerField })));
+// Only from a hub that advertises the configurable Unread quiet rules.
+const UnreadQuietSettings = lazy(() => import("./UnreadQuietSettings").then((m) => ({ default: m.UnreadQuietSettings })));
 
 export function AgentsDisplayRow() {
   const { value, saving, error, change } = useAgentsDisplay();
@@ -55,7 +57,16 @@ export function AgentsDisplayRow() {
     {value?.hide_agent_introduced_unread !== undefined && <Row label={t("settings.hide_agent_introduced_unread")} hint={t("settings.hide_agent_introduced_unread_hint")} wrapHint anchor="quiet-agent-introduced-unread">
       <Switch on={value.hide_agent_introduced_unread} disabled={saving} onChange={(on) => void saveAgentsDisplay({ hide_agent_introduced_unread: on })} label={t("settings.hide_agent_introduced_unread")} />
     </Row>}
-    {saving && <SettingsHint><span role="status">{change && "use_herdr_tab_name" in change ? t("settings.herdr_tab_name_saving") : change && "hide_agent_introduced_unread" in change ? t("settings.hide_agent_introduced_unread_saving") : change && "botmux_owner_union_id" in change ? t("settings.botmux_owner_saving") : change && "keep_seen_unread" in change ? t("settings.keep_seen_unread_saving") : t("settings.botmux_saving")}</span></SettingsHint>}
+    {value?.hide_background_unread !== undefined && <Row label={t("settings-agents.hide_background_unread")} hint={t("settings-agents.hide_background_unread_hint")} wrapLabel wrapHint anchor="quiet-background-unread">
+      <Switch on={value.hide_background_unread} disabled={saving} onChange={(on) => void saveAgentsDisplay({ hide_background_unread: on })} label={t("settings-agents.hide_background_unread")} />
+    </Row>}
+    {value && (
+      value.hide_routine_task_unread !== undefined ||
+      value.unread_quiet_origins !== undefined ||
+      value.unread_quiet_prefixes !== undefined ||
+      value.unread_settle_hours !== undefined
+    ) && <Suspense fallback={null}><UnreadQuietSettings value={value} saving={saving} /></Suspense>}
+    {saving && <SettingsHint><span role="status">{change && "use_herdr_tab_name" in change ? t("settings.herdr_tab_name_saving") : change && ("hide_agent_introduced_unread" in change || "hide_background_unread" in change || "hide_routine_task_unread" in change || "unread_quiet_origins" in change || "unread_quiet_prefixes" in change || "unread_settle_hours" in change) ? t("settings.hide_agent_introduced_unread_saving") : change && "botmux_owner_union_id" in change ? t("settings.botmux_owner_saving") : change && "keep_seen_unread" in change ? t("settings.keep_seen_unread_saving") : t("settings.botmux_saving")}</span></SettingsHint>}
     {error !== undefined && <RowFailed text={errorText(error)} retry={t("app.retry")} onRetry={() => void retryAgentsDisplay()} />}
   </>;
 }

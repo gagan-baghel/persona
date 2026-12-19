@@ -11,8 +11,8 @@ import { DEFAULT_ROW_DISPLAY, resetSidebarRowDisplay, setSidebarRowDisplayOption
 import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { DEFAULT_SIDEBAR_CONVERSATIONS } from "../sidebar-placements";
-import { SidebarConversationsPlacementContext } from "../SidebarRows";
-import { AllChatsPopover } from "./AllChatsPopover";
+import { SidebarConversationsPlacementContext } from "../shell/navigation/SidebarRows";
+import { AllChatsPopover } from "../shell/navigation/AllChatsPopover";
 import { POPOVER_POINTER_LEAVE_MS } from "./usePopoverPointerLeave";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

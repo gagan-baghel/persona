@@ -58,7 +58,7 @@ func TestScheduleRuntimeWriteFailureRetainsOutcomes(t *testing.T) {
 			s, _, st := scheduleStorageFixture(t)
 			now := time.Now().UTC()
 			st.failWrites(key)
-			s.AdoptConversation("daily", "server", "new-session", "claude")
+			s.AdoptConversation("daily", false, "server", "new-session", "claude")
 			r := ScheduleRun{RefID: "daily", Kind: "routine", SessionID: "new-session", Status: RunOK, At: now, Of: now}
 			r.ID = s.RecordRun(r)
 			if r.ID == "" {
@@ -114,7 +114,7 @@ func TestScheduleLateOutcomesPreserveOwnership(t *testing.T) {
 	if _, err := s.DeleteTask(t.Context(), "daily"); err != nil {
 		t.Fatal(err)
 	}
-	s.AdoptConversation("daily", "server", "late", "claude")
+	s.AdoptConversation("daily", false, "server", "late", "claude")
 	s.UpdateRun(r, RunFailed, "Old run failed")
 	if _, ok := taskByID(s, "daily"); ok {
 		t.Fatal("a late result or adoption resurrected a deleted task")

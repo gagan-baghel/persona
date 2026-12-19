@@ -138,10 +138,11 @@ func (c *Component) priceOf(id string) *proto.ModelPrice {
 }
 
 // UpkeepLoop runs the component's own loops until ctx ends: each machine's launchers' health (HealthLoop, in this
-// goroutine) and the reference prices (ReferencePricesLoop). The root starts it as one, so it gains no line for them.
+// goroutine) alongside reference prices and opt-in channel model discovery.
 func (c *Component) UpkeepLoop(ctx context.Context) {
 	c.loadSpendingCapPolicy(ctx, spendcap.Default())
 	go c.ReferencePricesLoop(ctx)
+	go c.channelDiscoveryLoop(ctx)
 	c.HealthLoop(ctx)
 }
 

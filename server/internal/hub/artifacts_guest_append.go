@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -58,18 +59,18 @@ func artifactGuestAppendWireLimits() assistantwire.ArtifactGuestAppendLimits {
 
 // serveArtifactStateAppend adds one guest-append entry for anyone who reached the page (visitor, owner or previewer).
 // The per-address-per-page rate limit is spent first, so a refused append costs as much as an accepted one.
-func (h *Hub) serveArtifactStateAppend(ctx context.Context, w http.ResponseWriter, r *http.Request, s *db.DB, caller artifactStateCaller, now time.Time) {
-	page := caller.art.ArtifactID
-	if caller.mode == artifactModePreview {
-		page = "preview:" + caller.previewHash
+func (h *Hub) serveArtifactStateAppend(ctx context.Context, w http.ResponseWriter, r *http.Request, s *db.DB, caller artifactrules.Caller, now time.Time) {
+	page := caller.Art().ArtifactID
+	if caller.Mode() == artifactrules.ModePreview {
+		page = "preview:" + caller.PreviewHash()
 	}
-	if wait, ok := h.artifacts.state.take(now, artifactRateKey{key: "append:" + shareSourceKey(r.RemoteAddr) + ":" + page, rate: artifactRateGuestAppend}); !ok {
+	if wait, ok := h.artifacts.state.Take(now, artifactrules.NewRateKey("append:"+shareSourceKey(r.RemoteAddr)+":"+page, artifactrules.RateGuestAppend)); !ok {
 		h.artifactStateRateLimited(w, r, wait)
 		return
 	}
-	if !caller.canAppend() {
+	if !caller.CanAppend() {
 		code := "GUEST_APPEND_DISABLED"
-		if caller.art.OwnerStateLocked {
+		if caller.Art().OwnerStateLocked {
 			code = "STATE_LOCKED"
 		}
 		h.artifactStateErr(w, r, http.StatusForbidden, code, nil)
@@ -99,7 +100,7 @@ func (h *Hub) serveArtifactStateAppend(ctx context.Context, w http.ResponseWrite
 		return
 	}
 	add := db.ArtifactStateAppend{Value: in.Value, By: db.ArtifactStateByOwnerPage, Now: now}
-	if caller.mode == artifactModeVisitor {
+	if caller.Mode() == artifactrules.ModeVisitor {
 		add.By = db.ArtifactStateByGuest
 	}
 	var it db.ArtifactStateItem
@@ -107,12 +108,12 @@ func (h *Hub) serveArtifactStateAppend(ctx context.Context, w http.ResponseWrite
 		if add.Key, err = db.NewArtifactGuestAppendKey(in.Prefix, now); err != nil {
 			break
 		}
-		if caller.mode == artifactModePreview {
+		if caller.Mode() == artifactrules.ModePreview {
 			add.Limits = h.artifactGuestAppendLimits(true)
-			it, err = s.AppendArtifactPreviewState(ctx, caller.previewHash, add)
+			it, err = s.AppendArtifactPreviewState(ctx, caller.PreviewHash(), add)
 		} else {
 			add.Limits = h.artifactGuestAppendLimits(false)
-			it, err = s.AppendArtifactState(ctx, caller.art.Issuer, caller.art.OwnerSubject, caller.art.ArtifactID, add)
+			it, err = s.AppendArtifactState(ctx, caller.Art().Issuer, caller.Art().OwnerSubject, caller.Art().ArtifactID, add)
 		}
 		if !errors.Is(err, db.ErrArtifactStateConflict) {
 			break
@@ -125,7 +126,7 @@ func (h *Hub) serveArtifactStateAppend(ctx context.Context, w http.ResponseWrite
 		h.writeArtifactStateErr(w, r, err, true)
 	default:
 		w.Header().Set("ETag", `"1"`)
-		writeArtifactStateJSON(w, r, http.StatusCreated, artifactStateItemOf(it, false))
+		artifactrules.WriteStateJSON(w, r, http.StatusCreated, artifactStateItemOf(it, false))
 	}
 }
 
@@ -172,7 +173,7 @@ func (h *Hub) handleArtifactsGuestAppendSet(ctx context.Context, caller artifact
 		PendingID:     "st_" + randomHex(12),
 		Issuer:        issuer,
 		OwnerSubject:  ownerSubject,
-		SourceKind:    defaultArtifactSourceKind(p.SourceKind),
+		SourceKind:    artifactrules.DefaultSourceKind(p.SourceKind),
 		SourceManager: caller.storedManagerID(),
 		SourceMachine: strings.TrimSpace(string(p.MachineID)),
 		SourceSession: strings.TrimSpace(string(p.ConversationID)),

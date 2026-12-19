@@ -192,14 +192,18 @@ export interface EngineLeg {
 export interface SessionCapabilities {
   takeover?: { running: boolean; can_resume: boolean; reason?: string };
   claude_takeover?: { running: boolean; can_resume: boolean; reason?: string };
+  /** Unified takeover mechanism hint when advertised by a newer hub/driver (proto.DriverTakeoverKind). */
+  takeover_kind?: DriverTakeoverKind;
   read?: boolean;
   send?: boolean;
   interrupt?: boolean;
   queue_edit?: boolean;
   queue_send_now?: boolean;
   approve?: boolean;
-  /** This session can receive replies to its native Codex async questions. */
+  /** This session can receive replies to its native async questions. */
   answer_questions?: boolean;
+  /** Native async question capability hint; absent falls back to descriptor/legacy Codex predicate. */
+  native_async_question?: boolean;
   terminal?: boolean;
   attach?: boolean;
   /** Whether the runtime explicitly supports session model changes. */
@@ -527,6 +531,8 @@ export interface Session {
   is_subagent?: boolean;
   /** Introduced by an agent or Persona manager rather than opened directly by the user. */
   agent_introduced?: boolean;
+  /** Manager decision for the selective Unread list only. */
+  background_unread?: boolean;
   /** The listed session this child folds under (an Agent another Agent started: a Codex subagent, an Agent a Paseo Agent
    *  created, or an A2A subagent), set by the hub's manager (docs/protocol/protocol.md "Session hierarchy", #5120): the
    *  web never lists or counts it on its own, and draws it under that session. */
@@ -630,6 +636,8 @@ export interface Session {
   pending_input?: boolean;
   /** Optional server-owned Conversation Topics rollup (#18847 Phase 2); omitted when no board exists or unavailable. */
   topic_summary?: ConversationTopicSummary;
+  /** Optional driver capability descriptor attached by a newer hub; omitted on older hubs. */
+  driver?: DriverDescriptorWire;
 }
 
 /** Lightweight Conversation Topics rollup attached to an assistant conversation row when a durable board exists
@@ -855,6 +863,12 @@ export interface FoldToolView {
   view: Record<string, unknown>;
 }
 
+/** One category count inside a server-side background fold (proto.FoldCategoryCount). */
+export interface FoldCategoryCount {
+  kind: string;
+  count: number;
+}
+
 /** What model requests used (proto.TokenUsage): tokens by kind, `in` without the cache; `cache_write_1h` is the part of
  *  `cache_write` written for an hour; `fast`: Claude Code's fast speed. Entries with the same `id` (and model) are one
  *  report, counted once. */
@@ -911,7 +925,7 @@ export interface Item {
   narration?: boolean;
   codex_heartbeat_quiet?: boolean;
   task?: TaskNote;
-  fold?: { items: number; tools: number; thoughts: number; until?: string; through_seq: number; through_id?: string; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; plan_snapshot?: PlanSnapshot; latest_thinking?: Item; supervision_user?: boolean; changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
+  fold?: { items: number; tools: number; thoughts: number; until?: string; through_seq: number; through_id?: string; scope?: "work" | "background" | (string & {}); rounds?: number; categories?: FoldCategoryCount[]; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; plan_snapshot?: PlanSnapshot; latest_thinking?: Item; supervision_user?: boolean; changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
   /** Out-of-band declarative UI views returned by a tool call (#14730); never sent to model runtimes. */
   tool_views?: unknown[];
   image?: { mime: string; data?: string; lazy?: boolean; size?: number; width?: number; height?: number; version?: string; source_machine?: string };
@@ -1319,6 +1333,8 @@ export interface Interaction {
   message_preview?: ApprovalMessagePreview;
   /** The manager proved this shell card's command only reads (`docs/protocol/protocol.md`, "Read-only commands"). */
   read_only_command?: boolean;
+  /** Asked only because its computer did not confirm every path this read-only command reads is in its workspace (`docs/protocol/protocol.md`, "Read-only commands"). */
+  read_paths_unconfirmed?: boolean;
   /** A trusted connector gate marked this as an outward write on behalf of the owner. */
   outward_write?: boolean;
   /** The decision class from a trusted server-produced card. Older servers can omit it. */
@@ -1480,6 +1496,139 @@ export interface Launcher {
   /** A Persona-managed provider pi on this computer can use too (docs/integrations/pi.md "Persona's model providers");
    *  absent for every other launcher and from an older hub. */
   pi?: boolean;
+  /** Optional driver capability descriptor for this launcher's family (proto.Launcher.Driver); omitted by older hubs. */
+  driver?: DriverDescriptorWire;
+}
+
+/** Closed canonical driver families on the descriptor wire (proto.DriverFamily); unknown values degrade cleanly. */
+export type DriverFamily = "" | "claude" | "codex" | "agy" | "traex" | (string & {});
+
+/** Closed driver mechanism vocabulary (proto.DriverProtocol); unknown values degrade cleanly. */
+export type DriverProtocol = "" | "cli" | "app-server" | "acp" | (string & {});
+
+/** Closed Persona permission-mode vocabulary on the descriptor wire (proto.DriverPermissionMode). */
+export type DriverPermissionMode = "" | "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | (string & {});
+
+/** Closed effort-level union advertised by built-in drivers (proto.DriverEffortLevel). */
+export type DriverEffortLevel = "" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | (string & {});
+
+export type DriverIconKind = "builtin" | "extension" | "url" | (string & {});
+
+export interface DriverIconWire {
+  kind?: DriverIconKind;
+  key?: string;
+  path?: string;
+}
+
+export interface DriverBrandWire {
+  accent?: string;
+  glyph?: string;
+}
+
+export interface DriverModeMappingWire {
+  permission?: Record<string, string>;
+  effort?: Record<string, string>;
+}
+
+export interface DriverUsesWire {
+  interactive_session?: boolean;
+  hosted_assistant?: boolean;
+  model_invocation?: boolean;
+  model_discovery?: boolean;
+  health_probe?: boolean;
+  terminal_pane?: boolean;
+  resume_session?: boolean;
+}
+
+export interface DriverDispatchWire {
+  native_inbox?: boolean;
+  native_review?: boolean;
+  companion?: boolean;
+  headless?: boolean;
+  needs_assistant_backend?: boolean;
+  chat_modes?: boolean;
+}
+
+export interface DriverRuntimeWire {
+  wire_protocols?: string[];
+  effort_via?: string;
+  live_switch?: string[];
+  resume_across_channel?: boolean;
+  model_families?: string[];
+  managed?: boolean;
+}
+
+export interface DriverBehaviorsWire {
+  first_message_direct_start?: boolean;
+  rewind?: boolean;
+  fork?: boolean;
+  run_here?: boolean;
+  terminal_claim?: boolean;
+  transcript_kinds?: string[];
+  history?: boolean;
+  checkpoint?: boolean;
+  assistant?: boolean;
+  model_run?: boolean;
+  model_catalog?: boolean;
+  usage_reader?: boolean;
+  hook_install?: boolean;
+}
+
+export type DriverTakeoverKind = "claude" | "codex" | "driver" | (string & {});
+
+export interface DriverTakeoverWire {
+  supported?: boolean;
+  kind?: DriverTakeoverKind;
+}
+
+export type DriverAttestation = "none" | "pid-lineage" | "verified-companion" | "sandbox-relay" | (string & {});
+
+export interface DriverOriginWire {
+  inbox_policy?: boolean;
+  attestation?: DriverAttestation;
+}
+
+export type DriverPackageKind = "builtin" | "extension" | (string & {});
+
+export interface DriverPackageWire {
+  kind?: DriverPackageKind;
+  name?: string;
+  version?: string;
+  path?: string;
+}
+
+/** Optional wire projection of an agent driver's capability descriptor (proto.DriverDescriptorWire). */
+export interface DriverDescriptorWire {
+  version?: number;
+  family?: DriverFamily;
+  protocol?: DriverProtocol;
+  ext_id?: string;
+  runtime_id?: string;
+
+  display_name?: string;
+  aliases?: string[];
+  icon?: DriverIconWire;
+  brand?: DriverBrandWire;
+  search_terms?: string[];
+
+  permission_modes?: DriverPermissionMode[];
+  refuses_start_permission_modes?: boolean;
+  chat_permission_modes?: DriverPermissionMode[];
+  inbox_permission_modes?: DriverPermissionMode[];
+  effort_levels?: DriverEffortLevel[];
+  default_effort?: DriverEffortLevel;
+  allow_auto_effort?: boolean;
+  mode_mapping?: DriverModeMappingWire;
+
+  uses?: DriverUsesWire;
+  dispatch?: DriverDispatchWire;
+  runtime?: DriverRuntimeWire;
+  behaviors?: DriverBehaviorsWire;
+
+  takeover?: DriverTakeoverWire;
+  origin_attestation?: DriverOriginWire;
+  guest_isolation?: boolean;
+  package?: DriverPackageWire;
 }
 
 /** A launcher's health record on one computer (#1643). */
@@ -1562,6 +1711,26 @@ export interface FormerMain {
 /** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
 export type UILabChoice = boolean | null;
 
+/** How early an assistant turns on new features (docs/architecture/feature-channels.md). */
+export type FeatureChannel = "stable" | "beta" | "dev";
+
+/** Where a feature with a Labs discovery window is presented for the manager's projected calendar day. */
+export type FeatureDisplayPlacement = "labs" | "advanced";
+
+/** What the manager decides for one registered feature on GET /api/v1/assistant, while it names `feature_channels`. */
+export interface FeatureDecision {
+  id: string;
+  stage: "dev" | "beta" | "stable" | "deprecated";
+  effective: boolean;
+  source: "lock" | "dependency" | "override" | "file_default" | "kept_previous" | "channel";
+  /** Omitted by managers from before it: read as "none". */
+  cost?: "model" | "none";
+  /** Omitted by older managers or features without a Labs discovery window. */
+  display_placement?: FeatureDisplayPlacement;
+  /** Named advanced settings destination (for example, "appearance.sidebar-keep-place" or "agents.highlights"). */
+  settings_target?: string;
+}
+
 /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
 export interface GitHubAuthStatus {
   state: "ready" | "missing" | "error";
@@ -1585,6 +1754,10 @@ export interface AssistantInfo extends TodoReadMetadata {
   code_projects?: UILabChoice;
   /** Hide the pinned Focused/Full log switch bar in direction conversations (#33228); null until a choice is saved. */
   hide_leader_view_bar?: UILabChoice;
+  /** The feature channel and what it decides; omitted by managers without `feature_channels`. */
+  feature_channel?: FeatureChannel;
+  features?: FeatureDecision[];
+  feature_channel_changes?: Partial<Record<FeatureChannel, { on: string[]; off: string[] }>>;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
   dictation_transcription_mode?: "auto" | "hub" | "device";

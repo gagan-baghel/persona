@@ -104,26 +104,10 @@ func readCatalog(t *testing.T, h *Hub, query string) sessionCatalog {
 // awaitAsks waits until no ask of a directory's computer is out, by the channels the asks close: no polling.
 func awaitAsks(t *testing.T, h *Hub) {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
-	for {
-		var out []chan struct{}
-		h.origins.mu.Lock()
-		for _, e := range h.origins.entries {
-			if e.asking != nil {
-				out = append(out, e.asking)
-			}
-		}
-		h.origins.mu.Unlock()
-		if len(out) == 0 {
-			return
-		}
-		for _, done := range out {
-			select {
-			case <-done:
-			case <-deadline:
-				t.Fatal("an ask never ended")
-			}
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !h.origins.WaitForAsks(ctx) {
+		t.Fatal("an ask never ended")
 	}
 }
 
@@ -421,7 +405,7 @@ func TestSessionCatalogForAnExtensionAsksNoComputer(t *testing.T) {
 // A computer that takes its time: the catalog answers with folders for now and says so, then with the repository.
 func TestSessionCatalogIsPendingWhileAComputerAnswers(t *testing.T) {
 	h := newTestHub(t)
-	h.origins.wait = 20 * time.Millisecond
+	h.origins.Wait = 20 * time.Millisecond
 	hold := make(chan struct{})
 	node := &catalogNode{origins: map[string]string{"/code/app": "git.example.com/team/app"}, hold: hold}
 	catalogMachine(h, "mac", node, proto.Session{SessionID: "a1", Cwd: "/code/app", RepoRoot: "/code/app"})
@@ -446,7 +430,7 @@ func TestPlaceOriginsAgeAndRetry(t *testing.T) {
 	h := newTestHub(t)
 	now := time.Unix(10_000, 0)
 	var clock sync.Mutex
-	h.origins.now = func() time.Time { clock.Lock(); defer clock.Unlock(); return now }
+	h.origins.Now = func() time.Time { clock.Lock(); defer clock.Unlock(); return now }
 	advance := func(d time.Duration) { clock.Lock(); now = now.Add(d); clock.Unlock() }
 	node := &catalogNode{origins: map[string]string{"/code/app": "git.example.com/team/app"}, gone: map[string]bool{"/code/gone": true}}
 	m := catalogMachine(h, "mac", node,

@@ -2280,7 +2280,8 @@ struct StarterComposer: View {
                 dialing
                     .transition(.opacity)
             } else if let shell {
-                ShellComposerBar(placeholder: placeholder ?? String(localized: "Ask \(model.assistantShownName)"), text: textBinding, selection: $selection,
+                ShellComposerBar(placeholder: placeholder ?? String(localized: "Ask \(model.assistantShownName)"),
+                                 showsFieldHoldPrompt: placeholder == nil, text: textBinding, selection: $selection,
                                  focused: {
                                      #if os(iOS)
                                      $shellFocused
@@ -2861,6 +2862,16 @@ struct StarterModesMenu: View, Equatable {
                     }
                     ForEach(starter.launchers) { l in
                         launcherMenu(l, current: current)
+                    }
+                }
+            }
+            if !starter.unavailable.isEmpty {
+                // What cannot run here, with the hub's reason, as the running chat's model sheet lists them: a menu draws a
+                // row that is not a control gray and unselectable, and reads only its first Text, so one carries both lines.
+                Section(String(localized: "Unavailable here")) {
+                    ForEach(starter.unavailable) { item in
+                        Label { Text(verbatim: "\(item.title)\n\(item.reason)") } icon: { ThemedIcon(Theme.Icon.locked) }
+                            .accessibilityIdentifier("starterModel.unavailable.\(item.name)")
                     }
                 }
             }

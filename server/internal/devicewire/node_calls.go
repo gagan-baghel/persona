@@ -32,6 +32,9 @@ var (
 // SessionsListReply is a node's answer to sessions.list. Fields a newer node adds are ignored.
 type SessionsListReply struct {
 	Sessions []proto.Session `json:"sessions"`
+	// Incomplete is true when the node built this list while a source (such as a Codex home scan or a ready
+	// runtime that has not yet pushed its initial list) was unavailable. Older nodes omit it.
+	Incomplete bool `json:"incomplete,omitempty"`
 	// PersonaFilter is the Persona-only filter's accounting for this inventory (newer nodes); nil on older nodes or
 	// when the node did not attach it.
 	PersonaFilter *PersonaFilterCounts `json:"persona_filter,omitempty"`

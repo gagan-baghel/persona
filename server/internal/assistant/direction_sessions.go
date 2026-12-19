@@ -114,8 +114,6 @@ func (s *Service) directionSessionRoutes() {
 	s.handle("GET /api/v1/assistant/directions/{id}", s.serveDirectionRead)
 }
 
-func directionTarget(raw json.RawMessage) (*string, error) { return convpins.DirectionTarget(raw) }
-
 type directionAsk struct {
 	key     [2]string
 	target  *string
@@ -353,8 +351,8 @@ func (s *Service) directionHiddenFromExtension(ctx context.Context, id string, r
 			if s.trackPolicy(ctx, runSpace(c)).HideFromExtensions {
 				return true
 			}
-			if s.isLogicalOfflineRow(c) {
-				sp, spKnown := s.logicalRowSpace(ctx, c)
+			if s.logicalHistory().IsLogicalOfflineRow(c) {
+				sp, spKnown := s.logicalHistory().LogicalRowSpace(ctx, c)
 				return !spKnown || s.trackPolicy(ctx, sp).HideFromExtensions
 			}
 			return false
@@ -375,8 +373,8 @@ func (s *Service) directionSessionHiddenFromExtension(ctx context.Context, machi
 		if s.trackPolicy(ctx, runSpace(*live)).HideFromExtensions {
 			return true
 		}
-		if s.isLogicalOfflineRow(*live) {
-			sp, spKnown := s.logicalRowSpace(ctx, *live)
+		if s.logicalHistory().IsLogicalOfflineRow(*live) {
+			sp, spKnown := s.logicalHistory().LogicalRowSpace(ctx, *live)
 			if !spKnown || s.trackPolicy(ctx, sp).HideFromExtensions {
 				return true
 			}

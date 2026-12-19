@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/owndb"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -293,7 +293,7 @@ func watchTools(ctx context.Context, p *rpc.Peer, dir string, start time.Time, b
 	call := func(i int, at time.Duration, revision string, timeout time.Duration) string {
 		q, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		req := mcpcatalog.Query(nil, sessionID(1, 100+i), false, false)
+		req := localext.Query(nil, sessionID(1, 100+i), false, false)
 		req.Revision = revision
 		var out assistantwire.MCPToolsReply
 		err := p.Call(q, assistantwire.NodeMCPTools, req, &out)

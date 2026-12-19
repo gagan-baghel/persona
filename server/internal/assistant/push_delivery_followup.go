@@ -89,15 +89,6 @@ func (s *Service) deliveryFollowupTurnStarted(session string, newTurn bool) {
 	}
 }
 
-func (s *Service) deliveryFollowupTurnEnded(session string) {
-	if session == "" {
-		return
-	}
-	s.notifs.mu.Lock()
-	delete(s.notifs.followupTurns, session)
-	s.notifs.mu.Unlock()
-}
-
 func (s *Service) clearDeliveryFollowupTurn(session string) {
 	if session == "" {
 		return

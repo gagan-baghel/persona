@@ -35,7 +35,7 @@ func TestAdminManagersRoster(t *testing.T) {
 	// Seed the accepted hello and app-only inbox count without opening a socket.
 	h.bus.current = map[string]*busConn{builtin: {
 		presence:      busPresence{ID: builtin, Role: bus.RoleManager, Host: "local.example.org", Version: "1.2.3"},
-		inboxNeedsYou: new(3),
+		inboxNeedsYou: inboxCounts{Count: new(3)},
 	}}
 	in := signedIn(t, mux, ip4(192, 168, 1, 20)+":1")
 	requireAdminManagerRoster(t, in, `{"managers":[`+

@@ -116,7 +116,7 @@ async function open(stored: string | undefined, ui: "sidebar" | "settings", feat
   page.openStartPage();
   const node =
     ui === "sidebar"
-      ? createElement((await import("./Sidebar")).Sidebar, { route: router.parse(location.pathname), onSearch() {}, onNewAgent() {} })
+      ? createElement((await import("./shell/navigation/Sidebar")).Sidebar, { route: router.parse(location.pathname), onSearch() {}, onNewAgent() {} })
       : createElement((await import("./settings/StartPage")).StartPageGroup);
   const root = createRoot(host);
   act(() => root.render(node));
@@ -144,7 +144,7 @@ beforeAll(async () => {
     import("../lib/start-page"),
     import("../lib/store"),
     import("../lib/router"),
-    import("./Sidebar"),
+    import("./shell/navigation/Sidebar"),
     import("./settings/StartPage"),
   ]);
 }, 60_000);

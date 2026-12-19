@@ -556,9 +556,14 @@ func (s *Service) stagePRExclusions(ctx context.Context, todoID string) (map[str
 	return s.prExclusions(ctx, todoID, bound)
 }
 
-func (s *Service) stagePRDelivers(ctx context.Context, todoID, prURL string) bool {
-	excluded, err := s.stagePRExclusions(ctx, todoID)
-	return err == nil && !excluded[normalizePRKey(prURL)]
+// stagePRDelivers says task id delivers the PR at url: its stage follows it and its roles read and do not exclude it.
+func (s *Service) stagePRDelivers(ctx context.Context, id, url string) bool {
+	delivers, _ := s.stageDelivery(ctx, id, url)
+	return delivers
+}
+func (s *Service) stageDelivery(ctx context.Context, id, url string) (bool, error) {
+	excluded, err := s.stagePRExclusions(ctx, id)
+	return err == nil && !excluded[normalizePRKey(url)] && s.stageFollows(id, url), err
 }
 
 func prConflictSignal(todoID, url, head string) superviseSignal {
@@ -607,13 +612,8 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 		return err
 	}
 	in, roleErr := s.runtimeInputs(ctx, current.ID)
-	if in.excluded[normalizePRKey(status.URL)] || roleErr != nil && isExternalParkPR {
-		if isExternalParkPR {
-			return s.applyExternalParkOnlyPRStatus(ctx, current, held, status)
-		}
-		return nil
-	}
-	if current.PRURL != status.URL && !slices.Contains(current.PRs, status.URL) {
+	if in.excluded[normalizePRKey(status.URL)] || roleErr != nil && isExternalParkPR ||
+		current.PRURL != status.URL && !slices.Contains(current.PRs, status.URL) {
 		if isExternalParkPR {
 			if err := s.applyExternalParkOnlyPRStatus(ctx, current, held, status); err != nil {
 				return err
@@ -753,7 +753,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 	}
 	isExternalParkPR := externalParkPRURL(held) != "" && externalParkPRURL(held) == triageNormalizePRURL(status.URL)
 	bound, err := s.todoRepositoryBindings(ctx, t.ID)
-	excluded := nonDeliveryPRKeys(bound)
+	excluded := repository.ExcludedPRKeys(bound, nil, normalizePRKey)
 	if err == nil {
 		excluded, err = s.prExclusions(ctx, t.ID, bound)
 	}
@@ -773,7 +773,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 	// status claim retries ingestion failures instead of losing the event.
 	parkedRoute := parkedPREvent(todoParking(t), status) && parkedPREvent(held, status) &&
 		todoParking(t).At.Equal(held.At)
-	if !parkedRoute {
+	if !parkedRoute && !claim.ExternalOnly {
 		if err := s.publishReviewConflict(ctx, t.ID, status); err != nil {
 			return err
 		}
@@ -812,15 +812,8 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		}
 		wakeErr = errors.Join(wakeErr, s.enqueuePRStatusWake(ctx, g, fallback, covers...))
 	}
-	if claim.ExternalOnly {
-		if (externalParkAcceptsStatus(t, held, status) || t.Supervision.externalPRWakeFrom(held, status)) &&
-			!needsUserWakeEligible(t) && (parkedPREvent(held, status) || s.prEventsRouteToAgentOn(ctx)) {
-			routes, err = s.routePREvents(ctx, t, todoStage{}, held, eventStatus)
-			if err != nil {
-				return err
-			}
-		}
-		_, err := s.applyExternalParkPRStatus(ctx, t, held, status, routes.conflict || inboxConflict, routes.review, wake)
+	if claim.ExternalOnly { // a PR the task only waits on: nothing goes to its Agent, the requested event wakes the park
+		_, err := s.applyExternalParkPRStatus(ctx, t, held, status, false, false, false, wake)
 		return errors.Join(err, wakeErr)
 	}
 
@@ -843,7 +836,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		externalParkWoke := false
 		if isExternalParkPR {
 			var err error
-			externalParkWoke, err = s.applyExternalParkPRStatus(ctx, t, held, status, routes.conflict || inboxConflict, routes.review, wake)
+			externalParkWoke, err = s.applyExternalParkPRStatus(ctx, t, held, status, true, routes.conflict || inboxConflict, routes.review, wake)
 			if err != nil {
 				return err
 			}
@@ -913,7 +906,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 			}
 		}
 	}
-	if terminal && t.PRURL != "" && stageIndex(t.Stage) < stageIndex("merge") && len(prerequisiteMergedPRs(t, bound)) > 0 {
+	if terminal && t.PRURL != "" && stageIndex(t.Stage) < stageIndex("merge") && len(prerequisiteMergedPRsExcept(t, bound, excluded)) > 0 {
 		s.setTaskStageOn(ctx, t.ID, "merge", "", "", false, t.PRURL)
 	}
 	if terminal {
@@ -1010,7 +1003,7 @@ func parkWaitsOnPR(r *TaskReview, urls ...string) bool {
 			return false
 		}
 		source := taskapp.PRObjectURL(e.URL)
-		if source == "" || ciPRURL.FindString(source) != source && !otherReviewLink(source) { // the PR itself (#24499); other hosts: code_host.go
+		if source == "" || ciPRURL.FindString(source) != source && !repository.OtherReviewLink(source) { // the PR itself (#24499); other hosts: code_host.go
 			return false
 		}
 		return slices.ContainsFunc(urls, func(u string) bool { return triageNormalizePRURL(u) == source })

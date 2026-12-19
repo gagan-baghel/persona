@@ -523,15 +523,12 @@ func TestCCPluginPermissionLongPollRenewalAndDecisions(t *testing.T) {
 	}
 	// Resolve in the gap between renewal polls; the next poll must immediately return the cached decision.
 	close(release)
-	key := ccPluginPermID{sessionID: sidA, pid: os.Getpid(), reqID: "req-bash-renew"}
 	waitFor(t, "perm entry settled", func() bool {
-		n.ccPlugins.mu.Lock()
-		e := n.ccPlugins.perms[key]
-		n.ccPlugins.mu.Unlock()
+		e := n.ccPlugins.permEntryForTest(sidA, os.Getpid(), "req-bash-renew")
 		if e == nil {
 			return false
 		}
-		_, _, done := e.outcome()
+		_, _, done := e.Outcome()
 		return done
 	})
 	status, out := pluginPost(t, c, "permission", permReq)
@@ -1025,9 +1022,7 @@ func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly
 }
 
 func TestCCPluginPermissionIdleAbandonmentCancelsCard(t *testing.T) {
-	oldIdle := ccPluginPermIdleTTL
-	ccPluginPermIdleTTL = 120 * time.Millisecond
-	t.Cleanup(func() { ccPluginPermIdleTTL = oldIdle })
+	t.Cleanup(setPermIdleTTLForTest(120 * time.Millisecond))
 
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)

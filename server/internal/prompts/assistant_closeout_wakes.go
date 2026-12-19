@@ -122,3 +122,20 @@ type CoveredByDoneWake struct {
 func RenderCoveredByDoneWake(w CoveredByDoneWake) string {
 	return render("assistant/covered_by_done", w)
 }
+
+// CoveredByHealthWake is the de-duplicated health revisit emitted when the task carrying other
+// tasks' work stays non-terminal without progress past the conservative bound (#31238 follow-up).
+type CoveredByHealthWake struct {
+	Language    string
+	SourceID    string
+	SourceTitle string
+	TargetID    string
+	TargetTitle string
+	Reason      string // long_park or no_progress
+	Hours       int
+}
+
+// RenderCoveredByHealthWake renders the covered-by health revisit text.
+func RenderCoveredByHealthWake(w CoveredByHealthWake) string {
+	return render("assistant/covered_by_health", w)
+}

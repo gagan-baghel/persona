@@ -241,15 +241,21 @@ func upsertRows(rows []db.SearchItemRow, items []db.SearchItemRow, deleteFrom in
 }
 
 func (m *memIndexStore) PutSearchPage(ctx context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
-	return m.putPage(ctx, false, machine, session, history, afterSeq, prefixHash, items)
+	return m.putPage(ctx, false, "", machine, session, history, afterSeq, prefixHash, items)
 }
 
-func (m *memIndexStore) PutSearchStagePage(ctx context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
-	return m.putPage(ctx, true, machine, session, history, afterSeq, prefixHash, items)
+func (m *memIndexStore) PutSearchStagePage(ctx context.Context, generation, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
+	return m.putPage(ctx, true, generation, machine, session, history, afterSeq, prefixHash, items)
 }
 
-func (m *memIndexStore) putPage(ctx context.Context, stage bool, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
+func (m *memIndexStore) putPage(ctx context.Context, stage bool, generation, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
 	m.mu.Lock()
+	if stage {
+		if m.rebuild == nil || m.rebuild.Generation != generation {
+			m.mu.Unlock()
+			return db.ErrSearchRebuildStale
+		}
+	}
 	if m.putDelay > 0 {
 		delay := m.putDelay
 		m.mu.Unlock()
@@ -286,16 +292,19 @@ func (m *memIndexStore) putPage(ctx context.Context, stage bool, machine, sessio
 }
 
 func (m *memIndexStore) PruneSearchTail(ctx context.Context, machine, session, history string, divergeSeq int, prefixHash string) error {
-	return m.pruneTail(false, machine, session, history, divergeSeq, prefixHash)
+	return m.pruneTail(false, "", machine, session, history, divergeSeq, prefixHash)
 }
 
-func (m *memIndexStore) PruneSearchStageTail(ctx context.Context, machine, session, history string, divergeSeq int, prefixHash string) error {
-	return m.pruneTail(true, machine, session, history, divergeSeq, prefixHash)
+func (m *memIndexStore) PruneSearchStageTail(ctx context.Context, generation, machine, session, history string, divergeSeq int, prefixHash string) error {
+	return m.pruneTail(true, generation, machine, session, history, divergeSeq, prefixHash)
 }
 
-func (m *memIndexStore) pruneTail(stage bool, machine, session, history string, divergeSeq int, prefixHash string) error {
+func (m *memIndexStore) pruneTail(stage bool, generation, machine, session, history string, divergeSeq int, prefixHash string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if stage && (m.rebuild == nil || m.rebuild.Generation != generation) {
+		return db.ErrSearchRebuildStale
+	}
 	k := searchKey{machine, session}
 	table, cursors := m.active, m.activeCur
 	if stage {
@@ -1360,7 +1369,7 @@ func TestStagedSwapDiscardsPartialStageAndKeepsCompleteLiveIndex(t *testing.T) {
 	partial := db.SearchItemRow{Seq: 1, ItemID: "o1#0", Role: "user", Body: "partialofflineword", Folded: "partialofflineword"}
 	partial.Checksum = db.SearchRowChecksum(partial.Seq, partial.ItemID, partial.Role, partial.Body, partial.Folded)
 	partial.PrefixHash = db.SearchPrefixHash("", partial.Checksum)
-	if err := st.PutSearchStagePage(t.Context(), "server", "offline", "h2", 1, partial.PrefixHash, []db.SearchItemRow{partial}); err != nil {
+	if err := st.PutSearchStagePage(t.Context(), st.rebuild.Generation, "server", "offline", "h2", 1, partial.PrefixHash, []db.SearchItemRow{partial}); err != nil {
 		t.Fatal(err)
 	}
 	runSweeps(t, c, func() bool { return st.swaps == 1 })

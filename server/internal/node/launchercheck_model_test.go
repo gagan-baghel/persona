@@ -137,10 +137,10 @@ echo "OK"
 		n.home = home
 		t.Cleanup(n.closeAgyModelRunPool)
 		const inst = "builtin-probe-wrapper"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = inst
-		n.runtimeHost.agy.bin = wrapper
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = inst
+		n.runtimeHost.agy().bin = wrapper
+		n.runtimeHost.agy().mu.Unlock()
 		host := dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
 			"agent":    "agy",

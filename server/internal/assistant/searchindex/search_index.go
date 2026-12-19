@@ -435,6 +435,18 @@ func (s *Component) searchSweep(ctx context.Context) time.Duration {
 		}
 		k := searchKey{d.c.MachineID, d.c.SessionID}
 		cur, done, err := s.searchRead(ctx, st, d.c, d.cur, d.backup)
+		if err != nil && errors.Is(err, db.ErrSearchRebuildStale) {
+			// A staged write/prune was fenced because a newer rebuild/reset/swap replaced the generation. Drop the
+			// loaded view so the next sweep reloads the current generation and its cursors instead of retrying stale.
+			s.host.Logf("assistant: search index: staged write refused: rebuild generation changed; reloading")
+			s.search.mu.Lock()
+			s.search.loaded = false
+			s.search.rebuild, s.search.rebuildGen = false, ""
+			s.search.mu.Unlock()
+			next = 0
+			hadError = true
+			break
+		}
 		var failClass int
 		var failRefusal string
 		if err != nil && !errors.Is(err, errSearchYielded) && !errors.Is(err, errSearchBudget) {

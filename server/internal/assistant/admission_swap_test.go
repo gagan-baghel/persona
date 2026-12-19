@@ -4,11 +4,9 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -20,16 +18,6 @@ func swapSample(d *resourceDevs, memUsed, swapUsed, swapTotal int64) {
 	s := admissionSample(1.0, 16*gib, memUsed, 2)
 	s.SwapUsed, s.SwapTotal = swapUsed, swapTotal
 	d.samples["busy"] = s
-}
-
-// pinAdmission replaces the cached assistant.admission setting with raw, written as the owner would write it.
-func pinAdmission(t *testing.T, s *Service, raw string) {
-	t.Helper()
-	var cfg AdmissionSettings
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	s.admission.cached, s.admission.at = &cfg, time.Now()
 }
 
 func swapRefusal(s *Service, percent int, used, total, available int64) string {
@@ -57,7 +45,7 @@ func TestAdmissionSwapSetting(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s, _, d := admissionHub(t)
 			healthyIdle(d)
-			pinAdmission(t, s, c.setting)
+			useAdmissionSettings(t, s, c.setting)
 			swapSample(d, 13*gib, c.swapUsed, 10*gib)
 			_, err := s.admitTaskStart(context.Background(), admissionPlanTask("busy", machineFixed))
 			if c.refused != (err != nil) {
@@ -123,7 +111,7 @@ func TestAdmissionSwapDarwinSetting(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s, _, d := admissionHub(t)
 			healthyIdle(d)
-			pinAdmission(t, s, c.setting)
+			useAdmissionSettings(t, s, c.setting)
 			free := 3 * gib
 			if c.memTotal >= 36*gib {
 				free = 6 * gib
@@ -166,9 +154,9 @@ func TestAdmissionDarwinLoadAndMemoryDefaults(t *testing.T) {
 	}
 	d.samples["busy"] = admissionSample(1.0, 16*gib, 125*gib/10, 1) // 3.5 GiB free
 	check("4.0 GiB")
-	pinAdmission(t, s, `{"machines":{"busy":{"min_memory_bytes":2147483648}}}`)
+	useAdmissionSettings(t, s, `{"machines":{"busy":{"min_memory_bytes":2147483648}}}`)
 	check("")
-	pinAdmission(t, s, `{}`)
+	useAdmissionSettings(t, s, `{}`)
 	for _, osName := range []string{"linux", "windows", ""} {
 		setOS("busy", osName)
 		check("")

@@ -214,9 +214,21 @@ func WithSupervisedLinkEdit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, supervisedLinkEdit{}, true)
 }
 
+type deliveryReleaseKeysKey struct{}
+
+// WithDeliveryReleaseKeys attaches live-host canonical URL keys authorizing the
+// narrow closed-superseded-PR/issue demotion. The keys are built outside the
+// write transaction by the assistant layer; the store only applies the pure rule.
+func WithDeliveryReleaseKeys(ctx context.Context, keys map[string]bool) context.Context {
+	return context.WithValue(ctx, deliveryReleaseKeysKey{}, keys)
+}
+
 func checkLinkEdit(ctx context.Context, before, after []repository.TaskRepository) error {
 	if ctx.Value(supervisedLinkEdit{}) == nil {
 		return nil
+	}
+	if keys, ok := ctx.Value(deliveryReleaseKeysKey{}).(map[string]bool); ok && len(keys) > 0 {
+		return repository.PreserveDeliveryWithProof(before, after, keys)
 	}
 	return repository.PreserveDelivery(before, after)
 }
@@ -346,6 +358,21 @@ func (d *Store) updateTodoRepositoryLink(ctx context.Context, id, canonicalURL s
 	return out, err
 }
 
+// DeliveryReleaseKeys reads the task's current delivery links and asks read for
+// each one's live host state, returning the canonical keys the release rule
+// authorizes. It runs no write.
+func (d *Store) DeliveryReleaseKeys(ctx context.Context, id string, read func(context.Context, string) (repository.ReviewStatus, error)) (map[string]bool, error) {
+	set, err := d.TodoRepositories(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	links := make([]repository.TaskLink, 0, 8)
+	for _, row := range set.Repositories {
+		links = append(links, row.Links...)
+	}
+	return repository.BuildDeliveryReleaseKeys(ctx, links, read), nil
+}
+
 func repositoryURLs(rows []repository.TaskRepository) []string {
 	urls := []string{}
 	for _, row := range rows {
@@ -365,6 +392,32 @@ func (d *Store) TodoRepositoryLinkReceipts(ctx context.Context, id string) ([]st
 		return nil, nil
 	}
 	return urls, err
+}
+
+// ListTodoRepositoryLinkReceipts is TodoRepositoryLinkReceipts for the named to-dos in one query. A to-do without a
+// receipt row has no entry.
+func (d *Store) ListTodoRepositoryLinkReceipts(ctx context.Context, ids []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT todo_id, seen_urls FROM todo_repository_link_receipts WHERE todo_id = ANY($1)`, ids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var urls []string
+			if err := rows.Scan(&id, &urls); err != nil {
+				return err
+			}
+			out[id] = urls
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 func rememberTodoRepositoryLinksTx(ctx context.Context, tx pgx.Tx, id string, urls []string, legacy bool) error {

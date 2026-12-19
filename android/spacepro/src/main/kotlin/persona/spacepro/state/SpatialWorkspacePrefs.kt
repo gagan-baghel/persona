@@ -28,6 +28,8 @@ data class SpatialWorkspaceSnapshot(
     val activeAssistantSessionKey: SessionKey? = null,
     val selectedMachineId: String? = null,
     val agentFilter: AgentQuickFilter? = null,
+    val activePreset: SpatialDeskPresetKind? = null,
+    val primaryDestination: PrimaryDestination? = null,
 ) {
     /** Normalized distinct detached agent list bounded to [MAX_DETACHED_AGENTS]. */
     val normalizedDetachedKeys: List<SessionKey>
@@ -46,7 +48,9 @@ data class SpatialWorkspaceSnapshot(
             sidebarCollapsed != null ||
             activeAssistantSessionKey != null ||
             !selectedMachineId.isNullOrBlank() ||
-            agentFilter != null
+            agentFilter != null ||
+            activePreset != null ||
+            primaryDestination != null
 
     companion object {
         const val MAX_DETACHED_AGENTS = 4
@@ -100,6 +104,8 @@ object SpatialWorkspacePrefs {
         }
         snapshot.selectedMachineId?.trim()?.takeIf(String::isNotEmpty)?.let { put("selected_machine_id", it) }
         snapshot.agentFilter?.let { put("agent_filter", it.name) }
+        snapshot.activePreset?.let { put("active_preset", it.name) }
+        snapshot.primaryDestination?.let { put("primary_destination", it.name) }
     }.toString()
 
     fun decode(raw: String?): SpatialWorkspaceSnapshot? {
@@ -139,6 +145,12 @@ object SpatialWorkspacePrefs {
         val agentFilter = obj.stringField("agent_filter")?.let { name ->
             AgentQuickFilter.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
         }
+        val activePreset = obj.stringField("active_preset")?.let { name ->
+            SpatialDeskPresetKind.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
+        val primaryDestination = obj.stringField("primary_destination")?.let { name ->
+            PrimaryDestination.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
         val snapshot = SpatialWorkspaceSnapshot(
             detachedAgentKey = listKeys.firstOrNull(),
             remoteScreenMachineId = screenMachineId,
@@ -148,25 +160,42 @@ object SpatialWorkspacePrefs {
             activeAssistantSessionKey = activeAssistant,
             selectedMachineId = selectedMachineId,
             agentFilter = agentFilter,
+            activePreset = activePreset,
+            primaryDestination = primaryDestination,
         )
         return snapshot.takeIf { it.hasAnyPreference }
     }
 
-    /** Filters [snapshot] strictly against live [state] so stale or foreign-hub targets are never reopened. */
-    fun resolveAvailable(snapshot: SpatialWorkspaceSnapshot?, state: SpatialUiState): SpatialWorkspaceSnapshot? {
+    /** Filters [snapshot] strictly against live [state] so stale, offline, archived, pending-removal, or foreign-hub targets are never reopened. */
+    fun resolveAvailable(
+        snapshot: SpatialWorkspaceSnapshot?,
+        state: SpatialUiState,
+        requireCompanionTarget: Boolean = true,
+    ): SpatialWorkspaceSnapshot? {
         if (snapshot == null || state.workspaceMode == WorkspaceMode.Unpaired) return null
+        val pendingRemovals = state.agentLifecycle.pendingRemovals
+        val onlineMachineIds = state.onlineMachineIds
         val validDetached = snapshot.normalizedDetachedKeys.filter { key ->
-            state.sessions.any { !it.assistant && it.key == key }
+            key !in pendingRemovals &&
+                key.machineId in onlineMachineIds &&
+                state.sessions.any {
+                    !it.assistant &&
+                        !it.archived &&
+                        !SpatialSwarmBoardModel.isReadOnlySwarmStub(it) &&
+                        it.sourceKind != SpatialSessionStreamCoordinator.READ_ONLY_ARCHIVED_STUB_SOURCE_KIND &&
+                        it.key == key &&
+                        !it.status.equals("offline", ignoreCase = true)
+                }
         }
         val validScreen = snapshot.remoteScreenMachineId?.takeIf { id ->
-            state.machines.any { it.id == id && it.online }
+            id in onlineMachineIds
         }
         val validOverview = snapshot.overviewOpen
         val validAssistant = snapshot.activeAssistantSessionKey?.takeIf { key ->
-            state.sessions.any { it.assistant && it.key == key }
+            state.sessions.any { it.assistant && !it.archived && it.key == key }
         }
         val validMachine = snapshot.selectedMachineId?.takeIf { id ->
-            state.machines.any { it.id == id }
+            id in state.machineById
         }
         val resolved = SpatialWorkspaceSnapshot(
             detachedAgentKey = validDetached.firstOrNull(),
@@ -177,8 +206,10 @@ object SpatialWorkspacePrefs {
             activeAssistantSessionKey = validAssistant,
             selectedMachineId = validMachine,
             agentFilter = snapshot.agentFilter,
+            activePreset = snapshot.activePreset,
+            primaryDestination = snapshot.primaryDestination,
         )
-        return resolved.takeIf { it.hasCompanionTarget }
+        return resolved.takeIf { if (requireCompanionTarget) it.hasCompanionTarget else it.hasAnyPreference }
     }
 
     fun load(context: Context, hubId: String? = null): SpatialWorkspaceSnapshot? = runCatching {

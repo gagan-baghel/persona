@@ -8,8 +8,8 @@ import { closePalette, getPalette, openPalette, setPaletteQuery, usePalette } fr
 import { closeHelp, toggleHelp, useHelpOpen } from "../lib/shortcut-help";
 import { helpKey, paletteKey } from "../lib/use-shortcuts";
 import { registerShortcut } from "../lib/shortcuts";
-import { Palette } from "./Palette";
-import { ShortcutHelp } from "./ShortcutHelp";
+import { Palette } from "./shell/overlays/Palette";
+import { ShortcutHelp } from "./shell/overlays/ShortcutHelp";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // the modules read the colour scheme when they load

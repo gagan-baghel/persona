@@ -1,6 +1,6 @@
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { canMutateQueueIndex, ComposerQueueState, QueuedComposerItem } from '../core/ComposerQueue';
+import { canMoveQueueItem, canMutateQueueItem, canSendQueueNow, ComposerQueueState, QueuedComposerItem } from '../core/ComposerQueue';
 import { Colors } from '../design/Colors';
 import { IconActions } from '../design/IconActions';
 import { Motion } from '../design/Motion';
@@ -75,7 +75,8 @@ export struct ComposerTopStrip {
   }
 
   private countBadgeLabel(): string {
-    return tr('composer_queued_count').replace('{count}', String(this.queue.items.length));
+    const count = this.queue.items.length > 0 ? this.queue.items.length : this.queue.awaitingProjectionCount;
+    return tr('composer_queued_count').replace('{count}', String(count));
   }
 
   @Builder ownItemMenu(item: QueuedComposerItem, index: number) {
@@ -96,7 +97,7 @@ export struct ComposerTopStrip {
           content: tr('composer_queue_move_up'),
           symbolStartIcon: new SymbolGlyphModifier(Symbols.up)
         })
-          .enabled(this.queue.reordersQueue && index > 0 && !this.busy)
+          .enabled(canMoveQueueItem(this.queue, index, -1) && !this.busy)
           .onClick(() => {
             Haptics.tap();
             this.onMoveQueued(index, -1);
@@ -107,7 +108,7 @@ export struct ComposerTopStrip {
           content: tr('composer_queue_move_down'),
           symbolStartIcon: new SymbolGlyphModifier(Symbols.down)
         })
-          .enabled(this.queue.reordersQueue && index < this.queue.ownCount - 1 && !this.busy)
+          .enabled(canMoveQueueItem(this.queue, index, 1) && !this.busy)
           .onClick(() => {
             Haptics.tap();
             this.onMoveQueued(index, 1);
@@ -224,7 +225,7 @@ export struct ComposerTopStrip {
         .onClick(() => this.toggleExpanded())
         .id('composer.queue.toggle')
 
-        if (this.queue.steersQueue && this.queue.ownCount > 0) {
+        if (canSendQueueNow(this.queue)) {
           Button({ type: ButtonType.Capsule }) {
             Row({ space: Tokens.spaceXs }) {
               if (this.busy) {
@@ -272,7 +273,7 @@ export struct ComposerTopStrip {
         this.relayAction()
       }
 
-      if (this.expanded) {
+      if (this.expanded && this.queue.items.length > 0) {
         Scroll() {
           Column({ space: Tokens.spaceSm }) {
             ForEach(this.queue.items, (item: QueuedComposerItem, index: number) => {
@@ -300,8 +301,20 @@ export struct ComposerTopStrip {
                     .maxLines(3)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .width('100%')
-                  if (item.relayed || item.sender) {
+                  if (item.relayed || item.sender || item.unconfirmed) {
                     Row({ space: Tokens.spaceSm }) {
+                      if (item.unconfirmed) {
+                        Text(tr('composer_queue_unconfirmed'))
+                          .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                          .minFontScale(Tokens.typeMinScale('label'))
+                          .maxFontScale(Tokens.typeMaxScale('label'))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Colors.secondary)
+                          .padding({ left: Tokens.spaceSm, right: Tokens.spaceSm, top: 1, bottom: 1 })
+                          .backgroundColor(Colors.control)
+                          .borderRadius(Tokens.radiusBadge)
+                          .id('composer.queue.unconfirmed.' + item.id)
+                      }
                       if (item.relayed) {
                         Text(tr('composer_queue_relayed'))
                           .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
@@ -336,7 +349,7 @@ export struct ComposerTopStrip {
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
-                if (canMutateQueueIndex(this.queue.ownCount, index) && !item.relayed) {
+                if (canMutateQueueItem(this.queue.ownCount, index, item.unconfirmed === true) && !item.relayed) {
                   Button({ type: ButtonType.Circle }) {
                     Row({ space: 3 }) {
                       ForEach([0, 1, 2], (_dot: number) => {
@@ -382,8 +395,9 @@ export struct ComposerTopStrip {
                 radius: Tokens.radiusCard
               })
             }, (item: QueuedComposerItem, index: number) => JSON.stringify([
-              item.id, index, item.text, item.relayed, item.sender, item.noWake, item.deferred,
-              this.queue.ownCount, this.queue.steersQueue, this.queue.editableQueue, this.queue.reordersQueue
+              item.id, index, item.text, item.relayed, item.sender, item.noWake, item.deferred, item.unconfirmed,
+              this.queue.ownCount, this.queue.unconfirmedCount, this.queue.sendableOwnCount, this.queue.awaitingProjectionCount,
+              this.queue.steersQueue, this.queue.editableQueue, this.queue.reordersQueue
             ]))
           }
           .width('100%')

@@ -54,27 +54,8 @@ func (e *Engine) ArtifactImage(rawID string, n int) (string, []byte, error) {
 	st := e.Store
 	st.recFilesMu.RLock()
 	defer st.recFilesMu.RUnlock()
-	b, _, err := st.readArtifactsLocked(string(r.ID))
-	if err != nil {
-		return "", nil, err
-	}
-	i := b.Index(n)
-	if i < 0 {
-		return "", nil, ErrArtifactNotFound
-	}
-	a := b.Artifacts[i]
-	name := a.FileName()
-	if name == "" {
-		return "", nil, ErrArtifactNotFound
-	}
-	data, err := os.ReadFile(st.path(KindRecording, string(r.ID), photosDir, name))
-	if os.IsNotExist(err) {
-		return "", nil, ErrArtifactNotFound
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	return a.Mime, data, nil
+	mime, data, _, err := readLegacyMediaLocked(st, string(r.ID), kbdocLegacyArtifactKind, n)
+	return mime, data, err
 }
 
 // ArtifactTexts returns the words and metadata of recording rawID's shared artifacts, oldest first.

@@ -1,6 +1,6 @@
 {
   "name": "supervision_finish",
-  "description": "Finish handling a supervision wake-up without cluttering the user's main conversation. Use visibility=\"silent\" when no user decision or useful result needs to be shown, with a short summary of what you checked or changed; then end the turn. The complete turn stays available in the expandable supervision record. Use visibility=\"user\" to explicitly show the turn without sending a notification. notify_user, ask_user, and task_review user conclusion cards also promote the turn. A promoted turn cannot be made silent again. This tool is only for supervision-triggered turns, not normal user messages.",
+  "description": "Finish a supervision wake-up without cluttering the main chat. For visibility=\"silent\", give a short summary; after the result, still output one short closing sentence restating it and stop. Never end on empty text (Gemini/Antigravity rejects an empty final reply as a generation error); the line is folded, not pushed, and the full turn stays in the expandable record. Use visibility=\"user\" to show without notification; notify_user, ask_user and task_review cards promote it, and a promoted turn cannot be silent again. Only for supervision-triggered turns, not normal messages.",
   "input_schema": {
     "type": "object",
     "required": [

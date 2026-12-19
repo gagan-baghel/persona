@@ -111,7 +111,7 @@ func (n *Node) recordRecoverySwitch(id, launcher, from, probeFrom, to, reason st
 		choice = &proto.ModelRecoveryChoice{Effort: e.Effort, UseEffort: e.UseEffort, Fingerprint: e.Fingerprint, Launcher: launcher}
 	} else {
 		n.mu.Lock()
-		if current := n.recoveries[id]; current != nil {
+		if current := n.recoveryReg().Lookup(id); current != nil {
 			e := current.from
 			choice = &proto.ModelRecoveryChoice{Effort: e.Effort, UseEffort: e.UseEffort, Fingerprint: e.Fingerprint, Launcher: launcher}
 		}

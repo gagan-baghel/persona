@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/agentprefs"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
@@ -51,8 +52,11 @@ type interactionAdmission struct {
 
 // fleetBook is what the manager keeps of it.
 type fleetBook struct {
-	batchDelivery    actionbatchhost.Deliveries
-	mu               sync.Mutex
+	batchDelivery actionbatchhost.Deliveries
+	mu            sync.Mutex
+	// cardOwnershipGen monotonic card supervisor/route-ownership changes (transfer, reviewer replacement); migrations
+	// resolve ownership off-lock and re-read it in the commit section to abort a destination that moved meanwhile.
+	cardOwnershipGen atomic.Uint64
 	interactions     map[string]*pending
 	admissions       map[string]*interactionAdmission
 	cardBurst        *cardburst.Tracker
@@ -104,7 +108,7 @@ type fleetBook struct {
 	// stopSig: the signature of the reply each session's latest Stop ended its turn with; pushedSig: the one a
 	// "finished" push was already sent for, cleared when the next prompt comes (stopDuplicate).
 	stopSig, pushedSig map[[2]string]string
-	turns              *turnTracker // "machine/session" -> the turn in progress, for the finished push
+	turns              *donealert.Turns // "machine/session" -> the turn in progress, for the finished push
 	clients            assistantwire.Clients
 	prev               map[string]map[string]turnPrev // each machine's list setSessions saw last, by session id
 	// prevConn: the node connection (devices' ConnectedAt) each machine's prev list came on.
@@ -192,6 +196,7 @@ type fleetBook struct {
 type fleetReport struct {
 	mu           sync.RWMutex
 	got          bool
+	stalePartial bool
 	seedComplete bool
 	seq          uint64                 // highest sequenced Snapshot.Seq applied (0: none yet)
 	sessions     map[string]SessionView // by session id
@@ -419,6 +424,7 @@ func (s *Service) fleetStart(ctx context.Context) {
 	})
 	s.loadSeen(once)
 	s.loadEngagement(once)
+	s.agentPrefs().LoadBackgroundUnread(once)
 }
 
 // ---- the states (docs/protocol/agent-states.md) ----
@@ -441,7 +447,12 @@ var (
 // supersededCutoffs maps the to-do book to fleetstate's cutoff rule (read-only,
 // never loads the book). The cutoff is the close/release time; waits after it are
 // fresh activity and stay visible.
-func (s *Service) supersededCutoffs() map[[2]string]time.Time {
+func (s *Service) supersededCutoffs(opts ...inventoryOption) map[[2]string]time.Time {
+	for _, opt := range opts {
+		if opt.round != nil {
+			return opt.round.cutoffs
+		}
+	}
 	s.todos.mu.RLock()
 	tasks := make([]fleetstate.OwnedTask, 0, len(s.todos.todos))
 	for _, t := range s.todos.todos {
@@ -450,20 +461,9 @@ func (s *Service) supersededCutoffs() map[[2]string]time.Time {
 		}
 		agents := make([]fleetstate.OwnedAgent, 0, len(t.Agents))
 		for _, a := range t.Agents {
-			active := a.ReleasedAt == nil && a.DismissedAt == nil
-			var releasedAt time.Time
-			if a.ReleasedAt != nil {
-				releasedAt = *a.ReleasedAt
-			} else if a.DismissedAt != nil {
-				releasedAt = *a.DismissedAt
-			}
-			agents = append(agents, fleetstate.NewOwnedAgentAt(a.MachineID, a.SessionID, active, releasedAt))
+			agents = append(agents, fleetstate.NewOwnedAgentAt(a.MachineID, a.SessionID, a.ReleasedAt, a.DismissedAt))
 		}
-		var closedAt time.Time
-		if t.DoneAt != nil {
-			closedAt = *t.DoneAt
-		}
-		tasks = append(tasks, fleetstate.NewOwnedTaskAt(t.DoneAt != nil && !t.failedStart(), closedAt, agents))
+		tasks = append(tasks, fleetstate.NewOwnedTaskAt(t.closedForGood(), t.DoneAt, agents))
 	}
 	s.todos.mu.RUnlock()
 	return fleetstate.SupersededCutoffs(tasks)
@@ -505,14 +505,14 @@ var (
 
 // The usage-limit waits moved into limitwait whole (#31033); the root reads them under their old names.
 var (
-	decorateLimit            = limitwait.DecorateLimit
-	usageLimitReset          = limitwait.UsageLimitReset
-	usageLimitWaiting        = limitwait.UsageLimitWaiting
-	limitTakenUp             = limitwait.LimitTakenUp
-	limitLookAgain           = limitwait.LimitLookAgain
-	limitContinueAt          = limitwait.LimitContinueAt
-	providerRecoveryEligible = limitwait.ProviderRecoveryEligible
-	providerRecoveryAt       = limitwait.ProviderRecoveryAt
+	decorateLimit, decorateFetched = limitwait.DecorateLimit, limitwait.DecorateFetched
+	usageLimitReset                = limitwait.UsageLimitReset
+	usageLimitWaiting              = limitwait.UsageLimitWaiting
+	limitTakenUp                   = limitwait.LimitTakenUp
+	limitLookAgain                 = limitwait.LimitLookAgain
+	limitContinueAt                = limitwait.LimitContinueAt
+	providerRecoveryEligible       = limitwait.ProviderRecoveryEligible
+	providerRecoveryAt             = limitwait.ProviderRecoveryAt
 )
 
 const (
@@ -523,10 +523,10 @@ const (
 )
 
 // fillStateMarks keeps the mark update and hook cleanup under the fleet lock.
-func (s *Service) fillStateMarks(machine string, list []proto.Session, now time.Time, publishing bool) {
+func (s *Service) fillStateMarks(machine string, list []proto.Session, now time.Time, mode fleetstate.FillMode) {
 	f := &s.fleet
 	f.mu.Lock()
-	counts := f.stateMarks.Fill(machine, list, now, publishing, func(key [2]string) { delete(f.hooked, key) })
+	counts := f.stateMarks.Fill(machine, list, now, mode, func(key [2]string) { delete(f.hooked, key) })
 	logBatch := s.logf != nil && f.stateMarks.AllowLog(machine, now, counts)
 	f.mu.Unlock()
 	if logBatch {

@@ -1,6 +1,6 @@
 // Settings › Advanced › Appearance › "Phone navigation" (#16761): how a narrow screen moves between its main places. Top switch,
 // the default, is the "Assistant | Agents" switch in the middle of the top bar (views/ShellSwitch.tsx, #1996), as it
-// always was. Tab bar puts the main places along the bottom instead (views/PhoneTabBar.tsx): the main chat, Agents,
+// always was. Tab bar puts the main places along the bottom instead (views/shell/navigation/PhoneTabBar.tsx): the main chat, Agents,
 // Channel chats when an external source opened one (`/history/external`) and Settings, for people who
 // use Persona mainly as a console for their Agents. Wide screens keep the sidebar either way. Kept in this browser only,
 // like the sidebar icons (lib/sidebar-icons.ts); Top switch stores nothing, so the page is what it was before this

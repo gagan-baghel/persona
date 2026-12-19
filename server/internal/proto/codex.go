@@ -48,6 +48,8 @@ type SessionCapabilities struct {
 	AnswerQuestions bool `json:"answer_questions,omitempty"`
 	// EditInPlace explicitly advertises in-place message editing with collapsed read-only history branches (#18238).
 	EditInPlace bool `json:"edit_in_place,omitempty"`
+	// ModelQueue permits queuing an in-place model change while the session works.
+	ModelQueue bool `json:"model_queue,omitempty"`
 	// Close is independent of terminal access. Absent on older nodes, where clients retain terminal-only closing.
 	Close *bool `json:"close,omitempty"`
 	// Rename permits session.rename's title without a terminal (a runtime's session, #6294). Absent on older nodes,

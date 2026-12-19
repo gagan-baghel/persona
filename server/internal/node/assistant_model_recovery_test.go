@@ -92,7 +92,7 @@ func TestProtectedConversationsNeverRecoverOnAnotherModel(t *testing.T) {
 						t.Fatal("protected failure entered automatic model recovery")
 					}
 				}
-				if p.model.Model != "primary-model" || n.modelRecovery(id) != nil || n.recoveries[id] != nil || len(sent) != 0 {
+				if p.model.Model != "primary-model" || n.modelRecovery(id) != nil || n.recoveryReg().Lookup(id) != nil || len(sent) != 0 {
 					t.Fatal("protected failure changed model or queued an immediate retry")
 				}
 			})
@@ -234,7 +234,6 @@ func TestDefaultModelRecoveryReturnsAfterProbe(t *testing.T) {
 			n.mu.Lock()
 			n.holdFallback(id, "claude", modelExecution{Model: requested}, modelExecution{Model: "fallback-model"})
 			n.mu.Unlock()
-
 			var probed string
 			assistantModelProbe = func(_ context.Context, _ *Node, _, model string) bool {
 				probed = model
@@ -381,7 +380,8 @@ func TestRecoveryMarkerOnlyForMainAndLeaders(t *testing.T) {
 				t.Fatalf("worker recovered on %q", e.Model)
 			}
 			n.mu.Lock()
-			done := n.recoveries[id].done
+			reg := n.recoveryReg()
+			done := turnRecoveryDone(reg, reg.Lookup(id))
 			n.mu.Unlock()
 			if done != nil {
 				<-done
@@ -777,11 +777,7 @@ func TestActiveHoldIsNotReleasedEarly(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	n, _ := recoveryTestNode(t, id, true, false)
 	n.putModelRecovery(id, &proto.ModelRecovery{From: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonQuota})
-	n.fallbacks = map[string]*assistantFallback{id: {launcher: "claude",
-		from:  modelExecution{Model: "primary-model"},
-		to:    modelExecution{Model: "fallback-model"},
-		at:    time.Now(),
-		until: time.Now().Add(assistantFallbackHold)}}
+	n.fallbacks = map[string]*assistantFallback{id: {launcher: "claude", from: modelExecution{Model: "primary-model"}, to: modelExecution{Model: "fallback-model"}, at: time.Now(), until: time.Now().Add(assistantFallbackHold)}}
 	asked := modelExecution{Model: "primary-model"}
 	got := n.heldFallback(id, "claude", asked)
 	if got.Model != "fallback-model" {
@@ -814,9 +810,9 @@ func TestClearAssistantRecoveryReleasesWithoutDeadlock(t *testing.T) {
 	// A recovery that switched, now answered on the configured model again.
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
 	n.processes.Register(id, "", p)
-	n.recoveries = map[string]*assistantTurnRecovery{id: {
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {
 		retried: map[string]bool{}, used: map[string]bool{}, launcher: "claude",
-		from: modelExecution{Model: "primary-model"}, switched: true}}
+		from: modelExecution{Model: "primary-model"}, switched: true}})
 	done := make(chan struct{})
 	go func() {
 		n.clearAssistantRecovery(p, true)
@@ -850,9 +846,9 @@ func TestClearAssistantRecoveryAcceptsLauncherDefault(t *testing.T) {
 	n.unavailable = map[string]time.Time{unavailableKey("claude", "primary-model"): time.Now().Add(time.Hour)}
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: ""}}
 	n.processes.Register(id, "", p)
-	n.recoveries = map[string]*assistantTurnRecovery{id: {
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {
 		retried: map[string]bool{}, used: map[string]bool{}, launcher: "claude",
-		from: modelExecution{Model: ""}, switched: true}}
+		from: modelExecution{Model: ""}, switched: true}})
 	done := make(chan struct{})
 	go func() {
 		n.clearAssistantRecovery(p, true)
@@ -905,7 +901,7 @@ func TestQueuedProtectedRecoveryCannotSwitch(t *testing.T) {
 	n.processes.Register(id, "", p)
 	r := n.newAssistantRecovery(id, "claude", execution, execution.Model, execution.Model, "")
 	n.runAssistantRecovery(p, r, "claude", "", execution, execution.Model, false)
-	if p.model.Model != execution.Model || len(sent) != 0 || n.recoveries[id] != nil {
+	if p.model.Model != execution.Model || len(sent) != 0 || n.recoveryReg().Lookup(id) != nil {
 		t.Fatal("a queued legacy recovery switched the protected model")
 	}
 }
@@ -977,11 +973,9 @@ func TestProtectedStrictTaskKeepsOneSameModelRetry(t *testing.T) {
 				t.Fatalf("strict retry changed execution: %+v", retry)
 			}
 			n.mu.Lock()
-			r := n.recoveries[id]
-			var done chan struct{}
-			if r != nil {
-				done = r.done
-			}
+			reg := n.recoveryReg()
+			r := reg.Lookup(id)
+			done := turnRecoveryDone(reg, r)
 			n.mu.Unlock()
 			if r == nil {
 				t.Fatal("strict retry lost its budget")
@@ -1031,7 +1025,6 @@ func TestProbeModelRecoveriesSkipsAlreadyReturning(t *testing.T) {
 			t.Fatalf("probed already-returning in-memory marker %d times, want 0", probes)
 		}
 	})
-
 	t.Run("state-only returning marker after restart", func(t *testing.T) {
 		n, _ := recoveryTestNode(t, id, true, false)
 		n.state.update(id, func(st *sessionState) bool {
@@ -1058,7 +1051,6 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 	t.Run("chain exhausted while probe in flight", func(t *testing.T) {
 		n, _ := recoveryTestNode(t, id, true, false)
 		n.recordRecoverySwitch(id, "claude", "primary-a", "primary-a", "fallback-a", proto.ModelRecoveryReasonQuota, nil, []string{"primary-a", "fallback-a"})
-
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		assistantModelProbe = func(context.Context, *Node, string, string) bool {
@@ -1072,7 +1064,6 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 			n.probeModelRecoveries(context.Background())
 			close(done)
 		}()
-
 		<-entered
 		n.recordRecoveryExhausted(id, proto.ModelRecoveryReasonQuota, nil, []string{"primary-a", "fallback-a"})
 		close(release)
@@ -1086,7 +1077,6 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 			t.Fatalf("stale probe flipped Returning=true on ChainExhausted marker: %+v", got)
 		}
 	})
-
 	t.Run("marker replaced for different configured model while probe in flight", func(t *testing.T) {
 		n, _ := recoveryTestNode(t, id, true, false)
 		n.recordRecoverySwitch(id, "claude", "primary-a", "primary-a", "fallback-a", proto.ModelRecoveryReasonQuota, nil, []string{"primary-a", "fallback-a"})
@@ -1101,7 +1091,6 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 			<-release
 			return true
 		}
-
 		done := make(chan struct{})
 		go func() {
 			n.probeModelRecoveries(context.Background())
@@ -1112,7 +1101,6 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 		n.recordRecoverySwitch(id, "claude", "primary-b", "primary-b", "fallback-b", proto.ModelRecoveryReasonQuota, nil, []string{"primary-b", "fallback-b"})
 		close(release)
 		<-done
-
 		got := n.modelRecovery(id)
 		if got == nil || got.From != "primary-b" || got.To != "fallback-b" {
 			t.Fatalf("expected primary-b marker to remain intact, got %+v", got)
@@ -1125,7 +1113,6 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 	t.Run("marker cleared while probe in flight", func(t *testing.T) {
 		n, _ := recoveryTestNode(t, id, true, false)
 		n.recordRecoverySwitch(id, "claude", "primary-a", "primary-a", "fallback-a", proto.ModelRecoveryReasonQuota, nil, []string{"primary-a", "fallback-a"})
-
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		assistantModelProbe = func(context.Context, *Node, string, string) bool {
@@ -1139,7 +1126,6 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 			n.probeModelRecoveries(context.Background())
 			close(done)
 		}()
-
 		<-entered
 		n.clearModelRecovery(id)
 		close(release)

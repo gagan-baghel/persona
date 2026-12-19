@@ -154,7 +154,7 @@
   },
   {
     "name": "ask_user_withdraw",
-    "description": "Withdraw this conversation's pending `ask_user` or watch approval card. Other chats' and user-owned cards are rejected; ended own cards are idempotent.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Withdraw this chat's pending `ask_user`, watch, or `message_send` card (`reason` required for `message_send`). Own chat only; ended cards idempotent.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -208,7 +208,7 @@
   },
   {
     "name": "supervision_finish",
-    "description": "Finish handling a supervision wake-up without cluttering the user's main conversation. Use visibility=\"silent\" when no user decision or useful result needs to be shown, with a short summary of what you checked or changed; then end the turn. The complete turn stays available in the expandable supervision record. Use visibility=\"user\" to explicitly show the turn without sending a notification. notify_user, ask_user, and task_review user conclusion cards also promote the turn. A promoted turn cannot be made silent again. This tool is only for supervision-triggered turns, not normal user messages.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Finish a supervision wake-up without cluttering the main chat. For visibility=\"silent\", give a short summary; after the result, still output one short closing sentence restating it and stop. Never end on empty text (Gemini/Antigravity rejects an empty final reply as a generation error); the line is folded, not pushed, and the full turn stays in the expandable record. Use visibility=\"user\" to show without notification; notify_user, ask_user and task_review cards promote it, and a promoted turn cannot be silent again. Only for supervision-triggered turns, not normal messages.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -850,7 +850,7 @@
   },
   {
     "name": "agent_send",
-    "description": "Send the request; busy Agents may queue it. Give task with done_when for new work, or again to an Agent already on your open task. Your task keeps its title and updates criteria. For part_of or after use task_plan. Omit task for replies; same-feature follow-ups use this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume and resume_why (owner/exit stops need the owner). For `handoff`, give a commit `head` or, for a non-code stage, an `artifact_ref`; one is required and the receiver confirms it. A node ack starts the result wait. Give `todo_id` with resume to return a stopped Agent to its own to-do.\n\n`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Send the request; busy Agents may queue it. Give task with done_when for new work, or again on your open task (keeps title, updates criteria). For part_of/after use task_plan. Omit task for replies; same-feature follow-ups reuse this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume+resume_why (owner/exit stops need the owner; todo_id returns it to its own to-do). For `handoff`, give commit `head` or non-code `artifact_ref` (receiver confirms). Node ack starts result wait.\n\n`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -880,6 +880,20 @@
         "text": {
           "type": "string"
         },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "description": "Set running Agent's effort before sending (persists on session; e.g. max plan, high code, low diff/rebase)"
+        },
         "inbox_item": {
           "type": "string",
           "description": "Inbox ID to link to the task"
@@ -894,11 +908,11 @@
         },
         "todo_id": {
           "type": "string",
-          "description": "with resume: the stopped Agent's open unassigned or done to-do to re-link (done reopens after owner confirmation); omit for task adoption"
+          "description": "with resume: re-link the stopped Agent's open/done to-do (done needs owner confirmation); omit to adopt"
         },
         "dismiss_notice": {
           "type": "boolean",
-          "description": "Press Enter first to close an \"Enter to continue\" notice; other dialogs still refuse the send"
+          "description": "Press Enter first to close an \"Enter to continue\" notice; other dialogs still refuse"
         },
         "attachments": {
           "type": "array",
@@ -906,7 +920,7 @@
           "items": {
             "type": "string"
           },
-          "description": "absolute paths of the user's pictures/files from this conversation; copied to the agent and appended to its message; others refused"
+          "description": "absolute paths of files/images from this conversation; copied and appended; others refused"
         },
         "handoff": {
           "type": "object",
@@ -1167,7 +1181,7 @@
   },
   {
     "name": "agent_start",
-    "description": "Start a development Agent with cwd and prompt. Returns session ID and machine. Launcher failure may relocate both Agent and home-relative path. The caller's ceiling and runtime support limit permissions. Presets only select launcher, model, effort and speed. They never raise permissions.\n\nReuse the Agent or replace via task_plan `continues`. Separate work needs distinct_from. Link supervised work by todo_id or one accessible todo_… in the prompt.\n\nPick `runtime`/`channel` with optional model, effort, speed, capability or `tier` shortcut; Persona resolves against that computer's catalog and refuses mismatches with alternatives.\n\nParallel work uses worktree.branch from workspace HEAD or a free branch. Never run git worktree add. Busy branches fail.\n\nClaude Code: secret_env maps names to owner-approved references (op://vault/item/field), never values. Only this Agent gets them. Check receipt and never print them. Values under 16 bytes fail.\n\nFor large tasks set ultracode: true (costlier multi-agent work), never in the prompt. Requires Claude Code 2.1.284+ and node support. Check receipt or agents_list for fallback. Respect org readonly. Do not retry refusals.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。\n\nwait_seconds observes ≤50s. Inline observation JSON includes known input/session IDs and completed (this input’s reply), question (interaction_id), timeout/cancelled/unavailable/interrupted/failed. Older nodes can time out. No answers, acceptance, resend or cancellation. Keep supervising with task_review.",
+    "description": "Start a dev Agent with cwd and prompt; returns session ID and machine. Launcher failure may relocate Agent and ~/ path. Caller ceiling and runtime limit permissions. Presets only pick launcher/model/effort/speed, never raise permissions.\n\nReuse the Agent or replace via task_plan `continues`. Separate work needs distinct_from. Link supervised work by todo_id or one accessible todo_… in the prompt.\n\nPick `runtime`/`channel` with optional model, effort, speed, capability or `tier` shortcut; Persona resolves against that computer's catalog and refuses mismatches with alternatives.\n\nParallel work uses worktree.branch from workspace HEAD or a free branch. Never run git worktree add. Busy branches fail.\n\nClaude Code: secret_env maps names to owner-approved references (op://vault/item/field), never values. Only this Agent gets them. Check receipt and never print them. Values under 16 bytes fail.\n\nFor large tasks set ultracode: true (costlier multi-agent work), never in the prompt. Requires Claude Code 2.1.284+ and node support. Check receipt or agents_list for fallback. Respect org readonly. Do not retry refusals.\n\nwait_seconds observes ≤50s after dispatch; inline observation JSON has known input/session IDs and completed (this input's reply), question (pending interaction_id), timeout/cancelled/unavailable/interrupted/failed. Never answers questions, accepts tasks, resends, or cancels. Normal task_review supervision applies. Older nodes time out (no unrelated reply).\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1365,11 +1379,11 @@
       "properties": {
         "machine": {
           "type": "string",
-          "description": "Machine ID or name"
+          "description": "ID/name"
         },
         "session_id": {
           "type": "string",
-          "description": "Session ID or first 8 chars"
+          "description": "ID/first 8 chars"
         },
         "title": {
           "type": "string",
@@ -1388,7 +1402,7 @@
             "research",
             "coordinate"
           ],
-          "description": "Default execute."
+          "description": "Default execute; research to review/test another PR"
         },
         "completion_mode": {
           "type": "string",
@@ -2194,7 +2208,7 @@
   },
   {
     "name": "kb_list",
-    "description": "Browse by importance, relevance and recency. Topics by size, recordings newest first. Local times. Use kb_get or include_provenance for project sources and freshness. Retention recording_text_days/minutes_days (forever by default).\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Rank: importance/relevance/recency; topics by size; recordings newest first; local time. Project sources/freshness: kb_get/include_provenance. group=domain (topics only): domains, else top-level ancestor; headers name/count. Retention recording_text_days/minutes_days (forever by default).\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2223,7 +2237,13 @@
         },
         "include_untitled": {
           "type": "boolean",
-          "description": "Include untitled items. Default false."
+          "description": "Include untitled; default false."
+        },
+        "group": {
+          "type": "string",
+          "enum": [
+            "domain"
+          ]
         },
         "body_state": {
           "type": "array",
@@ -2231,11 +2251,11 @@
             "type": "string",
             "pattern": "^(complete|pending_sync|truncated|denied_permission|restricted_l4|unsupported_type|no_minutes|not_found|too_large)?$"
           },
-          "description": "Docs, meetings or events. Empty string matches unspecified."
+          "description": "Docs/meetings/events; \"\"=unspecified."
         },
         "limit": {
           "type": "integer",
-          "description": "default 30"
+          "default": 30
         }
       }
     }
@@ -2305,7 +2325,7 @@
   },
   {
     "name": "kb_update",
-    "description": "Write KB facts; dirs `machine:path`. Merge/unmerge alone; explicit tags win; remove_* unlinks ids. User-only: parent (\"\"=root), milestones, sources, mode; omit milestone id to add. Reference-only keeps pointers, full restores details. retire_memory (projects; main chat or bound lead only) tombstones kb_get memory ids out of snapshots; missing ids listed.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Write KB facts; dirs `machine:path`. Merge/unmerge alone; explicit tags win; remove_* unlink ids. User-only: parent (\"\"=root), milestones, sources, mode, refresh (rewrite now); omit milestone id to add. Reference-only keeps pointers. retire_memory (projects; main chat/bound lead only) tombstones kb_get memory ids out of snapshots.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2362,7 +2382,7 @@
         },
         "ack_timeline_through": {
           "type": "integer",
-          "description": "reviewed timeline_end; pair with ack_timeline_hash"
+          "description": "reviewed timeline_end; with ack_timeline_hash"
         },
         "ack_timeline_hash": {
           "type": "string"
@@ -2371,6 +2391,9 @@
           "type": "string"
         },
         "unmerge": {
+          "type": "boolean"
+        },
+        "refresh": {
           "type": "boolean"
         },
         "parent": {
@@ -3497,7 +3520,7 @@
   },
   {
     "name": "task_plan",
-    "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds observes one immediate start ≤50s. Returns IDs and completed(reply), question(interaction_id), timeout/cancelled/unavailable/interrupted/failed. No answers, acceptance, resend or cancel. Keep task_review. Older nodes may time out.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3510,11 +3533,11 @@
         },
         "supervisor": {
           "type": "string",
-          "description": "leader id; omit: planner"
+          "description": "leader; omit=self"
         },
         "preview_parents": {
           "type": "boolean",
-          "description": "Parent candidates + evidence"
+          "description": "candidates+evidence"
         },
         "tasks": {
           "type": "array",
@@ -3587,7 +3610,7 @@
               },
               "machine": {
                 "type": "string",
-                "description": "omit for auto placement"
+                "description": "omit=auto"
               },
               "machine_policy": {
                 "type": "string",
@@ -3595,7 +3618,7 @@
                   "fixed",
                   "flexible"
                 ],
-                "description": "fixed (default) or flexible (overflow)"
+                "description": "default fixed; flexible=overflow"
               },
               "placement_constraints": {
                 "type": "object",
@@ -3845,7 +3868,8 @@
                   "execute",
                   "research",
                   "coordinate"
-                ]
+                ],
+                "description": "research to check another PR (no delivery_pr)"
               },
               "completion_mode": {
                 "type": "string",
@@ -3859,7 +3883,7 @@
               },
               "user_requested": {
                 "type": "boolean",
-                "description": "if user's last message asked"
+                "description": "user's last msg asked"
               },
               "owner_step": {
                 "type": "string",
@@ -3879,7 +3903,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "検証可能な完了条件（日本語）。 Guided writes require; model-led optional."
+                "description": "検証可能な完了条件（日本語）。 only guided writes need"
               },
               "goal": {
                 "type": "string",
@@ -3895,15 +3919,14 @@
               },
               "due": {
                 "type": "string",
-                "description": "RFC3339 or 2h/3d"
+                "description": "RFC3339/2h/3d"
               },
               "continues": {
                 "type": "string",
-                "description": "original todo id + continues_why"
+                "description": "prior todo+continues_why"
               },
               "scope_revision": {
-                "type": "string",
-                "description": "task_scope revision"
+                "type": "string"
               },
               "continues_why": {
                 "type": "string"
@@ -3927,11 +3950,11 @@
                     }
                   }
                 },
-                "description": "why each open todo differs"
+                "description": "per open todo: why"
               },
               "started_why": {
                 "type": "string",
-                "description": "why start unrequested"
+                "description": "why unrequested"
               },
               "attachments": {
                 "type": "array",
@@ -3946,11 +3969,11 @@
               },
               "project": {
                 "type": "string",
-                "description": "existing kb project"
+                "description": "existing kb"
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous: caller; human: owner",
+                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
@@ -3961,14 +3984,14 @@
               },
               "part_of": {
                 "type": "string",
-                "description": "matter root; separate acceptance"
+                "description": "matter root; own acceptance"
               },
               "after": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "start prerequisites only"
+                "description": "start prereqs only"
               },
               "todo_id": {
                 "type": "string",
@@ -3976,7 +3999,7 @@
               },
               "inbox_item": {
                 "type": "string",
-                "description": "Inbox id or none"
+                "description": "id/none"
               },
               "tier": {
                 "type": "string",
@@ -3988,7 +4011,8 @@
                   "standard",
                   "fast",
                   "ultrafast"
-                ]
+                ],
+                "description": "standard/fast/ultrafast speed"
               },
               "effort": {
                 "type": "string"
@@ -4666,7 +4690,7 @@
   },
   {
     "name": "task_scope",
-    "description": "Revise title, criteria, modes or estimate. The owner digest keeps the original brief, edits (including agent_supervise and agent_send), and reasons. Give all done_when criteria; removed criteria appear at completion. For owner-only steps, use ask_user or task_review needs_user; retry in the owner's reply turn. Tell the Agent via agent_send. Scope resets overdue; estimates reset estimate_due. After the settle window, use task_review first if done without an owner card. Use needs_user or accepted with user_check if the owner must act.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Revise title, criteria, modes or estimate. The owner digest keeps the original brief, edits (incl. agent_supervise/agent_send) and reasons. Removed criteria appear at completion. For owner-only steps, use ask_user or task_review needs_user; retry in the owner's reply turn. Tell the Agent via agent_send. Scope resets overdue; estimates reset estimate_due. After the settle window, use task_review first if done without an owner card. Use needs_user or accepted with user_check if the owner must act.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -4702,7 +4726,7 @@
             "research",
             "coordinate"
           ],
-          "description": "New work mode; omit to keep."
+          "description": "Omit to keep; research to review/test another PR (no delivery_pr)."
         },
         "decision_id": {
           "type": "string",
@@ -5874,7 +5898,7 @@
   },
   {
     "name": "kb_history_plan",
-    "description": "Show or change what a source's history import reads. What is read of each chat comes from the knowledge base's selection (the same rules as daily ingestion; per-chat settings are changed here with `set`): the whole chat, only the user's own messages (with the messages around them) and mentions of the user, or nothing. Without `set` or `back_days` it refreshes the source's chat list and lists the chats grouped that way, largest first, with each chat's id and any per-chat setting of the user's. `set` changes per-chat settings, which apply to daily ingestion too: a chat by its id or exact name (a name two chats share is refused with their ids, a name no chat has gets close names; then nothing is changed); `read: false` never reads it, `read: true, store: true` keeps the whole chat (for `days`, or as the rules say), `read: true, store: false` only the user's messages and mentions, `reset: true` back to the rules. `back_days` limits how far back the import goes (null: as far as the rules keep messages). A change, or a refreshed list, that reads more than the user approved takes the approval back, so the import needs kb_history_resume again; reading less does not. Listing or changing never starts the import: show the user the list, apply the exceptions they name, show the result again, and only when they say to start call kb_history_resume. Needs `kb.history.enabled` in manager.json.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Manage history selection shared with daily ingestion. No `set`/`back_days`: refresh/list chats by group, largest first, with ids/settings. `set` applies per chat and daily; id or unique exact name; duplicates refused with ids, unknown names get close suggestions and no changes. All/own+mentions/none; `days`/`reset` per schema. `back_days` bounds history; null follows retention. More reads revoke approval and need `kb_history_resume`; fewer do not. Listing/set never starts import: show list and result, apply named exceptions, and start only after user confirms via `kb_history_resume`. Requires `kb.history.enabled`.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -6332,8 +6356,138 @@
     "defer_loading": true
   },
   {
+    "name": "kb_graph",
+    "description": "Read visible KB edges. depth=1|2; max_bytes 1024-9000. Data only.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "entity"
+      ],
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "projects/id, people/id or topics/id"
+        },
+        "depth": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "owns",
+              "reports_to",
+              "depends_on",
+              "consumes_from",
+              "overlaps_with",
+              "decides_for"
+            ]
+          }
+        },
+        "max_bytes": {
+          "type": "integer"
+        }
+      }
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "kb_relations",
+    "description": "Modify KB edges in a known writable space. to=kind/id; owns/decides people-\u003eproject/topic, reports_to people-\u003eperson, depends_on project-\u003eproject/topic, consumes_from project-\u003eproject, overlaps_with same kind. Agent cannot replace human.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "projects",
+            "people",
+            "topics"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "relations_add": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "to"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "owns",
+                  "reports_to",
+                  "depends_on",
+                  "consumes_from",
+                  "overlaps_with",
+                  "decides_for"
+                ]
+              },
+              "to": {
+                "type": "string",
+                "description": "target kind/id"
+              },
+              "weight": {
+                "type": "integer"
+              },
+              "basis": {
+                "type": "string",
+                "description": "one line, \u003c=160 bytes"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "relations_remove": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "to"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "owns",
+                  "reports_to",
+                  "depends_on",
+                  "consumes_from",
+                  "overlaps_with",
+                  "decides_for"
+                ]
+              },
+              "to": {
+                "type": "string",
+                "description": "target kind/id"
+              }
+            }
+          }
+        }
+      }
+    },
+    "defer_loading": true
+  },
+  {
     "name": "task_list",
-    "description": "タスクを更新の新しい順に一覧表示します。既定の active は未完了のタスクを表示します。query はタイトルとメモを大文字・小文字を区別せずに検索します。次のページには next_cursor を cursor に指定します。件数は見える全タスクの集計です。",
+    "description": "更新順に一覧表示（既定は未完了）。query はタイトルとメモを大文字小文字を区別せず検索し、next_cursor を cursor に渡して次へ。",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -6366,7 +6520,7 @@
   },
   {
     "name": "task_get",
-    "description": "ID でタスクの状態、実行状況、レビュー基準を確認します。ID が不明なら task_list を使います。",
+    "description": "ID で状態・基準・進捗を確認。view は既定 summary、full で完全なメモと履歴。ID 不明は task_list。",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -6376,6 +6530,13 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "full"
+          ]
         }
       }
     },

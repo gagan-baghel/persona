@@ -227,7 +227,7 @@ describe("Assistant Needs you / In progress trays", () => {
     const pass = row?.querySelector<HTMLButtonElement>(`button[title="${t("assistant-brief.accept_row", { title })}"]`);
     expect(pass).toBeDefined();
     await act(async () => pass!.click());
-    expect(writes).toContain("/api/v1/todos/verify-task/accept");
+    expect(writes).toContain("/api/v1/tasks/verify-task/accept");
   });
 
   it("shows and answers the step behind a direction's rolled-up Needs you row", async () => {
@@ -268,7 +268,7 @@ describe("Assistant Needs you / In progress trays", () => {
     await act(async () => option!.click());
     const answers = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
     expect(answers.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-      [`/api/v1/todos/${step.id}/accept`, { asked_at: at, option: "Stable" }],
+      [`/api/v1/tasks/${step.id}/accept`, { asked_at: at, option: "Stable" }],
     ]);
   });
 
@@ -320,7 +320,7 @@ describe("Assistant Needs you / In progress trays", () => {
     const option = [...row.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Release only");
     expect(option).toBeDefined();
     await act(async () => option!.click());
-    const sends = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/todos/release-review/accept") && init?.method === "POST");
+    const sends = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/tasks/release-review/accept") && init?.method === "POST");
     expect(sends).toHaveLength(1);
     expect(JSON.parse(String(sends[0][1]?.body))).toEqual({ asked_at: at, option: "Release only" });
   });
@@ -671,7 +671,7 @@ describe("Assistant Needs you / In progress trays", () => {
       const buttons = [...row.querySelectorAll("button")].map((b) => b.textContent);
       expect(buttons).toEqual([t("assistant-task-actions.use_launcher_instead", { launcher: "claude" }), t("assistant-tasks.retry"), t("assistant-tasks.remove")]);
       await act(async () => row.querySelector<HTMLButtonElement>("[data-retry-launcher=claude]")!.click());
-      expect(writes).toContain("/api/v1/todos/launcher-todo/retry");
+      expect(writes).toContain("/api/v1/tasks/launcher-todo/retry");
     } finally {
       getState().features = features;
       delete getFeedState().plans[reuse.id];

@@ -18,6 +18,8 @@ import { displayChoice, framing, keepPointerIn, layoutDisplays, machineDisplays,
 import { DEFAULT_VNC_PORT, desktopEntry, desktopVNCPort, type MachineDesktop } from "../../lib/desktop";
 import { accountOf, keepLabel, keysymsOf, screenSocket, toApp, type ScreenTarget } from "./screen";
 import { newPair } from "./pair";
+import { browserClipboard, clipboardSync, pasteCatcher, type ClipboardSync } from "./clipboard";
+import { screenTabTitle } from "./title";
 import { pictureChoice, qualityChoice, setPictureChoice, setQualityChoice, setStatsShown, statsShown, videoOffered, webTiers, type ScreenPicture, type ScreenQuality } from "./video";
 import type { Want } from "./video-link";
 import { budgetOf, chooseMobileData, currentMobileData, markMobileDataAsked, onMobileData, readNetwork, shouldAskMobileData, watchNetwork, type MobileData } from "./data-use";
@@ -100,6 +102,8 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // and the RFB WebSocket the page handed it, while it is shown.
   const [statsOn, setStatsOn] = useState(() => statsShown(target.mid));
   const [link, setLink] = useState<{ rfb: RFB; socket: WebSocket } | null>(null);
+  // The clipboard both ways while in control (#34991, ./clipboard).
+  const clipSync = useRef<ClipboardSync | null>(null);
 
   // What the hub says first: why there would be nothing to connect to.
   useEffect(() => {
@@ -202,6 +206,28 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
       };
       window.addEventListener("blur", onWindowBlur);
       document.addEventListener("visibilitychange", onVisibilityChange);
+      const sync = clipboardSync({
+        rfb: r,
+        local: browserClipboard(),
+        inControl: () => controlRef.current,
+        catchPaste: pasteCatcher(document, () => r.focus()),
+      });
+      clipSync.current = sync;
+      // Ctrl/Cmd+V on the screen: kept from noVNC (which would cancel the browser's paste), so the local clipboard is
+      // on the remote before V is pressed there.
+      const holder = screen.current;
+      const onKey = (e: KeyboardEvent) => {
+        sync.gesture();
+        const how = sync.key(e);
+        if (!how) return;
+        if (how === "taken") e.preventDefault();
+        e.stopPropagation();
+      };
+      holder.addEventListener("keydown", onKey, true);
+      const onPointer = () => sync.gesture();
+      holder.addEventListener("pointerdown", onPointer, true);
+      const onWindowFocus = () => void sync.pull();
+      window.addEventListener("focus", onWindowFocus);
       const sized = new MutationObserver(() => {
         const w = canvas?.width ?? 0, h = canvas?.height ?? 0;
         if (w > 0 && h > 0) setFb((f) => (f?.w === w && f.h === h ? f : { w, h }));
@@ -270,6 +296,11 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
       teardown = () => {
         window.removeEventListener("blur", onWindowBlur);
         document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.removeEventListener("focus", onWindowFocus);
+        holder.removeEventListener("keydown", onKey, true);
+        holder.removeEventListener("pointerdown", onPointer, true);
+        sync.stop();
+        clipSync.current = null;
         stopCursor();
         releaseNoVNCCapture();
         sized.disconnect();
@@ -291,7 +322,15 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   useEffect(() => {
     if (rfb.current) rfb.current.viewOnly = !control;
     if (!control) releaseNoVNCCapture();
+    else if (phase.kind === "live") void clipSync.current?.pull(); // taking control brings this clipboard along, where reading needs no prompt
   }, [control, phase.kind]);
+
+  // The local browser's tab says which computer and what this page is (#34991): several screens open at once, or beside
+  // the app's own tabs, are told apart. Not in the app or a chat's side panel, which name the computer themselves.
+  useEffect(() => {
+    if (target.embedded || target.panel) return;
+    document.title = screenTabTitle(name, phase.kind, video?.showing ? "video" : "vnc");
+  }, [target.embedded, target.panel, name, phase.kind, video?.showing]);
 
   // The room for the picture: the page below its bar.
   useLayoutEffect(() => {

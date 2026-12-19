@@ -1,4 +1,4 @@
-Withdraw this conversation's pending `ask_user` or watch approval card. Other chats' and user-owned cards are rejected; ended own cards are idempotent.{{template "shared/mcp_language" .}}
+Withdraw this chat's pending `ask_user`, watch, or `message_send` card (`reason` required for `message_send`). Own chat only; ended cards idempotent.{{template "shared/mcp_language" .}}
 
 ```json
 {

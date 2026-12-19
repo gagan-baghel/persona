@@ -2,7 +2,7 @@
 // page and its sync cursors, bounded by bytes and entries with a least-recently-used eviction order. Every record is
 // partitioned by the caller's feedCacheScope(), and clearing removes all rows so sign-out, credential changes,
 // conversation deletion and history resets never leave a transcript behind.
-import { FEED_CACHE_MAX_SESSION_BYTES, selectFeedCachePage, withoutImageBodies, type FeedCache, type FeedItemCleaner } from "./feed-cache";
+import { FEED_CACHE_MAX_SESSION_BYTES, selectContinuousFeedCachePage, withoutImageBodies, type FeedCache, type FeedItemCleaner } from "./feed-cache";
 import { publicRefusalItem } from "./refusal-public";
 import type { Item } from "./types";
 
@@ -134,7 +134,9 @@ function validItem(value: unknown): value is Item {
   if (value.fold !== undefined) {
     const fold = value.fold;
     if (!object(fold) || ![fold.items, fold.tools, fold.thoughts, fold.through_seq].every(Number.isFinite)) return false;
-    if (!strings(fold, ["until", "through_id"])) return false;
+    if (!strings(fold, ["until", "through_id", "scope"]) || !numbers(fold, ["rounds"])) return false;
+    if (fold.categories !== undefined && (!Array.isArray(fold.categories) || !fold.categories.every((cat) => object(cat)
+      && typeof cat.kind === "string" && typeof cat.count === "number" && Number.isFinite(cat.count)))) return false;
     if (fold.images !== undefined && (!Array.isArray(fold.images) || !fold.images.every((image) => object(image)
       && strings(image, ["item_id", "tool_use_id", "tool", "source", "path", "machine", "mime"]) && numbers(image, ["size", "width", "height"])))) return false;
     if (fold.tasks !== undefined && (!Array.isArray(fold.tasks) || !fold.tasks.every((task) => object(task)
@@ -303,10 +305,7 @@ function recordFor(scope: string, page: FeedCache, lastUsed = 0): StoredPage {
 
 function preparedRecord(scope: string, page: unknown): { page: FeedCache; record: StoredPage } | null {
   if (typeof scope !== "string" || !scope || !pageShapeValid(page)) return null;
-  const question = (item: Item) => item.role === "user" && item.kind === "text" && !item.queued && !item.wake && !item.injected;
-  const questions = page.items.filter(question).length;
-  const fullWindow = questions < 2 || (questions === 2 && question(page.items[0]));
-  if (fullWindow && page.items.length <= FEED_CACHE_IDB_MAX_ITEMS) {
+  if (page.items.length <= FEED_CACHE_IDB_MAX_ITEMS) {
     const items = cleanItems(page.items);
     if (!items) return null;
     const direct = pageFields({ ...page, items });
@@ -314,9 +313,8 @@ function preparedRecord(scope: string, page: unknown): { page: FeedCache; record
     record.bytes = estimateBytes(record);
     if (record.bytes <= FEED_CACHE_IDB_MAX_SESSION_BYTES) return { page: direct, record };
   }
-  // selectFeedCachePage degrades heavy turns (two turns -> one turn -> bounded item tail) before the per-session
-  // byte budget rejects the page, so high-context conversations still get a usable tail.
-  const clean = selectFeedCachePage(page, FEED_CACHE_IDB_MAX_ITEMS, (candidate) => {
+  // Over item count or byte budget: trim only from the oldest end and force hasMore: true.
+  const clean = selectContinuousFeedCachePage(page, FEED_CACHE_IDB_MAX_ITEMS, (candidate) => {
     const probe = recordFor(scope, candidate);
     probe.bytes = estimateBytes(probe);
     return probe.bytes <= FEED_CACHE_IDB_MAX_SESSION_BYTES;

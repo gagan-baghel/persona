@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/codexdesktop"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 )
 
@@ -277,7 +277,7 @@ func (n *Node) enqueueCodexDesktop(ctx context.Context, cli string, src codexSou
 
 	// list verifies queue support before opening a window. A retry during a restart may
 	// refer to a submission that Codex already persisted but has not yet consumed.
-	pending, err := codexSubmissionPending(ctx, s, src.thread, id)
+	pending, err := codexdesktop.SubmissionPending(ctx, s.call, src.thread, id)
 	if err != nil {
 		// Listing is read-only: no message was submitted even if its response was lost.
 		s.close()
@@ -291,14 +291,7 @@ func (n *Node) enqueueCodexDesktop(ctx context.Context, cli string, src codexSou
 		n.noteCodexQueued(n.codexSessionIDFor(src.home, src.thread), src.home, src.thread, id, codexqueue.SourceSQLite)
 		return nil
 	}
-	params := map[string]any{"threadId": src.thread, "clientUserMessageId": id, "input": input}
-	var ack struct {
-		QueuedSubmission struct {
-			ID                  string `json:"id"`
-			ClientUserMessageID string `json:"clientUserMessageId"`
-		} `json:"queuedSubmission"`
-	}
-	if err := s.call(ctx, "thread/queue/add", params, &ack); err != nil {
+	if err := codexdesktop.AddSubmission(ctx, s.call, src.thread, id, input); err != nil {
 		var rejected *codexAppServerError
 		if errors.As(err, &rejected) {
 			if rejected.Code == -32601 { // Method missing is a confirmed non-delivery, safe to fall back.
@@ -308,9 +301,6 @@ func (n *Node) enqueueCodexDesktop(ctx context.Context, cli string, src codexSou
 			return refusal("codex_read_only", err.Error(), nil)
 		}
 		return uncertain(err)
-	}
-	if ack.QueuedSubmission.ID == "" || ack.QueuedSubmission.ClientUserMessageID != id {
-		return uncertain(errors.New("Codex returned no matching message receipt"))
 	}
 	markSendQueued(ctx)
 	n.noteCodexQueued(n.codexSessionIDFor(src.home, src.thread), src.home, src.thread, id, codexqueue.SourceSQLite)
@@ -393,28 +383,4 @@ func codexQueueLegacyOwner(ctx context.Context, cli string, src codexSource) boo
 	defer c.close()
 	_, err = c.owner(src.thread)
 	return err == nil
-}
-
-func codexSubmissionPending(ctx context.Context, s *codexStdio, thread, id string) (bool, error) {
-	params := map[string]any{"threadId": thread}
-	for {
-		var page struct {
-			Data []struct {
-				ClientID string `json:"clientUserMessageId"`
-			} `json:"data"`
-			Next string `json:"nextCursor"`
-		}
-		if err := s.call(ctx, "thread/queue/list", params, &page); err != nil {
-			return false, err
-		}
-		for _, message := range page.Data {
-			if message.ClientID == id {
-				return true, nil
-			}
-		}
-		if page.Next == "" {
-			return false, nil
-		}
-		params["cursor"] = page.Next
-	}
 }

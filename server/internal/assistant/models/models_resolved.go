@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -147,36 +148,27 @@ func (s *Component) cachedLocalDefault(machine, launcher, agent string) (*proto.
 	return nil, false
 }
 
+// InferAgentFromLauncherName canonicalizes a launcher name to its agent family
+// using the built-in DriverDescriptor table (canonical names and aliases).
+// "omp" is an external launcher without a built-in descriptor and stays exact;
+// unknown names infer no agent.
 func InferAgentFromLauncherName(name string) string {
-	switch name {
-	case "claude":
-		return "claude"
-	case "codex":
-		return "codex"
-	case "agy":
-		return "agy"
-	case "omp":
-		return "omp"
-	default:
-		return ""
+	if d, ok := builtin.DescriptorForFamily(name); ok {
+		return string(d.Identity.Family)
 	}
+	if name == "omp" {
+		return "omp"
+	}
+	return ""
 }
 
+// AgentDisplayName returns the branded display name for a known agent family
+// from its DriverDescriptor, falling back to the raw name for external agents.
 func AgentDisplayName(agent string) string {
-	switch agent {
-	case "codex":
-		return "Codex"
-	case "claude":
-		return "Claude Code"
-	case "agy":
-		return "Antigravity"
-	case "traex":
-		return "TRAE CLI"
-	case "omp":
-		return "omp"
-	default:
-		return agent
+	if d, ok := builtin.DescriptorForFamily(agent); ok {
+		return d.Presentation.DisplayName
 	}
+	return agent
 }
 
 func hyphenateModelKey(s string) string {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -18,7 +19,7 @@ import (
 func listenFakeCodexBus(t *testing.T) (home string, l net.Listener) {
 	t.Helper()
 	// A short path: a unix socket path over ~104 bytes (macOS's t.TempDir()) cannot be bound.
-	root, err := os.MkdirTemp("/tmp", "cxbus")
+	root, err := os.MkdirTemp("/tmp", codexhome.TempFixturePrefix("cxbus"))
 	if err != nil {
 		t.Fatal(err)
 	}

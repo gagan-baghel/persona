@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 )
 
 // The guest-append scope on the publishing origin (#27556).
@@ -196,7 +197,7 @@ func TestArtifactGuestAppendRateLimitsAndCaps(t *testing.T) {
 		}
 		accepted++
 	}
-	if accepted != int(artifactRateGuestAppend.burst) || limited == nil || limited.Header().Get("Retry-After") == "" ||
+	if accepted != int(artifactrules.RateGuestAppend.Burst()) || limited == nil || limited.Header().Get("Retry-After") == "" ||
 		decodeJSON(t, limited)["code"] != "RATE_LIMITED" || decodeJSON(t, limited)["retry_after"].(float64) < 1 {
 		t.Fatalf("accepted %d before %v", accepted, limited)
 	}

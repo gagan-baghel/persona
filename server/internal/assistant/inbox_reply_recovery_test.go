@@ -15,7 +15,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -886,18 +885,8 @@ func TestInboxReplySurvivesMetadataRollbackWhileSending(t *testing.T) {
 	}
 }
 
-func replyRecoveryDatabase(t *testing.T) *db.DB {
-	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
-	return database
-}
-
 func TestInboxReplyAttemptReconstruction(t *testing.T) {
-	database := replyRecoveryDatabase(t)
+	database := managerDB(t)
 	c := &recoveryReplier{err: &rpc.Error{Code: assistantwire.CodeInboxSendFailed}}
 	h, it := recoverySuggestion(t, false, c)
 	h.Service.setStore(func() Store { return database })
@@ -932,7 +921,7 @@ func TestInboxReplyAttemptReconstruction(t *testing.T) {
 }
 
 func TestInboxSendingReplyAttemptReconstruction(t *testing.T) {
-	database := replyRecoveryDatabase(t)
+	database := managerDB(t)
 	c := &recoveryReplier{entered: make(chan struct{}), release: make(chan struct{})}
 	t.Cleanup(c.proceed)
 	h, it := recoverySuggestion(t, false, c)

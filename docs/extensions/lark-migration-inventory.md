@@ -113,7 +113,7 @@ B-L06 owns frame intake in `feishubot/conn.go`. The existing `botEventFrom` disp
 | B-L06 | extmgr/bots_chat.go | botEventFrom/botcard.EventP2PEntered | `im.chat.access_event.bot_p2p_chat_entered_v1` follows the current bot's welcome path. |
 | B-L08 | extmgr/bots_chat.go | botEventFrom/botcard.EventMeetingInvited, botEventFrom/botcard.EventMeetingEnded | `vc.bot.meeting_invited_v1` and `vc.bot.meeting_ended_v1` require source checks and event deduplication across invite, meeting ID assignment and recovery. |
 | B-L07 | card_actions.go | botCardAction/ix, botCardAction/rd, botCardAction/accept, botCardAction/batch_decide, botCardAction/second_opinion, botCardAction/later_done, botCardAction/nop | Resolve once or honor the legacy no-op. Keep held group answers private until approved. |
-| B-L12a | card_actions.go | botCardAction/switch, botCardAction/start_form, botCardAction/start, botCardAction/stop | Check the active target and turn. Refuse stale stop buttons. |
+| B-L12a | card_actions.go | botCardAction/switch, botCardAction/start_form, botCardAction/start, botCardAction/stop, botCardAction/pvact | Check the active target and turn. Refuse stale stop buttons. A persona-view reply button delivers its bounded reply as the owner's message to the card's bound conversation. |
 | B-L11 | card_actions.go | botCardAction/nav, botCardAction/ib | Workbench navigation and Inbox actions consume the current projection. |
 
 B-L06 separately owns `event.lark.messages`. B-L03 commits the outbox before publication. Send only
@@ -275,6 +275,7 @@ the node's confirmation path for suspected outbound writes.
 | B-L07 | card_actions.go | core.FeishuAction | Handle interaction, held read, batch, review, navigation, start and stop callbacks with current ownership. |
 | B-L12a | menu.go | core.FeishuMenu | Accept owner menu keys through the command queue. |
 | B-L12a | chat_state.go | core.FeishuRecalled, core.FeishuOwner, core.FeishuView, chatBook.Loaded, chatBook.Now | Apply recall and pairing to the current chat book. |
+| B-L12a | chat_state.go | core.ResolvePVactBinding | Resolve a pvact press to the exact card-message thread binding and feature switches; never fall back to the current target. |
 | B-L07 | chat_state.go | chatBook.Card, chatBook.KeepCard, chatBook.Cards, chatBook.CardRef, chatBook.ProposalFor, chatBook.NoteEnded, chatBook.Bound | Keep interaction, proposal and end references. |
 | B-L11 | chat_state.go | chatBook.Board, chatBook.SetBoard, chatBook.Companions, chatBook.SetCompanions | Read or replace the standing board and companion list. |
 | B-L12a | chat_state.go | chatBook.Pairing | Track the active pairing. |

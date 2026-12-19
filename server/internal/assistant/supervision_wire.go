@@ -147,7 +147,7 @@ func (n digestSignal) SetUrgency(urgency string) { n.g.digestUrgency = urgency }
 func (n digestSignal) GatherAt(gather time.Duration) time.Time {
 	return superviseGatherAt(*n.g, gather)
 }
-func (n digestSignal) NotBefore() time.Time  { return n.g.NotBefore }
+func (n digestSignal) NotBefore() time.Time  { return n.g.hold.Due(n.g.NotBefore) }
 func (n digestSignal) BatchUntil() time.Time { return n.g.batchUntil }
 
 // supervisionHost is the digest policy's Host: the Service it forwards to, held in a field (platform_host.go says

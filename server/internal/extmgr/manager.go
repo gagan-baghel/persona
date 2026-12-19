@@ -34,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
@@ -153,13 +154,16 @@ type Options struct {
 	// Pages draws the assistant's pages (Dashboards, #15017) under the reserved extension id PagesExtension
 	// (pages_hook.go); nil: there are none (only the default manager has them).
 	Pages Pages
+	// OnSendFact receives settled send facts asynchronously strictly after DB persistence and outside locks.
+	OnSendFact func(connectorwire.SentAsUser, int64)
 	// LegacyUIPlaces filters the existing UI discovery feed at the Manager's export boundary.
 	LegacyUIPlaces func([]UIPlace) []UIPlace
 }
 
 // Manager is the extensions, connectors and bots as the manager runs them.
 type Manager struct {
-	localUsage machineUsageCache
+	connectorOAuth connectorOAuthStore
+	localUsage     machineUsageCache
 	// meetingsL: the meetings the assistant joins and books, at any provider (meetings_api.go).
 	meetingsL meetingsLayer
 	// handoffRulesMu: one change of the hand-off rules at a time (secret_handoff_rules.go).
@@ -171,6 +175,10 @@ type Manager struct {
 	inboxReads sourceReads
 	// errReports: the error reports' pipeline (error_reports.go).
 	errReports errorReports
+	// webSpans: each device's web spans this minute (web_telemetry.go).
+	webSpans webSpanBudget
+	// sdkEnvelopes: each device's Sentry SDK envelopes this minute (sdk_envelope.go).
+	sdkEnvelopes sdkEnvelopeBudget
 	// browserBackends: pluggable BrowserBackend registry for extension browser.machines / browser.run (#12866).
 	browserBackends browserRegistry
 	// iphoneTurns: one iphone_do at a time per iPhone, across conversations (iphone.go, iphoneTurn).
@@ -194,8 +202,11 @@ type Manager struct {
 	// inside the locked transition). Production leaves it nil.
 	mcpToolsKeyHook func(key string)
 
-	opts          Options
-	cfg           *Config
+	opts Options
+	cfg  *Config
+	// larkxPeerUser overrides the direct-chat peer lookup used by the
+	// same-source send guard; nil uses the concrete *db.DB inbox projection.
+	larkxPeerUser func(ctx context.Context, chatID string) (string, bool, error)
 	version       string
 	build         update.Build
 	logger        *log.Logger
@@ -721,6 +732,14 @@ func (h *Manager) modules() moduleswitch.Set {
 		}
 	}
 	return moduleswitch.Set{}
+}
+
+// notifySendFact dispatches a settled send fact via the configured non-blocking observer.
+func (h *Manager) notifySendFact(row connectorwire.SentAsUser, settledSeq int64) {
+	if h == nil || h.opts.OnSendFact == nil {
+		return
+	}
+	h.opts.OnSendFact(row, settledSeq)
 }
 
 // SyncModules applies the Assistant's published module choices, in the order of its settings writes.

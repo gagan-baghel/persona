@@ -17,18 +17,18 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
 	idleArchiveAuditKey        = "sessions.idle_archive_audit"
 	idleArchiveAuditPendingKey = "sessions.idle_archive_audit_pending"
-	idleArchiveAuditMaxEntries = 500
 	idleArchiveAuditDefaultLim = 50
 	idleArchiveAuditMaxLim     = 200
 	idleArchiveMaxBodyBytes    = 8 << 10
@@ -76,8 +76,6 @@ const (
 	idleArchiveOutcomeRefused              = "refused"
 )
 
-var errIdleCloseFenceActive = errors.New("guarded idle close in flight")
-
 type extensionAuditWriter interface {
 	AddExtensionAudit(ctx context.Context, id, action, actor string, detail json.RawMessage) error
 }
@@ -95,66 +93,27 @@ type idleArchivePluginAuditDetail struct {
 	Reason              string                           `json:"reason,omitempty"`
 }
 
-// liveIdleFingerprint captures all live-session attributes whose change indicates activity, state transition, or a new
-// node connection. Any change resets the manager's local monotonic idle observation window for that session.
-type liveIdleFingerprint struct {
-	connNano  int64
-	status    string
-	state     string
-	pane      string
-	host      string
-	rev       int64
-	updatedAt int64
-	lastText  string
-	activity  string
-	actAt     int64
-	pendingIx int
-	queuedLen int
-	bgLen     int
-	subRun    int
-	wfRun     int
-	hasLoop   bool
-	portsLen  int
-	starting  bool
-	woke      bool
-}
-
-type idleArchiveLiveObs struct {
-	fp          liveIdleFingerprint
-	idle        bool
-	since       time.Time
-	fromConnect bool
-}
-
-type idleArchivePendingAudit struct {
-	Entry      assistantwire.IdleArchiveAuditEntry `json:"entry"`
-	MirrorOnly bool                                `json:"mirror_only,omitempty"`
-}
-
+// idleArchiveAuditBook is the Service-owned orchestration state for guarded idle archive audits. The self-contained
+// live observation window, close-fence registry and pending-outbox queue are the idleclose library books; this root
+// struct keeps the loaded history, persistence flags, per-session operation lock and the durable retry worker. The
+// audit mu still serializes the queue and history; the observation and fence books carry their own leaf locks as before.
 type idleArchiveAuditBook struct {
-	mu             sync.Mutex
-	loaded         bool
-	recovered      bool
-	entries        []assistantwire.IdleArchiveAuditEntry
-	pendingUpdates []idleArchivePendingAudit
-	pendingDirty   bool
-	activeAttempts map[assistantwire.IdleArchiveAuditID]struct{}
-	inFlight       map[[2]string]chan struct{}
-	now            func() time.Time
-	retryRunning   bool
-	retryWake      chan struct{}
-	retryStop      chan struct{}
-	retryDone      chan struct{}
-	retryInterval  time.Duration
+	mu            sync.Mutex
+	loaded        bool
+	recovered     bool
+	entries       []assistantwire.IdleArchiveAuditEntry
+	pendingDirty  bool
+	inFlight      map[[2]string]chan struct{}
+	now           func() time.Time
+	retryRunning  bool
+	retryWake     chan struct{}
+	retryStop     chan struct{}
+	retryDone     chan struct{}
+	retryInterval time.Duration
 
-	obsMu   sync.Mutex
-	liveObs map[string]map[string]idleArchiveLiveObs
-	obsConn map[string]int64
-
-	// fenceMu guards closing, holding active irreversible-close fences keyed by (canonicalMachine, sessionID).
-	// Lock order: todos.writing -> fenceMu; directions.mu -> fenceMu. fenceMu is always a leaf lock.
-	fenceMu sync.Mutex
-	closing map[[2]string]chan struct{}
+	queue  idleclose.AuditQueue
+	obs    idleclose.ObservationBook
+	fences idleclose.CloseFenceBook
 }
 
 func (svc *Service) idleArchiveNow() time.Time {
@@ -169,165 +128,28 @@ func (svc *Service) idleArchiveRoutes() {
 	svc.handle(assistantwire.RouteAgentIdleArchiveAudit, svc.handleAgentIdleArchiveAudit)
 }
 
-func liveIdleFingerprintOf(connected time.Time, s proto.Session) liveIdleFingerprint {
-	subRun := 0
-	for _, c := range s.Subagents {
-		if c.Running {
-			subRun++
-		}
-	}
-	wfRun := 0
-	for _, w := range s.Workflows {
-		if w.Running {
-			wfRun++
-		}
-	}
-	var actAt int64
-	if s.ActivityAt != nil {
-		actAt = s.ActivityAt.UnixNano()
-	}
-	return liveIdleFingerprint{
-		connNano:  connected.UTC().UnixNano(),
-		status:    s.Status,
-		state:     s.State,
-		pane:      s.PaneID,
-		host:      s.Host,
-		rev:       s.Rev,
-		updatedAt: s.UpdatedAt.UnixNano(),
-		lastText:  s.LastText,
-		activity:  s.Activity,
-		actAt:     actAt,
-		pendingIx: s.PendingInteractions,
-		queuedLen: len(s.Queued),
-		bgLen:     s.BlockingBackgroundCount(),
-		subRun:    subRun,
-		wfRun:     wfRun,
-		hasLoop:   s.Loop != nil,
-		portsLen:  len(s.Ports),
-		starting:  s.Starting,
-		woke:      s.WokeByTask,
-	}
-}
-
-// observeIdleSessions updates the manager's local monotonic idle observations for a node's session list on its current
-// connection. Any activity version, status, pane, output, or connection change resets the continuous observation window.
+// observeIdleSessions adapts the node's session list to the idleclose observation book, supplying the canonical
+// machine id and the manager clock. The observation state and reset semantics live in idleclose.ObservationBook.
 func (svc *Service) observeIdleSessions(machine string, list []proto.Session, connected time.Time) {
-	mid := svc.canonical(machine)
-	now := svc.idleArchiveNow()
-	b := &svc.idleArchiveAudit
-	b.obsMu.Lock()
-	defer b.obsMu.Unlock()
-	if connected.IsZero() {
-		delete(b.liveObs, mid)
-		delete(b.obsConn, mid)
-		return
-	}
-	if b.liveObs == nil {
-		b.liveObs = map[string]map[string]idleArchiveLiveObs{}
-	}
-	if b.obsConn == nil {
-		b.obsConn = map[string]int64{}
-	}
-	connNano := connected.UTC().UnixNano()
-	sameConn := b.obsConn[mid] == connNano
-	prevMap := b.liveObs[mid]
-	nextMap := make(map[string]idleArchiveLiveObs, len(list))
-	for i := range list {
-		sess := list[i]
-		if sess.Status == proto.StatusOffline && sess.PaneID == "" && sess.Host == "" {
-			continue
-		}
-		fp := liveIdleFingerprintOf(connected, sess)
-		safeIdle := liveSessionStatusSafe(sess) && !sessionBusyForIdleArchive(sess) && !sessionHasUnresolvedCard(sess)
-		if !safeIdle {
-			nextMap[sess.SessionID] = idleArchiveLiveObs{fp: fp, idle: false, since: now}
-			continue
-		}
-		if sameConn {
-			if prev, ok := prevMap[sess.SessionID]; ok && prev.idle && prev.fp == fp {
-				nextMap[sess.SessionID] = prev
-				continue
-			}
-			_, existedOnConn := prevMap[sess.SessionID]
-			nextMap[sess.SessionID] = idleArchiveLiveObs{
-				fp:          fp,
-				idle:        true,
-				since:       now,
-				fromConnect: !existedOnConn,
-			}
-			continue
-		}
-		nextMap[sess.SessionID] = idleArchiveLiveObs{
-			fp:          fp,
-			idle:        true,
-			since:       now,
-			fromConnect: true,
-		}
-	}
-	b.liveObs[mid] = nextMap
-	b.obsConn[mid] = connNano
+	svc.idleArchiveAudit.obs.Observe(svc.canonical(machine), list, connected, svc.idleArchiveNow())
 }
 
-// resetIdleObservation marks a live session as freshly active on the manager's monotonic clock when a hook event or
-// interaction arrives between session list pushes.
+// resetIdleObservation marks a live session freshly active when a hook event or interaction arrives between pushes.
 func (svc *Service) resetIdleObservation(machine, sid string) {
 	if sid == "" {
 		return
 	}
-	mid := svc.canonical(machine)
-	now := svc.idleArchiveNow()
-	b := &svc.idleArchiveAudit
-	b.obsMu.Lock()
-	defer b.obsMu.Unlock()
-	if m := b.liveObs[mid]; m != nil {
-		if obs, ok := m[sid]; ok {
-			obs.idle = false
-			obs.since = now
-			obs.fromConnect = false
-			m[sid] = obs
-		}
-	}
+	svc.idleArchiveAudit.obs.Reset(svc.canonical(machine), sid, svc.idleArchiveNow())
 }
 
+// verifyLiveIdleObservation resolves the node connection time (a device concern) and delegates the monotonic
+// observation check to the idleclose book.
 func (svc *Service) verifyLiveIdleObservation(mid string, raw proto.Session, now time.Time) (elapsed time.Duration, fromConnect bool, verified bool) {
 	var connected time.Time
 	if svc.devs != nil {
 		connected = svc.devs.ConnectedAt(mid)
 	}
-	if connected.IsZero() {
-		return 0, true, false
-	}
-	canon := svc.canonical(mid)
-	fp := liveIdleFingerprintOf(connected, raw)
-	b := &svc.idleArchiveAudit
-	b.obsMu.Lock()
-	defer b.obsMu.Unlock()
-	m := b.liveObs[canon]
-	obs, exists := m[raw.SessionID]
-	if !exists || !obs.idle || obs.fp != fp {
-		if b.liveObs == nil {
-			b.liveObs = map[string]map[string]idleArchiveLiveObs{}
-		}
-		if b.obsConn == nil {
-			b.obsConn = map[string]int64{}
-		}
-		if b.liveObs[canon] == nil || b.obsConn[canon] != fp.connNano {
-			b.liveObs[canon] = map[string]idleArchiveLiveObs{}
-			b.obsConn[canon] = fp.connNano
-		}
-		b.liveObs[canon][raw.SessionID] = idleArchiveLiveObs{
-			fp:          fp,
-			idle:        true,
-			since:       now,
-			fromConnect: !exists || obs.fp.connNano != fp.connNano,
-		}
-		return 0, true, false
-	}
-	elapsed = now.Sub(obs.since)
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	return elapsed, obs.fromConnect, true
+	return svc.idleArchiveAudit.obs.Verify(svc.canonical(mid), raw, connected, now)
 }
 
 func (svc *Service) idleCloseFenceFor(mid string, sessionIDs ...string) chan struct{} {
@@ -335,29 +157,7 @@ func (svc *Service) idleCloseFenceFor(mid string, sessionIDs ...string) chan str
 	if mid != "" {
 		canon = svc.canonical(mid)
 	}
-	b := &svc.idleArchiveAudit
-	b.fenceMu.Lock()
-	defer b.fenceMu.Unlock()
-	if len(b.closing) == 0 {
-		return nil
-	}
-	for _, sid := range sessionIDs {
-		if sid == "" {
-			continue
-		}
-		if canon != "" {
-			if ch := b.closing[[2]string{canon, sid}]; ch != nil {
-				return ch
-			}
-			continue
-		}
-		for k, ch := range b.closing {
-			if k[1] == sid {
-				return ch
-			}
-		}
-	}
-	return nil
+	return svc.idleArchiveAudit.fences.For(canon, sessionIDs...)
 }
 
 func (svc *Service) idleCloseFenceForSessions(sessions [][2]string) chan struct{} {
@@ -375,29 +175,7 @@ func (svc *Service) idleCloseFenceForSessions(sessions [][2]string) chan struct{
 		}
 		canonPairs = append(canonPairs, [2]string{mid, ref[1]})
 	}
-	if len(canonPairs) == 0 {
-		return nil
-	}
-	b := &svc.idleArchiveAudit
-	b.fenceMu.Lock()
-	defer b.fenceMu.Unlock()
-	if len(b.closing) == 0 {
-		return nil
-	}
-	for _, ref := range canonPairs {
-		if ref[0] != "" {
-			if ch := b.closing[ref]; ch != nil {
-				return ch
-			}
-			continue
-		}
-		for k, ch := range b.closing {
-			if k[1] == ref[1] {
-				return ch
-			}
-		}
-	}
-	return nil
+	return svc.idleArchiveAudit.fences.ForSessions(canonPairs)
 }
 
 func (svc *Service) idleCloseFenceActive(mid, sid string) bool {
@@ -405,17 +183,11 @@ func (svc *Service) idleCloseFenceActive(mid, sid string) bool {
 }
 
 func (svc *Service) waitIdleCloseFence(ctx context.Context, mid string, sessionIDs ...string) error {
-	for {
-		ch := svc.idleCloseFenceFor(mid, sessionIDs...)
-		if ch == nil {
-			return nil
-		}
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	canon := ""
+	if mid != "" {
+		canon = svc.canonical(mid)
 	}
+	return svc.idleArchiveAudit.fences.Wait(ctx, canon, sessionIDs...)
 }
 
 func (svc *Service) lockTodoWritingWithIdleFence(ctx context.Context, mid string, sessionIDs ...string) error {
@@ -471,7 +243,7 @@ func todoProtectedSessions(t Todo, nextResp *db.TodoResponsible) [][2]string {
 func (svc *Service) acquireIdleCloseFenceLocked(mid string, candidates []string) (func(), string, bool) {
 	links := svc.sessionLinks()
 	for _, id := range candidates {
-		open, _, _, _ := links.link(mid, id)
+		open, _, _, _ := links.Link(mid, id)
 		if open {
 			return nil, "session is linked to an open to-do", false
 		}
@@ -486,31 +258,7 @@ func (svc *Service) acquireIdleCloseFenceLocked(mid string, candidates []string)
 			keys = append(keys, [2]string{canon, id})
 		}
 	}
-	done := make(chan struct{})
-	b := &svc.idleArchiveAudit
-	b.fenceMu.Lock()
-	if b.closing == nil {
-		b.closing = map[[2]string]chan struct{}{}
-	}
-	for _, k := range keys {
-		b.closing[k] = done
-	}
-	b.fenceMu.Unlock()
-
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			b.fenceMu.Lock()
-			for _, k := range keys {
-				if b.closing[k] == done {
-					delete(b.closing, k)
-				}
-			}
-			b.fenceMu.Unlock()
-			close(done)
-		})
-	}
-	return release, "", true
+	return svc.idleArchiveAudit.fences.Acquire(keys), "", true
 }
 
 // lockIdleArchiveSession serializes guarded idle-archive operations for one (machine, session) pair
@@ -597,30 +345,6 @@ func writeIdleArchiveStatusJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func sessionCandidateIDs(sid string, row proto.Session, found bool, raw proto.Session, listed bool) []string {
-	var ids []string
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-	add(sid)
-	if found {
-		add(row.SessionID)
-		for _, a := range row.Aliases() {
-			add(a)
-		}
-	}
-	if listed {
-		add(raw.SessionID)
-		for _, a := range raw.Aliases() {
-			add(a)
-		}
-	}
-	return ids
-}
-
 func (svc *Service) sessionHasPendingInteraction(machineID string, candidateIDs []string) bool {
 	for _, ix := range svc.pendingInteractions() {
 		if ix.MachineID != machineID {
@@ -693,68 +417,13 @@ func (svc *Service) machineLiveVerified(mid string) bool {
 	return true
 }
 
-func sessionHasUnresolvedCard(s proto.Session) bool {
-	return s.PendingInteractions > 0 || s.Status == proto.StatusBlocked || s.State == proto.StateNeedsYou
-}
-
-func sessionBusyForIdleArchive(s proto.Session) bool {
-	return agentCloseBusy(s) || s.Status == proto.StatusUnknown || wakePending(s)
-}
-
-// liveSessionStatusSafe requires an explicit idle or done status and forbids StateUnknown
-// (including empty or unrecognized future statuses) on any live/non-offline session.
-func liveSessionStatusSafe(s proto.Session) bool {
-	if s.State == proto.StateUnknown {
-		return false
-	}
-	return s.Status == proto.StatusIdle || s.Status == proto.StatusDone
-}
-
-func sessionIsConfirmedOffline(row proto.Session, raw proto.Session, listed bool) bool {
-	if row.Status != proto.StatusOffline || row.PaneID != "" || row.Host != "" {
-		return false
-	}
-	if listed && (raw.Status != proto.StatusOffline || raw.PaneID != "" || raw.Host != "") {
-		return false
-	}
-	return true
-}
-
-func sessionIsExternalOrDesktop(s proto.Session) bool {
-	return s.SourceKind != "" || s.AgentSurface == transcript.SurfaceDesktop
-}
-
-func (b *idleArchiveAuditBook) pendingIndexLocked(id assistantwire.IdleArchiveAuditID) int {
-	for i := range b.pendingUpdates {
-		if b.pendingUpdates[i].Entry.ID == id {
-			return i
-		}
-	}
-	return -1
-}
-
-func (b *idleArchiveAuditBook) upsertPendingLocked(item idleArchivePendingAudit) {
-	if idx := b.pendingIndexLocked(item.Entry.ID); idx >= 0 {
-		b.pendingUpdates[idx] = item
-		return
-	}
-	if len(b.pendingUpdates) >= idleArchiveAuditMaxEntries {
-		b.pendingUpdates = append(b.pendingUpdates[1:], item)
-		return
-	}
-	b.pendingUpdates = append(b.pendingUpdates, item)
-}
-
 func (svc *Service) trackIdleArchiveAttempt(id assistantwire.IdleArchiveAuditID) {
 	if id == "" {
 		return
 	}
 	b := &svc.idleArchiveAudit
 	b.mu.Lock()
-	if b.activeAttempts == nil {
-		b.activeAttempts = map[assistantwire.IdleArchiveAuditID]struct{}{}
-	}
-	b.activeAttempts[id] = struct{}{}
+	b.queue.TrackAttempt(id)
 	b.mu.Unlock()
 }
 
@@ -764,7 +433,7 @@ func (svc *Service) untrackIdleArchiveAttempt(id assistantwire.IdleArchiveAuditI
 	}
 	b := &svc.idleArchiveAudit
 	b.mu.Lock()
-	delete(b.activeAttempts, id)
+	b.queue.UntrackAttempt(id)
 	b.mu.Unlock()
 }
 
@@ -802,7 +471,7 @@ func (svc *Service) ensureIdleArchiveAuditRecovered(ctx context.Context) error {
 			b.mu.Unlock()
 			return err
 		}
-		var savedPending []idleArchivePendingAudit
+		var savedPending []idleclose.PendingAudit
 		if _, err := store.Setting(readCtx, idleArchiveAuditPendingKey, &savedPending); err != nil {
 			b.mu.Unlock()
 			return err
@@ -818,13 +487,13 @@ func (svc *Service) ensureIdleArchiveAuditRecovered(ctx context.Context) error {
 				}
 			}
 			for _, p := range savedPending {
-				if p.Entry.ID == "" || b.pendingIndexLocked(p.Entry.ID) >= 0 {
+				if p.Entry.ID == "" || b.queue.PendingIndex(p.Entry.ID) >= 0 {
 					continue
 				}
 				if finalized[p.Entry.ID] {
 					p.MirrorOnly = true
 				}
-				b.upsertPendingLocked(p)
+				b.queue.Upsert(p)
 			}
 		}
 	}
@@ -833,10 +502,10 @@ func (svc *Service) ensureIdleArchiveAuditRecovered(ctx context.Context) error {
 		if e.Outcome != idleArchiveOutcomeCloseAttempted {
 			continue
 		}
-		if _, active := b.activeAttempts[e.ID]; active {
+		if b.queue.ActiveAttempt(e.ID) {
 			continue
 		}
-		if b.pendingIndexLocked(e.ID) >= 0 {
+		if b.queue.PendingIndex(e.ID) >= 0 {
 			continue
 		}
 		orphans = append(orphans, e)
@@ -864,17 +533,17 @@ func (svc *Service) ensureIdleArchiveAuditRecovered(ctx context.Context) error {
 		if !stillAttempted[orphan.ID] {
 			continue
 		}
-		if _, active := b.activeAttempts[orphan.ID]; active {
+		if b.queue.ActiveAttempt(orphan.ID) {
 			continue
 		}
-		if b.pendingIndexLocked(orphan.ID) >= 0 {
+		if b.queue.PendingIndex(orphan.ID) >= 0 {
 			continue
 		}
 		mid, sid := string(orphan.MachineID), string(orphan.SessionID)
 		rec, ok := records[runtimeListID(mid, sid)]
 		if !ok {
 			if raw, listed := svc.nodeSession(mid, sid); listed {
-				if alt := archiveSessionOf(raw); alt != "" && alt != sid {
+				if alt := archiveread.SessionIDOf(raw); alt != "" && alt != sid {
 					rec, ok = records[runtimeListID(mid, alt)]
 				}
 			}
@@ -888,7 +557,7 @@ func (svc *Service) ensureIdleArchiveAuditRecovered(ctx context.Context) error {
 			reconciled.RefusalCode = idleArchiveCodeCloseFailed
 			reconciled.CloseOutcome = archiveCloseFailed
 		}
-		b.upsertPendingLocked(idleArchivePendingAudit{Entry: reconciled})
+		b.queue.Upsert(idleclose.PendingAudit{Entry: reconciled})
 	}
 	b.recovered = true
 	b.mu.Unlock()
@@ -901,40 +570,12 @@ func (svc *Service) ensureIdleArchiveAuditLoaded(ctx context.Context) error {
 	}
 	b := &svc.idleArchiveAudit
 	b.mu.Lock()
-	needsRetry := len(b.pendingUpdates) > 0 || b.pendingDirty
+	needsRetry := len(b.queue.Pending()) > 0 || b.pendingDirty
 	b.mu.Unlock()
 	if needsRetry {
 		svc.ensureIdleArchiveAuditRetryRunning()
 	}
 	return nil
-}
-
-func mergeIdleArchiveAuditEntries(base []assistantwire.IdleArchiveAuditEntry, pending []assistantwire.IdleArchiveAuditEntry, upsert *assistantwire.IdleArchiveAuditEntry) []assistantwire.IdleArchiveAuditEntry {
-	next := make([]assistantwire.IdleArchiveAuditEntry, 0, min(len(base)+len(pending)+1, idleArchiveAuditMaxEntries))
-	next = append(next, base...)
-	apply := func(e assistantwire.IdleArchiveAuditEntry) {
-		for i := range next {
-			if next[i].ID == e.ID {
-				next[i] = e
-				return
-			}
-		}
-		if len(next) >= idleArchiveAuditMaxEntries {
-			next = append([]assistantwire.IdleArchiveAuditEntry{e}, next[:idleArchiveAuditMaxEntries-1]...)
-		} else {
-			next = append([]assistantwire.IdleArchiveAuditEntry{e}, next...)
-		}
-	}
-	for _, p := range pending {
-		apply(p)
-	}
-	if upsert != nil {
-		apply(*upsert)
-	}
-	if len(next) > idleArchiveAuditMaxEntries {
-		next = next[:idleArchiveAuditMaxEntries]
-	}
-	return next
 }
 
 func (svc *Service) mirrorIdleArchivePluginAudit(ctx context.Context, entry assistantwire.IdleArchiveAuditEntry) error {
@@ -975,19 +616,16 @@ func (svc *Service) mirrorIdleArchivePluginAudit(ctx context.Context, entry assi
 	return nil
 }
 
-func idleArchiveAuditEntrySameOutcome(a, b assistantwire.IdleArchiveAuditEntry) bool {
-	return a.ID == b.ID && a.Outcome == b.Outcome && a.CloseOutcome == b.CloseOutcome && a.RefusalCode == b.RefusalCode
-}
-
 func (svc *Service) settleMirroredIdleArchivePending(ctx context.Context, saved []assistantwire.IdleArchiveAuditEntry, mirrored []assistantwire.IdleArchiveAuditEntry) bool {
 	store := svc.store()
 	b := &svc.idleArchiveAudit
 	b.mu.Lock()
-	remaining := b.pendingUpdates[:0]
-	for _, cur := range b.pendingUpdates {
+	pending := b.queue.Pending()
+	remaining := pending[:0]
+	for _, cur := range pending {
 		done := false
 		for _, m := range mirrored {
-			if idleArchiveAuditEntrySameOutcome(cur.Entry, m) {
+			if idleclose.AuditEntrySameOutcome(cur.Entry, m) {
 				done = true
 				break
 			}
@@ -997,7 +635,7 @@ func (svc *Service) settleMirroredIdleArchivePending(ctx context.Context, saved 
 		}
 		if !cur.MirrorOnly {
 			for _, s := range saved {
-				if idleArchiveAuditEntrySameOutcome(cur.Entry, s) {
+				if idleclose.AuditEntrySameOutcome(cur.Entry, s) {
 					cur.MirrorOnly = true
 					break
 				}
@@ -1005,8 +643,8 @@ func (svc *Service) settleMirroredIdleArchivePending(ctx context.Context, saved 
 		}
 		remaining = append(remaining, cur)
 	}
-	b.pendingUpdates = remaining
-	nextPending := slices.Clone(b.pendingUpdates)
+	b.queue.SetPending(remaining)
+	nextPending := slices.Clone(b.queue.Pending())
 	dirty := b.pendingDirty || len(nextPending) > 0
 	b.mu.Unlock()
 
@@ -1021,7 +659,7 @@ func (svc *Service) settleMirroredIdleArchivePending(ctx context.Context, saved 
 		return false
 	}
 	b.mu.Lock()
-	if len(b.pendingUpdates) == 0 {
+	if len(b.queue.Pending()) == 0 {
 		b.pendingDirty = false
 	}
 	b.mu.Unlock()
@@ -1049,18 +687,18 @@ func (svc *Service) persistIdleArchiveAuditEntry(ctx context.Context, entry assi
 		return "", false
 	}
 
-	var pendingSnap []idleArchivePendingAudit
+	var pendingSnap []idleclose.PendingAudit
 	var savedEntries []assistantwire.IdleArchiveAuditEntry
 	persisted := false
 	b := &svc.idleArchiveAudit
 	b.mu.Lock()
-	pendingSnap = slices.Clone(b.pendingUpdates)
+	pendingSnap = slices.Clone(b.queue.Pending())
 	for _, p := range pendingSnap {
 		if !p.MirrorOnly {
 			savedEntries = append(savedEntries, p.Entry)
 		}
 	}
-	next := mergeIdleArchiveAuditEntries(b.entries, savedEntries, &entry)
+	next := idleclose.MergeAuditEntries(b.entries, savedEntries, &entry)
 	if err := store.PutSetting(writeCtx, idleArchiveAuditKey, next); err != nil {
 		svc.logf("idle archive audit save: %v", err)
 	} else {
@@ -1116,11 +754,11 @@ func (svc *Service) finalizeIdleArchiveAudit(ctx context.Context, entry assistan
 	return ok
 }
 
-func (svc *Service) enqueueIdleArchiveAuditPending(item idleArchivePendingAudit) {
+func (svc *Service) enqueueIdleArchiveAuditPending(item idleclose.PendingAudit) {
 	b := &svc.idleArchiveAudit
 	b.mu.Lock()
-	b.upsertPendingLocked(item)
-	pendingSnap := slices.Clone(b.pendingUpdates)
+	b.queue.Upsert(item)
+	pendingSnap := slices.Clone(b.queue.Pending())
 	b.mu.Unlock()
 
 	if store := svc.store(); store != nil {
@@ -1139,11 +777,11 @@ func (svc *Service) enqueueIdleArchiveAuditPending(item idleArchivePendingAudit)
 }
 
 func (svc *Service) enqueueIdleArchiveAuditRetry(entry assistantwire.IdleArchiveAuditEntry) {
-	svc.enqueueIdleArchiveAuditPending(idleArchivePendingAudit{Entry: entry})
+	svc.enqueueIdleArchiveAuditPending(idleclose.PendingAudit{Entry: entry})
 }
 
 func (svc *Service) enqueueIdleArchiveAuditMirrorRetry(entry assistantwire.IdleArchiveAuditEntry) {
-	svc.enqueueIdleArchiveAuditPending(idleArchivePendingAudit{Entry: entry, MirrorOnly: true})
+	svc.enqueueIdleArchiveAuditPending(idleclose.PendingAudit{Entry: entry, MirrorOnly: true})
 }
 
 func (svc *Service) ensureIdleArchiveAuditRetryRunning() {
@@ -1211,23 +849,23 @@ func (svc *Service) flushIdleArchiveAuditRetries(ctx context.Context) bool {
 
 	b := &svc.idleArchiveAudit
 	b.mu.Lock()
-	if len(b.pendingUpdates) == 0 {
+	if len(b.queue.Pending()) == 0 {
 		dirty := b.pendingDirty
 		b.mu.Unlock()
 		if dirty {
-			if err := store.PutSetting(writeCtx, idleArchiveAuditPendingKey, []idleArchivePendingAudit{}); err != nil {
+			if err := store.PutSetting(writeCtx, idleArchiveAuditPendingKey, []idleclose.PendingAudit{}); err != nil {
 				svc.logf("idle archive audit pending clear: %v", err)
 				return false
 			}
 			b.mu.Lock()
-			if len(b.pendingUpdates) == 0 {
+			if len(b.queue.Pending()) == 0 {
 				b.pendingDirty = false
 			}
 			b.mu.Unlock()
 		}
 		return true
 	}
-	pendingSnap := slices.Clone(b.pendingUpdates)
+	pendingSnap := slices.Clone(b.queue.Pending())
 	var toSave []assistantwire.IdleArchiveAuditEntry
 	for _, p := range pendingSnap {
 		if !p.MirrorOnly {
@@ -1235,7 +873,7 @@ func (svc *Service) flushIdleArchiveAuditRetries(ctx context.Context) bool {
 		}
 	}
 	if len(toSave) > 0 {
-		next := mergeIdleArchiveAuditEntries(b.entries, toSave, nil)
+		next := idleclose.MergeAuditEntries(b.entries, toSave, nil)
 		if err := store.PutSetting(writeCtx, idleArchiveAuditKey, next); err != nil {
 			b.mu.Unlock()
 			svc.logf("idle archive audit retry save: %v", err)
@@ -1303,7 +941,7 @@ func (svc *Service) runIdleArchiveAuditRetry(stopCh, doneCh chan struct{}) {
 		case <-timer.C:
 			if svc.flushIdleArchiveAuditRetries(context.Background()) {
 				b.mu.Lock()
-				if len(b.pendingUpdates) == 0 && !b.pendingDirty && b.recovered {
+				if len(b.queue.Pending()) == 0 && !b.pendingDirty && b.recovered {
 					if b.retryDone == doneCh {
 						b.retryRunning = false
 					}
@@ -1343,14 +981,14 @@ func (svc *Service) stageIdleArchiveRecord(ctx context.Context, row proto.Sessio
 		return idleArchiveStage{}, err
 	}
 	snapshot := archiveSnapshot(row)
-	snapshot.SessionID = archiveSessionOf(row)
+	snapshot.SessionID = archiveread.SessionIDOf(row)
 	key := runtimeListID(row.MachineID, snapshot.SessionID)
 	prev, hadPrev := b.records[key]
 	baseChanged := prev.ChangedAt
 	if row.ArchiveChangedAt != nil && row.ArchiveChangedAt.After(baseChanged) {
 		baseChanged = *row.ArchiveChangedAt
 	}
-	changedAt := nextAgentArchiveChangedAt(baseChanged)
+	changedAt := archiveread.NextChangedAt(baseChanged, time.Now().UTC())
 	rec := agentArchive{Session: snapshot, Archived: true, ChangedAt: changedAt, Source: archiveSourceFrom(ctx)}
 	if provisionalClose {
 		rec.ClosedAt = time.Now().UTC().Add(agentArchiveCloseTimeout + agentArchiveTimeout)
@@ -1469,7 +1107,7 @@ func (svc *Service) evaluateIdleArchiveTarget(ctx context.Context, mid, sid stri
 	}
 
 	cfg := svc.settings(ctx)
-	candidates := sessionCandidateIDs(sid, row, found, raw, listed)
+	candidates := idleclose.CandidateIDs(sid, row, found, raw, listed)
 
 	// 1. Hard-refuse main conversation, direction leads (including outside directions), and assistant conversations.
 	if cfg.Main != "" && slices.Contains(candidates, cfg.Main) {
@@ -1492,12 +1130,12 @@ func (svc *Service) evaluateIdleArchiveTarget(ctx context.Context, mid, sid stri
 	}
 
 	// 2. Hard-refuse sessions with unresolved cards / pending interactions.
-	if sessionHasUnresolvedCard(row) || (listed && sessionHasUnresolvedCard(raw)) || svc.sessionHasPendingInteraction(mid, candidates) {
+	if idleclose.HasUnresolvedCard(row) || (listed && idleclose.HasUnresolvedCard(raw)) || svc.sessionHasPendingInteraction(mid, candidates) {
 		return idleArchiveEvaluation{row: row, refuse: idleArchiveCodeUnresolvedInteraction, refuseMsg: "session has an unresolved card or pending interaction"}
 	}
 
 	// 3. Hard-refuse external-tool-owned sessions (including offline desktop app sessions) and subagent rows.
-	if sessionIsExternalOrDesktop(row) || (listed && sessionIsExternalOrDesktop(raw)) {
+	if idleclose.IsExternalOrDesktop(row) || (listed && idleclose.IsExternalOrDesktop(raw)) {
 		return idleArchiveEvaluation{row: row, refuse: idleArchiveCodeExternalSession, refuseMsg: "sessions owned by an external tool cannot be archived by idle archive"}
 	}
 	if row.IsSubagent || (listed && raw.IsSubagent) {
@@ -1506,16 +1144,16 @@ func (svc *Service) evaluateIdleArchiveTarget(ctx context.Context, mid, sid stri
 
 	// 4. Hard-refuse unverified live sessions (offline/disconnected computer or stale warm-start cache)
 	// and any working, busy, wake-pending, or unrecognized/unknown-status live session.
-	offline := sessionIsConfirmedOffline(row, raw, listed)
+	offline := idleclose.IsConfirmedOffline(row, raw, listed)
 	if !offline {
 		if !listed || !svc.machineLiveVerified(mid) {
 			return idleArchiveEvaluation{row: row, refuse: idleArchiveCodeSessionUnverified, refuseMsg: "live session state could not be verified on its computer"}
 		}
 	}
-	if sessionBusyForIdleArchive(row) || (listed && sessionBusyForIdleArchive(raw)) {
+	if idleclose.BusyForIdleArchive(row) || (listed && idleclose.BusyForIdleArchive(raw)) {
 		return idleArchiveEvaluation{row: row, refuse: idleArchiveCodeSessionBusy, refuseMsg: "session is working, starting, has background work, queued input, a loop, or running servers"}
 	}
-	if !offline && (!liveSessionStatusSafe(row) || !liveSessionStatusSafe(raw)) {
+	if !offline && (!idleclose.LiveStatusSafe(row) || !idleclose.LiveStatusSafe(raw)) {
 		return idleArchiveEvaluation{row: row, refuse: idleArchiveCodeSessionUnverified, refuseMsg: "live session status is unknown or unverified"}
 	}
 
@@ -1523,7 +1161,7 @@ func (svc *Service) evaluateIdleArchiveTarget(ctx context.Context, mid, sid stri
 	links := svc.sessionLinks()
 	var lastDone time.Time
 	for _, id := range candidates {
-		open, _, _, doneAt := links.link(mid, id)
+		open, _, _, doneAt := links.Link(mid, id)
 		if open {
 			return idleArchiveEvaluation{row: row, refuse: idleArchiveCodeOpenTodo, refuseMsg: "session is linked to an open to-do"}
 		}
@@ -1637,7 +1275,7 @@ func (svc *Service) reverifyBeforeIrreversibleClose(ctx context.Context, mid, si
 	if ev.storage != nil || ev.notFound || ev.refuse != "" || ev.offline {
 		return ev, nil
 	}
-	candidates := sessionCandidateIDs(sid, ev.row, true, ev.raw, ev.listed)
+	candidates := idleclose.CandidateIDs(sid, ev.row, true, ev.raw, ev.listed)
 	svc.todos.writing.Lock()
 	releaseFence, openMsg, ok := svc.acquireIdleCloseFenceLocked(mid, candidates)
 	svc.todos.writing.Unlock()
@@ -1658,13 +1296,13 @@ func (svc *Service) reverifyBeforeArchiveOnlyCommit(ctx context.Context, mid, si
 	if ev.storage != nil || ev.notFound || ev.refuse != "" {
 		return ev
 	}
-	candidates := sessionCandidateIDs(sid, ev.row, true, ev.raw, ev.listed)
+	candidates := idleclose.CandidateIDs(sid, ev.row, true, ev.raw, ev.listed)
 	svc.todos.writing.Lock()
 	links := svc.sessionLinks()
 	openTodo := false
 	openMsg := ""
 	for _, id := range candidates {
-		if open, _, _, _ := links.link(mid, id); open {
+		if open, _, _, _ := links.Link(mid, id); open {
 			openTodo = true
 			openMsg = "session is linked to an open to-do"
 			break
@@ -1850,7 +1488,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 				}
 				return
 			}
-			row.ArchiveChangedAt = archiveChangedAt(st.changedAt)
+			row.ArchiveChangedAt = archiveread.ChangedAt(st.changedAt)
 			closeRes := &assistantwire.IdleArchiveCloseResult{Closed: false, Outcome: archiveCloseNotRunning}
 			auditID, persisted := svc.recordIdleArchiveAudit(ctx, assistantwire.IdleArchiveAuditEntry{
 				Actor:               actor,
@@ -1901,7 +1539,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 			refuse(http.StatusInternalServerError, "archive_failed", err.Error(), &obsSec, "")
 			return
 		}
-		row.ArchiveChangedAt = archiveChangedAt(st.changedAt)
+		row.ArchiveChangedAt = archiveread.ChangedAt(st.changedAt)
 
 		reEv, releaseFence := svc.reverifyBeforeIrreversibleClose(ctx, mid, sid, isExt, req.IdleMinutes, st)
 		if releaseFence != nil {
@@ -2116,7 +1754,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 		}
 		return
 	}
-	row.ArchiveChangedAt = archiveChangedAt(st.changedAt)
+	row.ArchiveChangedAt = archiveread.ChangedAt(st.changedAt)
 	obsSec = reEv.obsSec
 	auditID, persisted := svc.recordIdleArchiveAudit(ctx, assistantwire.IdleArchiveAuditEntry{
 		Actor:               actor,

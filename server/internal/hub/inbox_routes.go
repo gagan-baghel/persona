@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/todocreate"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -92,6 +94,14 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 			})
 			continue
 		}
+		if pattern == assistantwire.RouteQueueInboxHandoff {
+			api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if id, ok := h.owner(w, r, h.byRequest); ok && h.handoffImagesAllowed(w, r, id) {
+					h.forwardHTTP(w, r, id)
+				}
+			})
+			continue
+		}
 		if pattern == "POST /api/v1/inbox/{id}/handoff" {
 			// Handing an item to the main conversation sends a message there: the item's manager, kept like a reply's
 			// receipt (a body client_id), in doubt when cut off on the way.
@@ -106,6 +116,9 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 				r = withManager(r, id)
 				if h.busConnOf(id) == nil {
 					writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+					return
+				}
+				if !h.handoffImagesAllowed(w, r, id) {
 					return
 				}
 				receipt(w, r)
@@ -181,6 +194,21 @@ func nonDeviceMayUseSelectedSender(w http.ResponseWriter, r *http.Request) bool 
 		} else {
 			writeErrCode(w, http.StatusForbidden, codeMessagingWriteNeedsDevice, errMessagingWriteNeedsDevice)
 		}
+		return false
+	}
+	return true
+}
+
+func (h *Hub) handoffImagesAllowed(w http.ResponseWriter, r *http.Request, id string) bool {
+	if h.busConnOf(id) == nil || h.managerCan(id, assistantwire.CapabilityHandoffImages) {
+		return true
+	}
+	withImages, ok := todocreate.Check(w, r, proto.MessageBodyLimit)
+	if !ok {
+		return false
+	}
+	if withImages {
+		apierr.WriteCode(w, http.StatusNotImplemented, "inbox_handoff_images_unsupported", i18n.Err("inbox-errors.handoff_images_unsupported"))
 		return false
 	}
 	return true

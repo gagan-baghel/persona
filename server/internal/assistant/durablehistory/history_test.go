@@ -138,12 +138,12 @@ func TestHistoryPagePartialTracksCoverage(t *testing.T) {
 
 func TestPartialPageKeepsItsItemsAndEnd(t *testing.T) {
 	to := 7
-	raw, _ := json.Marshal(Page{Items: []proto.Item{{ID: "a", Seq: 9}}, History: "h1", ToSeq: &to})
+	raw, _ := json.Marshal(Page{Items: []proto.Item{{ID: "a", Seq: 9}}, History: "h1", ToSeq: &to, NextBeforeSeq: 6})
 	var got Page
 	if err := json.Unmarshal(partialHistoryPage(raw), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Partial || !got.Fallback || got.History != "h1" || len(got.Items) != 1 || got.endSeq() != 9 {
+	if !got.Partial || !got.Fallback || got.History != "h1" || len(got.Items) != 1 || got.endSeq() != 9 || got.NextBeforeSeq != 6 {
 		t.Fatalf("partial page %+v, want the same page marked partial and fallback, ending at 9", got)
 	}
 	if string(partialHistoryPage(json.RawMessage(`not json`))) != "not json" {

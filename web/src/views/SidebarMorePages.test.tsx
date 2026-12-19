@@ -14,7 +14,7 @@ import { setSidebarCollapsed } from "../lib/layout";
 import { addPageGroup, getSidebarPrefs, resetSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
 import { reset } from "../lib/store";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
-import { NavGrid, Sidebar, SidebarRail } from "./Sidebar";
+import { NavGrid, Sidebar, SidebarRail } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

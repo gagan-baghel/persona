@@ -61,7 +61,7 @@ export function AssistantCard(props: AssistantCardProps) {
 }
 
 /** A live card of the feed (kind view): the newest version the hub sent, drawn in place. `pinned`: the conversation's
- *  progress summary in the Summary entry's tray (#25535, views/assistant/AssistantTrayContents.tsx), whose header and
+ *  progress summary in the Summary entry's tray (#25535, views/shell/overlays/AssistantTrayContents.tsx), whose header and
  *  status line say the title and the status, so the first page leaves them out, drawn in the pinned look
  *  (views/extensions/pinned-look.ts). */
 export function LiveCard(props: { conversation: string; id: string; first?: AssistantView; pinned?: boolean }) {

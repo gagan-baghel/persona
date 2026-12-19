@@ -18,8 +18,10 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/cliport"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extmgr/mailhost"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
@@ -101,6 +103,11 @@ const subscriptionKickWait = 10 * time.Second
 // connector's thread); a write the gate leaves to the user is asked on the phone like mail_send, in that conversation.
 func (h *Manager) callConnector(ctx context.Context, by asker, name string, args json.RawMessage) proto.ToolResult {
 	h.requestLarkCLIRecovery(ctx)
+	// Same-source /agent duplicate guard: refuse before PrepareCall so no phone
+	// approval card is opened and nothing is sent twice (#35082).
+	if res, blocked := h.sourceChatSendRefusal(ctx, by, name, args); blocked {
+		return res
+	}
 	if by.machine == "" || by.session == "" {
 		ctx = connector.WithoutOwnerCaller(ctx)
 		if cc, ok := connector.CallContextOf(ctx); ok && cc.ConversationID != "" {
@@ -365,14 +372,56 @@ func (h *Manager) connectorRoutes(api *http.ServeMux) {
 			writeBodyErr(w, err, err)
 			return
 		}
-		p, err := h.connectorLoginStep(r.Context(), id, l, body.Step, body.Values)
+		if body.Step == "" {
+			h.connectorOAuth.cancel(id)
+		}
+		if len(body.Values) == 0 && body.Step != "" {
+			if pending, ok := h.connectorOAuth.poll(id, actor(r), body.Step); ok {
+				writeJSON(w, pending)
+				return
+			}
+		}
+		ctx := r.Context()
+		callbackURL := ""
+		if origin, ok := extwire.OAuthOrigin(r.Header.Get(extwire.HeaderOAuthOrigin)); ok {
+			callbackURL = origin + extwire.OAuthCallbackPath
+			ctx = connectorwire.WithLoginCallbackURL(ctx, callbackURL)
+		}
+		p, err := h.connectorLoginStep(ctx, id, l, body.Step, body.Values)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		if p.Kind == connectorwire.PromptOAuth2 {
+			if callbackURL == "" || len(p.State) < 43 || !extwire.ValidLoopbackToken(p.State) || (!strings.HasPrefix(strings.ToLower(p.URL), "https://") || !extwire.IsSafeAuthWebURL(p.URL)) {
+				writeErr(w, http.StatusBadGateway, errors.New("invalid OAuth authorization prompt"))
+				return
+			}
+			if p.Link == "" {
+				p.Link = callbackURL
+			}
+			if p.Interval <= 0 {
+				p.Interval = 2
+			}
+			expires := time.Now().Add(3 * time.Minute)
+			if !p.ExpiresAt.IsZero() && p.ExpiresAt.Before(expires) {
+				expires = p.ExpiresAt
+			}
+			if !expires.After(time.Now()) {
+				writeErr(w, http.StatusBadGateway, errors.New("expired OAuth authorization prompt"))
+				return
+			}
+			p.ExpiresAt = expires
+		}
 		if err := withQR(&p); err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
+		}
+		if p.Kind == connectorwire.PromptOAuth2 {
+			if err := h.connectorOAuth.register(&connectorOAuthSession{lang: i18n.From(r.Context()), id: id, actor: actor(r), state: p.State, callback: callbackURL, step: p.Step, expires: p.ExpiresAt, prompt: p, login: l}); err != nil {
+				writeErr(w, http.StatusTooManyRequests, err)
+				return
+			}
 		}
 		writeJSON(w, p)
 	})
@@ -382,6 +431,7 @@ func (h *Manager) connectorRoutes(api *http.ServeMux) {
 		if !ok {
 			return
 		}
+		h.connectorOAuth.cancel(id)
 		if err := h.connectorLogout(r.Context(), id, l); err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
@@ -606,7 +656,7 @@ func withQR(p *connector.Prompt) error {
 		if !urlCarriesCode(p.URL, p.UserCode) {
 			return nil
 		}
-	} else if p.Kind != connector.PromptQRCode {
+	} else if p.Kind != connector.PromptQRCode && p.Kind != connectorwire.PromptOAuth2 {
 		return nil
 	}
 	if p.URL == "" {

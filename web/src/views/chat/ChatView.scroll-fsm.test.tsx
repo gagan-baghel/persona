@@ -104,7 +104,7 @@ import { addQuote, setQuotes } from "../../lib/drafts";
 import { jumpToComment } from "../../lib/comment-marks";
 import { t } from "../../i18n";
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

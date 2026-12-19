@@ -17,6 +17,7 @@
   "effort": "思考强度",
   "faster": "更高效",
   "smarter": "更智能",
+  "model_source": "来源：{owner}",
   "context": "{value} 上下文",
   "engine": "Agent",
   "typed_before": "历史输入",

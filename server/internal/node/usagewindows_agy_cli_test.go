@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/agentexec/agy/usagedir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -491,7 +492,7 @@ func TestProbeAgyWrapperUsageCLIReadsOnTheUsageOnlyDirectory(t *testing.T) {
 	agyWrapperState.reset()
 	agyUsageNow = func() time.Time { return time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC) }
 	dir, source := t.TempDir(), filepath.Join(t.TempDir(), ".gemini")
-	token, calls := filepath.Join(source, "antigravity-cli", agyLegacyTokenFile), filepath.Join(dir, "calls")
+	token, calls := filepath.Join(source, "antigravity-cli", agy.LegacyTokenFile), filepath.Join(dir, "calls")
 	writeFile(t, token, `{"token":{"expiry":"2026-12-04T09:00:00Z"}}`)
 	t.Setenv("AGY_TEST_CALLS", calls)
 	launcher := agyUsageLauncher{name: "agy-work", usageRoot: filepath.Join(dir, "agy-usage"), gemini: source,
@@ -509,7 +510,7 @@ echo '`+agyUsageCLISample+`'
 		}
 		account, result := probeAgyWrapperUsageCLI(t.Context(), launcher)
 		got, _ := os.ReadFile(calls)
-		link, err := os.Readlink(filepath.Join(usagedir.Path(launcher.usageRoot, source), "antigravity-cli", agyLegacyTokenFile))
+		link, err := os.Readlink(filepath.Join(usagedir.Path(launcher.usageRoot, source), "antigravity-cli", agy.LegacyTokenFile))
 		if result != agyUsageCLIRead || len(account.Windows) == 0 || strings.Join(strings.Fields(string(got)), " ") != want ||
 			err != nil || link != token {
 			t.Fatalf("%s: result %v, calls %q, token link %q (%v)", want, result, got, link, err)

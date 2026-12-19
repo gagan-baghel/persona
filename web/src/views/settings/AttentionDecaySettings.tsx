@@ -430,6 +430,7 @@ export function AttentionDecaySettings() {
       anchor="attention-decay"
       title={t("settings-notifications.decay_title")}
       right={<SettingMetaBadge kind="synced" />}
+      collapsible
     >
       <Row
         icon="filter"

@@ -1,0 +1,30 @@
+{
+  "title": "纯绑定 What-if（飞书降级）",
+  "fallback": "该视图的所有数字都由 model 与 $expr 实时计算，并依赖滑块交互；飞书无法求值表达式也没有控件，因此不产生原生元素，只保留此文字摘要。",
+  "model": {
+    "price": 199,
+    "quantity": 120,
+    "discount": 0.1
+  },
+  "sections": [
+    {
+      "title": "参数",
+      "items": [
+        {
+          "type": "control_bar",
+          "kind": "slider",
+          "label": "折扣",
+          "bind": "discount",
+          "min": 0,
+          "max": 0.5,
+          "step": 0.05
+        },
+        {
+          "type": "metric",
+          "label": "折后总额",
+          "value": {"$expr": ["fixed", ["mul", ["get", "price"], ["get", "quantity"], ["sub", 1, ["get", "discount"]]], 2]}
+        }
+      ]
+    }
+  ]
+}

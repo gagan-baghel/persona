@@ -7,7 +7,7 @@ import { Markdown } from "../../ui/Markdown";
 import { closePanel, getPanel } from "../../lib/panel";
 import { addContext, getContexts, registerComposer, removeContext } from "../../lib/links";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
-import { MessageActions, messageContextActions } from "./MessageActions";
+import { MessageActions, messageContextActions } from "../shell/chat/MessageActions";
 import { onDraftEvent } from "../../lib/drafts";
 import type { Item } from "../../lib/types";
 

@@ -1,4 +1,4 @@
-{{if .Sota}}Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+{{if .Sota}}Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 
 ```json
 {

@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -26,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
@@ -244,6 +246,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.StartPermission = ""
 		t.RetryFromAgent, t.RetryFromAllowAll = "", false // a new plan cannot import another retry's provenance
 		t.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
+		if _, err := s.previewRolePlan(ctx, *t); err != nil {
+			return "", fmt.Errorf("task %d: %w", i+1, err)
+		}
 		t.TodoID, t.TodoWriteSeq, t.StartOpID, t.Error, t.ErrorCode, t.ErrorArgs, t.RetryWith, t.Prerequisites = "", 0, "", "", "", nil, nil, nil
 		t.CoveredBy, t.Skipped = nil, false
 		t.HandoffID, t.HandoffOperationID, t.handoffLauncherSwitch = "", "", false
@@ -343,7 +348,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			return "", fmt.Errorf("task %d: expect_minutes must be zero or a positive number of minutes", i+1)
 		}
 		t.DoneWhen, t.ExpectMinutes = cleanDoneWhen(t.DoneWhen), min(t.ExpectMinutes, 24*60)
-		if t.Due, err = normalizePlanDue(t.Due, time.Now(), s.location(ctx)); err != nil {
+		if t.Due, err = stallpolicy.NormalizeDue(t.Due, time.Now(), s.location(ctx), readToolTime, dayLayout); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
 		t.DueSource = "" // the hub's (plan_due.go)
@@ -530,7 +535,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 						t.preservePermission = true
 					}
 				}
-				if t.ReadonlyScopeChange {
+				if t.ReadonlyScopeChange && !providerSwitch {
 					t.ReadonlyOwnerApproved = s.freshReadonlyContinuation(ctx, machine, sessionID, prevTodo, t)
 				}
 				if err := s.checkContinuationBlockers(ctx, prevTodo, t.Machine, t.Permission, t.Readonly, providerSwitch, t.ReadonlyOwnerApproved); err != nil {
@@ -743,13 +748,18 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	if replacement == nil {
 		if err := s.savePlan(ctx, p); err != nil {
+			// A cancelled insert may have committed. Only a verified draft can be settled.
+			if scope != nil {
+				s.recordAutomaticStartFailure(ctx, p, nil, err)
+			}
 			return "", err
 		}
 	}
 	showPlan := func(ctx context.Context, plan *TaskPlan) { s.appendPlanFeed(ctx, sessionID, plan, now) }
 	if scope != nil { // no card: a leader's workers start at once, subject to the same standing-revocation gate
-		started, err := s.startPlanWithReleaseOptions(ctx, p.ID, nil, false, &automaticPlanRelease{checkStanding: true}, planStartOptions{})
+		started, err := s.startPlanWithReleaseOptions(ctx, p.ID, nil, false, &automaticPlanRelease{checkStanding: true, worker: true}, planStartOptions{})
 		if err != nil {
+			s.recordAutomaticStartFailure(ctx, p, nil, err)
 			return "", err
 		}
 		var b strings.Builder
@@ -788,8 +798,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		for _, t := range p.Tasks {
 			fmt.Fprintf(&b, "- %s: waiting for the user to tap Start\n", t.Title)
 			if t.ReadonlyScopeChange {
-				b.WriteString(i18n.T(s.lang(ctx), "assistant-tasks.readonly_scope_wait_hint", i18n.Args{"todo": t.TodoID}))
-				b.WriteByte('\n')
+				tid := cmp.Or(t.Continues, t.ReuseTodo, t.TodoID)
+				prev, _ := s.todoNow(tid)
+				b.WriteString(i18n.T(s.lang(ctx), dispatchmatch.ReadonlyScopeWaitHintKey(prev.closedForGood()), i18n.Args{"todo": tid}) + "\n")
 			}
 		}
 		b.WriteString("After the user taps Start, check the task cards or context snapshot for the outcome.")
@@ -1126,6 +1137,10 @@ func agyRestrictionLabel(origin string, guest bool) string {
 }
 
 func (s *Service) writePlanStartErr(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, planproposal.ErrWorkerRejected) {
+		apierr.WriteBody(w, http.StatusConflict, planproposal.WorkerRejection(s.requestLang(r)))
+		return
+	}
 	var multi *planOverlapConflictsError
 	if errors.As(err, &multi) && len(multi.conflicts) > 0 {
 		first := multi.conflicts[0]

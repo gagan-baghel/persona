@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -54,7 +55,7 @@ func trackRel(e trackEntry) string { return path.Join(compat.StateDir, e.DirName
 
 // trackSpaceNode: machine's node keeps a track's directory (nodeproto.TrackSpaces).
 func (s *Service) trackSpaceNode(machine string) bool {
-	nodes, ok := s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(machine, nodeproto.TrackSpaces)
 }
 
@@ -65,7 +66,7 @@ func (s *Service) spaceClaudeMD(ctx context.Context, here string, e trackEntry, 
 	hello := s.hello(ctx)
 	d := prompts.AssistantSpaceClaudeMD{AutoCompact: s.automaticCompactPolicy(ctx, answerLanguage(hello.Locale)), Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Title: oneLine(e.Title), DirName: e.DirName,
 		Language: answerLanguage(hello.Locale), WorkGuide: workGuide, CollaborationRoles: s.collaborationRolesEnabled(ctx)}
-	if e.Config.Domain == "general" && e.contextProfile("").Domain == "general" {
+	if e.Config.Domain == "general" && spaceprofileadapt.FromConfig(e.Slug, e.DirName, e.Config, "").Domain == "general" {
 		d.Notes = s.notes(ctx)
 	}
 	if d.Title == "" {

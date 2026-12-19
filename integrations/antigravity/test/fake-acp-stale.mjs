@@ -13,6 +13,7 @@
 // "verify" it answers with agy's streamed Verification Required line.
 // `agy models` reads the account each time. An acp process reads it once when it starts, refuses models it did not
 // have then (and the IDs in `rejects`) as unknown, and stays signed out from the first request that finds the CLI so.
+// With omitAvailableModels in its start account, session/new and session/resume return only currentModelId.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -98,7 +99,12 @@ input.on('line', (line) => {
     case 'session/new':
     case 'session/resume': {
       const holdFile = method === 'session/new' ? 'hold-new' : 'hold-setup'
-      const finish = () => answer(id, { sessionId: params.sessionId || randomUUID(), models: { availableModels: models, currentModelId: models[0]?.modelId } })
+      const finish = () => answer(id, {
+        sessionId: params.sessionId || randomUUID(),
+        models: started.omitAvailableModels
+          ? { currentModelId: models[0]?.modelId }
+          : { availableModels: models, currentModelId: models[0]?.modelId },
+      })
       if (!existsSync(join(directory, holdFile))) return finish()
       released(holdFile).then(finish)
       return

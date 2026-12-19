@@ -146,7 +146,7 @@ func (f *cliFixture) idle(t *testing.T, id string) {
 // turnOver: conversation id has a registered process that is not busy, and no recovery holds its turn.
 func (f *cliFixture) turnOver(id string) bool {
 	f.n.mu.Lock()
-	p, recovering := f.n.processes.Session(id), f.n.recoveries[id] != nil
+	p, recovering := f.n.processes.Session(id), f.n.recoveryReg().Lookup(id) != nil
 	f.n.mu.Unlock()
 	if p == nil || recovering {
 		return false

@@ -454,7 +454,7 @@ func (s *Service) ensureSpaceWorkdir(ctx context.Context, dev Device, space, cwd
 		return errA2ATrackDir
 	}
 	err := s.call(ctx, dev.ID, nodeproto.MethodWorkspaceSpacePrepare, nodeproto.SpaceWorkspaceRequest{
-		TodoID: nodeproto.ScratchID("a2a_" + randomHex(12)), Slug: space, SpaceDir: spaceDir, TargetSubpath: rel,
+		TodoID: nodeproto.ScratchID(spacework.A2AWorkspaceID(space)), Slug: space, SpaceDir: spaceDir, TargetSubpath: rel,
 	}, new(nodeproto.SpaceWorkspaceResult))
 	if err != nil {
 		return fmt.Errorf("%w: %v", errA2AUnavailable, err)

@@ -1,9 +1,9 @@
 // The shared sidebar row surface the Agents views embed: the memoized session/navigation rows and the group-fill
 // context. This ordinary module lives beside the sidebar family so it can compose the row host, while Agents pages
-// consume the surface through `useSidebarRows` instead of importing the protected views/SidebarRows host directly.
-// The default binding is the real implementation; tests that mock ./SidebarRows replace the same module.
+// consume the surface through `useSidebarRows` instead of importing the protected views/shell/navigation/SidebarRows host directly.
+// The default binding is the real implementation; tests that mock ./shell/navigation/SidebarRows replace the same module.
 import { createContext, useContext } from "react";
-import { InGroupFill, NavRow, SessionRow, SubHeading } from "./SidebarRows";
+import { InGroupFill, NavRow, SessionRow, SubHeading } from "./shell/navigation/SidebarRows";
 
 export interface SidebarRowsSurface {
   SessionRow: typeof SessionRow;

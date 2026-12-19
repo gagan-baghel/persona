@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -80,7 +81,7 @@ func (n *Node) projectAgyExits(list []proto.Session, terminalCapabilities bool, 
 		source := companion[s.SessionID]
 		if state == agyLockHeld {
 			if len(s.Background) == 0 && len(source.paneBackground) > 0 {
-				agyBackgroundTasks{running: source.paneBackground, ended: s.BackgroundEnded()}.apply(s)
+				agy.NewBackgroundTasks(source.paneBackground, s.BackgroundEnded()).Apply(s)
 				n.agyRuntimeTaskLogs(s, conversation, pass)
 			}
 			if !terminalCapabilities {
@@ -114,7 +115,7 @@ func (n *Node) projectAgyExits(list []proto.Session, terminalCapabilities bool, 
 			// an unreadable export each leave the companion's status in place.
 			meta, ok := n.agyTranscriptMetaIn(root, conversation, now, agyFullTranscriptPath)
 			if !ok || !meta.completeRead || s.Status == proto.StatusWorking &&
-				(meta.Turn().FinalSeq() == 0 || !reportedTasks && len(meta.background.running) == 0) {
+				(meta.Turn().FinalSeq() == 0 || !reportedTasks && len(meta.background.Running()) == 0) {
 				continue
 			}
 		} else if state != agyLockFree &&

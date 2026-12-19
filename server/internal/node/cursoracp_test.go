@@ -85,15 +85,15 @@ func runFakeCursorACPServer() {
 		_ = enc.Encode(v)
 	}
 
-	pendingServerReq := make(map[int64]chan acpRPCMessage)
+	pendingServerReq := make(map[int64]chan cursor.EAcpRPCMessage)
 	var pendingMu sync.Mutex
 	var nextSrvID int64 = 100
 
-	callClient := func(method string, params any) acpRPCMessage {
+	callClient := func(method string, params any) cursor.EAcpRPCMessage {
 		pendingMu.Lock()
 		nextSrvID++
 		id := nextSrvID
-		ch := make(chan acpRPCMessage, 1)
+		ch := make(chan cursor.EAcpRPCMessage, 1)
 		pendingServerReq[id] = ch
 		pendingMu.Unlock()
 		send(map[string]any{
@@ -183,7 +183,7 @@ func runFakeCursorACPServer() {
 		}
 		dir := filepath.Join(cursorHome, "acp-sessions", st.UUID)
 		_ = os.MkdirAll(dir, 0o755)
-		meta, _ := json.Marshal(cursorACPMeta{SchemaVersion: 1, Cwd: st.Cwd, Title: "Fake ACP Chat"})
+		meta, _ := json.Marshal(cursor.ECursorACPMeta{SchemaVersion: 1, Cwd: st.Cwd, Title: "Fake ACP Chat"})
 		_ = os.WriteFile(filepath.Join(dir, "meta.json"), meta, 0o600)
 		raw, _ := json.Marshal(st)
 		_ = os.WriteFile(filepath.Join(dir, "store.db"), raw, 0o600)
@@ -206,7 +206,7 @@ func runFakeCursorACPServer() {
 
 	cancelCh := make(chan struct{}, 16)
 
-	handleClientRequest := func(msg acpRPCMessage) {
+	handleClientRequest := func(msg cursor.EAcpRPCMessage) {
 		replyOK := func(res any) {
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": res})
 		}
@@ -695,7 +695,7 @@ func runFakeCursorACPServer() {
 		if line == "" {
 			continue
 		}
-		var msg acpRPCMessage
+		var msg cursor.EAcpRPCMessage
 		if json.Unmarshal([]byte(line), &msg) != nil {
 			continue
 		}
@@ -857,7 +857,7 @@ func setupCursorACPTestNodeWithEvents(t *testing.T, home string, onAsk func(prot
 
 	// Wait for cursor-acp bridge to complete runtime.hello.
 	pollCursorACPCondition(t, 5*time.Second, 15*time.Millisecond, func() bool {
-		return n.runtimes.connected(cursorACPRuntimeID)
+		return n.runtimes.connected(cursor.ECursorACPRuntimeID)
 	})
 
 	cleanup := func() {
@@ -1286,7 +1286,7 @@ func TestCursorACPIdleReclaimRecoveryHistoryAndLockGuard(t *testing.T) {
 
 	// Verify external process open guard refuses opening a session held by another PID.
 	waitCursorACPIdleReclaimed(t, filepath.Join(cursorHome, "acp-sessions", uuid))
-	restoreExt := setCursorACPExternalOpen(func(_ string, _ int) (int, bool) { return 42424, true })
+	restoreExt := cursor.ESetCursorACPExternalOpen(func(_ string, _ int) (int, bool) { return 42424, true })
 	t.Cleanup(restoreExt)
 
 	if _, err := nodeCall(t, n, "session.send", map[string]any{
@@ -1299,7 +1299,7 @@ func TestCursorACPIdleReclaimRecoveryHistoryAndLockGuard(t *testing.T) {
 
 	// Verify advisory .persona-acp.lock also prevents two Persona processes from opening the same session.
 	sessionDir := filepath.Join(cursorHome, "acp-sessions", uuid)
-	extLock, err := acquireCursorACPSessionLock(sessionDir)
+	extLock, err := cursor.EAcquireCursorACPSessionLock(sessionDir)
 	if err != nil {
 		t.Fatalf("acquireCursorACPSessionLock: %v", err)
 	}
@@ -1318,7 +1318,7 @@ func TestCursorACPIdleReclaimRecoveryHistoryAndLockGuard(t *testing.T) {
 	if err := os.MkdirAll(oldDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	meta, _ := json.Marshal(cursorACPMeta{SchemaVersion: 1, Cwd: workDir, Title: "Ancient ACP Chat"})
+	meta, _ := json.Marshal(cursor.ECursorACPMeta{SchemaVersion: 1, Cwd: workDir, Title: "Ancient ACP Chat"})
 	_ = os.WriteFile(filepath.Join(oldDir, "meta.json"), meta, 0o600)
 	_ = os.WriteFile(filepath.Join(oldDir, "store.db"), []byte("{}"), 0o600)
 	oldTime := time.Now().Add(-30 * 24 * time.Hour)
@@ -1488,9 +1488,9 @@ func TestCursorACPRealLive(t *testing.T) {
 	}
 	sid := startRes.Session.SessionID
 	t.Logf("started live ACP session: %s", sid)
-	if uuid, ok := cursorACPUUIDFromID(sid); ok {
+	if uuid, ok := cursor.ECursorACPUUIDFromID(sid); ok {
 		t.Cleanup(func() {
-			_ = os.RemoveAll(filepath.Join(cursorACPSessionsRoot(home), uuid))
+			_ = os.RemoveAll(filepath.Join(cursor.ECursorACPSessionsRoot(home), uuid))
 		})
 	}
 
@@ -1997,9 +1997,9 @@ func TestCursorACPRealLiveModelEffortAndStreaming(t *testing.T) {
 		t.Fatalf("bad live start response: %s (%v)", string(rawStart), err)
 	}
 	sid := startRes.Session.SessionID
-	if uuid, ok := cursorACPUUIDFromID(sid); ok {
+	if uuid, ok := cursor.ECursorACPUUIDFromID(sid); ok {
 		t.Cleanup(func() {
-			_ = os.RemoveAll(filepath.Join(cursorACPSessionsRoot(realHome), uuid))
+			_ = os.RemoveAll(filepath.Join(cursor.ECursorACPSessionsRoot(realHome), uuid))
 		})
 	}
 	t.Logf("live started sid=%s model=%q effort=%q", sid, startRes.Session.Model, startRes.Session.Effort)
@@ -2171,18 +2171,18 @@ func TestCursorACPRealLiveReadonlyPlanMode(t *testing.T) {
 		t.Fatalf("bad live start response: %s (%v)", string(rawStart), err)
 	}
 	sid := startRes.Session.SessionID
-	if uuid, ok := cursorACPUUIDFromID(sid); ok {
+	if uuid, ok := cursor.ECursorACPUUIDFromID(sid); ok {
 		t.Cleanup(func() {
 			_, _ = liveCall("session.close", map[string]any{"session_id": sid})
-			_ = os.RemoveAll(filepath.Join(cursorACPSessionsRoot(realHome), uuid))
+			_ = os.RemoveAll(filepath.Join(cursor.ECursorACPSessionsRoot(realHome), uuid))
 		})
 	}
 	if startRes.Session.PermissionMode != proto.ModePlan {
 		t.Fatalf("live start permission_mode = %q, want plan", startRes.Session.PermissionMode)
 	}
-	rh.cursorACP.mu.Lock()
-	bridge := rh.cursorACP.active
-	rh.cursorACP.mu.Unlock()
+	rh.cursorACP().mu.Lock()
+	bridge := rh.cursorACP().active
+	rh.cursorACP().mu.Unlock()
 	if s, err := bridge.GetOrDiscoverSessionForTest(sid); err == nil {
 		s.MuLockForTest()
 		acpMode := s.ACPModeForTest()
@@ -2227,7 +2227,7 @@ func TestCursorACPRealLiveReadonlyPlanMode(t *testing.T) {
 // through the cursor setters; these thin wrappers keep the node harness call sites
 // unchanged.
 
-func newCursorSessionForTest(id, uuid, status string, stopping bool, proc *cursorACPProc) *cursorACPSession {
+func newCursorSessionForTest(id, uuid, status string, stopping bool, proc *cursor.ECursorACPProc) *cursor.ECursorACPSession {
 	return cursor.NewSessionForTest(id, uuid, status, stopping, proc)
 }
 
@@ -2251,16 +2251,16 @@ func setCursorWatchEveryForTest(d time.Duration) func() {
 	return cursor.SetWatchEveryForTest(d)
 }
 
-func newCursorProcForTest(closed bool, closeErr error, done chan struct{}) *cursorACPProc {
+func newCursorProcForTest(closed bool, closeErr error, done chan struct{}) *cursor.ECursorACPProc {
 	return cursor.NewProcForTest2(closed, closeErr, done)
 }
 
-func newCursorQueuedPromptForTest(text string) cursorACPQueuedPrompt {
+func newCursorQueuedPromptForTest(text string) cursor.ECursorACPQueuedPrompt {
 	return cursor.NewQueuedPromptForTest(text)
 }
 
-func cursorSessionSetLoaded(s *cursorACPSession, v bool) { s.SetLoadedForTest(v) }
+func cursorSessionSetLoaded(s *cursor.ECursorACPSession, v bool) { s.SetLoadedForTest(v) }
 
-func newCursorBridgeForTest(home string, peer *rpc.Peer) *cursorACPBridge {
+func newCursorBridgeForTest(home string, peer *rpc.Peer) *cursor.ECursorACPBridge {
 	return cursor.NewBridgeForTest2(home, peer)
 }

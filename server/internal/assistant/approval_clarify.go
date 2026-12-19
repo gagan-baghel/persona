@@ -7,9 +7,10 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -31,6 +32,8 @@ type preparedApproval struct {
 	err          error
 	finished     bool
 	reportStatus string
+	finalStatus  string
+	terminalErr  *answeredJustNow
 
 	clarified  bool
 	waiting    bool // its decision window ended unanswered and it was kept for the owner (keepWaiting)
@@ -90,14 +93,16 @@ var (
 	errClarifyUnavailable = errors.New("this approval cannot take a question")
 	// clarificationPauseBudget is cumulative per card, not per question.
 	clarificationPauseBudget = 24 * time.Hour
-	clarifyQuestionRunes     = 1000
+	// clarifyQuestionRunes is the root name for the cardpolicy validation bound
+	// (#34788); the deny-note sanitizer and white-box tests name it here.
+	clarifyQuestionRunes = cardpolicy.ClarifyQuestionRunes
 	// approvalInitialWait bounds how long a prepared tool call holds its conversation's turn before returning the
 	// non-final waiting result. The owner still has the much longer waiting window to answer the retained card.
 	approvalInitialWait = 75 * time.Second
 	// approvalWaitingWindow is how long a prepared card stays pending after the original tool call returned unanswered.
 	approvalWaitingWindow = 24 * time.Hour
 	// approvalStaleNoticeAfter is how old a drafted prepared approval card must be before showing its drafted-age notice.
-	approvalStaleNoticeAfter = time.Hour
+	approvalStaleNoticeAfter = cardpolicy.DraftAgeAfter
 )
 
 // waitPreparedCard registers an authoritative prepared approval. The original
@@ -108,12 +113,14 @@ func (s *Service) waitPreparedCard(ctx context.Context, ix proto.Interaction, op
 		return approvalops.Outcome{}, errClarifyUnavailable
 	}
 	if proto.InternalMaintenanceApproval(ix) {
+		approvaldurable.NotifyOnRegistered(ctx)
 		return s.waitOneShotPreparedCard(ctx, ix, op)
 	}
 	if out, ok, err := s.tryAutonomousPreparedCard(ctx, &ix, &op); ok {
 		return out, err
 	}
 	if !s.preparedCardHasLiveOrigin(ctx, ix.MachineID, ix.SessionID) {
+		approvaldurable.NotifyOnRegistered(ctx)
 		return s.waitOneShotPreparedCard(ctx, ix, op)
 	}
 	state := &preparedApproval{op: op, caller: ctx, release: make(chan struct{}), deliveries: map[string]clarifyDelivery{}}
@@ -186,20 +193,26 @@ func (s *Service) publishDetachedPreparedCard(ctx context.Context, ix proto.Inte
 		}
 	}
 	ix = s.bindInteractionTodo(ctx, ix)
+	var durable *approvalops.Durable
+	if op.Durable != nil {
+		defer s.approvalDurable().ClearComposing(ix.ID)
+		d, ok, promErr := s.approvalDurable().PromoteOrPersist(ctx, ix, op, s.physicalAliases)
+		if promErr != nil {
+			return promErr
+		}
+		if ok {
+			durable = d
+			ix.Resumable = true
+		}
+	}
 	if burst := s.cardBurstTracker().Observe(s.cardBurstScope(ctx, ix), ix); burst.Tripped() {
 		if res, ok := burst.FailClosedResolution(ix); ok {
+			s.approvalDurable().Finish(ctx, ix, durable, db.PreparedApprovalCancelled)
 			s.noteCardBurstTripped(ix, burst)
 			return errors.New(res.Message)
 		}
 	} else if note := burst.CoalesceNote(); note != "" {
 		ix.Reason = strings.TrimSpace(ix.Reason + " " + note)
-	}
-	var durable *approvalops.Durable
-	if op.Durable != nil {
-		if d, ok := s.approvalDurable().Persist(ctx, ix, op); ok {
-			durable = d
-			ix.Resumable = true
-		}
 	}
 	var waitingUntil time.Time
 	if ix.Resumable && durable != nil {
@@ -232,15 +245,20 @@ func (s *Service) publishDetachedPreparedCard(ctx context.Context, ix proto.Inte
 		state.decisionTimer = time.AfterFunc(max(0, time.Until(deadline)), func() { s.expirePreparedGen(p, gen) })
 		s.armPreparedStaleTimerLocked(p)
 		s.fleet.mu.Unlock()
-		releaseAdmission()
 		break
 	}
 	if replaced != nil {
 		s.finishPrepared(replaced, "cancelled")
 	}
 	s.record(ix)
-	s.announce(ix)
-	s.armPendingReminder(ix)
+	releaseAdmission()
+	s.fleet.mu.Lock()
+	stillPending := s.fleet.interactions[ix.ID] == p && !p.claimed && !p.prepared.terminal
+	s.fleet.mu.Unlock()
+	if stillPending {
+		s.announce(ix)
+		s.armPendingReminder(ix)
+	}
 	return nil
 }
 
@@ -254,10 +272,13 @@ func (s *Service) replaceClarifiedProposalLocked(ix proto.Interaction, replaceme
 			if old.prepared.attempt != nil {
 				return nil, old.prepared.attempt
 			}
-			old.claimed, old.prepared.terminal, old.prepared.reportStatus = true, true, "replaced"
+			old.claimed, old.prepared.terminal, old.prepared.reportStatus, old.prepared.finalStatus = true, true, "replaced", "cancelled"
 			old.prepared.outcome = approvalops.Outcome{Text: fmt.Sprintf("Newer approval %s replaced this proposal. Nothing changed; a decision on the fresh card is required.", ix.ID)}
 			old.prepared.result = proto.Resolution{Dismiss: true, Reason: "replaced"}
 			old.resolution = &old.prepared.result
+			if old.resolved == nil {
+				old.resolved = make(chan struct{})
+			}
 			stopPreparedTimersLocked(old.prepared)
 			return old, nil
 		}
@@ -327,7 +348,7 @@ func (s *Service) awaitPrepared(ctx context.Context, p *pending, auxiliary bool)
 			// cancel a resumable card while its reconnect grace is running.
 			return proto.Resolution{Dismiss: true}, nil
 		}
-		s.endPrepared(p, "cancelled", "The approval was cancelled before the owner answered; nothing changed.")
+		s.endPreparedIfBy(p, "cancelled", "caller_gone", "The approval was cancelled before the owner answered; nothing changed.", nil, "")
 		return proto.Resolution{}, ctx.Err()
 	}
 }
@@ -588,31 +609,11 @@ func (s *Service) refreshPreparedStaleness(p *pending) {
 }
 
 func approvalDraftAgeNotice(lang i18n.Lang, createdAt, now time.Time) string {
-	if createdAt.IsZero() || approvalStaleNoticeAfter <= 0 {
-		return ""
-	}
-	age := now.Sub(createdAt)
-	if age < approvalStaleNoticeAfter {
-		return ""
-	}
-	hours := max(1, int(age/time.Hour))
-	return i18n.T(lang, "assistant-outbound.drafted_hours_ago", i18n.Args{"count": hours})
+	return cardpolicy.DraftAgeNotice(lang, createdAt, now)
 }
 
 func applyPreparedStalenessNotice(ix proto.Interaction, lang i18n.Lang, now time.Time) proto.Interaction {
-	notice := approvalDraftAgeNotice(lang, ix.CreatedAt, now)
-	if notice == "" {
-		return ix
-	}
-	if ix.Summary == "" {
-		ix.Summary = notice
-		return ix
-	}
-	if ix.Summary == notice || strings.HasPrefix(ix.Summary, notice+"\n") {
-		return ix
-	}
-	ix.Summary = notice + "\n\n" + ix.Summary
-	return ix
+	return cardpolicy.ApplyStalenessNotice(ix, lang, now)
 }
 
 func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction {
@@ -622,6 +623,11 @@ func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction 
 	lang := i18n.Default
 	if s != nil && s.hub != nil {
 		lang = s.lang(context.Background())
+	}
+	if s != nil && ix.ToolName == "message_send" {
+		if notice := s.approvalDurable().CardNotice(ix.ID, ix.CreatedAt); notice != "" {
+			ix = cardpolicy.ApplyCoordinationNotice(ix, lang, notice)
+		}
 	}
 	return applyPreparedStalenessNotice(ix, lang, time.Now())
 }
@@ -861,14 +867,7 @@ func clarificationOriginKey(origin *clarificationOrigin) string {
 }
 
 func validateClarifyQuestion(text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return errors.New("question must not be blank")
-	}
-	if utf8.RuneCountInString(trimmed) > clarifyQuestionRunes {
-		return fmt.Errorf("question is too long (at most %d characters)", clarifyQuestionRunes)
-	}
-	return nil
+	return cardpolicy.ValidateClarifyQuestion(text)
 }
 
 // clarify delivers verbatim owner text to the exact originating conversation.
@@ -1103,13 +1102,14 @@ func (s *Service) approvalAnswerTurnEnded(r SessionRef) {
 	s.clarificationTurnEnded(r.MachineID, r.SessionID)
 }
 
-// approvalBook holds approval delivery and one-time continuation grants.
+// approvalBook holds approval delivery and one-time continuation grants. The
+// durable journal's entries, handled set and state rules live in
+// approvaldurable.JournalBook (Lane A3, #34788); this lock still serializes the
+// journal together with the delivery/recovery orchestration flags below.
 type approvalBook struct {
-	detached      detachedGrantBook // approval_detached.go owns the grant lifecycle.
+	detached      approvaldurable.DetachedGrantBook // approval_detached.go adapts the grant lifecycle.
+	journal       approvaldurable.JournalBook       // approvaldurable/journal.go owns the journal core.
 	mu            sync.Mutex
-	loaded        bool
-	list          []approvalJournalEntry
-	handled       map[string]bool
 	delivering    bool
 	again         bool
 	retry         bool

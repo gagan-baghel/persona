@@ -11,14 +11,14 @@ vi.hoisted(() => {
 });
 // every render of the shell draws its sidebar and the page's chat: these stand-ins count them and read nothing from the store
 const drawn = vi.hoisted(() => ({ sidebar: 0, chat: 0, chatSid: "", at: undefined as string | undefined, space: 0, spaceSid: "", spaceAt: undefined as string | undefined }));
-vi.mock("./views/Sidebar", () => ({
+vi.mock("./views/shell/navigation/Sidebar", () => ({
   Sidebar: () => {
     drawn.sidebar++;
     return null;
   },
   SidebarRail: () => null,
 }));
-vi.mock("./views/chat/ChatView", () => ({
+vi.mock("./views/shell/chat/ChatView", () => ({
   ChatView: ({ sid, landAt }: { sid: string; landAt?: string }) => {
     drawn.chat++;
     drawn.chatSid = sid;
@@ -34,11 +34,11 @@ vi.mock("./views/spaces/Space", () => ({
     return null;
   },
 }));
-vi.mock("./views/Palette", () => ({ Palette: () => null }));
+vi.mock("./views/shell/overlays/Palette", () => ({ Palette: () => null }));
 vi.mock("./views/NewAgent", () => ({ NewAgent: () => null }));
-vi.mock("./views/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
-vi.mock("./views/SidePanel", () => ({ SidePanel: () => null }));
-vi.mock("./views/ShortcutHelp", () => ({ ShortcutHelp: () => null }));
+vi.mock("./views/shell/overlays/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
+vi.mock("./views/shell/overlays/SidePanel", () => ({ SidePanel: () => null }));
+vi.mock("./views/shell/overlays/ShortcutHelp", () => ({ ShortcutHelp: () => null }));
 vi.mock("./lib/store", async (load) => ({ ...(await load<typeof import("./lib/store")>()), connect: () => {}, disconnect: () => {} }));
 vi.mock("./lib/first-screen-gate", { spy: true });
 import { getState, refresh, refreshAssistant, reset, upsertSession } from "./lib/store";

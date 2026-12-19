@@ -67,11 +67,11 @@ func TestDedupeCommitWaitsForProjectMutation(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	// A manual edit completes before the queued automatic result can acquire the mutation lock.
-	if err := e.mergeProjects("keep", "drop", "manual", true); err != nil {
+	if err := e.mergeProjects("keep", "drop", "manual", true, true); err != nil {
 		t.Fatal(err)
 	}
 	drop, _ := e.Store.Project("drop")
-	if err := e.unmergeProject(drop); err != nil {
+	if err := e.unmergeProject(drop, true); err != nil {
 		t.Fatal(err)
 	}
 	e.Store.applyMu.Unlock()

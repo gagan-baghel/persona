@@ -22,7 +22,7 @@ const observers = vi.hoisted(() => {
 import { navigate, useRoute } from "../lib/router";
 import { forgetScrolls } from "../lib/scroll-memory";
 import { getState } from "../lib/store";
-import { AgentsList } from "./Sidebar";
+import { AgentsList } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

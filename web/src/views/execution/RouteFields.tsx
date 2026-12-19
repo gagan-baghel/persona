@@ -6,6 +6,7 @@
 // hand.
 import { useId } from "react";
 import { t } from "../../i18n";
+import { withModelSource } from "../../lib/model-copy";
 import {
   channelAllowsModelID, channelLabel, channelOptions, effortOptions, modelLabel, modelOptions, narrowSpec, runtimeLabel, runtimeOptions,
   type ExecutionCatalog, type ExecutionSpec,
@@ -62,7 +63,7 @@ export function RouteFields({ catalog, machine, spec, onChange, dimensions = DEF
   const channels = channelOptions(catalog, machine, undefined).map((c) => runnable.has(c.name)
     ? { id: c.name, label: channelLabel(catalog, c.name) }
     : { id: c.name, label: channelLabel(catalog, c.name), disabled: true, reason: t("ui-modelpanel.axis_channel_not_runtime", { runtimes: (c.runtimes ?? []).map(runtimeLabel).join(" / ") }) });
-  const models = modelOptions(catalog, spec.channel).map((m) => ({ id: m.canonical, label: modelLabel(catalog, m.canonical) }));
+  const models = modelOptions(catalog, spec.channel).map((m) => ({ id: m.canonical, label: [modelLabel(catalog, m.canonical), withModelSource(m.owned_by)].filter(Boolean).join(" · ") }));
   const channel = catalog?.channels.find((c) => c.name === spec.channel);
   const passthrough = channelAllowsModelID(channel);
   const model = spec.model === "default" && !models.some((m) => m.id === "default") ? "" : spec.model ?? "";

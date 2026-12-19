@@ -49,6 +49,7 @@
   "failed_send": "发送没有成功",
   "failed_start": "处理对话没有开起来",
   "suggested_reply": "助手建议回复",
+  "suggested_reply_extension": "扩展「{extension}」建议回复",
   "suggested_agent": "助手建议派个 Agent",
   "suggested_agent_continue": "助手建议继续原 Agent",
   "suggested_agent_continue_named": "助手建议继续原 Agent「{title}」",

@@ -2,8 +2,9 @@
 // the binding and lets the user unbind it: binding needs a list of the bot's recent topics, which the hub has no
 // route for, so a binding is made by requesting a to-do in a registered topic group or by an Agent (`todo_bind_thread`).
 import { t } from "../i18n";
-import { api, enc } from "./api";
+import { enc } from "./api";
 import { hubHas } from "./store";
+import { apiTaskTwin } from "./task-twin";
 import type { Todo, TodoThread } from "./todos";
 
 /** The hub binds to-dos to chat threads (hello `features`): the routes and `thread` on a to-do. A hub without it never sends one. */
@@ -45,7 +46,10 @@ export function boundThread(todo: Pick<Todo, "thread">): TodoThread | undefined 
   return th && th.channel && th.chat_id && th.thread_id ? th : undefined;
 }
 
-/** Unbind the todo from its thread; the thread's messages are untouched. */
+/** Unbind the todo from its thread; the thread's messages are untouched.
+ *  The /tasks thread twin is hub owner-routed exactly like /todos (routeowner.TodoOwnerRoute), so no manager
+ *  selector is required here. */
 export async function unbindTodoThread(todoId: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/thread`, { method: "DELETE" });
+  const id = enc(todoId);
+  await apiTaskTwin(`/tasks/${id}/thread`, `/todos/${id}/thread`, { method: "DELETE" });
 }

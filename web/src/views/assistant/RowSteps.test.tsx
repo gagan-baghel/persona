@@ -12,7 +12,7 @@ import { trayTaskRoots } from "../../lib/parked-task-roots";
 import { putTodo, refreshTodos, reset, upsertSession } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Session } from "../../lib/types";
-import { AssistantTrayContents } from "./AssistantTrayContents";
+import { AssistantTrayContents } from "../shell/overlays/AssistantTrayContents";
 import { taskMeterLabel } from "./TaskRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -356,9 +356,12 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     expect(rendered[1].textContent).toContain("Update the row");
     expect(rendered[2].querySelector("[data-overview-plan-step-badge='skipped']")?.textContent).toBe(t("assistant-tasks.overview_plan_status_skipped"));
     expect(rendered[3].querySelector("[data-overview-plan-step-badge='failed']")?.textContent).toBe(t("assistant-tasks.overview_plan_status_failed"));
+    expect(planSteps.querySelector("[data-row-steps-heading]")?.textContent).toBe(t("assistant-tasks.overview_steps_heading_plan", { done: 1, total: 5 }));
     expect(planSteps.querySelector("[data-row-original]")).toBeNull();
     expect(planSteps.querySelector("[data-row-open-agent]")).toBeNull();
-    act(() => planSteps.querySelector<HTMLButtonElement>("[data-row-open-task='solo-plan-items']")!.click());
+    const openBtn = planSteps.querySelector<HTMLButtonElement>("[data-row-open-task='solo-plan-items']")!;
+    expect(openBtn.textContent).toBe(t("assistant-tasks.open_conversation"));
+    act(() => openBtn.click());
     expect(openTaskSpy).toHaveBeenCalledWith("solo-plan-items");
     act(() => solo.click());
     expect(solo.getAttribute("aria-expanded")).toBe("false");
@@ -543,6 +546,7 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     const requiredKeys = [
       "all_tasks",
       "open_task",
+      "open_conversation",
       "progress_steps",
       "progress_done",
       "progress_subtasks",
@@ -551,6 +555,8 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
       "overview_waiting_after_more",
       "overview_open_task_label",
       "overview_queued_group",
+      "overview_steps_heading_plan",
+      "overview_steps_heading_subtasks",
       "overview_plan_status_done",
       "overview_plan_status_in_progress",
       "overview_plan_status_pending",
@@ -587,7 +593,12 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     ));
 
     const queued = host.querySelector("[data-details-queued]")!;
-    expect(queued.querySelector("[data-details-queued-header]")?.textContent).toContain("1");
+    const queuedToggle = queued.querySelector<HTMLButtonElement>("[data-details-queued-header]")!;
+    expect(queuedToggle.textContent).toContain("1");
+    expect(queuedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(queued.querySelector("[data-task-slot='task:queued-1']")).toBeNull();
+    act(() => queuedToggle.click());
+    expect(queuedToggle.getAttribute("aria-expanded")).toBe("true");
     expect(queued.querySelector("[data-task-slot='task:queued-1'] [data-task-status='queued']")?.textContent).toBeTruthy();
     expect(queued.textContent).toContain("Build backend API");
     expect(row("run-1")).not.toBeNull();

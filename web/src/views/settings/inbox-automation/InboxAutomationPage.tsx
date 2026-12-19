@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText, isAbort } from "../../../lib/api";
 import { Loading, toast } from "../../../ui/atoms";
+import { TabPanel, Tabs } from "../../../ui/Tabs";
 import { Icon } from "../../../ui/icons";
 import { ApprovalDialog, PendingBar } from "./ApprovalCard";
 import { AuditPanel } from "./AuditPanel";
@@ -47,6 +48,7 @@ export function InboxAutomationPage({ api, initialTab = "rules" }: { api: InboxA
   const [committed, setCommitted] = useState<InboxAutomationConfig>(emptyConfig());
   const [draft, setDraft] = useState<InboxAutomationConfig>(emptyConfig());
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const tabId = useId();
   const [tab, setTab] = useState<InboxAutomationTab>(initialTab);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [approvalOpen, setApprovalOpen] = useState(false);
@@ -248,27 +250,8 @@ export function InboxAutomationPage({ api, initialTab = "rules" }: { api: InboxA
         onJumpTab={setTab}
       />
 
-      <div role="tablist" aria-label={t("settings-inbox-automation.title")} data-inbox-tabs className="flex gap-5 overflow-x-auto border-b border-line">
-        {tabs.map((tb) => {
-          const active = tab === tb.id;
-          return (
-            <button key={tb.id} type="button" role="tab" aria-selected={active} data-inbox-tab={tb.id}
-              onClick={() => setTab(tb.id)}
-              className={[
-                "inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 pb-2.5 pt-1 text-meta transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
-                active ? "border-ink font-semibold text-ink" : "border-transparent font-medium text-ink-3 hover:text-ink-2",
-              ].join(" ")}>
-              <span>{tb.label}</span>
-              <span className={[
-                "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-submeta font-medium tabular-nums",
-                active ? "bg-ink text-surface" : "bg-inset text-ink-2",
-              ].join(" ")}>{tb.count}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      <div role="tabpanel">
+      <Tabs data-inbox-tabs idBase={tabId} items={tabs} value={tab} onChange={setTab} label={t("settings-inbox-automation.title")} />
+      <TabPanel idBase={tabId} id={tab}>
         {tab === "rules" && (
           <RulesPanel
             rules={draft.rules}
@@ -299,7 +282,7 @@ export function InboxAutomationPage({ api, initialTab = "rules" }: { api: InboxA
           />
         )}
         {tab === "audit" && <AuditPanel entries={audit} />}
-      </div>
+      </TabPanel>
 
       <div className="overflow-hidden rounded-card bg-surface shadow-card">
         <button type="button" onClick={() => setJsonOpen((v) => !v)} aria-expanded={jsonOpen}

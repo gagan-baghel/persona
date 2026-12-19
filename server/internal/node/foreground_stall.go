@@ -188,6 +188,6 @@ func (n *Node) captureForegroundStall(o *foregroundStallObservation) {
 // The manager fills PendingInteractions. The node can already see these
 // local approvals and asks, even when the pane host still says Working.
 func (n *Node) waitsForInput(id string) bool {
-	return n.activeAsks.Active(id) || n.ccPlugins.hasActivePermission(id) ||
+	return n.activeAskTable().Active(id) || n.ccPlugins.hasActivePermission(id) ||
 		n.cx.hasApproval(id) || n.cx.hasOutsideAsk(id) || n.allowDialog(id) != ""
 }

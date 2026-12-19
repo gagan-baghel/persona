@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -254,5 +255,111 @@ func TestLauncherQuotasListsEveryGatewayOnce(t *testing.T) {
 	rec = request(s2, http.MethodGet, "/api/v1/launchers/quotas", "")
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"gateways":[]}` {
 		t.Fatalf("no gateway: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestLauncherQuotaReadOutlivesItsRequest pins #35400: a gateway slower than the person waiting is still read once,
+// and the answer is remembered for the next request instead of being dropped (or remembered as the cancellation).
+func TestLauncherQuotaReadOutlivesItsRequest(t *testing.T) {
+	s, f := quotaTestService(t, proto.Launcher{Name: "gw-slow", Source: "zshrc", BaseURL: "https://gw.example.com"})
+	var httpCalls atomic.Int32
+	asked, release := make(chan struct{}, 1), make(chan struct{})
+	f.mu.Lock()
+	f.nodes[assistantwire.DeviceLaunchersHTTP] = func(string, json.RawMessage) (any, error) {
+		httpCalls.Add(1)
+		asked <- struct{}{}
+		<-release // the gateway takes longer than the request waits
+		return map[string]any{"base_url": "https://gw.example.com", "machine": "server", "has_key": true}, nil
+	}
+	f.quotas = map[string]any{"gw-slow": quota.Report{Gateway: "pool", GatewayName: "Pool", KeyName: "slow"}}
+	f.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.LauncherQuota(ctx, "gw-slow", "server", false)
+		done <- err
+	}()
+	<-asked
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the request that gave up got %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("the request that gave up still waited for the gateway")
+	}
+	close(release)
+
+	e, err := s.LauncherQuota(context.Background(), "gw-slow", "server", false)
+	if err != nil || e.Cause != nil || e.report.KeyName != "slow" {
+		t.Fatalf("next request = %+v, %v; want the report the first read found", e, err)
+	}
+	if n := httpCalls.Load(); n != 1 {
+		t.Fatalf("gateway reads = %d, want 1 (the second request joins or reuses the first read)", n)
+	}
+}
+
+// TestLauncherQuotaAnswersStaleWhileReading pins #35400: an answer past its minute is given at once while a read
+// refreshes it; one older than quotaStale, or refresh=1, waits for a read.
+func TestLauncherQuotaAnswersStaleWhileReading(t *testing.T) {
+	s, f := quotaTestService(t, proto.Launcher{Name: "gw-stale", Source: "zshrc", BaseURL: "https://gw.example.com"})
+	var httpCalls atomic.Int32
+	release := make(chan struct{})
+	f.mu.Lock()
+	f.nodes[assistantwire.DeviceLaunchersHTTP] = func(string, json.RawMessage) (any, error) {
+		httpCalls.Add(1)
+		<-release
+		return map[string]any{"base_url": "https://gw.example.com", "machine": "server", "has_key": true}, nil
+	}
+	f.quotas = map[string]any{"gw-stale": quota.Report{Gateway: "pool", GatewayName: "Pool", KeyName: "new"}}
+	f.mu.Unlock()
+
+	old := quotaEntry{report: quota.Report{Gateway: "pool", GatewayName: "Pool", KeyName: "old"}, machine: "server",
+		at: time.Now().Add(-2 * quotaFresh)}
+	s.models.quotas.PutAt("gw-stale", old, old.at)
+	type answer struct {
+		e   quotaEntry
+		err error
+	}
+	first := make(chan answer, 1)
+	go func() {
+		e, err := s.LauncherQuota(context.Background(), "gw-stale", "server", false)
+		first <- answer{e, err}
+	}()
+	select {
+	case a := <-first:
+		if a.err != nil || a.e.report.KeyName != "old" {
+			t.Fatalf("stale answer = %+v, %v; want the remembered one at once", a.e, a.err)
+		}
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("a stale answer waited for the gateway instead of being given at once")
+	}
+	close(release)
+	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
+	defer tick.Stop()
+	for {
+		if got, age, ok := s.models.quotas.Recall("gw-stale"); ok && age < quotaFresh && got.report.KeyName == "new" {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatal("the background read did not replace the stale answer")
+		}
+	}
+	if n := httpCalls.Load(); n != 1 {
+		t.Fatalf("gateway reads = %d, want 1", n)
+	}
+
+	s.models.quotas.PutAt("gw-stale", old, time.Now().Add(-quotaStale))
+	if e, err := s.LauncherQuota(context.Background(), "gw-stale", "server", false); err != nil || e.report.KeyName != "new" {
+		t.Fatalf("too old an answer = %+v, %v; want a fresh read", e, err)
+	}
+	if e, err := s.LauncherQuota(context.Background(), "gw-stale", "server", true); err != nil || e.report.KeyName != "new" || httpCalls.Load() != 3 {
+		t.Fatalf("refresh = %+v, %v after %d reads; want a third read", e, err, httpCalls.Load())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -104,7 +105,7 @@ func supersededArchivable(c proto.Session, doneAt, now time.Time) bool {
 	if at := c.ArchiveChangedAt; at != nil && !at.Before(doneAt) {
 		return false // archived or restored since the task was done
 	}
-	return autoArchivable(c, now, taskCloseIdle, false, false, true, false, doneAt)
+	return archiveread.AutoArchivable(c, now, taskCloseIdle, false, false, true, false, doneAt)
 }
 
 // archiveSupersededTaskAgents archives the superseded agents of done tasks that may be archived now.

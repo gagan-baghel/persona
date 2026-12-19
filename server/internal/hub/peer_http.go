@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 )
@@ -183,8 +184,8 @@ func (h *Hub) setupPeerHTTP(l *peerLink) {
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, publicSharePrefix) {
-				shareHeaders(w)
-				shareNotFound(w)
+				publicshare.ShareHeaders(w)
+				publicshare.ShareNotFound(w)
 				return
 			}
 			if isPublicArtifactStateRoute(r.URL.Path) {
@@ -579,8 +580,8 @@ func (h *Hub) forwardToCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, publicSharePrefix) {
-		shareHeaders(w)
-		shareNotFound(w)
+		publicshare.ShareHeaders(w)
+		publicshare.ShareNotFound(w)
 		return
 	}
 	if isPublicArtifactStateRoute(r.URL.Path) {

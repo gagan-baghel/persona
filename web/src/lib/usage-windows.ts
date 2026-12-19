@@ -27,6 +27,14 @@ export interface UsageWindow {
    *  when the hub (older, or no such rule) does not say: nothing is drawn then (#13173). */
   protect_percent?: number;
 }
+/** UsageAccount.use: "active" (an agent works on it, on `active_on`), "standby" (signed in and waiting) or "cooling"
+ *  (every quota it has is used up until `cooling_until`, which is also set on an active account whose quota ran out). */
+export interface UsageAccountUse {
+  state: "active" | "standby" | "cooling" | (string & {});
+  active_on?: string[];
+  cooling_until?: string;
+}
+
 /** A prepaid balance (#11825): the provider's own decimal amount and currency, never turned into a percentage. */
 export interface UsageBalance {
   amount: string;
@@ -58,6 +66,9 @@ export interface UsageAccount {
   machines?: string[];
   /** Per-machine local launcher names whose readings backed this account (e.g. `{"m1": ["agy", "agy-alt"]}`). */
   machine_launchers?: Record<string, string[]>;
+  /** How an Antigravity account the computers sign in to themselves is used now (docs/server/usage-windows.md
+   *  "Antigravity accounts in use"); absent for every other account and from older hubs. */
+  use?: UsageAccountUse;
   /** Why a gateway's numbers are old: "error" (it could not read this account just now) or, when its own last read
    *  failed, "rejected" (the key was turned away), "unreachable" or "failed" (docs/server/usage-windows.md). */
   problem?: string;

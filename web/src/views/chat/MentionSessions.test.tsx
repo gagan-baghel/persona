@@ -12,8 +12,8 @@ import { runtimeSessions } from "../../lib/runtime-list";
 import { parseUserText } from "../../lib/turns";
 import { applyCompleteSessions, getState, reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { Composer, type Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import { changeComposerField, composerField, composerFieldText } from "./composer-test-field";
 
 const row = (id: string, extra: Partial<Session> = {}): Session => ({

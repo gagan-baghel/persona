@@ -5,7 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
+
+func TestA2AWorkspaceIDStablePerSpace(t *testing.T) {
+	for _, space := range []string{"notes", "qa-money", "スペース"} {
+		id := A2AWorkspaceID(space)
+		if id != A2AWorkspaceID(space) || !nodeproto.ValidScratchID(id) {
+			t.Fatalf("A2AWorkspaceID(%q) = %q, not a stable valid scratch ID", space, id)
+		}
+	}
+	if A2AWorkspaceID("notes") == A2AWorkspaceID("other") {
+		t.Fatal("different Spaces share an A2A workspace ID")
+	}
+}
 
 func TestRemoteHostAllowed(t *testing.T) {
 	for _, tc := range []struct {
@@ -13,18 +27,20 @@ func TestRemoteHostAllowed(t *testing.T) {
 		space                string
 		sensitive, health    bool
 		online, pending, old bool
+		syncCapable          bool
 		want                 bool
 	}{
-		{name: "ordinary online confirmed", space: "notes", online: true, want: true},
-		{name: "main", space: "", online: true},
-		{name: "sensitive", space: "money", sensitive: true, online: true},
-		{name: "health", space: "health", health: true, online: true},
-		{name: "offline", space: "notes"},
-		{name: "pending", space: "notes", online: true, pending: true},
-		{name: "legacy work machine", space: "notes", online: true, old: true},
+		{name: "ordinary online confirmed", space: "notes", online: true, syncCapable: true, want: true},
+		{name: "main", space: "", online: true, syncCapable: true},
+		{name: "sensitive", space: "money", sensitive: true, online: true, syncCapable: true},
+		{name: "health", space: "health", health: true, online: true, syncCapable: true},
+		{name: "offline", space: "notes", syncCapable: true},
+		{name: "sync capability missing", space: "notes", online: true},
+		{name: "pending", space: "notes", online: true, pending: true, syncCapable: true},
+		{name: "legacy work machine", space: "notes", online: true, old: true, syncCapable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := RemoteHostAllowed(tc.space, tc.sensitive, tc.health, tc.online, tc.pending, tc.old)
+			got := RemoteHostAllowed(tc.space, tc.sensitive, tc.health, tc.online, tc.pending, tc.old, tc.syncCapable)
 			if got != tc.want {
 				t.Fatalf("RemoteHostAllowed = %v, want %v", got, tc.want)
 			}

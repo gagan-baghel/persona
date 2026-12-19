@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1334,8 +1335,8 @@ func TestStoppedAgentWorkCardDismissClearsNeedsYou(t *testing.T) {
 		t.Fatalf("work-card actions were not explicit: %+v", ix.Questions[0].Options)
 	}
 	before := listed(t, s, "mac", row.SessionID)
-	if before.State != proto.StateNeedsYou || before.PendingInteractions != 1 || !agentArchiveBusy(before) {
-		t.Fatalf("pending stopped session: state %s, pending %d, busy %v", before.State, before.PendingInteractions, agentArchiveBusy(before))
+	if before.State != proto.StateNeedsYou || before.PendingInteractions != 1 || !archiveread.ArchiveBusy(before) {
+		t.Fatalf("pending stopped session: state %s, pending %d, busy %v", before.State, before.PendingInteractions, archiveread.ArchiveBusy(before))
 	}
 	if err := s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{question: answerLabel("en", answerHandled)}}); err == nil {
 		t.Fatal("Continue was accepted for a stopped Agent")
@@ -1356,8 +1357,8 @@ func TestStoppedAgentWorkCardDismissClearsNeedsYou(t *testing.T) {
 		t.Fatalf("dismiss stopped Agent's work card: %v", err)
 	}
 	after := listed(t, s, "mac", row.SessionID)
-	if after.State != proto.StateOffline || after.PendingInteractions != 0 || agentArchiveBusy(after) {
-		t.Fatalf("after dismiss: state %s, pending %d, busy %v", after.State, after.PendingInteractions, agentArchiveBusy(after))
+	if after.State != proto.StateOffline || after.PendingInteractions != 0 || archiveread.ArchiveBusy(after) {
+		t.Fatalf("after dismiss: state %s, pending %d, busy %v", after.State, after.PendingInteractions, archiveread.ArchiveBusy(after))
 	}
 	stored, ok := s.workEntry([2]string{"mac", row.SessionID})
 	if len(s.workCards()) != 0 || !ok || !stored.Work.Deferred {

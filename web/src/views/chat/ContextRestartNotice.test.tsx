@@ -11,7 +11,7 @@ import { toast } from "../../ui/atoms";
 import { navigate } from "../../lib/router";
 import { getState, reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { ContextRestartNotice } from "./ContextRestartNotice";
+import { ContextRestartNotice } from "../shell/chat/ContextRestartNotice";
 
 const segment = vi.hoisted(() => ({ open: vi.fn(), disabled: false, available: true }));
 vi.mock("../assistant/AssistantChat", () => ({

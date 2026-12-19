@@ -247,6 +247,20 @@ class PathCanon:
             path = self.renames[path]
         return path
 
+    def same_module(self, left, right):
+        """Whether two exact repository spellings name the same moved module.
+
+        Unlike :meth:`canon_path`, this follows only authoritative rename keys and never the
+        extension-less stem fallback, so two unrelated same-stem files cannot be equated. Both
+        spellings converge on the rename chain's destination (an old path and its new path do).
+        """
+        if not left or not right:
+            return False
+        left, right = posixpath.normpath(left), posixpath.normpath(right)
+        if left == right:
+            return True
+        return self._follow(left) == self._follow(right)
+
     def canon_path(self, path):
         """Map a repository-root path (possibly extension-less) to its canonical destination."""
         if not path:
@@ -403,7 +417,23 @@ def enrich_seam_module(parse, read, path, text, optional=False):
     return module
 
 
-def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=candidates):
+def seam_host_matches(alias_host, host, canon=None):
+    """Match a parser-resolved seam alias to the catalog-configured container.
+
+    Each comparison pass keeps one catalog spelling of the managed container while the seam
+    parser resolves the alias against the actual snapshot tree, so a pure move can present the
+    old path on one side and the new path on the other. The authoritative move table equates the
+    two spellings. With no canon table the match stays exact, preserving the non-migration path.
+    """
+    if not alias_host or not host:
+        return False
+    alias, expected = posixpath.normpath(alias_host), posixpath.normpath(host)
+    if alias == expected:
+        return True
+    return canon.same_module(alias, expected) if canon is not None else False
+
+
+def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=candidates, canon=None):
     """Keep existing prop suppliers as roots for child-only edits and discover new callers in the diff."""
     config = slots.local().web if config is None else config
     host = config["container"]["path"]
@@ -532,7 +562,7 @@ def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=can
             # Seam components (e.g. `const { ChatView } = useChatSurface()`) are resolved to their real host module by
             # the parser, so the supplied header/panel mounts stay reachable through the contract seam.
             alias_host = hook_aliases.get(supplied["local"])
-            alias_matches = bool(alias_host) and posixpath.normpath(alias_host) == posixpath.normpath(host)
+            alias_matches = seam_host_matches(alias_host, host, canon)
             if ((path == host and not binding) or (binding and host in locate(path, binding[0]))
                     or alias_matches):
                 visit(path, module, supplied["mounts"], caller=path, via=(host,))
@@ -1018,6 +1048,10 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
         config = host_config(config, catalog)
         if owners:
             config["pageBodies"] = sorted(owners.pages)
+    if canon is not None and canon.renames:
+        # Pure path-equivalence metadata for the snapshot parser: it lets the seam alias gate
+        # recognize the container under either tree spelling without reading disk or a tree.
+        config = {**config, "pathRenames": dict(canon.renames)}
     with locked_parser(change, config) as parse:
         failures = []
         if exact:
@@ -1027,8 +1061,10 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
                 if not old or old != new:
                     failures.append(f"{binding}: migration changes header placement bindings")
             original = (lambda p, t, optional=False, deps=(): parse(p, t, True, deps)) if extended else parse
-            before = snapshot(read, original, callers, config, optional=extended, locate=prior_locate)
-            after = snapshot(lambda paths: read(paths, merged=True), parse, callers, config, locate=locate)
+            before = snapshot(read, original, callers, config, optional=extended,
+                              locate=prior_locate, canon=canon)
+            after = snapshot(lambda paths: read(paths, merged=True), parse, callers, config,
+                             locate=locate, canon=canon)
             failures.extend(violations(before, after, moved, canon))
         if discover:
             def merged(paths):

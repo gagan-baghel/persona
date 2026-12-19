@@ -225,7 +225,7 @@ func (f *File) Withdraw(uuid string) (Span, bool) {
 	t.told[uuid] = true
 	t.withdraw(uuid)
 	t.drainFlips(f.items)
-	return Span{f.history(), f.lines, f.lines}, true
+	return Span{History: f.history(), From: f.lines, To: f.lines}, true
 }
 
 // IsWithdrawn says the message on the line uuid is marked withdrawn.

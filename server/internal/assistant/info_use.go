@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
@@ -133,27 +132,12 @@ func (s *Service) exitUse(ctx context.Context, text, sid, space string) infoUse 
 
 // exitUseTagged is exitUse together with whether text tagging timed out or failed (privacy.Tag).
 func (s *Service) exitUseTagged(ctx context.Context, text, sid, space string) (infoUse, privacy.Tag) {
-	floor, known := s.trackFloor(ctx, space)
-	info := infoUse{Categories: floor, Known: known, SourceTrack: space, Rules: s.trackRules(ctx, space)}
-	text = strings.TrimSpace(text)
-	if !known || len(floor) > 0 || text == "" {
-		return info, privacy.TagTagged()
-	}
-	cfg, configured := s.infoTagConfig(ctx)
-	if !configured {
-		return info, privacy.TagTagged()
-	}
-	if space == "" && cfg.RunLauncher != "" {
+	cats, known, tagged, _ := infoTagOf(s).ExitTag(ctx, text, sid, space, s.infoTagExitBudget(ctx), !s.noInfoTag)
+	info := infoUse{Categories: cats, Known: known, SourceTrack: space, Rules: s.trackRules(ctx, space)}
+	if !tagged {
 		return info, privacy.TagTimedOut()
 	}
-	budget := s.infoTagExitBudget(ctx)
-	cats, err := infoTagOf(s).Tag(ctx, infoTagClip(text), s.infoTagFocus(ctx, space), budget)
-	if err == nil || modelUnconfigured(err) {
-		info.Categories, _ = normalCategories(append(cats, floor...))
-		return info, privacy.TagTagged()
-	}
-	s.logf("info tag: a text leaving %q: %v", sid, infotag.Failure(err))
-	return info, privacy.TagTimedOut()
+	return info, privacy.TagTagged()
 }
 
 // privacyDecide evaluates outbound text leaving conversation sid of space across boundary through privacy.Decide,

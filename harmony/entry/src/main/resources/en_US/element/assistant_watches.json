@@ -157,6 +157,10 @@
       "value": "Update Persona on the hub machine to see and manage what it's watching for you here."
     },
     {
+      "name": "assistant_watches_match_kinds",
+      "value": "Types: {value}"
+    },
+    {
       "name": "assistant_watches_match_from",
       "value": "From {value}"
     },

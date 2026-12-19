@@ -456,7 +456,8 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 	prWait := p.Evidence.Kind == "merge_review" ||
 		p.Evidence.Kind == "external_event" && parkwatch.ReviewURL(p.Evidence.URL)
 	if prWait {
-		if (t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL)) || !s.stagePRDelivers(ctx, t.ID, p.Evidence.URL) {
+		excluded, err := s.stagePRExclusions(ctx, t.ID) // the task's own PR, unless a saved role or removal says otherwise
+		if (t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL)) || err != nil || excluded[normalizePRKey(p.Evidence.URL)] {
 			return false
 		}
 		fact := prFacts(t, p.Evidence.URL)

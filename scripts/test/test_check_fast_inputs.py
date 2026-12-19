@@ -1417,9 +1417,9 @@ class WebPlanTests(unittest.TestCase):
             self.assertNotIn(pattern, ("*", "**"))
 
     def test_a_view_change_runs_its_related_tests_and_the_tests_that_read_files(self):
-        mode, _, files = self.paths.web_plan(["web/src/views/chat/ChatView.tsx"])
+        mode, _, files = self.paths.web_plan(["web/src/views/shell/chat/ChatView.tsx"])
         self.assertEqual("related", mode)
-        self.assertEqual("src/views/chat/ChatView.tsx", files[0])
+        self.assertEqual("src/views/shell/chat/ChatView.tsx", files[0])
         # Tests that read sources and fixtures from disk run on every related run, found by the scan.
         for reader in ("src/lib/inbox-bar.test.ts", "src/views/chat/sync/sync-scenarios.test.tsx",
                        "src/lib/extension-ui-stream.test.ts"):
@@ -1440,7 +1440,7 @@ class WebPlanTests(unittest.TestCase):
                      "web/package.json", "web/package-lock.json",
                      "web/scripts/installed-deps.mjs"):
             with self.subTest(path=path):
-                self.assertEqual("full", self.paths.web_plan([path, "web/src/views/chat/ChatView.tsx"])[0])
+                self.assertEqual("full", self.paths.web_plan([path, "web/src/views/shell/chat/ChatView.tsx"])[0])
 
     def test_what_the_vitest_setup_file_imports_runs_the_whole_suite(self):
         # web/src/i18n/test-setup.ts loads the admin catalog before every test, though no test needs to import it.

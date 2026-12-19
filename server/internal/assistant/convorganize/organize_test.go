@@ -24,6 +24,7 @@ var now = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 type host struct {
 	*platformtest.FakeBase
 	snapshot map[string]any
+	unread   error // the groups and their members could not be read
 	noModel  bool
 	reply    string
 	fail     error
@@ -31,6 +32,9 @@ type host struct {
 }
 
 func (h *host) Snapshot(context.Context) ([]byte, []string, error) {
+	if h.unread != nil {
+		return nil, nil, h.unread
+	}
 	raw, err := json.Marshal(h.snapshot)
 	return raw, []string{"lead"}, err
 }
@@ -186,6 +190,10 @@ func TestRouteChecksHoursAndMapsFailures(t *testing.T) {
 	h.noModel, h.fail = false, errors.New("boom")
 	if w := serve(h, "full", `{"hours":24}`); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), `"organize_failed"`) {
 		t.Errorf("model failure: %d %s", w.Code, w.Body)
+	}
+	h.fail, h.unread = nil, errors.New("read conversation groups and members")
+	if w := serve(h, "full", `{"hours":24}`); w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "read conversation groups") {
+		t.Errorf("unread groups: %d %s", w.Code, w.Body) // 503 in the owner's words, not the internal error
 	}
 }
 

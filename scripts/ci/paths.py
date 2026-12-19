@@ -296,9 +296,10 @@ def web_plans(paths, root=ROOT):
 # not unrelated Mac/Android screens or their build toolchains. internal/proto reads the wire package's JSONValue.swift
 # (#11026: check-fast runs it for that file, so CI's server lane does too).
 SERVER_CLIENT_INPUTS = [
-    "apple/Shared/**", "apple/Persona/Views/Interactions/**", "apple/Persona/App/**",
-    "apple/Persona/Intents/**", "apple/PersonaWatch/**", "apple/PersonaWidgets/**",
-    "apple/LiveActivity/**", "apple/PersonaTests/**", "apple/Packages/PersonaWire/**", "android/core/contracts/**",
+    "apple/Shared/**", "apple/Persona/Views/Interactions/**", "apple/Persona/Views/Knowledge/KBTopics.swift",
+    "apple/Persona/App/**", "apple/Persona/Intents/**", "apple/PersonaWatch/**", "apple/PersonaWidgets/**",
+    "apple/LiveActivity/**", "apple/PersonaTests/**", "apple/Packages/PersonaWire/**",
+    "android/core/contracts/**", "android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeMap.kt",
 ]
 
 def mock_domain_inputs(root=ROOT):

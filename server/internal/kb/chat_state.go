@@ -63,7 +63,7 @@ func (e *Engine) chatStateChanged(c *Chat) {
 		if !ok || !p.Live() || p.referenceOnly() || p.Status == "ignored" || p.Dirty {
 			continue
 		}
-		p.Dirty = true
+		p.markDirty()
 		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, false); err != nil {
 			e.logf("project %s: %v", slug, err)
 		}

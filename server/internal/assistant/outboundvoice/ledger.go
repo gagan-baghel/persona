@@ -51,6 +51,7 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 		Identity       string `json:"identity"`
 		SenderIdentity string `json:"sender_identity"`
 		ChatScope      string `json:"chat_scope"`
+		TargetKind     string `json:"target_kind"`
 	}
 	if len(row.Target) > 0 {
 		_ = json.Unmarshal(row.Target, &target)
@@ -58,9 +59,11 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 	id := strings.ToLower(strings.TrimSpace(target.Identity))
 	senderID := strings.ToLower(strings.TrimSpace(target.SenderIdentity))
 	scope := strings.ToLower(strings.TrimSpace(target.ChatScope))
+	kind := strings.ToLower(strings.TrimSpace(target.TargetKind))
 	if id == string(connectorwire.OutboundIdentityBot) ||
 		senderID == string(connectorwire.OutboundIdentityBot) ||
-		scope == string(connectorwire.OutboundChatScopeBotDM) {
+		scope == string(connectorwire.OutboundChatScopeBotDM) ||
+		kind == string(connectorwire.TargetKindBotP2P) {
 		return true
 	}
 	var through struct {
@@ -196,6 +199,23 @@ func StampSentVoiceMeta(
 	lintHits *proto.VoiceLintReport,
 	editReason proto.VoiceLintEditReason,
 ) {
+	StampSentVoiceMetaWithMeta(row, identity, originKind, nodeID, voiceTier, lintHits, editReason, nil, nil)
+}
+
+// StampSentVoiceMetaWithMeta is StampSentVoiceMeta with optional connector-declared handle prefixes
+// and autolink prefixes applied to deterministic entity-observation scans. For bot-identity sends,
+// user-voice columns remain cleared while anonymous observation counts and checker status are
+// recorded in row.LetThrough alongside outbound_event_id.
+func StampSentVoiceMetaWithMeta(
+	row *connectorwire.SentAsUser,
+	identity string,
+	originKind connectorwire.SentOriginKind,
+	nodeID string,
+	voiceTier connectorwire.VoiceTier,
+	lintHits *proto.VoiceLintReport,
+	editReason proto.VoiceLintEditReason,
+	handlePrefixes, autolinks []string,
+) {
 	if row == nil {
 		return
 	}
@@ -215,6 +235,8 @@ func StampSentVoiceMeta(
 		row.PipelineVersion = ""
 		row.LintHits = nil
 		row.EditReason = ""
+		status, includeObs, obs := scanBotObservations(row.Connector, row.Text, handlePrefixes, autolinks)
+		stampLetThroughChecker(row, status, includeObs, obs)
 		return
 	}
 	if voiceTier.Valid() {
@@ -223,8 +245,18 @@ func StampSentVoiceMeta(
 	row.PipelineVersion = connectorwire.SentVoicePipelineVersion
 	if row.Authored == proto.SentAuthoredOwner || LedgerAuthored(*row) == proto.SentAuthoredOwner {
 		row.LintHits = CloneLintReport(lintHits)
+		stampLetThroughChecker(row, CheckerStatusSkippedOwnerAuthored, false, nil)
 	} else {
-		row.LintHits = AttachObservations(lintHits, row.Text, entityOptionsForConnector(row.Connector)...)
+		row.LintHits = AttachObservationsWithMeta(lintHits, row.Text, row.Connector, handlePrefixes, autolinks)
+		if strings.TrimSpace(row.Text) == "" && row.LintHits == nil {
+			stampLetThroughChecker(row, CheckerStatusSkippedEmpty, false, nil)
+		} else {
+			var obs []proto.VoiceLintObservation
+			if row.LintHits != nil {
+				obs = row.LintHits.Observations
+			}
+			stampLetThroughChecker(row, CheckerStatusChecked, true, obs)
+		}
 	}
 	if editReason.Valid() {
 		row.EditReason = editReason

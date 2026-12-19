@@ -99,6 +99,9 @@ func (e *Engine) projectSourceUpdate(id string, u *UserUpdate) error {
 				blocked = append(blocked, field)
 			}
 		}
+		if u.Refresh { // a reference-only project has no summary to rewrite: the mark would never clear
+			blocked = append(blocked, "refresh")
+		}
 		if len(blocked) > 0 {
 			return fmt.Errorf("%w: cannot save %s", ErrReferenceOnly, strings.Join(blocked, ", "))
 		}

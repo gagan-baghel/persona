@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPages } from "../../lib/lazy-page";
 import type { UserMessage } from "../../lib/turns";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import { QuoteBlock } from "./Quote";
 import { QuoteBar, quoteSource } from "./ComposerQuoteBars";
 import { UserBubble } from "./SegmentView";

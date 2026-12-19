@@ -62,18 +62,12 @@ func TestWorkAgentStartTypesTheModel(t *testing.T) {
 }
 
 // pi trusts the directory the start chose for that run only, on the first start and when herdr resumes it, whatever
-// launcher runs it; cursor-agent and agy get no pi flag (#9462).
+// launcher runs it; cursor-agent and agy get no pi flag (#9462). The full command table is pinned in agentexec
+// (TestWorkAgentCommand); here one golden locks the node delegate and the resume splice.
 func TestWorkAgentCommandApprovesPiProjectFiles(t *testing.T) {
-	for _, tc := range []struct{ launcher, program, model, want string }{
-		{"pi", "pi", "", "pi --approve"},
-		{"pi", "pi", "ag-chat/cursor/grok-4.7", "pi --model ag-chat/cursor/grok-4.7 --approve"},
-		{"my-pi", "pi", "", "my-pi --approve"},
-		{"cursor", "cursor-agent", "cursor/grok-4.7", "cursor-agent --model cursor/grok-4.7 --trust"},
-		{"agy", "agy", "", "agy"},
-	} {
-		if got := workAgentCommand(tc.launcher, tc.program, tc.model, "", ""); got != tc.want {
-			t.Errorf("workAgentCommand(%q, %q, %q) = %q, want %q", tc.launcher, tc.program, tc.model, got, tc.want)
-		}
+	if got, want := workAgentCommand("pi", "pi", "ag-chat/cursor/grok-4.7", "", ""),
+		"pi --model ag-chat/cursor/grok-4.7 --approve"; got != want {
+		t.Errorf("workAgentCommand = %q, want %q", got, want)
 	}
 	if got, want := workAgentResume(piAgent, workAgentCommand("pi", "pi", "", "", ""), "/s/a.jsonl"), `pi --approve --session /s/a.jsonl`; got != want {
 		t.Errorf("resume = %q, want %q", got, want)

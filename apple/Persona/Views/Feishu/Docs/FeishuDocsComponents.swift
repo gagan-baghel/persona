@@ -9,7 +9,7 @@ extension APIClient {
     func feishuDocsGet<T: Decodable>(_ path: String, query: [String: String] = [:], as: T.Type = T.self) async throws -> T {
         let path = "/api/v1/lark/raw/" + path
         var req = URLRequest(url: url(path, query: query), timeoutInterval: 60)
-        config.authorize(&req)
+        authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         for (name, value) in routing(path, query) { req.setValue(value, forHTTPHeaderField: name) }
         let (data, resp) = try await session.data(for: req, delegate: HubRedirects.shared)

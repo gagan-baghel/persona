@@ -1,15 +1,30 @@
 package inboxcontext
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type richTestKBSource struct{ name string }
+
+func (s richTestKBSource) Name() string { return s.name }
+func (s richTestKBSource) Chats(context.Context, int) ([]kb.SourceChat, error) {
+	return nil, nil
+}
+func (s richTestKBSource) Messages(context.Context, kb.SourceChat, string, int) ([]kb.SourceMessage, string, bool, error) {
+	return nil, "", false, nil
+}
+func (s richTestKBSource) Download(context.Context, string, string) error { return nil }
 
 func TestResolvePersonID(t *testing.T) {
 	got := ResolvePersonID("larkx", "", "", []connector.Tag{{Key: connector.TagSender, Value: "ou_123"}})
@@ -97,13 +112,18 @@ func TestBuildRichContextPrivacyAndEnrichment(t *testing.T) {
 	if err := store.AppendLog(proj.Slug, now.Add(-2*time.Hour), "chat", "Canary passed for todo_abc123 session_id=sess_9"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendMessages(chat, []kb.Line{
-		{At: now.Add(-24 * time.Hour), Sender: "Sam", Text: "Earlier rollout v2 canary check passed"},
-		{At: now.Add(-23 * time.Hour), Sender: "Alex", Text: "我是AI助手，等我本人看到再说"},
-		{At: now.Add(-22 * time.Hour), Sender: "Sam", Text: "[图片]"},
-		{At: now.Add(-21 * time.Hour), Sender: "Sam", Text: "Bot sent line"},
-		{At: now.Add(-1 * time.Hour), Sender: "Sam", Text: "Current incoming line"},
+	if _, err := eng.Ingest(context.Background(), richTestKBSource{name: "lark"}, kb.SourceChat{
+		ID: "chat_release", Name: "Release Room", Kind: "group",
+	}, []kb.SourceMessage{
+		{ID: "m_early", At: now.Add(-24 * time.Hour), SenderID: "u_sam", SenderName: "Sam", Text: "Earlier rollout v2 canary check passed"},
+		{ID: "m_intro", At: now.Add(-23 * time.Hour), SenderID: "u_alex", SenderName: "Alex", Text: "我是AI助手，等我本人看到再说", Mine: true},
+		{ID: "m_img", At: now.Add(-22 * time.Hour), SenderID: "u_sam", SenderName: "Sam", Text: "[图片]"},
+		{ID: "m_bot", At: now.Add(-21 * time.Hour), SenderID: "u_bot", SenderName: "PersonaBot", Text: "Bot sent line"},
+		{ID: "m_curr", At: now.Add(-1 * time.Hour), SenderID: "u_sam", SenderName: "Sam", Text: "Current incoming line"},
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutChat(chat); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.AppendMessages(otherChat, []kb.Line{
@@ -137,10 +157,17 @@ func TestBuildRichContextPrivacyAndEnrichment(t *testing.T) {
 		t.Fatalf("visibilityExcluded=true returned non-nil: %+v", got)
 	}
 
-	if got := BuildRichContext(eng, snap, existingKB, tasks, "Alex", "English", loc, now, false, NewAgentSends(nil, false)); got == nil || got.ExtraHistory != "" {
-		t.Fatalf("an unread ledger must leave the earlier history out: %+v", got)
+	// Unread ledger keeps factual KB ExtraHistory available (untagged, no unarchived rows).
+	if got := BuildRichContext(eng, snap, existingKB, tasks, "Alex", "English", loc, now, false, NewAgentSends(nil, false)); got == nil ||
+		!strings.Contains(got.ExtraHistory, "Earlier rollout v2 canary check passed") ||
+		strings.Contains(got.ExtraHistory, "[Sent by Persona") {
+		t.Fatalf("unread ledger must keep untagged factual history without Persona tags: %+v", got)
 	}
-	got := BuildRichContext(eng, snap, existingKB, tasks, "Alex", "English", loc, now, false, NewAgentSends([]string{"  Bot  SENT line "}, true))
+	got := BuildRichContext(eng, snap, existingKB, tasks, "Alex", "English", loc, now, false, NewAgentSends([]connectorwire.SentAsUser{{
+		ID: 1, At: now.Add(-21 * time.Hour), Connector: "lark",
+		Target: json.RawMessage(`{"chat":"chat_release","identity":"bot"}`), Text: "Bot sent line",
+		MessageRef: "m_bot", OriginKind: connectorwire.SentOriginMain,
+	}}, true))
 	if got == nil {
 		t.Fatal("expected non-nil RichContext")
 	}
@@ -176,7 +203,13 @@ func TestBuildRichContextPrivacyAndEnrichment(t *testing.T) {
 	if !strings.Contains(got.ExtraHistory, "Earlier rollout v2 canary check passed") {
 		t.Errorf("ExtraHistory missing earlier same-chat message: %q", got.ExtraHistory)
 	}
-	for _, forbidden := range []string{"OTHER_CHAT_SECRET", "AI助手", "[图片]", "Bot sent line", "Current incoming line"} {
+	if !strings.Contains(got.ExtraHistory, "[Sent by Persona · main · bot]: Bot sent line") {
+		t.Errorf("ExtraHistory missing ID-attributed Persona bot turn: %q", got.ExtraHistory)
+	}
+	if strings.Count(got.ExtraHistory, "Bot sent line") != 1 {
+		t.Errorf("ExtraHistory duplicated re-ingested Persona turn: %q", got.ExtraHistory)
+	}
+	for _, forbidden := range []string{"OTHER_CHAT_SECRET", "AI助手", "[图片]", "Current incoming line"} {
 		if strings.Contains(got.ExtraHistory, forbidden) {
 			t.Errorf("ExtraHistory leaked/duplicated %q: %q", forbidden, got.ExtraHistory)
 		}
@@ -348,5 +381,116 @@ func TestBuildRichContextPeerLexiconGrounding(t *testing.T) {
 			t.Fatalf("Rich ExtraHistory is not in chronological order around %q:\n%s", want, gotBudget.ExtraHistory)
 		}
 		lastPos = idx
+	}
+}
+
+func TestBuildRichContextProvenanceDecouplingAndPeerLexiconGuard(t *testing.T) {
+	store, err := kb.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &kb.Engine{Store: store}
+	now := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+
+	longProjSummary := strings.Repeat("Detailed compressed project summary line for provenance lexicon test.\n", 8)
+	_ = store.PutProject(&kb.Project{Slug: "alpha-ops", Name: "Alpha Ops", Status: "active"})
+	_ = store.PutSummary(kb.KindProject, "alpha-ops", longProjSummary)
+
+	if _, err := eng.Ingest(context.Background(), richTestKBSource{name: "lark"}, kb.SourceChat{
+		ID: "f_ops", Name: "Alpha Ops Room", Kind: "group",
+	}, []kb.SourceMessage{
+		{ID: "om_p1", At: now.Add(-40 * time.Minute), Text: "First detailed Persona automated rollout status update for alpha-ops.", Mine: true},
+		{ID: "om_p2", At: now.Add(-30 * time.Minute), Text: "Second detailed Persona automated telemetry summary for alpha-ops.", Mine: true},
+		{ID: "om_p3", At: now.Add(-20 * time.Minute), SenderID: "u_bot", SenderName: "PersonaBot", Text: "Third detailed Persona bot alert digest covering alpha-ops.", Mine: false},
+		{ID: "om_p4", At: now.Add(-11 * time.Minute), Text: "收到", Mine: true},
+		{ID: "om_h1", At: now.Add(-10 * time.Minute), Text: "收到", Mine: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chatID := kb.ChatID("lark", "f_ops")
+	chat, _ := store.Chat(chatID)
+	chat.Projects = []string{"alpha-ops"}
+	_ = store.PutChat(chat)
+
+	sends := NewAgentSends([]connectorwire.SentAsUser{
+		{ID: 1, At: now.Add(-40 * time.Minute), Connector: "lark", MessageRef: "om_p1", OriginKind: connectorwire.SentOriginInboxAgent, Authored: proto.SentAuthoredModel, Text: "First detailed Persona automated rollout status update for alpha-ops."},
+		{ID: 2, At: now.Add(-30 * time.Minute), Connector: "lark", MessageRef: "om_p2", OriginKind: connectorwire.SentOriginMain, Authored: proto.SentAuthoredModel, Text: "Second detailed Persona automated telemetry summary for alpha-ops."},
+		{ID: 3, At: now.Add(-20 * time.Minute), Connector: "larkcli", MessageRef: "om_p3", OriginKind: connectorwire.SentOriginLeader, Target: json.RawMessage(`{"identity":"bot"}`), Text: "Third detailed Persona bot alert digest covering alpha-ops."},
+		{ID: 4, At: now.Add(-11 * time.Minute), Connector: "lark", MessageRef: "om_p4", OriginKind: connectorwire.SentOriginInboxAgent, Authored: proto.SentAuthoredModel, Text: "收到"},
+		{ID: 5, At: now.Add(-5 * time.Minute), Connector: "lark", MessageRef: "om_unarch", OriginKind: connectorwire.SentOriginInboxAgent, Authored: proto.SentAuthoredModel, Text: "Fourth unarchived Persona follow-up on alpha-ops."},
+		{ID: 6, At: now.Add(-4 * time.Minute), Connector: "lark", MessageRef: "om_pending", OriginKind: connectorwire.SentOriginInboxAgent, LetThrough: json.RawMessage(`{"outcome":"pending"}`), Text: "Pending unconfirmed reply"},
+		{ID: 7, At: now.Add(-3 * time.Minute), Connector: "lark", MessageRef: "om_owner", OriginKind: connectorwire.SentOriginDesktop, Authored: proto.SentAuthoredOwner, LetThrough: json.RawMessage(`{"kind":"user_direct","surface":"composer"}`), Text: "Owner typed composer send"},
+	}, true)
+
+	snap := NewItemSnapshot(
+		"lark:f_ops:1", "lark", "group", "Alpha Ops Room", "Sam",
+		"alpha-ops?", "15:00 Sam: alpha-ops?", chatID, "", "", "", now,
+	)
+	got := BuildRichContext(eng, snap, nil, nil, "Alex", "English", time.UTC, now, false, sends)
+	if got == nil {
+		t.Fatal("expected non-nil RichContext")
+	}
+	for _, want := range []string{
+		"[Sent by Persona · inbox_agent · user]: First detailed Persona automated rollout status update",
+		"[Sent by Persona · leader · bot]: Third detailed Persona bot alert digest",
+		"[Sent by Persona · inbox_agent · user]: 收到",
+		"我: 收到",
+		"[Sent by Persona · inbox_agent · user]: Fourth unarchived Persona follow-up on alpha-ops.",
+	} {
+		if !strings.Contains(got.ExtraHistory, want) {
+			t.Errorf("ExtraHistory missing %q:\n%s", want, got.ExtraHistory)
+		}
+	}
+	for _, forbidden := range []string{"Pending unconfirmed reply", "Owner typed composer send"} {
+		if strings.Contains(got.ExtraHistory, forbidden) {
+			t.Errorf("ExtraHistory unexpectedly injected %q:\n%s", forbidden, got.ExtraHistory)
+		}
+	}
+	// Rule A4: Persona-tagged lines MUST NOT trigger hasSubstantialPeerLexicon -> full 450-rune project budget preserved!
+	if len(got.Projects) != 1 {
+		t.Fatalf("expected 1 project, got %+v", got.Projects)
+	}
+	if rc := utf8.RuneCountInString(got.Projects[0].Summary); rc <= richProjectSummaryLimitPeer || rc > richProjectSummaryLimit {
+		t.Errorf("Persona-only ExtraHistory must not shrink project summary budget: got %d runes, want (%d, %d]",
+			rc, richProjectSummaryLimitPeer, richProjectSummaryLimit)
+	}
+
+	// P1-1: unarchived Persona send made >2 min after snap.UpdatedAt (but <= now) MUST appear in ExtraHistory.
+	snapOlder := NewItemSnapshot(
+		"lark:f_ops:2", "lark", "group", "Alpha Ops Room", "Sam",
+		"alpha-ops?", "14:50 Sam: alpha-ops?", chatID, "", "", "", now.Add(-10*time.Minute),
+	)
+	lateSends := NewAgentSends([]connectorwire.SentAsUser{{
+		ID: 99, At: now.Add(-2 * time.Minute), Connector: "lark", MessageRef: "om_after_updated_at",
+		OriginKind: connectorwire.SentOriginInboxAgent, Authored: proto.SentAuthoredModel,
+		Text: "Persona replied 8 minutes after incoming item arrived",
+	}}, true)
+	gotLate := BuildRichContext(eng, snapOlder, nil, nil, "Alex", "English", time.UTC, now, false, lateSends)
+	if gotLate == nil || !strings.Contains(gotLate.ExtraHistory, "Persona replied 8 minutes after incoming item arrived") {
+		t.Fatalf("BuildRichContext dropped unarchived Persona send made >2m after snap.UpdatedAt: %+v", gotLate)
+	}
+
+	// P3-1: human peer quoting "[Sent by Persona" in body MUST still count as peer lexicon (shrinks budget).
+	quoteChat := &kb.Chat{
+		ID: kb.ChatID("chatconn", "rich_quote"), Source: "chatconn", SourceID: "rich_quote",
+		Kind: "group", Name: "Quote Room", Projects: []string{"alpha-ops"},
+	}
+	_ = store.PutChat(quoteChat)
+	_ = store.AppendMessages(quoteChat, []kb.Line{
+		{At: now.Add(-30 * time.Minute), Sender: "Sam", Text: "Peer turn 1 discussing [Sent by Persona · main · user] tag semantics in detail."},
+		{At: now.Add(-20 * time.Minute), Sender: "Mia", Text: "Peer turn 2 explaining why [Sent by Persona should stay visible in history."},
+		{At: now.Add(-10 * time.Minute), Sender: "Leo", Text: "Peer turn 3 confirming [Sent by Persona · leader · bot] renders cleanly."},
+	})
+	snapQuote := NewItemSnapshot(
+		"chatconn:q1", "chatconn", "group", "Quote Room", "Sam",
+		"alpha-ops?", "15:00 Sam: alpha-ops?", quoteChat.ID, "", "", "", now,
+	)
+	gotQuote := BuildRichContext(eng, snapQuote, nil, nil, "Alex", "English", time.UTC, now, false, NewAgentSends(nil, true))
+	if gotQuote == nil || len(gotQuote.Projects) != 1 {
+		t.Fatalf("expected quote rich context, got %+v", gotQuote)
+	}
+	if rc := utf8.RuneCountInString(gotQuote.Projects[0].Summary); rc > richProjectSummaryLimitPeer {
+		t.Errorf("human peer turns quoting [Sent by Persona must still tighten project summary budget: got %d runes, want <= %d",
+			rc, richProjectSummaryLimitPeer)
 	}
 }

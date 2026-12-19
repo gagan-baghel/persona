@@ -40,7 +40,7 @@ import { ReplyPicturesContext } from "./reply-pictures-context";
 
 export { rehypeReplyImages } from "./reply-images-plugin";
 
-/** Set by Export image (#9469, views/chat/ExportImage.tsx): a run draws all its pictures, through the hub only, for a
+/** Set by Export image (#9469, views/shell/chat/ExportImage.tsx): a run draws all its pictures, through the hub only, for a
  *  picture that cannot be tapped (no "+N", no viewer, no waiting for a tap). Here, not with the first screen's context. */
 export const ReplyPicturesExport = createContext(false);
 

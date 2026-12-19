@@ -285,6 +285,40 @@ def jaction(source, start):
     return operation(target, multiple=True).removeprefix('::')
 
 
+def _is_coordinate_tap(words, fields, target):
+    """Whether an ``onTapGesture`` is spatial point picking rather than a page action.
+
+    SwiftUI has no separate pointer-input gesture, so chart/canvas/calendar coordinate
+    picking uses ``onTapGesture(coordinateSpace:)`` and reads the supplied point's ``x``
+    or ``y``. This is the SwiftUI counterpart of Android's ``pointerInput {
+    detectTapGestures }``. It must explicitly name a coordinate space and actually read
+    the coordinate; dropping the point (``_ in``) or never touching ``x``/``y`` fails
+    closed so an ordinary business tap keeps being counted.
+    """
+    if 'coordinateSpace' not in fields:
+        return False
+    body = target
+    if 'in' in body:
+        cut = body.index('in')
+        if cut and body[cut - 1] == ')':
+            # A single parenthesized parameter: `(point) in ...`.
+            if cut < 3 or body[cut - 3] != '(':
+                return False
+            param = body[cut - 2]
+        else:
+            param = body[cut - 1] if cut else ''
+        if param == '_' or not re.fullmatch(r'[\w$]+', param):
+            return False
+        tokens = body[cut + 1:]
+        return any(tokens[k] == param and tokens[k + 1:k + 2] == ['.']
+                   and tokens[k + 2:k + 3] in (['x'], ['y'])
+                   for k in range(len(tokens) - 2))
+    # Anonymous shorthand has no `in`: `{ select($0.x, ...) }`.
+    return any(body[k] == '$0' and body[k + 1:k + 2] == ['.']
+               and body[k + 2:k + 3] in (['x'], ['y'])
+               for k in range(len(body) - 2))
+
+
 def control(source, index, strict=False):
     words = source.words
     atomic = discovery.shell_atomic if strict else discovery.atomic
@@ -319,6 +353,11 @@ def control(source, index, strict=False):
         if words[after + 1] == 'onClick':
             target = words[after + 3:end]
         after = end + 1
+    # Coordinate picking is a canvas/chart/calendar gesture, not an optional page
+    # control. Registered core shell hosts stay strict: never exempt them here.
+    if (not strict and words[index] == 'onTapGesture'
+            and _is_coordinate_tap(words, fields, target)):
+        return after, None
     action = jaction(source, start) if words[index] == 'JAction' and words[start] == '(' else operation(target)
     if words[index] == 'Button' and not action and words[start:start + 1] == ['(']:
         if 'role' in fields and identity(fields['role']) == '.cancel':
@@ -548,6 +587,19 @@ def composer_edges(source):
                     cases.clear()
 
 
+# Collections whose mutations are display/ordering edges. The ID suffixes name explicit UI
+# action/menu/tool/shortcut/placement/slot/tab/button sets. The bare `ids` alternative is an exact
+# identifier match: managed hosts name their local menu/tool action-id lists `ids` (see
+# Conversation.ets), while a broad `ids$` suffix would also match non-UI state/transport sets such
+# as `acceptedClientIds` or `mergedNoticeIds`.
+DISPLAY_COLLECTION_RE = re.compile(
+    r"(?:actions|filters|tools|menuItems|shortcuts|options|buttons|tabs)$"
+    r"|(?:menu|action|tool|shortcut|placement|slot|tab|button)Ids$"
+    r"|^ids$",
+    re.I,
+)
+
+
 def display_edges(source):
     """Inputs to visibility, ordering and direct-pass branches, including helpers outside the named slots."""
     w = source.words
@@ -568,7 +620,7 @@ def display_edges(source):
             ordered[w[i - 4]] = min((b for a, b in source.ends.items() if a < i < b and w[a] == '{'), default=len(w))
         if word in ('push', 'append', 'add') and following == '(' and i >= 2 and w[i - 1] == '.':
             owner = w[i - 2]
-            if re.search('(?:actions|filters|tools|menuItems|shortcuts|options|buttons|tabs|ids)$', owner, re.I):
+            if DISPLAY_COLLECTION_RE.search(owner):
                 for first, end in source.arguments(i + 1):
                     if w[first] == '{':
                         fields = source.fields(first)
@@ -679,6 +731,25 @@ def extra_control(word):
         r'[A-Z]\w*(?:Button|Toggle|Shortcut|MenuItem|Badge|Widget|LiveActivity|Control|Complication)', word)
 
 
+_TYPE_DECL_PREV = frozenset({'interface', 'type'})
+_TYPE_ANNOTATION_PREV = frozenset({':', 'as', 'implements', 'extends'})
+
+
+def in_type_position(words, index):
+    """A capitalized name that is a TypeScript/ArkTS type, not a rendered component.
+
+    Declaration heads (``interface Badge {``, ``type Badge = ...``) and annotation/extends clauses
+    (``: Badge``, ``as Badge``, ``implements Badge``, ``extends Badge``) name types. A name in an
+    annotation slot that is immediately called with ``(`` is a real value/component argument such
+    as ``fields: Badge({...})`` and must stay visible, so only the non-call shapes are suppressed.
+    """
+    prev = words[index - 1] if index else ''
+    if prev in _TYPE_DECL_PREV:
+        return True
+    following = words[index + 1] if index + 1 < len(words) else ''
+    return prev in _TYPE_ANNOTATION_PREV and following != '('
+
+
 def page_actions(source, covered, strict=False):
     """Continue through the rest of a registered file. Exact slots own controls they already inspected."""
     w = source.words
@@ -695,6 +766,8 @@ def page_actions(source, covered, strict=False):
             if w[body:body + 1] == ['{']:
                 guards.append((source.ends[body], ''.join(w[i + 1:body])))
         if w[i + 1] not in ('(', '{') or w[i - 1] in ('fun', 'func', 'class', 'struct'):
+            continue
+        if source.language in JS_LANGUAGES and in_type_position(w, i):
             continue
         if word in CONTROLS:
             if i in covered:
@@ -797,8 +870,12 @@ def snapshot(files, catalog, parse, discover):
                     else:
                         entries[path, 'default must be hidden', name, wire, ''] += 1
                 continue
-            for kind, name in display_edges(source):
-                entries[path, 'display', kind, name, ''] += 1
+            # display_edges guard managed shell/placement hosts against ordering and display-filter
+            # bypasses. Ordinary discovered pages are covered by page_actions/page policy; state and
+            # transport files must not be read as UI display collections.
+            if strict:
+                for kind, name in display_edges(source):
+                    entries[path, 'display', kind, name, ''] += 1
             if path == STATUS_MENU:
                 for _, target in status_menu_targets(source):
                     entries[path, 'display', 'menu target', target, ''] += 1

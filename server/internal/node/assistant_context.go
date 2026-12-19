@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -560,7 +561,10 @@ func (n *Node) contextCompacted(id string) {
 // added or gone: a deploy, another phone's tools) writes the whole conversation again, like a different system
 // prompt would. Measured 2026-11-01: one MCP tool fewer, 0 of 275K tokens read from the cache; the same tools with
 // their schema keys in another order, all of it read.
-func (n *Node) toolsAtStart(id string, tools []string) {
+func (n *Node) toolsAtStart(id string, tools []string, eligible bool) {
+	if n.missingPersonaMCP.Observe(id, tools, eligible) {
+		n.logf("assistant %s: event=missing_persona_mcp persona_tools=0 action=rebuild_on_idle", short(id))
+	}
 	tools = slices.Sorted(slices.Values(tools))
 	n.mu.Lock()
 	if n.ctxTools == nil {
@@ -572,17 +576,7 @@ func (n *Node) toolsAtStart(id string, tools []string) {
 	if !known || slices.Equal(before, tools) {
 		return
 	}
-	var added, gone []string
-	for _, t := range tools {
-		if !slices.Contains(before, t) {
-			added = append(added, t)
-		}
-	}
-	for _, t := range before {
-		if !slices.Contains(tools, t) {
-			gone = append(gone, t)
-		}
-	}
+	added, gone := mcpcatalog.DiffTools(before, tools)
 	n.logger.Printf("assistant %s: tools changed since its last start (+%v -%v): its prompt cache starts over", short(id), added, gone)
 }
 

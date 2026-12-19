@@ -133,11 +133,11 @@ export function toggleLevel(m: ChannelModel, level: string, order: readonly stri
   return { efforts, default_effort: m.default_effort && efforts.includes(m.default_effort) ? m.default_effort : undefined };
 }
 
-/** The models whose id or name has query in it, any case; every model for an empty query. */
+/** The models whose id, name or owner has query in it, any case; every model for an empty query. */
 export function filterModels(models: ChannelModel[], query: string): ChannelModel[] {
   const q = query.trim().toLowerCase();
   if (!q) return models;
-  return models.filter((m) => m.canonical.toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q));
+  return models.filter((m) => m.canonical.toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q) || m.owned_by?.toLowerCase().includes(q));
 }
 
 /** The models a save sends: undefined when the list is exactly what the hub had, so a save that changed nothing in it

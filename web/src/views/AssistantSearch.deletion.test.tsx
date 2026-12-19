@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { History } from "./assistant/History";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { getState, markConversationDeleted, reset } from "../lib/store";
 import { ApiError, setToken } from "../lib/api";
 import { chooseManager, resetManagerChoice } from "../lib/manager-choice";

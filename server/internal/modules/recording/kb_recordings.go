@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -26,6 +29,10 @@ const maxTitleBody = 4 << 10
 
 // maxPhoneDays is the longest days GET /api/v1/recordings says: phones take 1–365 there (#16412).
 const maxPhoneDays = 365
+
+// dayAudioUploadSettingKey is the assistant settings row shared with persona_settings. The recording module does not
+// import the assistant settings package; a test keeps this literal identical to settings.RecordingDayAudioUploadKey.
+const dayAudioUploadSettingKey = "assistant.recording_day_audio_upload"
 
 // backgroundFromRequest runs fn after a request returns. Request cancellation does not interrupt it, but module shutdown
 // does, and Recordings.Wait does not return until it ends. A second tracked goroutine propagates module cancellation and
@@ -63,7 +70,7 @@ func (s *Recordings) recordingRoutes(access recordingAccess) {
 	s.handle("PUT /api/v1/recordings/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var u recordingwire.RecordingUpload
 		// The transcript is at most 4 MB of text; JSON escaping and the segments' numbers on top.
-		if err := s.decodeLargeBody(w, r, &u, 16<<20); err != nil {
+		if err := reqbody.DecodeLarge(w, r, &u, 16<<20); err != nil {
 			if access(w, r) != nil { // a knowledge base that is off or read-only answers first, as before
 				apierr.Write(w, http.StatusBadRequest, err)
 			}
@@ -208,7 +215,7 @@ func (s *Recordings) recordingRoutes(access recordingAccess) {
 		}
 		kept, deleted := e.writers.RecordingStates()
 		// Those saved into a track are listed too (with space), so the phone sends them no more than the others.
-		if more, gone := s.spaceRecordingStates(r.Context()); len(more)+len(gone) > 0 {
+		if more, gone := s.h.SpaceRecordingStates(r.Context()); len(more)+len(gone) > 0 {
 			kept, deleted = append(kept, more...), append(deleted, gone...)
 			slices.SortStableFunc(kept, func(a, b recordingwire.RecordingState) int { return b.StartedAt.Compare(a.StartedAt) })
 			slices.Sort(deleted)
@@ -221,8 +228,18 @@ func (s *Recordings) recordingRoutes(access recordingAccess) {
 		if days <= 0 || days > maxPhoneDays {
 			days = maxPhoneDays
 		}
-		apierr.WriteJSON(w, map[string]any{"days": days, "audio_days": audio, "text_days": e.sync.RecordingDays(),
-			"recordings": kept, "deleted": deleted})
+		out := map[string]any{"days": days, "audio_days": audio, "text_days": e.sync.RecordingDays(),
+			"recordings": kept, "deleted": deleted}
+		if os.Getenv("PERSONA_DAY_AUDIO_STAGING") == "1" {
+			uploadEnabled := false
+			if _, err := s.h.Setting(r.Context(), dayAudioUploadSettingKey, &uploadEnabled); err != nil {
+				s.h.Logf("read %s: %v", dayAudioUploadSettingKey, err)
+				uploadEnabled = false
+			}
+			out["day_audio_staging"] = true
+			out["day_audio_upload"] = uploadEnabled
+		}
+		apierr.WriteJSON(w, out)
 	})
 	s.minutesRoutes(access)
 	s.meetingRoutes()
@@ -230,4 +247,37 @@ func (s *Recordings) recordingRoutes(access recordingAccess) {
 	s.dayRoutes()
 	// Hub transcription's gap uploads (meeting_audio.go); its audio socket is ServeSocket's.
 	s.handle("PUT /api/v1/recordings/{id}/audio", s.audioPut)
+	s.handle("POST /api/v1/recordings/{id}/audio/complete", s.audioComplete)
+	s.handle("PUT /api/v1/recordings/day-audio-upload", s.dayAudioUploadPut)
+}
+
+// dayAudioUploadPut is PUT /api/v1/recordings/day-audio-upload: the phone mirrors the same Hub switch persona_settings
+// changes. Full credentials and a writable knowledge base are required; the body is exactly {"enabled": bool}.
+func (s *Recordings) dayAudioUploadPut(w http.ResponseWriter, r *http.Request) {
+	if !meetingCaller(w, r) {
+		return
+	}
+	e := s.meetingEngine(w, r)
+	if e == nil {
+		return
+	}
+	if !s.meetingWritable(r.Context(), e) {
+		apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
+		return
+	}
+	raw, ok := meetingBody(w, r, 4<<10, "4 KiB")
+	if !ok {
+		return
+	}
+	enabled, err := recordingwire.ParseDayAudioUploadEnabled(raw)
+	if err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.h.PutSetting(r.Context(), dayAudioUploadSettingKey, enabled); err != nil {
+		apierr.Write(w, http.StatusInternalServerError, errors.New("the day-audio upload setting could not be saved"))
+		return
+	}
+	s.h.Event(r.Context(), map[string]any{"type": "assistant_settings_changed"})
+	apierr.WriteJSON(w, map[string]any{"day_audio_upload": enabled})
 }

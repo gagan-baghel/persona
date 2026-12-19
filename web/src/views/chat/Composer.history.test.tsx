@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 import { addComposerPasted, getComposerPasted, removeComposerPasted } from "../../lib/composer-pasted";
 import { recordSent } from "../../lib/send-history";
 import { sendDraft } from "../../lib/drafts";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

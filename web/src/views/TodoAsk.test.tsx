@@ -134,7 +134,7 @@ describe("the task panel's ask line", () => {
       expect(toast).toHaveBeenCalledWith("已采用推荐方案", "ok");
       expect(askRow()).toBeNull();
     });
-    expect(accepts()).toEqual([["/todos/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]);
+    expect(accepts()).toEqual([["/tasks/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]);
     expect(navigate).not.toHaveBeenCalled();
     expect(api.mock.calls.some(([path]) => path === "/todos")).toBe(true); // read again: the ask is gone
   });
@@ -149,7 +149,7 @@ describe("the task panel's ask line", () => {
     expect(askButton()!.textContent).toBe("重新发送");
     act(() => askButton()!.click());
     await waitForAccept(() => expect(accepts()).toHaveLength(1));
-    expect(accepts()[0]).toEqual(["/todos/t1/accept", expect.objectContaining({ method: "POST", json: { asked_at: ASKED, option: "直接全量" } })]);
+    expect(accepts()[0]).toEqual(["/tasks/t1/accept", expect.objectContaining({ method: "POST", json: { asked_at: ASKED, option: "直接全量" } })]);
   });
 
   it("settles a recorded decision whose Agent is unavailable", async () => {
@@ -269,7 +269,7 @@ describe("the task panel's ask line", () => {
     expect(row.textContent).not.toContain("已部署，按下面验收");
     expect(askButton()!.textContent).toBe("通过");
     act(() => askButton()!.click());
-    await waitForAccept(() => expect(accepts()).toEqual([["/todos/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]));
+    await waitForAccept(() => expect(accepts()).toEqual([["/tasks/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]));
   });
 });
 

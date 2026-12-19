@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/node"
@@ -1498,7 +1499,7 @@ func TestArtifactsTwoHubPageStorage(t *testing.T) {
 	resp, _ = doArtifactNodeReq(t, member, "pages.example.com", http.MethodGet, strings.TrimPrefix(minted.ClaimURL, "https://pages.example.com"), "", "", nil, map[string]string{"Sec-Fetch-Dest": "document"})
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == artifactOwnerCookie {
+		if c.Name == artifactrules.OwnerCookie {
 			cookie = &http.Cookie{Name: c.Name, Value: c.Value}
 		}
 	}

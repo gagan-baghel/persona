@@ -73,6 +73,9 @@ func (c *Component) kbExtensionPutSpeakerTurnsRPC(ctx context.Context, env assis
 	if len(p.Covered) > recordingwire.MaxSpeakerTurns {
 		return nil, kbInvalidParams(method, "covered has too many spans")
 	}
+	if err := recordingwire.ValidateSpeakerRoleHints(p.Turns, p.Speakers); err != nil {
+		return nil, kbInvalidParams(method, err.Error())
+	}
 	if c.ReadOnly(ctx) {
 		return nil, kbError(kb.ErrReadOnly)
 	}
@@ -85,11 +88,12 @@ func (c *Component) kbExtensionPutSpeakerTurnsRPC(ctx context.Context, env assis
 		return nil, err
 	}
 	changed, err := provider.ImportSpeakerTurns(id, recordingwire.SpeakerTurnsImportRequest{
-		Run:     recordingwire.SpeakerRunID(p.Run),
-		Engine:  p.Engine,
-		Covered: p.Covered,
-		Turns:   p.Turns,
-		Source:  recordingwire.SpeakerSourceExtension,
+		Run:      recordingwire.SpeakerRunID(p.Run),
+		Engine:   p.Engine,
+		Covered:  p.Covered,
+		Turns:    p.Turns,
+		Speakers: p.Speakers,
+		Source:   recordingwire.SpeakerSourceExtension,
 	}, time.Now())
 	if err != nil {
 		return nil, c.kbRecordingEnhancementError(method, err)
@@ -135,6 +139,20 @@ func (c *Component) kbReadRecordingAudioRPC(ctx context.Context, p assistantwire
 		return nil, &rpc.Error{Code: assistantwire.CodeKBAudioNotFound,
 			Message: method + ": no audio is stored for this recording"}
 	}
+	staging, err := provider.AudioStaging(id)
+	if err != nil {
+		return nil, c.kbRecordingEnhancementError(method, err)
+	}
+	var audioComplete *bool
+	var audioSealedAt, audioUntil string
+	if !staging.Until.IsZero() {
+		complete := staging.UploadComplete
+		audioComplete = &complete
+		audioUntil = staging.Until.UTC().Format(time.RFC3339Nano)
+		if staging.UploadComplete && !staging.SealedAt.IsZero() {
+			audioSealedAt = staging.SealedAt.UTC().Format(time.RFC3339Nano)
+		}
+	}
 	buf := make([]byte, maxBytes)
 	n, readErr := provider.AudioRead(id, from, buf)
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
@@ -156,15 +174,18 @@ func (c *Component) kbReadRecordingAudioRPC(ctx context.Context, p assistantwire
 	}
 	cursor := float64(fromSample+int64(n/2)) / recordingwire.AudioRate
 	return &assistantwire.KBReadRecordingAudioResult{
-		ID:              recordingwire.ID(id),
-		Format:          "pcm_s16le",
-		SampleRate:      recordingwire.AudioRate,
-		Channels:        1,
-		FromSeconds:     from,
-		Data:            base64.StdEncoding.EncodeToString(buf[:n]),
-		Bytes:           n,
-		Held:            held,
-		NextFromSeconds: nextHeldAudioPosition(held, cursor),
+		ID:                  recordingwire.ID(id),
+		Format:              "pcm_s16le",
+		SampleRate:          recordingwire.AudioRate,
+		Channels:            1,
+		FromSeconds:         from,
+		Data:                base64.StdEncoding.EncodeToString(buf[:n]),
+		Bytes:               n,
+		Held:                held,
+		NextFromSeconds:     nextHeldAudioPosition(held, cursor),
+		AudioUploadComplete: audioComplete,
+		AudioSealedAt:       audioSealedAt,
+		AudioUntil:          audioUntil,
 	}, nil
 }
 
@@ -256,7 +277,7 @@ func (c *Component) kbExtensionRegenerateRecapRPC(ctx context.Context, env assis
 	if err != nil {
 		return nil, err
 	}
-	if err := provider.AskMinutes(id); err != nil {
+	if err := provider.AskMinutesSilent(id, p.Silent); err != nil {
 		return nil, c.kbRecordingEnhancementError(method, err)
 	}
 	c.Wake()

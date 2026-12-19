@@ -51,6 +51,9 @@ nonisolated enum ChatRow: Identifiable, Hashable, Sendable {
     case notice(Item)
     case image(Item)
     case recap(Item)
+    /// A server-side cross-turn background fold placeholder (`Item.fold.scope == "background"`): one compact row
+    /// between exchanges, expanded on demand.
+    case backgroundFold(Item)
 
     /// An answer or a notice that may be a model API error (`APIErrorInfo` decides).
     var errorCandidate: Item? {
@@ -62,7 +65,7 @@ nonisolated enum ChatRow: Identifiable, Hashable, Sendable {
 
     var id: String {
         switch self {
-        case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .recap(let i): i.id
+        case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .recap(let i), .backgroundFold(let i): i.id
         case .tools(let steps): "tools-" + (steps.first?.id ?? "")
         }
     }
@@ -72,12 +75,14 @@ nonisolated extension ChatRow {
     var firstTS: Date? {
         switch self {
         case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .recap(let i): i.ts
+        case .backgroundFold(let i): i.ts
         case .tools(let steps): steps.lazy.compactMap(\.firstTS).first
         }
     }
     var lastTS: Date? {
         switch self {
         case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .recap(let i): i.ts
+        case .backgroundFold(let i): i.fold?.until ?? i.ts
         case .tools(let steps): steps.reversed().lazy.compactMap(\.lastTS).first
         }
     }
@@ -323,6 +328,9 @@ nonisolated enum ChatBlock: Identifiable, Hashable, Sendable {
             case .recap:
                 close()
                 blocks.append(.row(row))
+            case .backgroundFold:
+                close()
+                blocks.append(.row(row))
             case .notice(let item):
                 // A model switch (#26534) closes the prior exchange so it never folds into the previous turn's work;
                 // it draws nothing of its own and marks the next reply (`ModelChanges.markReplyModels`).
@@ -363,6 +371,20 @@ nonisolated enum ChatBlock: Identifiable, Hashable, Sendable {
     }
 }
 
+/// One lazily loaded range of a server-side background fold (`fold.scope == "background"`), kept in session memory
+/// by `fold.id` and never written to the persistent chat cache.
+nonisolated struct ExpandedBackgroundFold: Equatable, Sendable {
+    var items: [Item]
+    var more: Bool
+    var nextFrom: Int?
+}
+
+nonisolated enum BackgroundFoldLoadState: Equatable, Sendable {
+    case loading
+    case failed(String)
+    case loaded(ExpandedBackgroundFold)
+}
+
 /// Where a batch of items sits in the transcript (the hub's `history` / `from_seq` / `to_seq`; nil from older hubs).
 nonisolated struct ItemSpan: Sendable, Equatable {
     /// The version of the transcript file; another one means it was replaced and its seqs started over.
@@ -388,10 +410,12 @@ nonisolated extension Item {
         return Int(id[id.index(after: hash)...]) ?? 0
     }
 
-    /// Work a fold may stand for: tool calls, their results and images, thoughts, narration text, folds.
+    /// Work a fold may stand for: tool calls, their results and images, thoughts, narration text, work folds. A
+    /// server background fold (`scope == "background"`) is a cross-turn summary, never work of one turn.
     var isWork: Bool {
         switch kind {
-        case .thinking, .toolUse, .toolResult, .fold: true
+        case .thinking, .toolUse, .toolResult: true
+        case .fold: fold?.isBackground != true
         // Only a fold's range distinguishes narration from a final assistant answer.
         case .text: role == "assistant"
         case .image: toolUseID != nil
@@ -507,6 +531,8 @@ final class ChatStore {
     /// True only after an authoritative non-fallback newest tail page or backlog has committed.
     /// Never set by disk cache, degraded fallback snapshots, or single incremental WebSocket pushes.
     private(set) var anchored = false
+    /// Session-memory expansion of server background folds keyed by `fold.id` (never written to the chat cache).
+    private(set) var backgroundFoldStates: [String: BackgroundFoldLoadState] = [:]
     /// Snapshot of transcript window flags matching the currently published `blocks`.
     private(set) var blocksWindow = BlocksWindowSnapshot()
     /// True when the latest committed page was a degraded fallback snapshot (`fallback == true`).
@@ -1060,6 +1086,7 @@ final class ChatStore {
         blocksWindow = BlocksWindowSnapshot()
         partial = false
         historyNotFound = false
+        backgroundFoldStates = [:]
         syncPromptMarkers()
         scheduleRebuild()
     }
@@ -1126,9 +1153,9 @@ final class ChatStore {
         var changed = deduplicated || retained != items
         if changed { items = retained; invalidateSettled() }
         var promoted = newestCopies(retainingPromotion(new))
-        let incomingFolds = promoted.filter { $0.fold != nil }
+        let incomingFolds = promoted.filter { $0.fold != nil && $0.fold?.isBackground != true }
         if !incomingFolds.isEmpty {
-            let folds = items.filter { $0.fold != nil } + incomingFolds
+            let folds = items.filter { $0.fold != nil && $0.fold?.isBackground != true } + incomingFolds
             let plans = folds.filter { $0.fold?.planSnapshot != nil }
             if !plans.isEmpty {
                 func merged(_ item: Item) -> Item? {
@@ -1163,6 +1190,7 @@ final class ChatStore {
         let fresh = promoted.filter { it in
             guard !stillOpen(it) else { return false }
             if it.kind == .fold {
+                if it.fold?.isBackground == true { return true }
                 return retainedPlanFolds.contains(where: { $0.id == it.id }) || !batchWork.contains { it.folds($0) }
             }
             return !it.isWork || !retainedPlanFolds.contains { $0.folds(it) }
@@ -1288,7 +1316,7 @@ final class ChatStore {
 
     private func partialPlanFolds(in items: [Item], incoming: [Item], overlappedBy work: [Item]) -> [Item] {
         guard !work.isEmpty else { return [] }
-        let candidates = items.filter { $0.fold?.planSnapshot != nil } + incoming.filter { $0.fold?.planSnapshot != nil }
+        let candidates = (items + incoming).filter { $0.fold?.planSnapshot != nil && $0.fold?.isBackground != true }
         guard !candidates.isEmpty else { return [] }
         let positions = work.lazy.map { ($0.seq, $0.part) }
         guard let start = positions.min(by: { $0 < $1 }), let end = positions.max(by: { $0 < $1 }) else { return [] }
@@ -1305,7 +1333,7 @@ final class ChatStore {
     /// A fold stands for the work in its range: what is here of that work (steps, or the same fold over a shorter
     /// range from an older page) gives way to it.
     private func dropFolded(by new: [Item]) -> Bool {
-        let folds = new.filter { f in f.kind == .fold && !items.contains { $0.id == f.id && $0.fold == f.fold } }
+        let folds = new.filter { f in f.kind == .fold && f.fold?.isBackground != true && !items.contains { $0.id == f.id && $0.fold == f.fold } }
         guard !folds.isEmpty else { return false }
         let before = items.count
         items.removeAll { it in it.isWork && folds.contains { $0.folds(it) } }
@@ -1319,9 +1347,9 @@ final class ChatStore {
     /// `merge` has already transferred any authoritative promotion to that work.
     private func dropOverlappingFolds(by new: [Item]) -> Bool {
         let work = new.filter { $0.isWork && $0.kind != .fold }
-        guard !work.isEmpty, items.contains(where: { $0.kind == .fold }) else { return false }
+        guard !work.isEmpty, items.contains(where: { $0.kind == .fold && $0.fold?.isBackground != true }) else { return false }
         let before = items.count
-        items.removeAll { it in it.kind == .fold && work.contains { it.folds($0) } }
+        items.removeAll { it in it.kind == .fold && it.fold?.isBackground != true && work.contains { it.folds($0) } }
         guard items.count != before else { return false }
         reindexItems()
         invalidateSettled()
@@ -1723,6 +1751,7 @@ final class ChatStore {
         itemRevisions = [:]
         opened = [:]
         branchGroupsByItemID = [:]
+        backgroundFoldStates = [:]
         newestFrom = latest.first.map { ($0.seq, $0.part) }
         if fallback {
             // Degraded fallback pages never claim authoritative anchor, clear page errors, or lock upward paging.
@@ -1777,8 +1806,58 @@ final class ChatStore {
     }
 
     func prependNative(_ older: [Item], hasMore: Bool) {
+        let changed = self.hasMore != hasMore
         self.hasMore = hasMore
+        if older.isEmpty {
+            if changed { scheduleSave() }
+            return
+        }
         mergeNative(older)
+    }
+
+    // MARK: Server background fold expansion (session memory)
+
+    func setBackgroundFoldLoading(_ id: String) {
+        if backgroundFoldStates[id] != .loading { backgroundFoldStates[id] = .loading }
+    }
+
+    func setBackgroundFoldFailed(_ id: String, message: String) {
+        let stem = message.isEmpty ? String(localized: "Failed to load background details [Background Fold]") : message
+        backgroundFoldStates[id] = .failed(stem)
+    }
+
+    /// Applies one lazily fetched page of a server background fold; successive pages append into the same session cache.
+    func applyBackgroundFoldPage(_ id: String, page: ExpandedBackgroundFold, continuation: Bool) {
+        let existing = continuation ? loadedBackgroundFold(id)?.items ?? [] : []
+        let items = Self.mergedBackgroundFoldItems(existing, page.items)
+        backgroundFoldStates[id] = .loaded(ExpandedBackgroundFold(items: items, more: page.more, nextFrom: page.nextFrom))
+    }
+
+    func loadedBackgroundFold(_ id: String) -> ExpandedBackgroundFold? {
+        if case .loaded(let loaded) = backgroundFoldStates[id] { return loaded }
+        return nil
+    }
+
+    /// Replaces an inner work fold inside an expanded server background fold with its fetched work, staying in session memory.
+    @discardableResult
+    func expandBackgroundFoldInner(_ parentID: String, fold: Item, items: [Item]) -> Bool {
+        guard let current = loadedBackgroundFold(parentID) else { return false }
+        let work = items.filter { fold.folds($0) && $0.kind != .fold }
+        guard !work.isEmpty else { return false }
+        let kept = current.items.filter { item in
+            item.id != fold.id && !(item.isWork && fold.folds(item))
+        }
+        let merged = Self.mergedBackgroundFoldItems(kept, work)
+        backgroundFoldStates[parentID] = .loaded(ExpandedBackgroundFold(items: merged, more: current.more, nextFrom: current.nextFrom))
+        return true
+    }
+
+    private static func mergedBackgroundFoldItems(_ existing: [Item], _ batch: [Item]) -> [Item] {
+        guard !batch.isEmpty else { return existing }
+        var byID: [String: Item] = [:]
+        for item in existing { byID[item.id] = item }
+        for item in batch { byID[item.id] = item }
+        return ordered(Array(byID.values))
     }
 
     /// Live preview: the lines Claude is currently printing, cut above the input box.
@@ -1911,7 +1990,12 @@ final class ChatStore {
                 pendingThoughts.append(it)
             case .fold:
                 flushThoughts(asRows: run.isEmpty)
-                run.append(.folded(it))
+                if it.fold?.isBackground == true {
+                    flushRun()
+                    rows.append(.backgroundFold(it))
+                } else {
+                    run.append(.folded(it))
+                }
             case .toolResult:
                 if it.planSnapshot != nil, (it.toolUseID.map(unpairedPlans.contains) ?? true) {
                     run.append(.planResult(it))
@@ -2226,7 +2310,8 @@ nonisolated enum ChatCache {
     /// v26: tool results and folds retain the plan snapshots that came with them.
     /// Bump it whenever the item structure or the text the hub gives an item changes.
     // v27 omits private extension cards from the transcript. Discard pre-filter disk copies.
-    static let folder = "chats-v27"
+    // v28: folds carry optional scope/rounds/categories for server background placeholders (Phase 4A).
+    static let folder = "chats-v28"
 
     /// Once per launch, before the first copy is read or written (a static let runs once, on whichever thread asks first).
     private static let dropOlder: Void = {
@@ -2287,9 +2372,8 @@ nonisolated enum ChatCache {
     private struct PendingWrite: Sendable {
         let id: UUID
         let entry: Entry
-        let trimsTail: Bool
 
-        var snapshot: Entry { trimsTail ? ChatCache.tailEntry(entry) : entry }
+        var snapshot: Entry { ChatCache.windowEntry(entry) }
     }
 
     private struct Removal: Sendable {
@@ -2311,12 +2395,11 @@ nonisolated enum ChatCache {
     /// Keep the latest submitted value for a chat that reopens before its write reaches disk. Queued work carries
     /// only the location and id, so superseded snapshots do not pile up behind a slow write.
     @MainActor
-    static func queueSave(_ key: SessionKey, items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int? = nil, in root: URL?,
-                          trimsTail: Bool = true) {
+    static func queueSave(_ key: SessionKey, items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int? = nil, in root: URL?) {
         let location = CacheLocation(key: key, root: root)
         let id = UUID()
         let entry = Entry(items: items, hasMore: hasMore, history: history, covered: covered, clearFloorSeq: clearFloorSeq)
-        pending.withLock { $0.writes[location] = PendingWrite(id: id, entry: entry, trimsTail: trimsTail) }
+        pending.withLock { $0.writes[location] = PendingWrite(id: id, entry: entry) }
         CacheWrites.enqueue {
             guard let write = pending.withLock({ $0.writes[location] }), write.id == id else { return }
             let entry = write.snapshot
@@ -2347,10 +2430,23 @@ nonisolated enum ChatCache {
         }
     }
 
-    private static func tailEntry(_ entry: Entry) -> Entry {
+    /// Maximum items kept in a session's continuous tail window (Web parity: 2,000).
+    static let maxWindowItems = 2000
+
+    /// One session's bounded contiguous tail window: trims only from the oldest end, keeping whole transcript lines,
+    /// and reports whether anything was dropped so `hasMore` stays true.
+    static func continuousWindow(_ items: [Item], limit: Int = maxWindowItems) -> (items: [Item], trimmed: Bool) {
+        guard items.count > limit, limit > 0 else { return (items, false) }
+        var start = items.count - limit
+        while start < items.count && start > 0 && items[start].seq == items[start - 1].seq { start += 1 }
+        guard start > 0 && start < items.count else { return (items, false) }
+        return (Array(items[start...]), true)
+    }
+
+    private static func windowEntry(_ entry: Entry) -> Entry {
         let current = entry.clearFloorSeq.map { floor in entry.items.filter { $0.seq > floor } } ?? entry.items
-        let items = tail(current, turns: 2)
-        return Entry(items: items, hasMore: entry.hasMore || items.count < current.count,
+        let (items, trimmed) = continuousWindow(current)
+        return Entry(items: items, hasMore: entry.hasMore || trimmed,
                      history: entry.history, covered: entry.covered, clearFloorSeq: entry.clearFloorSeq)
     }
 
@@ -2396,6 +2492,34 @@ nonisolated enum ChatCache {
             entry.items = safe.filter { $0.kind != .image }
             guard let slim = try? CacheWrites.encoder.encode(entry) else { return }
             data = slim
+        }
+        if data.count > maxBytes, !entry.items.isEmpty {
+            // Still over budget: trim only from the oldest end, keeping whole lines, and keep paging available.
+            let items = entry.items
+            func alignedStart(_ raw: Int) -> Int {
+                var start = max(0, min(raw, items.count))
+                while start < items.count && start > 0 && items[start].seq == items[start - 1].seq { start += 1 }
+                return start
+            }
+            var low = 1, high = items.count, best: (items: [Item], data: Data)?
+            while low <= high {
+                let mid = (low + high) / 2
+                let start = alignedStart(mid)
+                guard start < items.count else { high = mid - 1; continue }
+                var probe = entry
+                probe.items = Array(items[start...])
+                if let encoded = try? CacheWrites.encoder.encode(probe), encoded.count <= maxBytes {
+                    best = (probe.items, encoded)
+                    high = mid - 1
+                } else {
+                    low = mid + 1
+                }
+            }
+            if let best {
+                entry.items = best.items
+                entry.hasMore = entry.hasMore || best.items.count < items.count
+                data = best.data
+            }
         }
         CacheWrites.writeIfChanged(data, to: url)
     }

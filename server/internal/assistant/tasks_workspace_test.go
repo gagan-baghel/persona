@@ -37,49 +37,6 @@ func workspacePlan(t *testing.T, s *Service, choice string) *TaskPlan {
 	return readonlyFeedPlan(t, s, "workspace-chat")
 }
 
-func TestTaskWorkspaceShorthandAndExamples(t *testing.T) {
-	for _, tc := range []struct {
-		input string
-		mode  string
-	}{
-		{`"none"`, workspaceNone},
-		{`"scratch"`, workspaceScratch},
-		{`{"none":true}`, workspaceNone},
-		{`{"scratch":true}`, workspaceScratch},
-		{`{"new":{"branch":"task/example"}}`, workspaceNew},
-		{`{"existing":"/path/to/checkout","queue":false}`, workspaceExisting},
-		{`{"backend":{"operation_id":"op-example"}}`, workspaceBackend},
-		{`{"container":{"selected_repo_ids":["repo-example"]}}`, workspaceContainer},
-	} {
-		t.Run(tc.input, func(t *testing.T) {
-			var ws TaskWorkspace
-			if err := json.Unmarshal([]byte(tc.input), &ws); err != nil || ws.Mode != tc.mode {
-				t.Fatalf("workspace = %+v, err = %v; want %s", ws, err, tc.mode)
-			}
-			if tc.mode == workspaceNone || tc.mode == workspaceScratch {
-				raw, err := json.Marshal(ws)
-				if err != nil || string(raw) != `"`+tc.mode+`"` {
-					t.Fatalf("canonical workspace = %s, err = %v", raw, err)
-				}
-			}
-		})
-	}
-	for _, input := range []string{
-		`{"none":false}`, `{"scratch":null}`, `{"none":"true"}`, `{"none":true,"scratch":true}`,
-		`{"none":true,"existing":"/path/to/checkout"}`, `{"none":true,"queue":false}`,
-		`{"none":false,"none":true}`, `{"scratch":true,"unknown":null}`, `"existing"`, `[]`,
-		`{"new":"main"}`, `{"backend":{}}`, `{"container":{}}`,
-	} {
-		t.Run(input, func(t *testing.T) {
-			var ws TaskWorkspace
-			err := json.Unmarshal([]byte(input), &ws)
-			if err == nil || !strings.Contains(err.Error(), `Examples: "none", "scratch", {"new":`) {
-				t.Fatalf("want an invalid workspace error with examples, got %v", err)
-			}
-		})
-	}
-}
-
 func TestTaskWorkspaceNewUsesEngineOnOlderNodeAndPersistsActualCwd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f := workspaceTaskService(t)

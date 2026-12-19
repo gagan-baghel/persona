@@ -2148,6 +2148,7 @@ test('long conversation export rewrite emits a lightweight history-reset span in
 
   await node.peer.call('session.send', { session_id: SESSION, text: 'Latest long-chat prompt.', assistant: true })
   await promptCount(1)
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking long chat.' } })
   await chunk('Latest long-chat reply.')
   update({ end: true })
   await until('settled synthetic reply pushed incrementally', () =>
@@ -2158,7 +2159,8 @@ test('long conversation export rewrite emits a lightweight history-reset span in
     assert.ok(batch.from_seq >= 20, `expected incremental push from >=20, got ${batch.from_seq}`)
   }
 
-  // Native export flushes all 22 steps (> REWRITE_INLINE_MAX_ITEMS): companion must emit a lightweight reset span, never from_seq: 0 with 22 items.
+  // Native export collapses the temporary thought step into the single exported reply (> REWRITE_INLINE_MAX_ITEMS):
+  // companion must emit a lightweight reset span, never from_seq: 0 with 22 items.
   const flushed = [
     ...prior,
     { ...userStep(20, 'Latest long-chat prompt.'), created_at: '2026-01-01T00:01:00Z' },
@@ -2213,6 +2215,7 @@ test('short conversation rewrite exceeding byte cap emits a lightweight history-
 
   await node.peer.call('session.send', { session_id: SESSION, text: 'Third prompt', assistant: true })
   await promptCount(1)
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking third reply.' } })
   await chunk('Third reply')
   update({ end: true })
   await until('third reply settled', () => node.last('session.items')?.items.some((it) => it.text === 'Third reply'))

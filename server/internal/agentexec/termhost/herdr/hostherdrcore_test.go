@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/herdrcore"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -159,11 +160,16 @@ func TestHerdrCoreWrapperForegroundOnUnix(t *testing.T) {
 		{[]string{"bash", "-lc", "claude"}, true},
 		{[]string{"bash", "-o", "pipefail", "/usr/local/bin/wrapper"}, true},
 		{[]string{"bash", "--", "/usr/local/bin/wrapper"}, true},
+		{[]string{"fish", "--command=codex --model gpt-5"}, true},
+		{[]string{"fish", "--command", "codex --model gpt-5"}, true},
+		{[]string{"fish", "--debug-output", "/tmp/fish.log", "/tmp/custom-launch.sh"}, true},
 		{[]string{"-zsh"}, false},
 		{[]string{"bash"}, false},
 		{[]string{"/bin/bash", "-i"}, false},
 		{[]string{"/bin/bash", "--init-file", "/tmp/rc.bash", "-i"}, false},
 		{[]string{"/bin/bash", "--rcfile", "/tmp/rc", "-l"}, false},
+		{[]string{"fish", "--debug-output", "/tmp/fish.log", "-i"}, false},
+		{[]string{"fish", "--debug-output=/tmp/fish.log", "-i"}, false},
 		{[]string{"bash", "-o", "vi", "-i"}, false},
 		{[]string{"bash", "-s", "arg1"}, false},
 		{[]string{"bash", "--"}, false},
@@ -231,5 +237,58 @@ func TestHerdrCoreSkipsANestedHerdr(t *testing.T) {
 		if a := fromTerminal(tm); a.Agent != "" {
 			t.Errorf("%+v: agent %q", fg, a.Agent)
 		}
+	}
+}
+
+func TestHerdrCorePaneForegroundArgvUsesRawReport(t *testing.T) {
+	hc := newFakeHC(t)
+	h := hcHost(hc)
+	// CoreHost deliberately does not implement host.ForegroundNamer: generic shell-name checks (close, typing,
+	// launcher switch, Run Agent Here) must stay closed for herdr-core, which cannot prove a pane is at rest.
+	if _, ok := any(h).(host.ForegroundNamer); ok {
+		t.Fatal("CoreHost must not satisfy host.ForegroundNamer")
+	}
+	pane := host.PaneRef{Kind: host.HerdrCore, ID: "t1"}
+	// A plain interactive shell at its prompt reports its raw argv so startup exit detection can detect an exit.
+	term := hcTerminal("t1", "", "", 4242, "", hcCwd, "", "", "")
+	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish"}, "cwd": hcCwd}
+	hc.setTerminals(term)
+	argvs, err := h.PaneForegroundArgv(t.Context(), pane)
+	if err != nil || len(argvs) != 1 || len(argvs[0]) != 1 || argvs[0][0] != "/usr/bin/fish" {
+		t.Fatalf("PaneForegroundArgv = %v, %v; want [[/usr/bin/fish]]", argvs, err)
+	}
+	// Persona's own start wrapper (before the agent launches) reports its raw argv unchanged.
+	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "-c", "persona-codex-start /tmp/x"}, "cwd": hcCwd}
+	hc.setTerminals(term)
+	argvs, err = h.PaneForegroundArgv(t.Context(), pane)
+	if err != nil || len(argvs) != 1 || len(argvs[0]) != 3 || argvs[0][2] != "persona-codex-start /tmp/x" {
+		t.Fatalf("PaneForegroundArgv wrapper = %v, %v", argvs, err)
+	}
+	// A report without argv (name only) cannot tell a running script/wrapper from an idle shell: nothing is reported.
+	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "cwd": hcCwd}
+	hc.setTerminals(term)
+	if argvs, err := h.PaneForegroundArgv(t.Context(), pane); err != nil || len(argvs) != 0 {
+		t.Fatalf("PaneForegroundArgv without argv = %v, %v; want none", argvs, err)
+	}
+	// A terminal with no foreground program names nothing.
+	term = hcTerminal("t1", "", "", 0, "", hcCwd, "", "", "")
+	hc.setTerminals(term)
+	if argvs, err := h.PaneForegroundArgv(t.Context(), pane); err != nil || len(argvs) != 0 {
+		t.Fatalf("PaneForegroundArgv empty = %v, %v", argvs, err)
+	}
+	// A non-exec shell wrapper with a live coding agent child reports both the raw wrapper argv and the resolved
+	// child agent so startup exit detection never misclassifies a live wrapped agent as an idle shell.
+	wrappedHost := NewCoreHost(h.c, WithProcLister(func(context.Context) (map[int]hostproc.Proc, error) {
+		return map[int]hostproc.Proc{
+			200: hostproc.NewProc(100, "", "bash"),
+			201: hostproc.NewProc(200, "", "codex"),
+		}, nil
+	}))
+	term = hcTerminal("t1", "", "", 200, "", hcCwd, "", "", "")
+	term["foreground"] = map[string]any{"pid": 200, "name": "bash", "argv": []string{"/bin/bash", "/usr/local/bin/codex-wrapper.sh"}, "cwd": hcCwd}
+	hc.setTerminals(term)
+	argvs, err = wrappedHost.PaneForegroundArgv(t.Context(), pane)
+	if err != nil || len(argvs) != 2 || argvs[0][0] != "/bin/bash" || argvs[1][0] != "codex" {
+		t.Fatalf("PaneForegroundArgv non-exec wrapper with live agent = %v, %v; want wrapper + codex", argvs, err)
 	}
 }

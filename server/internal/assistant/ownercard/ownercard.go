@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/shellread"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -268,6 +269,9 @@ func permissionRiskTextContext(ix proto.Interaction) (text string, allowSourceFi
 // filenames such as send.go and snake_case/camelCase identifiers. Text preserves original casing for camelCase
 // boundary detection when d.Command != "".
 func screenRiskTextContext(d *screen.Dialog) (text string, allowSourceFilename bool) {
+	if d.Command != "" && shellread.Command(d.Command) {
+		return strings.Join([]string{d.Question, d.Description}, "\n"), true
+	}
 	return strings.Join([]string{d.Question, d.Command, d.Description}, "\n"), d.Command == ""
 }
 
@@ -487,6 +491,13 @@ func localFileEditPermission(ix proto.Interaction) bool {
 	return false
 }
 
+func readOnlyShellPermission(ix proto.Interaction) bool {
+	if ix.Kind != proto.IxPermission || ix.OutwardWrite || ix.OwnerProposal || ix.ApprovalBatchID != "" {
+		return false
+	}
+	return (ix.ReadOnlyCommand && ix.GatedCommand == nil) || shellread.PermissionCard(ix)
+}
+
 // Approval says why permission or plan card ix is the user's to allow, not its supervisor's ("" when the
 // supervisor may allow it; either may always deny it): it asks for a form or a secret, it is an owner-action proposal
 // or a secret hand-off, or its actual action goes out in the user's name, spends money or deletes. A local file edit's
@@ -504,8 +515,8 @@ func Approval(ix proto.Interaction) string {
 			return reason
 		}
 	}
-	if ix.Kind == proto.IxPermission && (ix.ToolName == "Skill" || localFileEditPermission(ix)) {
-		// Skill only loads instructions; later tool calls are classified on their own.
+	if ix.Kind == proto.IxPermission && (ix.ToolName == "Skill" || localFileEditPermission(ix) || readOnlyShellPermission(ix)) {
+		// Skill only loads instructions and read-only shell inspections cannot write, spend, delete or act outward.
 		return ""
 	}
 	if verb, _ := toolApprovalAction(ix.ToolName); verb != "" {
@@ -561,7 +572,7 @@ func PermissionClass(ix proto.Interaction) proto.DecisionClass {
 	if ix.Elicitation != nil {
 		return proto.DecisionInPerson
 	}
-	if ix.ToolName == "Skill" || localFileEditPermission(ix) {
+	if ix.ToolName == "Skill" || localFileEditPermission(ix) || readOnlyShellPermission(ix) {
 		return ""
 	}
 	if _, class := toolApprovalAction(ix.ToolName); class.Valid() {

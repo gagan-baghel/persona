@@ -3,6 +3,7 @@ import type { SupervisionActivity } from '../core/SupervisionActivity';
 import type { TurnChangeSet } from '../core/WorkPresentation';
 import type { NextStepProposal, ToolTurnProjection, TranscriptItem } from '../core/Domain';
 import type { CollaborationCall } from '../core/CollaborationTranscript';
+import type { DriverDescriptorWire } from '../core/DriverDescriptor';
 
 // Decode untrusted JSON at the transport boundary. Unknown keys never become executable actions.
 import type { BranchGroupMeta } from '../core/RewindEdit';
@@ -149,19 +150,37 @@ export class SessionLauncher {
   readonly agent: string;
   readonly label: string;
   readonly promptOptional: boolean;
-  constructor(name: string, agent: string, label: string, promptOptional: boolean) { this.promptOptional = promptOptional; this.name = name; this.agent = agent; this.label = label; }
+  readonly driver?: DriverDescriptorWire;
+  constructor(name: string, agent: string, label: string, promptOptional: boolean, driver?: DriverDescriptorWire) {
+    this.promptOptional = promptOptional;
+    this.name = name;
+    this.agent = agent;
+    this.label = label;
+    this.driver = driver;
+  }
   static choices(records: Record<string, Object>[]): SessionLauncher[] {
     const found = new Set<string>(), choices: SessionLauncher[] = [];
     for (const record of records) {
       const name = Wire.text(record, 'name').trim();
       if (!name || found.has(name)) continue;
       found.add(name);
-      const agent = Wire.text(record, 'agent_type', Wire.text(record, 'agent')) ||
+      const rawDriver = Wire.object(record, 'driver');
+      const hasDriver = Object.keys(rawDriver).length > 0;
+      const driver: DriverDescriptorWire | undefined = hasDriver ? (rawDriver as Object as DriverDescriptorWire) : undefined;
+      const driverFamily = hasDriver ? Wire.text(rawDriver, 'family') : '';
+      const driverDisplay = hasDriver ? Wire.text(rawDriver, 'display_name') : '';
+      const driverBehaviors = hasDriver ? Wire.object(rawDriver, 'behaviors') : Wire.payload([], []);
+      const explicitAgent = Wire.text(record, 'agent_type', Wire.text(record, 'agent'));
+      const agent = explicitAgent || driverFamily ||
         (name === 'codex' || name === 'codex-app' ? 'codex' : 'claude');
-      const family = agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : agent;
+      const family = driverDisplay ||
+        (agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : agent === 'agy' ? 'Antigravity' : agent === 'traex' ? 'TRAE CLI' : agent);
       const title = Wire.text(record, 'display_name') || name;
-      const label = title.toLowerCase() === agent || title.toLowerCase() === family.toLowerCase() ? family : family + ' · ' + title;
-      choices.push(new SessionLauncher(name, agent, label, agent !== 'codex' || Wire.bool(record, 'prompt_optional')));
+      const label = title.toLowerCase() === agent.toLowerCase() || title.toLowerCase() === family.toLowerCase() ? family : family + ' · ' + title;
+      const promptOptional = Wire.bool(record, 'prompt_optional') ||
+        Wire.bool(driverBehaviors, 'first_message_direct_start') ||
+        (driverFamily !== 'codex' && agent !== 'codex');
+      choices.push(new SessionLauncher(name, agent, label, promptOptional, driver));
     }
     return choices;
   }

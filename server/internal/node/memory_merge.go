@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/localext"
 )
 
 // One memory for the assistant (#9440). Claude Code keeps auto memory under the config directory, so conversations in
@@ -138,13 +139,9 @@ func oneMemory(cwd string) bool {
 	return err == nil && identity.IsAssistantDir(real) && identity.SpaceOf(real) == ""
 }
 
-// memoryKey is how Claude Code names cwd's project directory (it encodes the resolved path).
-func memoryKey(cwd string) string {
-	if real, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = real
-	}
-	return projectKeyRe.ReplaceAllString(cwd, "-")
-}
+// memoryKey is how Claude Code names cwd's project directory (it encodes the resolved path). The pure encoding core
+// lives in node/localext (W8-1b #33387).
+func memoryKey(cwd string) string { return localext.MemoryKey(cwd) }
 
 // memoryForUse is memoryDir for something about to read or write the memory: the other profiles' copies are merged
 // in first. A merge that fails is logged and the directory is used as it is.
@@ -683,88 +680,27 @@ func copyMemoryTree(src, dst string) error {
 // memoryIndexEntry is a MEMORY.md line and the note it points to.
 type memoryIndexEntry struct{ name, line string }
 
-// memoryIndexLinks says whether a MEMORY.md line points to the note name: a Markdown link whose destination is that
-// file name exactly ("./name" and "<name>" too, a link title after it allowed). The name in a line's description, or
-// as part of another file's name, is not a link to it.
-func memoryIndexLinks(line, name string) bool {
-	for rest := line; ; {
-		i := strings.Index(rest, "](")
-		if i < 0 {
-			return false
-		}
-		escapeStart := i
-		for escapeStart > 0 && rest[escapeStart-1] == '\\' {
-			escapeStart--
-		}
-		rest = rest[i+2:]
-		if (i-escapeStart)%2 != 0 {
-			continue // A renamed label can itself contain a literal "](".
-		}
-		end := strings.IndexByte(rest, ')')
-		if end < 0 {
-			return false
-		}
-		target, _, _ := strings.Cut(strings.TrimSpace(rest[:end]), " ")
-		target = strings.TrimPrefix(strings.TrimSuffix(strings.TrimPrefix(target, "<"), ">"), "./")
-		if target == name {
-			return true
-		}
-		rest = rest[end+1:]
-	}
-}
+// memoryIndexLinks says whether a MEMORY.md line points to the note name. The
+// pure link parser lives in node/localext (W8-1b #33387).
+func memoryIndexLinks(line, name string) bool { return localext.MemoryIndexLinks(line, name) }
 
 // memoryIndexHas says whether some line of index points to the note name.
-func memoryIndexHas(index, name string) bool {
-	_, ok := memoryIndexLineOf(index, name)
-	return ok
-}
+func memoryIndexHas(index, name string) bool { return localext.MemoryIndexHas(index, name) }
 
 // memoryIndexLineOf is index's line for the note name.
 func memoryIndexLineOf(index, name string) (string, bool) {
-	for _, l := range strings.Split(index, "\n") {
-		if memoryIndexLinks(l, name) {
-			return strings.TrimRight(l, "\r"), true
-		}
-	}
-	return "", false
+	return localext.MemoryIndexLineOf(index, name)
 }
 
 // memoryIndexLine is the MEMORY.md line for note f: the one its own copy's index has, else one made from the note's
 // frontmatter (its name and description).
 func memoryIndexLine(index string, f memoryNote) string {
-	if line, ok := memoryIndexLineOf(index, f.name); ok {
-		return line
-	}
-	title, hook := memoryFrontmatter(string(f.data))
-	if title == "" {
-		title = strings.TrimSuffix(f.name, ".md")
-	}
-	line := "- [" + title + "](" + f.name + ")"
-	if hook != "" {
-		line += " — " + hook
-	}
-	return line
+	return localext.MemoryIndexLine(index, f.name, f.data)
 }
 
 // memoryFrontmatter reads name and description from a note's leading `---` block.
 func memoryFrontmatter(text string) (name, description string) {
-	lines := strings.Split(text, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return "", ""
-	}
-	for _, l := range lines[1:] {
-		l = strings.TrimRight(l, "\r")
-		if strings.TrimSpace(l) == "---" {
-			break
-		}
-		if v, ok := strings.CutPrefix(l, "name:"); ok {
-			name = strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-		if v, ok := strings.CutPrefix(l, "description:"); ok {
-			description = strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return name, description
+	return localext.MemoryFrontmatter(text)
 }
 
 // addMemoryIndexLines appends to dir's MEMORY.md the lines whose note it does not point to yet. The model edits the

@@ -10,6 +10,7 @@ import { t } from "../i18n";
 const copied = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("./atoms", async (original) => ({ ...(await original<typeof import("./atoms")>()), copyText: copied }));
 
+import { Button } from "./atoms";
 import { Disclosure, disclosureLabel } from "./Disclosure";
 import { ErrorDetailsText, ErrorNotice } from "./ErrorNotice";
 
@@ -98,6 +99,33 @@ describe("Disclosure", () => {
     act(() => raw.click());
     expect(raw.textContent).toBe(t("ui-disclosure.raw"));
     expect(host.querySelector("pre")?.textContent).toBe("raw words");
+  });
+  it("outsets its quiet toggle to align the chevron and copy with surrounding content", () => {
+    act(() => root.render(<Disclosure kind="raw"><ErrorDetailsText text="raw words" /></Disclosure>));
+    const closedClasses = button().className.split(/\s+/);
+    expect(closedClasses).toContain("-ml-2");
+    expect(closedClasses).toContain("pl-1.5");
+    expect(closedClasses).toContain("pr-2");
+    expect(closedClasses).not.toContain("px-3");
+    act(() => button().click());
+    const openClasses = button().className.split(/\s+/);
+    expect(openClasses).toContain("text-ink");
+    expect(openClasses).not.toContain("bg-hover");
+  });
+
+  it("drops Button default px-3 when horizontal padding is explicitly provided", () => {
+    act(() => root.render(<>
+      <Button tone="quiet">Default</Button>
+      <Button tone="quiet" className="-ml-2 px-2">Compact</Button>
+      <Button tone="quiet" className="pl-1">LeftOnly</Button>
+    </>));
+    const [def, compact, leftOnly] = [...host.querySelectorAll("button")];
+    expect(def.className.split(/\s+/)).toContain("px-3");
+    expect(compact.className.split(/\s+/)).toContain("px-2");
+    expect(compact.className.split(/\s+/)).not.toContain("px-3");
+    expect(leftOnly.className.split(/\s+/)).toContain("pl-1");
+    expect(leftOnly.className.split(/\s+/)).toContain("pr-3");
+    expect(leftOnly.className.split(/\s+/)).not.toContain("px-3");
   });
 });
 

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -346,7 +347,7 @@ const (
 
 func (s *Service) timelineHighlightsEnabled(ctx context.Context) bool {
 	v, _ := s.settingsLastGood(ctx)
-	return v.timelineHighlightsOn()
+	return v.on(featurechannel.FeatureTimelineHighlights())
 }
 
 func (s *Service) isTimelineImportanceEligible(ctx context.Context, machine, sid string) bool {
@@ -359,7 +360,7 @@ func (s *Service) isTimelineImportanceEligible(ctx context.Context, machine, sid
 	if sess, ok := s.session(ctx, machine, sid); ok {
 		return sess.Assistant && !sess.Starting
 	}
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted {
 			return true
 		}
@@ -379,7 +380,7 @@ type timelineLiveItemsReply struct {
 }
 
 func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid, wantHistory string, wantTurns int, allowLiveFallback bool) (string, []proto.Item, bool) {
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted && len(logicalhistory.VisibleSegments(c)) > 0 {
 			if wantHistory != "" && c.History != wantHistory {
 				return "", nil, false
@@ -420,7 +421,7 @@ func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid,
 	return res.History, res.Items, len(res.Items) > 0
 }
 
-func (s *Service) readLogicalTailItems(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
+func (s *Service) readLogicalTailItems(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
 	var chunks [][]proto.Item
 	var before *int
 	turnsSeen := 0
@@ -662,7 +663,7 @@ func (s *Service) loadHighlightItemMeta(ctx context.Context, machine, session, h
 		return nil
 	}
 	// Resolve logical conversations across their visible segments if present.
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, session); err == nil && c != nil && len(logicalhistory.VisibleSegments(c)) > 0 {
 			return s.loadLogicalHighlightItemMeta(ctx, st, c, inputs, stars)
 		}

@@ -506,7 +506,7 @@ func TestDispatchStartEnforcesCallerCapabilityCeiling(t *testing.T) {
 }
 
 func TestDispatchStartMachineAutoFilters(t *testing.T) {
-	for _, kind := range []string{"ok", "hub", "dedicated", "launcher"} {
+	for _, kind := range []string{"ok", "hub", "dedicated", "launcher", "constraints"} {
 		t.Run(kind, func(t *testing.T) {
 			s, f, _ := newDispatchService(t, true)
 			d := &resourceDevs{fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{},
@@ -522,13 +522,16 @@ func TestDispatchStartMachineAutoFilters(t *testing.T) {
 			if kind == "dedicated" {
 				cfg.Machines = map[string]MachineAdmission{"box": {DedicatedCapabilities: []string{"gpu"}}}
 			}
-			useAdmissionSettings(s, cfg)
+			useAdmissionSettings(t, s, cfg)
 			if kind == "hub" {
 				f.hello.Assistant.MachineID = "box"
 			}
 			args := `{"machine":"auto","cwd":"/code/app","prompt":"choose a computer"}`
 			if kind == "launcher" {
 				args = `{"machine":"auto","cwd":"/code/app","prompt":"choose a computer","launcher":"missing-launcher"}`
+			}
+			if kind == "constraints" {
+				args = `{"machine":"auto","cwd":"/code/app","prompt":"choose a computer","placement_constraints":{"os":"darwin"}}`
 			}
 			r := dispatchCall(s, "mac", "caller-0001", "dispatch_start", args)
 			if kind == "ok" {

@@ -32,5 +32,6 @@
   "file_failed": "失败 · 点击重试",
   "file_cancel": "取消上传 {name}",
   "file_retry": "重试 {name}",
-  "file_reselect": "文件数据已释放 · 请重新选择文件"
+  "file_reselect": "文件数据已释放 · 请重新选择文件",
+  "long_image_partial": "长图太长，一条消息放不下：只会发送 {total} 张中的前 {count} 张。"
 }

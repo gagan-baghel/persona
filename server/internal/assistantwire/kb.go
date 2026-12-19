@@ -202,6 +202,8 @@ type KBSettings struct {
 	// ProjectsExistingOnly enables top-down project governance: automatic compression only classifies into existing
 	// projects and never auto-creates new standalone top-level projects; explicit user creation still works.
 	ProjectsExistingOnly bool `json:"projects_existing_only,omitempty"`
+	// AliasExpand enables the optional lexicon's synonymous OR groups in kb_search. Off by default.
+	AliasExpand bool `json:"alias_expand,omitempty"`
 }
 
 type KBSourceChatID = history.KBSourceChatID

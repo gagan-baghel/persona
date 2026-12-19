@@ -18,20 +18,23 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestLeaderListAllowsNonHubManagerComputerAndRejectsGuests(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
-	ctx := t.Context()
-
+// twoComputerEnv is directionEnv on a fresh store whose assistant spans the hub (server) and an online workstation
+// (box), with the sessions named known to the hub.
+func twoComputerEnv(t *testing.T, known ...string) *todoEventEnv {
+	e := directionEnv(t, &memStore{})
 	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
 	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
+	e.f.devices = []Device{{ID: "server", Name: "Hub", Online: true, Reachable: true}, {ID: "box", Name: "Workstation", Online: true, Reachable: true}}
+	for _, id := range known {
+		e.f.known[id] = true
 	}
-	e.f.known["lead-box"] = true
-	e.f.known["guest-box"] = true
-	e.f.mu.Unlock()
+	return e
+}
+
+func TestLeaderListAllowsNonHubManagerComputerAndRejectsGuests(t *testing.T) {
+	e := twoComputerEnv(t, "lead-box", "guest-box")
+	ctx := t.Context()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
@@ -102,19 +105,8 @@ func TestLeaderListAllowsNonHubManagerComputerAndRejectsGuests(t *testing.T) {
 }
 
 func TestAssistantViewAndConversationsListIncludeNonHubLeader(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1", "lead-box-12345")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.known["lead-box-12345"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
@@ -444,19 +436,8 @@ func TestConversationsSwitchExplicitTargetMachinePlan(t *testing.T) {
 }
 
 func TestOrdinarySideConversationOnNonHubComputer(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1", "side-box-12345")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.known["side-box-12345"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
@@ -555,18 +536,8 @@ func TestOrdinarySideConversationOnNonHubComputer(t *testing.T) {
 }
 
 func TestConversationNewExplicitMachine(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
@@ -608,19 +579,8 @@ func TestConversationNewExplicitMachine(t *testing.T) {
 }
 
 func TestSideHandoverLivenessOnNonHubComputer(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1", "side-box")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.known["side-box"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},

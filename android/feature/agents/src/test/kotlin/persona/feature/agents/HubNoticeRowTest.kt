@@ -26,6 +26,10 @@ import persona.core.contracts.api.HubCompat
 import persona.core.contracts.api.HubNotice
 import persona.core.contracts.api.HubRelease
 import persona.core.contracts.api.HubUpdateStatus
+import persona.core.contracts.generated.HubUpgradeCandidateID
+import persona.core.contracts.generated.HubUpgradeEpoch
+import persona.core.contracts.generated.HubUpgradeRisk
+import persona.core.contracts.generated.HubUpgradeStatus
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HubNoticeRowTest {
@@ -164,7 +168,10 @@ class HubNoticeRowTest {
         assertEquals("hub 正在更新：正在下载", HubNotice.text(HubNotice.Updating(persona.core.contracts.CoreText.of(persona.core.contracts.CoreText.Key.HubDownloading))).shown)
         assertEquals("起不来", HubNotice.text(HubNotice.RolledBack("起不来", 123)).shown)
         assertEquals("hub 会在空闲时自动更新", HubNotice.text(HubNotice.AutoOn).shown)
+        assertEquals("hub 1.5.0 更新受阻：请先查看阻断详情", HubNotice.text(HubNotice.UpgradeBlocked("1.5.0", 150)).shown)
         assertEquals("hub 1.5.0 自动更新已暂停：部分设备需要先更新 App", HubNotice.text(HubNotice.AutoPaused("1.5.0", 150)).shown)
+        assertEquals("升级 hub 1.5.0 前，有 2 台设备需要先更新 App", HubNotice.text(HubNotice.ClientCompatWarning("1.5.0", 150, count = 2)).shown)
+        assertEquals("升级 hub 1.5.0 前，部分设备需要先更新 App", HubNotice.text(HubNotice.ClientCompatWarning("1.5.0", 150, count = 0)).shown)
         assertEquals("hub 有新版本 1.5.0", HubNotice.text(HubNotice.Available("1.5.0", 150)).shown)
         assertEquals("hub 有新镜像 1.5.0", HubNotice.text(HubNotice.NewImage("1.5.0")).shown)
     }
@@ -322,6 +329,84 @@ class HubNoticeRowTest {
                 show(build)
                 assertNull("build $build must remain dismissed", model.hubNotice.value)
             }
+        }
+    }
+
+    @Test
+    fun modelSurfacesManualClientCompatWarningAutoPausedAndHardBlockAndDismisses() = runTest {
+        val epoch = HubUpgradeEpoch("11111111111111111111111111111111")
+        val warnCandidate = HubUpgradeCandidateID("22222222222222222222222222222222")
+        val blockCandidate = HubUpgradeCandidateID("33333333333333333333333333333333")
+        withModel(
+            HubUpdateStatus(
+                version = "1.0.0",
+                build = 100,
+                channel = "release",
+                canUpdate = true,
+                auto = false,
+                state = "available",
+                latest = newer,
+                upgrade = HubUpgradeStatus(
+                    epoch = epoch,
+                    revision = 1,
+                    candidateId = warnCandidate,
+                    risk = HubUpgradeRisk.ClientCompatWarning,
+                    newlyIncompatibleCount = 2,
+                ),
+            ),
+        ) { model, updates, _ ->
+            val manualNotice = HubNotice.ClientCompatWarning("1.1.0", 110, count = 2, candidateId = warnCandidate.raw)
+            assertEquals(manualNotice, model.hubNotice.value)
+            model.dismissHubNotice(manualNotice)
+            runCurrent()
+            assertNull(model.hubNotice.value)
+
+            // Switching to auto-update keeps AutoPaused distinct from manual dismissal.
+            updates.eventFlow.emit(
+                HubUpdateStatus(
+                    version = "1.0.0",
+                    build = 100,
+                    channel = "release",
+                    canUpdate = true,
+                    auto = true,
+                    state = "available",
+                    latest = newer,
+                    upgrade = HubUpgradeStatus(
+                        epoch = epoch,
+                        revision = 2,
+                        candidateId = warnCandidate,
+                        risk = HubUpgradeRisk.ClientCompatWarning,
+                        newlyIncompatibleCount = 2,
+                    ),
+                ),
+            )
+            runCurrent()
+            assertEquals(HubNotice.AutoPaused("1.1.0", 110), model.hubNotice.value)
+
+            // Hard block surfaces UpgradeBlocked even when canUpdate is false, and dismisses by candidateId.
+            updates.eventFlow.emit(
+                HubUpdateStatus(
+                    version = "1.0.0",
+                    build = 100,
+                    channel = "release",
+                    canUpdate = false,
+                    auto = false,
+                    state = "available",
+                    latest = newer,
+                    upgrade = HubUpgradeStatus(
+                        epoch = epoch,
+                        revision = 3,
+                        candidateId = blockCandidate,
+                        risk = HubUpgradeRisk.HardBlock,
+                    ),
+                ),
+            )
+            runCurrent()
+            val blockedNotice = HubNotice.UpgradeBlocked("1.1.0", 110, candidateId = blockCandidate.raw)
+            assertEquals(blockedNotice, model.hubNotice.value)
+            model.dismissHubNotice(blockedNotice)
+            runCurrent()
+            assertNull(model.hubNotice.value)
         }
     }
 }

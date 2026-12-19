@@ -1,6 +1,9 @@
 package connectorwire
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Field is one thing a sign-in step asks for.
 type Field struct {
@@ -20,6 +23,9 @@ const PromptDeviceCode = "device_code"
 // the code from QR, which the hub adds.
 const PromptQRCode = "qr"
 
+// PromptOAuth2 opens URL in a browser and polls the step while the host receives its callback.
+const PromptOAuth2 = "oauth2"
+
 // QRCode is a QR code's modules: Size rows of Size "0" / "1", without the quiet zone; the app draws them in its own
 // colors.
 type QRCode struct {
@@ -29,8 +35,10 @@ type QRCode struct {
 
 // Prompt is where a sign-in stands: the step to fill in next, or Done.
 type Prompt struct {
-	Step   string  `json:"step,omitempty"`
-	Fields []Field `json:"fields,omitempty"`
+	State     string    `json:"state,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	Step      string    `json:"step,omitempty"`
+	Fields    []Field   `json:"fields,omitempty"`
 	// Kind is "" for fields to fill in, PromptDeviceCode for a code: UserCode to enter at URL, PromptQRCode for URL
 	// as a QR code to scan; for both the app sends the same step (no values) every Interval seconds until the answer
 	// is another step or Done.
@@ -71,4 +79,21 @@ type Secrets interface {
 	Load(ctx context.Context) ([]byte, error)
 	Save(ctx context.Context, data []byte) error
 	Delete(ctx context.Context) error
+}
+
+// loginCallbackKey prevents collisions with connector-owned context values.
+type loginCallbackKey struct{}
+
+// WithLoginCallbackURL attaches the host-provided OAuth redirect URI to a login call.
+func WithLoginCallbackURL(ctx context.Context, callbackURL string) context.Context {
+	return context.WithValue(ctx, loginCallbackKey{}, callbackURL)
+}
+
+// LoginCallbackURL returns the optional host redirect URI, empty for an older host.
+func LoginCallbackURL(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(loginCallbackKey{}).(string)
+	return value
 }

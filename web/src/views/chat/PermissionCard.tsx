@@ -7,6 +7,7 @@ import { offersHandBack } from "../../lib/card-actions";
 import { approvalAction, approvalCommand, isDangerousConfirmImpact, sentenceCaseActions } from "../../lib/approval-action";
 import { alwaysScope, offersAlways } from "../../lib/always-scope";
 import { autoAllowChoice, autoAllowDetail, autoAllowLabel } from "../../lib/auto-allow";
+import { useComposition } from "../../lib/ime";
 import { gatedCommandRiskLabel } from "../../lib/inbox";
 import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
@@ -30,6 +31,7 @@ import { CardDetails, CardFold, CardText, WholeText } from "./CardDetails";
 import { SettingsApprovalDiff, settingsApprovalDiff } from "./SettingsApprovalDiff";
 import { useOutboundToneAdapt } from "./outbound-sender";
 import { usePermissionSender } from "./permission-sender";
+import { permissionActionKeys } from "./permission-action-keys";
 import { usePermissionText } from "./permission-text";
 import { useApprovalExplanation } from "./approval-explanation";
 import { VoiceLintBanner } from "./VoiceLintBanner";
@@ -53,6 +55,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   const autoPick = useRef<AutoAllowOption | null>(null);
   const [ackHardBlocks, setAckHardBlocks] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
+  const fieldIme = useComposition();
   const fieldInputs = useRef(new Map<string, HTMLInputElement>());
   useLayoutEffect(() => {
     const inputs = fieldInputs.current;
@@ -202,9 +205,11 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   };
   // Enter allows (the Allow button), except while the independent question
   // editor is open, text/deny editing is active, or allowing is disabled. Deny is never a card-level key away.
+  const keysPaused = confirming || anyBusy || questionOpen || editable.composing || tone.converting || !!autoMenu;
+  const canEnter = !keysPaused && canAllow;
   const keys = useCardKeys({
     enter: () => {
-      if (confirming || anyBusy || sending.current || questionOpen || editable.composing || tone.converting || !canAllow) return false;
+      if (!canEnter || sending.current) return false;
       approve();
     },
   });
@@ -223,6 +228,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   ];
   if (gated?.risk === "unknown" && impactLine !== "unknown") subtitleParts.push(t("chat-interactions.gated_script_unknown"));
   if (gated?.local_files) subtitleParts.push(t("chat-interactions.gated_local_files"));
+  if (ix.read_paths_unconfirmed) subtitleParts.push(t("chat-interactions.read_paths_unconfirmed"));
   const dangerousConfirm = isDangerousConfirmImpact(review.impact);
   const canOfferAlways = !dangerousConfirm && !hasHardBlocks && !ix.fields?.length && !sender.hasOptions && offersAlways(ix) && !editable.changed;
   // The hub's own choices: offered also for outward actions, since each one is scoped, expires or is revocable, and
@@ -240,7 +246,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
       subtitleRole="status"
       subtitleTone={review.impact ? "attention" : undefined}
       previewWhenTitleHidden={gated?.script}
-      cardKeys={keys}
+      cardKeys={{ ...keys, root: { ...keys.root, onKeyDown: (event) => permissionActionKeys(event, keysPaused, keys.root.onKeyDown) } }}
       tapGuard={tapGuard}
       onDismiss={!offersHandBack(ix) ? undefined : () => void go({ dismiss: true }, "dismiss")}
       busy={anyBusy}
@@ -259,6 +265,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
           )}
           <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <Button
+              data-permission-action="deny"
               tone={editable.hasDenyNote ? (editable.denyOpen ? "secondary" : "primary") : "secondary"}
               busy={busy === "deny"}
               disabled={anyBusy}
@@ -271,24 +278,24 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
               confirm={t("approval-impact.confirm")} busy={anyBusy} trigger={<span className="flex flex-wrap items-center justify-end gap-2">
               {/* Only where an Always is kept (offersAlways): never on the manager's own cards, fields, sender-option cards, or dangerous outward actions while confirmation is on. */}
               {canOfferAlways && (
-                <Button tone="secondary" busy={busy === "always"} disabled={anyBusy || !canAllow} onClick={allowAlways} className="rounded-control">
+                <Button data-permission-action="always" tone="secondary" busy={busy === "always"} disabled={anyBusy || !canAllow} onClick={allowAlways} className="rounded-control">
                   {t("chat-interactions.always_allow")}
                 </Button>
               )}
               {canOfferAuto && (
-                <Button tone="secondary" busy={busy === "always"} disabled={anyBusy || !canAllow} aria-haspopup="menu" aria-expanded={autoMenu !== null}
+                <Button data-permission-action="auto" tone="secondary" busy={busy === "always"} disabled={anyBusy || !canAllow} aria-haspopup="menu" aria-expanded={autoMenu !== null}
                   onClick={(event) => setAutoMenu(autoMenu ? null : event.currentTarget)} className="rounded-control">
                   {t("chat-interactions.auto_allow")}
                 </Button>
               )}
               {replyPhrase && (
-                <Button tone="secondary" busy={replyBusy} disabled={anyBusy || !canReply} onClick={() => approve(true)} className="rounded-control">
+                <Button data-permission-action="reply" tone="secondary" busy={replyBusy} disabled={anyBusy || !canReply} onClick={() => approve(true)} className="rounded-control">
                   {t("chat-interactions.owner_reply", { phrase: replyPhrase })}
                 </Button>
               )}
-              <Button tone={editable.hasDenyNote ? "secondary" : "primary"} busy={busy === "allow"} disabled={anyBusy || !canAllow} onClick={() => approve()} className="rounded-control">
+              <Button data-permission-action="allow" tone={editable.hasDenyNote ? "secondary" : "primary"} busy={busy === "allow"} disabled={anyBusy || !canAllow} onClick={() => approve()} className="rounded-control">
                 {t("chat-interactions.allow")}
-                {keys.focused && !questionOpen && !editable.composing && canAllow && <Kbd>Enter</Kbd>}
+                {keys.focused && canEnter && <Kbd>Enter</Kbd>}
               </Button>
             </span>} />
           </span>
@@ -313,7 +320,14 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
             type={field.secret ? "password" : "text"}
             value={values[field.key] ?? ""}
             onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
-            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur(); } }}
+            {...fieldIme.handlers}
+            onBlur={fieldIme.onBlur}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.defaultPrevented || fieldIme.busy(event.nativeEvent)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              event.currentTarget.blur();
+            }}
             placeholder={field.placeholder}
             disabled={anyBusy}
             required={!field.optional}
@@ -552,7 +566,7 @@ function ApprovalDetails({ ix, complex }: { ix: Interaction; complex: boolean })
       )}
       <div className="flex flex-wrap items-center gap-x-2 text-label">
         {gated && <span data-gated-risk={gated.risk} className="text-ink-2">{gatedCommandRiskLabel(gated.risk)}</span>}
-        <CardDetails id={`${ix.id}:details`} title={title} testId="approval-details-toggle">
+        <CardDetails id={`${ix.id}:details`} title={title} testId="approval-details-toggle" className={gated ? "ml-0" : undefined}>
           <div aria-live="polite" data-approval-details>
             {explanation && <div className="text-label text-ink-2" data-approval-explanation>
               <p className="font-medium">{explanationLabel}</p>

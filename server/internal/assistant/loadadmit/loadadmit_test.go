@@ -2,6 +2,7 @@ package loadadmit
 
 import (
 	"math"
+	"sync"
 	"testing"
 	"time"
 )
@@ -117,6 +118,85 @@ func TestReservationWindowAndLedger(t *testing.T) {
 	r.Reset()
 }
 
+func TestSessionBudgetOverrideAndHeavyFloor(t *testing.T) {
+	override := int64(3 * GiB)
+	for _, workload := range []string{WorkloadLight, WorkloadStandard, ""} {
+		if got := SessionBudget(workload, &override); got != override {
+			t.Fatalf("SessionBudget(%q) = %d, want %d", workload, got, override)
+		}
+	}
+	if got := SessionBudget(WorkloadHeavy, &override); got != MemoryHeavyBytes {
+		t.Fatalf("heavy override below floor = %d, want %d", got, MemoryHeavyBytes)
+	}
+	larger := int64(8 * GiB)
+	if got := SessionBudget(WorkloadHeavy, &larger); got != larger {
+		t.Fatalf("heavy override above floor = %d, want %d", got, larger)
+	}
+	if got := SessionBudget(WorkloadLight, nil); got != MemoryLightBytes {
+		t.Fatalf("nil light override = %d, want %d", got, MemoryLightBytes)
+	}
+	if got := SessionBudget(WorkloadHeavy, ptr64(0)); got != MemoryHeavyBytes {
+		t.Fatalf("invalid zero override should preserve default, got %d", got)
+	}
+}
+
+func TestEvaluateUsesSessionOverrideAndReservations(t *testing.T) {
+	override := int64(4 * GiB)
+	in := baseInput(WorkloadStandard).WithMemory(14*GiB, 32*GiB).WithMemoryFloor(2 * GiB).WithSessionMemory(&override)
+	if got := Evaluate(in).MemorySlots(); got != 3 {
+		t.Fatalf("override memory slots = %d, want 3", got)
+	}
+	in = in.WithReservedMemory(4 * GiB)
+	if got := Evaluate(in).MemorySlots(); got != 2 {
+		t.Fatalf("reserved override memory slots = %d, want 2", got)
+	}
+	heavy := baseInput(WorkloadHeavy).WithMemory(14*GiB, 32*GiB).WithMemoryFloor(2 * GiB).WithSessionMemory(&override)
+	if got := Evaluate(heavy).MemorySlots(); got != 2 {
+		t.Fatalf("heavy floor memory slots = %d, want 2", got)
+	}
+}
+
+func TestMemoryPolicyReserveViolation(t *testing.T) {
+	override := int64(4 * GiB)
+	policy := NewMemoryPolicy(2*GiB, WorkloadStandard, &override, 0, 0)
+	if v := policy.reserveViolation(6 * GiB); v != nil {
+		t.Fatalf("exactly floor plus one session should pass: %+v", v)
+	}
+	v := policy.reserveViolation(6*GiB - 1)
+	if v == nil || v.Key() != MemoryReserveKey {
+		t.Fatalf("below one protected session = %+v, want %s", v, MemoryReserveKey)
+	}
+	if got := v.Args()["budget"]; got == nil {
+		t.Fatalf("reserve refusal is missing budget args: %+v", v.Args())
+	}
+	legacy := NewMemoryPolicy(2*GiB, WorkloadStandard, nil, 100*GiB, 100)
+	if v := legacy.reserveViolation(1); v != nil {
+		t.Fatalf("nil override must not add the hard reserve refusal: %+v", v)
+	}
+	if got := ReservedMemory(8*GiB, 4, 4*GiB); got != 16*GiB {
+		t.Fatalf("ReservedMemory = %d, want max of ledger and claims", got)
+	}
+}
+
+func TestNoteBytesConcurrentLedger(t *testing.T) {
+	var ledger Reservations
+	now := time.Unix(1_800_000_000, 0)
+	const notes = 32
+	var wg sync.WaitGroup
+	for i := 0; i < notes; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ledger.NoteBytes("a", 3*GiB, now)
+		}()
+	}
+	wg.Wait()
+	if got := ledger.Memory("a", now); got != notes*3*GiB {
+		t.Fatalf("ledger bytes = %d, want %d", got, notes*3*GiB)
+	}
+	ledger.Reset()
+}
+
 func TestSwapPressureFactor(t *testing.T) {
 	const total = 64 * GiB
 	if got := SwapPressureFactor("linux", total/2, total, 0, 1, 65, 80); got != 1 {
@@ -133,6 +213,15 @@ func TestSwapPressureFactor(t *testing.T) {
 	}
 	if got := SwapPressureFactor("linux", 8*GiB, total, 0, 1, 95, 80); got != 0 {
 		t.Fatalf("95%% swap factor = %v, want 0", got)
+	}
+	if got := SwapPressureFactor("linux", 8*GiB, total, 0, 1, 39, 40); got != 1 {
+		t.Fatalf("39%% swap under a 40%% ceiling = %v, want 1", got)
+	}
+	if got := SwapPressureFactor("linux", 8*GiB, total, 0, 1, 40, 40); got != 0 {
+		t.Fatalf("40%% swap at a 40%% ceiling = %v, want 0", got)
+	}
+	if got := SwapPressureFactor("linux", 8*GiB, total, 0, 1, 50, 50); got != 0 {
+		t.Fatalf("50%% swap at a 50%% ceiling = %v, want 0", got)
 	}
 	// macosName compares used swap against 40% of RAM: 8GiB of 40GiB is 50% effective.
 	if got := SwapPressureFactor("darwin", 1*GiB, 40*GiB, 8*GiB, 0, 0, 80); got != 1 {
@@ -254,5 +343,40 @@ func TestRepoPathMapping(t *testing.T) {
 	}
 	if _, ok := RepoPath(paths, "https://github.com/example/app.git", "other-box"); ok {
 		t.Fatal("unmapped machine matched")
+	}
+	shortKey := RepoPaths{"example/app": {"gpu-box": "/srv/repos/app"}}
+	if _, ok := RepoPath(shortKey, "github.com/example/app", "gpu-box"); ok {
+		t.Fatal("short repository key matched a host-qualified remote")
+	}
+	hostKey := RepoPaths{"github.com/example/app": {"gpu-box": "/srv/repos/app"}}
+	if got, ok := RepoPath(hostKey, "example/app", "gpu-box"); !ok || got != "/srv/repos/app" {
+		t.Fatalf("host-qualified key with a path-only remote = %q,%v", got, ok)
+	}
+	if _, ok := RepoPath(hostKey, "", "gpu-box"); ok {
+		t.Fatal("empty remote matched")
+	}
+	if got := NormalizeRemote("GitHub.COM/Example/App.GIT/"); got != "github.com/example/app" {
+		t.Fatalf("NormalizeRemote upper-case .git and slash = %q", got)
+	}
+	shadow := RepoPaths{
+		"a.example/example/app": {"gpu-box": "/srv/host-copy"},
+		"example/app":           {"gpu-box": "/srv/exact-copy"},
+	}
+	if got, ok := RepoPath(shadow, "example/app", "gpu-box"); !ok || got != "/srv/exact-copy" {
+		t.Fatalf("exact key was shadowed by suffix match: %q,%v", got, ok)
+	}
+}
+
+func TestLoadHistoryRejectsOutOfOrderSamples(t *testing.T) {
+	var history LoadHistory
+	history.Observe("box", 100, 1)
+	history.Observe("box", 102, 3)
+	got := history.Observe("box", 101, 2)
+	if len(got) != 2 || got[0] != 1 || got[1] != 3 {
+		t.Fatalf("samples after an older timestamp = %v, want [1 3]", got)
+	}
+	got = history.Observe("box", 102, 9)
+	if len(got) != 2 || got[1] != 3 {
+		t.Fatalf("samples after a duplicate timestamp = %v, want [1 3]", got)
 	}
 }

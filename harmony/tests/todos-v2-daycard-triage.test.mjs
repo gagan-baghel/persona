@@ -331,7 +331,7 @@ test('LabsSettings: six task preferences, manager scoping and Labs reminders', a
   // DemoRepository exercises /api/v1/assistant preferences, labs_seen, and X-Persona-Manager
   const demo = new DemoRepository();
   const initial = await demo.call('/api/v1/assistant?manager=demo', 'GET', {}, '', undefined, false, undefined, false, undefined, { 'X-Persona-Manager': 'demo' });
-  assert.equal(initial.todos_v2, true);
+  assert.equal('todos_v2' in initial, false, 'retired todos_v2 boolean flag must be omitted under Protocol 2');
 
   // Wrong manager header fails with 403
   await assert.rejects(

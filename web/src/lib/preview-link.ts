@@ -2,7 +2,7 @@
 // reply as a port of the session's computer, and the address a comment card shows. The panel's own logic is
 // preview.ts, which loads with views/session/PreviewPanel.tsx; keep this file free of it, or it comes back to every
 // first screen.
-import { portLink } from "./port-links";
+import { portLink } from "./port-link";
 
 /** The hub feature that says it has previews. */
 export const PREVIEW_FEATURE = "preview";

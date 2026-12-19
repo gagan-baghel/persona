@@ -182,7 +182,9 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 		if err := e.Store.dropLogLines(p.Slug, names); err != nil {
 			return out, err
 		}
-		p.Dirty = true
+		// Forgetting is the owner's request: the summary that may still hold what was forgotten is rewritten at the
+		// next round, not at the end of the rewrite cooldown (pacing.go).
+		p.askRewrite()
 		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true); err != nil {
 			return out, err
 		}
@@ -238,8 +240,12 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 	}
 	for kind, ids := range out.Items {
 		for _, id := range ids {
-			if err := removeForgottenFile(e.Store.entityPath(kind, id)); err != nil {
+			path := e.Store.entityPath(kind, id)
+			if err := removeForgottenFile(path); err != nil {
 				return out, err
+			}
+			if kind == KindDoc || kind == KindMeeting || kind == KindEvent {
+				e.Store.itemMeta.drop(path)
 			}
 		}
 	}
@@ -278,6 +284,17 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 	if err := e.Store.forgetSelect(source); err != nil {
 		return out, err
 	}
+	_, skipped, relationErr := e.Store.RemoveRelationsBySourceRecover(true, sources...)
+	e.noteRelationRecovery(skipped, relationErr)
+	relationRefs := make([]string, 0, len(out.People)+len(out.Items[KindTopic]))
+	for _, id := range out.People {
+		relationRefs = append(relationRefs, KindPerson+"/"+id)
+	}
+	for _, id := range out.Items[KindTopic] {
+		relationRefs = append(relationRefs, KindTopic+"/"+id)
+	}
+	_, skipped, relationErr = e.Store.RemoveEntityRelationsRecover(relationRefs, true)
+	e.noteRelationRecovery(skipped, relationErr)
 	if len(out.Chats) > 0 {
 		e.Store.sweepAttachmentPoolFromAllChatsLocked()
 	}

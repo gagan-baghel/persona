@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/kb/kblexicon"
 )
 
 // Tier-quota interleaved search for the kb_search tool.
@@ -64,6 +66,38 @@ type searchReport struct {
 	Fallback         bool
 	FallbackMode     int
 	SkippedExtraDirs int
+	AliasExpanded    bool
+}
+
+// aliasQuery keeps each original query word as one AND group. A group matches when the text contains the original
+// word or any of its alternatives, so adding synonyms never requires every synonym on the same line.
+type aliasQuery struct {
+	groups [][]string
+	terms  []string
+}
+
+func (q *aliasQuery) hasAll(lowered string) bool {
+	if q == nil {
+		return true
+	}
+	for _, group := range q.groups {
+		matched := false
+		for i, term := range group {
+			if term == "" {
+				continue
+			}
+			// The original query word keeps the default substring semantics. Boundary matching is only for
+			// alternatives, so mixed-script text and inflected words do not lose the original recall.
+			if (i == 0 && strings.Contains(lowered, term)) || (i > 0 && kblexicon.ContainsFolded(lowered, term)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // searchLayerOf classifies a slash-form path relative to the data dir (or an absolute ExtraDir path) into the
@@ -164,6 +198,7 @@ type tieredScan struct {
 	folded           func(string) bool
 	recording        map[string]map[string][]byte
 	coverage         *searchCoverage
+	alias            *aliasQuery
 	now              time.Time
 	gen              uint64
 	limit, entityCap int
@@ -177,8 +212,15 @@ func (e *Engine) collectTiered(ws []string, filter *searchFilter,
 	extraDirs []string, messages bool, limit, mode int, kindFilter string,
 	skipPath func(rel string) bool, skips []func(line string) bool, coverage *searchCoverage,
 ) []tieredHit {
+	return e.collectTieredWithAlias(ws, filter, extraDirs, messages, limit, mode, kindFilter, skipPath, skips, coverage, nil)
+}
+
+func (e *Engine) collectTieredWithAlias(ws []string, filter *searchFilter,
+	extraDirs []string, messages bool, limit, mode int, kindFilter string,
+	skipPath func(rel string) bool, skips []func(line string) bool, coverage *searchCoverage, alias *aliasQuery,
+) []tieredHit {
 	s := tieredScan{engine: e, ws: ws, filter: filter, kindFilter: kindFilter, skipPath: skipPath, skips: skips,
-		folded: e.foldedMeetingFiles(), coverage: coverage, now: e.now(), gen: e.find.begin(), limit: limit,
+		folded: e.foldedMeetingFiles(), coverage: coverage, alias: alias, now: e.now(), gen: e.find.begin(), limit: limit,
 		entityCap: max(3, limit/8), mode: mode, buckets: make(map[bucketKey]*searchBucket)}
 	if kindFilter == "" || kindFilter == KindRecording {
 		s.recording = e.Store.recordingSearchView()
@@ -251,6 +293,10 @@ func (s *tieredScan) eligible(rel string) bool {
 }
 
 func (s *tieredScan) scanText(rel string, t *findText, ok bool) {
+	if s.alias != nil && s.mode == fallbackNone {
+		s.scanTextAlias(rel, t, ok)
+		return
+	}
 	if !ok {
 		return
 	}
@@ -329,6 +375,48 @@ func (s *tieredScan) scanText(rel string, t *findText, ok bool) {
 func (s *tieredScan) scanFile(p, rel string) {
 	t, _, ok := s.engine.searchText(p, s.gen, s.recording)
 	s.scanText(rel, t, ok)
+}
+
+// scanTextAlias is the strict same-line path with synonym OR groups. It is separate from scanText so the default
+// path keeps its original loop and field scoring exactly.
+func (s *tieredScan) scanTextAlias(rel string, t *findText, ok bool) {
+	if !ok || !s.alias.hasAll(t.lower) {
+		return
+	}
+	if strings.HasPrefix(rel, KindDoc+"/") && isUntitledDocStubContent(rel, t.raw) {
+		return
+	}
+	kind, entity := searchEntity(rel)
+	at := hitRecency(rel, t.stat, t.raw, s.recording)
+	h := tieredHit{Hit: Hit{Path: rel}, kind: kind, entity: entity, Layer: searchLayerOf(rel), Recency: at}
+	key := bucketKey{kind, h.Layer}
+	b := s.buckets[key]
+	if b == nil {
+		b = &searchBucket{counts: make(map[string]int)}
+		s.buckets[key] = b
+	}
+	decay := searchDecay(s.now, at)
+	uniform := !strings.HasSuffix(rel, ".json")
+	matched := 0
+	for l := range strings.SplitSeq(t.raw, "\n") {
+		fl := l
+		if !t.same {
+			fl = fold(l)
+		}
+		if !s.alias.hasAll(fl) || lineSkipped(l, s.skips) {
+			continue
+		}
+		s.coverage.match(rel, t.raw)
+		if !uniform || matched < s.entityCap {
+			h.Line = strings.TrimSpace(l)
+			h.Score = fieldWeightAlias(rel, h.Line, s.alias.groups) * decay
+			b.offer(h, s.limit, s.entityCap)
+		}
+		matched++
+		if uniform && matched >= s.entityCap && (s.coverage == nil || s.coverage.full()) {
+			break
+		}
+	}
 }
 
 // A day has a single score known before reading it. Once counting
@@ -438,6 +526,39 @@ func derivedQuota(limit, derivedAvailable int) int {
 	return min(max(limit/4, 2), limit/2)
 }
 
+// aliasQueryFor adds at most three alternatives across the whole query. It returns nil unless expansion is enabled
+// and at least one normalized query word belongs to a configured equivalence class.
+func (e *Engine) aliasQueryFor(ws []string) *aliasQuery {
+	if e == nil || !e.AliasExpand {
+		return nil
+	}
+	lex := e.lexicon()
+	groups := make([][]string, len(ws))
+	flat := make([]string, 0, len(ws)+3)
+	added := 0
+	for i, word := range ws {
+		group := []string{word}
+		flat = append(flat, word)
+		for _, alternative := range lex.Equivalents(word, 3) {
+			if added == 3 {
+				break
+			}
+			term := fold(alternative)
+			if term == "" || slices.Contains(group, term) {
+				continue
+			}
+			group = append(group, term)
+			flat = append(flat, term)
+			added++
+		}
+		groups[i] = group
+	}
+	if added == 0 {
+		return nil
+	}
+	return &aliasQuery{groups: groups, terms: flat}
+}
+
 // searchTiered is the all-kinds query entry: tier-quota interleaving with layer labels, .search/ index pruning,
 // and zero-hit fallback (script-split AND -> paragraph/nearby-line proximity AND -> CJK bigram / multi-term OR).
 func (e *Engine) searchTiered(query string, messages bool, limit int, skipPath func(rel string) bool,
@@ -475,10 +596,17 @@ func (e *Engine) searchTieredCovered(coverage *searchCoverage, query, kindFilter
 		}
 	}
 
-	// Stage 1: strict same-line AND on whitespace-split words (pruned by .search/ index when available).
+	// Stage 1: strict same-line AND on whitespace-split words (pruned by .search/ index when available). Alias
+	// expansion broadens each word into an OR group inside this same scan; the index filter is an Any union because
+	// requiring every alternative would reject valid synonym-only matches.
+	aliases := e.aliasQueryFor(ws)
 	andFilter := e.searchFilter(ws)
-	andHits := e.collectTiered(ws, andFilter, extraDirs, messages, limit, fallbackNone, kindFilter, skipPath, skip, coverage)
+	if aliases != nil {
+		andFilter = e.searchFilterAny(aliases.terms)
+	}
+	andHits := e.collectTieredWithAlias(ws, andFilter, extraDirs, messages, limit, fallbackNone, kindFilter, skipPath, skip, coverage, aliases)
 	if len(andHits) > 0 {
+		report.AliasExpanded = aliases != nil
 		report.Hits = andHits
 		return report
 	}
@@ -559,6 +687,74 @@ func (e *Engine) SearchTieredText(query string, messages bool, limit int, skipPa
 	skip ...func(line string) bool,
 ) string {
 	return FormatSearchReport(e.searchTiered(query, messages, limit, skipPath, skip...))
+}
+
+// SearchTieredResults runs the same tiered search as SearchTieredText (CJK segmentation, paragraph proximity AND, and
+// relaxed OR fallback) and groups the matching lines into ranked Result entries (existing exported Result type) for
+// callers such as GET /api/v1/kb-search?results=1&tiered=1.
+func (e *Engine) SearchTieredResults(query, kind string, messages bool, limit int, skipPath func(rel string) bool,
+	skip ...func(line string) bool,
+) []Result {
+	if limit <= 0 || strings.TrimSpace(query) == "" {
+		return nil
+	}
+	hitLimit := max(limit*hitsPerResult, 24)
+	rep := e.searchTieredScoped(query, kind, messages, hitLimit, skipPath, skip...)
+	if len(rep.Hits) == 0 {
+		return nil
+	}
+	known := map[string]Entry{}
+	listKind := func(k string) {
+		for _, en := range e.List(k, "") {
+			known[k+"/"+en.ID] = en
+		}
+	}
+	if kind != "" {
+		listKind(kind)
+	} else {
+		for _, k := range []string{KindProject, KindChat, KindPerson, KindDoc, KindMeeting, KindEvent, KindRecording, KindTopic} {
+			listKind(k)
+		}
+	}
+	byKey := map[string]*Result{}
+	var order []*Result
+	for _, h := range rep.Hits {
+		ek, eid, ok := entryOf(h.Path)
+		if !ok {
+			parts := strings.Split(filepath.ToSlash(h.Path), "/")
+			if len(parts) == 2 && parts[0] == KindDoc {
+				if id, trimmed := strings.CutSuffix(parts[1], ".md"); trimmed && id != "" {
+					ek, eid, ok = KindDoc, id, true
+				}
+			}
+		}
+		key := h.Path
+		if ok {
+			key = ek + "/" + eid
+		}
+		r := byKey[key]
+		if r == nil {
+			if len(order) >= limit {
+				continue
+			}
+			en, found := known[key]
+			if !found && ok {
+				en = Entry{Kind: ek, ID: eid, Name: eid}
+			}
+			r = &Result{Entry: en}
+			byKey[key] = r
+			order = append(order, r)
+		}
+		r.Count = min(foundCap, r.Count+1)
+		if len(r.Hits) < hitsPerResult {
+			r.Hits = append(r.Hits, Found{Path: h.Path, Line: h.Line})
+		}
+	}
+	out := make([]Result, 0, len(order))
+	for _, r := range order {
+		out = append(out, *r)
+	}
+	return out
 }
 
 // SearchKindText preserves the plain path and line format for strict hits.

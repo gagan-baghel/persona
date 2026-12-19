@@ -44,7 +44,8 @@ func (c *Component) Discover(ctx context.Context, machine, session string, assis
 			return c.VisibilityFailure(view, decision)
 		}
 		language := c.host.ToolLanguage(view)
-		tools, err := c.host.VisibleTools(view, machine, session, assistant, guest, decision, language)
+		watch := since != "" && !waited && assistant && !guest && machine != "" && session != ""
+		tools, track, err := c.host.VisibleTools(view, machine, session, assistant, guest, decision, language, watch)
 		if err != nil {
 			return listingFailure(view, err, tools, language)
 		}
@@ -74,12 +75,20 @@ func (c *Component) Discover(ctx context.Context, machine, session string, assis
 		c.host.WatchEvent("wait")
 		timer := time.NewTimer(c.host.Heartbeat())
 		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return out
-		case <-timer.C:
-			c.host.WatchEvent("heartbeat")
-		case <-changed:
+		for {
+			select {
+			case <-ctx.Done():
+				return out
+			case <-timer.C:
+				c.host.WatchEvent("heartbeat")
+			case <-track.changed:
+				if track.current == nil || !track.current() {
+					track = TrackWatch{}
+					continue
+				}
+			case <-changed:
+			}
+			break
 		}
 	}
 }

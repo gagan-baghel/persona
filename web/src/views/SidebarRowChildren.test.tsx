@@ -28,7 +28,7 @@ vi.mock("./SidebarRowHover", async (importOriginal) => {
   return { ...real, sidebarRowHover: (read: () => RowHoverDetail) => { hover.read = read; return real.sidebarRowHover(read); } };
 });
 
-const { SessionRow } = await import("./Sidebar");
+const { SessionRow } = await import("./shell/navigation/Sidebar");
 const { default: SidebarRowHoverCard } = await import("./SidebarRowHoverCard");
 const { doneOverviewSubagentsAsk, useOverviewSubagentsAsk } = await import("../lib/subagent-link");
 

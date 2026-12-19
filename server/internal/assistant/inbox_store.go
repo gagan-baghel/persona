@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -28,15 +30,6 @@ type inboxStore interface {
 	DoneInboxItemsByID(ctx context.Context, ids []string) ([][]byte, error)
 	PurgeInboxItems(ctx context.Context, doneBefore time.Time) (int64, error)
 	DeleteInboxSource(ctx context.Context, source string, ids []string) ([]string, error)
-}
-
-// inboxBatchStore is an inboxStore that writes many items in one round trip (the database's PutInboxItems).
-type inboxBatchStore interface {
-	PutInboxItems(ctx context.Context, rows []db.InboxRow) error
-}
-
-type conversationInboxStore interface {
-	PutConversationInboxItems(ctx context.Context, machine, session string, rows []db.InboxRow) error
 }
 
 func (s *Service) inboxDB() inboxStore {
@@ -128,7 +121,7 @@ func (s *Service) loadInbox(ctx context.Context) bool {
 			continue // newer in memory than in the database
 		}
 		b.stored(it)
-		b.items[it.ID] = it
+		b.publishItem(it.ID, it)
 	}
 	return true
 }
@@ -137,6 +130,10 @@ func (s *Service) loadInbox(ctx context.Context) bool {
 // pass for it, and what rows from before arrivals and chains lack.
 func (b *inboxBook) stored(it *InboxItem) {
 	b.larkRequestAccount(it)
+	// Normalize historical reservations in memory only. No startup writes, stops or work.
+	if a := it.Agent; !it.open() && a != nil && (a.State == AgentRunning || a.State == AgentQueued || it.Handling != nil && (it.Handling.State == HandlingLooking || it.Handling.State == HandlingAgent)) {
+		it.retireTurn(false)
+	}
 	for _, a := range it.SuggestionAttempts {
 		if a != nil && a.Status == suggestionSending {
 			// No process-local sender survived loading this row. The original identity stays reserved, but its
@@ -196,14 +193,14 @@ func (s *Service) saveInboxUndo(ctx context.Context, changed []*InboxItem, undo 
 // (inbox_list_memo.go): first, before waiting for another save, so a GET meanwhile lists what memory holds; as the rows
 // are taken; and after finish, which may undo a change.
 func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool)) map[string]bool {
-	return s.saveInboxRows(ctx, changed, nil, prepare, finish)
+	return s.saveInboxRows(ctx, changed, nil, prepare, finish, nil, false)
 }
 
-func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool)) map[string]bool {
+func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool), merge map[string]InboxItem, replay bool) map[string]bool {
 	visible := len(changed)
 	changed = append(changed, silent...)
 	b := &s.inbox
-	_, post := ctx.Value(inboxPostConversation{}).([2]string)
+	source, post := ctx.Value(inboxPostConversation{}).([2]string)
 	if len(changed) == 0 {
 		return nil
 	}
@@ -211,11 +208,18 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 	b.forgetListed(changed)
 	b.mu.Unlock()
 	if !b.loaded.Load() { // not read yet: what is stored stays as it is (inboxReady)
+		if merge != nil {
+			b.saving.Unlock()
+		}
 		s.logf("inbox: %d changed items not saved: what is stored was not read", len(changed))
 		return nil
 	}
 	var told []assistantwire.InboxChangedItem
-	b.saving.Lock()
+	if merge == nil {
+		b.saving.Lock()
+	} // merge takes the save lock before changing any member
+	var rollback []db.InboxRow
+	decisions := map[*InboxItem]<-chan struct{}{}
 	b.mu.Lock()
 	b.forgetListed(changed)
 	rows := make([]db.InboxRow, 0, len(changed))
@@ -240,6 +244,14 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 		if i < visible && !it.externalChecking && len(it.externalMoves) != 0 {
 			events[it.ID] = slices.Clone(it.externalMoves)
 		}
+		if done := b.closing.Decision(it); done != nil && row.DoneAt == it.DoneAt && row.MergedInto == it.MergedInto {
+			decisions[it] = done
+		}
+		if merge != nil {
+			prev := merge[it.ID]
+			raw, _ := json.Marshal(&prev)
+			rollback = append(rollback, db.InboxRow{ID: it.ID, Data: raw, UpdatedAt: prev.UpdatedAt, DoneAt: prev.DoneAt})
+		}
 		raw, _ := json.Marshal(row)
 		rows = append(rows, db.InboxRow{ID: row.ID, Data: raw, UpdatedAt: row.UpdatedAt, DoneAt: row.DoneAt})
 		if i < min(visible, 50) { // a first round's hundreds: the plugin reads the inbox if it wants them all
@@ -253,14 +265,20 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 	}
 	var failed map[string]bool
 	if st := s.inboxDB(); st != nil {
-		failed = s.putInboxRows(ctx, st, rows, events, now)
+		routing, _ := st.(externalInboxStore)
+		failed = inboxreconcile.PutRows(ctx, st, routing, source, post, s.logf, rollback, rows, events, now)
 	}
-	if finish != nil || len(events) != 0 {
+	var plans []inboxautoagent.HardBrakeTarget
+	released := false
+	if finish != nil || len(events) != 0 || len(decisions) != 0 {
 		b.mu.Lock()
 		if finish != nil {
 			finish(failed)
 			b.forgetListed(changed)
 		}
+		plans, released = b.closing.Commit(decisions, failed, &b.hardBrakes, func(it *InboxItem) (string, bool, bool, *time.Time) {
+			return it.ID, b.filing[it.ID] != nil, b.items[it.ID] == it && !it.open(), it.DoneAt
+		}, func(id string) bool { return b.items[id] == nil || b.items[id].open() })
 		for _, it := range changed {
 			if sent := events[it.ID]; len(sent) > 0 && !failed[it.ID] {
 				it.externalMoves = slices.DeleteFunc(it.externalMoves, func(e assistantwire.ExternalInboxEvent) bool {
@@ -271,8 +289,13 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 		b.mu.Unlock()
 	}
 	b.saving.Unlock()
-	if visible > 0 {
-		flushInboxHardBrakes(ctx, s, changed[:visible], failed)
+	if len(plans) > 0 {
+		go executeInboxHardBrakes(context.WithoutCancel(ctx), s, plans)
+	}
+	if released && !replay {
+		// A queue pass is global. Never propagate a request's guarded writer
+		// (possibly a failed successor filing) into unrelated delivery receipts.
+		s.handInbox(context.Background())
 	}
 	if len(failed) > 0 {
 		// What was not stored is not announced: the apps would otherwise drop items the database still holds open.
@@ -283,64 +306,6 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 	}
 	if len(events) > 0 {
 		s.wakeExternalInbox()
-	}
-	return failed
-}
-
-// putInboxRows writes rows in one go when the store can (a round's hundreds are one round trip, not hundreds); when
-// that fails, or the store can't, each row is written on its own so one that fails does not keep the others out. It
-// returns the ids that were not written anywhere.
-func (s *Service) putInboxRows(ctx context.Context, st inboxStore, rows []db.InboxRow, events map[string][]assistantwire.ExternalInboxEvent, now time.Time) map[string]bool {
-	if source, post := ctx.Value(inboxPostConversation{}).([2]string); post {
-		if guarded, ok := st.(conversationInboxStore); ok {
-			if err := guarded.PutConversationInboxItems(ctx, source[0], source[1], rows); err != nil {
-				s.logf("inbox: save assistant post: %v", err)
-				failed := make(map[string]bool, len(rows))
-				for _, row := range rows {
-					failed[row.ID] = true
-				}
-				return failed // never retry a rejected post through the unguarded writer
-			}
-			return nil
-		}
-	}
-	if len(events) != 0 {
-		if routing, ok := st.(externalInboxStore); ok {
-			var all []assistantwire.ExternalInboxEvent
-			for _, row := range rows {
-				all = append(all, events[row.ID]...)
-			}
-			if err := routing.SaveExternalInboxItems(ctx, rows, all, now); err == nil {
-				return nil
-			} else {
-				s.logf("inbox: persist external routing receipts: %v (one by one)", err)
-			}
-			failed := map[string]bool{}
-			for _, row := range rows {
-				if err := routing.SaveExternalInboxItems(ctx, []db.InboxRow{row}, events[row.ID], now); err != nil {
-					s.logf("inbox: save %s with source receipts: %v", row.ID, err)
-					failed[row.ID] = true
-				}
-			}
-			return failed
-		}
-	}
-	if bs, ok := st.(inboxBatchStore); ok && len(rows) > 1 {
-		err := bs.PutInboxItems(ctx, rows)
-		if err == nil {
-			return nil
-		}
-		s.logf("inbox: save %d items at once: %v (one by one)", len(rows), err)
-	}
-	var failed map[string]bool
-	for _, r := range rows {
-		if err := st.PutInboxItem(ctx, r.ID, r.Data, r.UpdatedAt, r.DoneAt); err != nil {
-			s.logf("inbox: save %s: %v", r.ID, err)
-			if failed == nil {
-				failed = map[string]bool{}
-			}
-			failed[r.ID] = true
-		}
 	}
 	return failed
 }
@@ -389,17 +354,24 @@ func (s *Service) tellInboxNeedsYou() {
 	hub := s.currentHub()
 	go func() {
 		for {
-			n := 0
+			n, unread, handoffs := 0, 0, false
 			b.mu.Lock()
 			cutoff := time.Now().Add(-inboxKeepDone)
 			duplicates := b.larkDuplicates(cutoff, b.listedDoneCut(cutoff, true), true)
 			for _, it := range b.items {
-				if !duplicates.hidden[it.ID] && it.status() == StatusAction {
+				if duplicates.hidden[it.ID] {
+					continue
+				}
+				handoffs = handoffs || (len(it.Handoffs) > 0 && it.open())
+				if it.status() == StatusAction {
 					n++
+					if !it.Read {
+						unread++
+					}
 				}
 			}
 			b.mu.Unlock()
-			_ = hub.Tell(assistantwire.EventInboxNeedsYou, assistantwire.InboxNeedsYou{Count: n}) // an error: not connected, told at the handshake
+			_ = hub.Tell(assistantwire.EventInboxNeedsYou, assistantwire.InboxNeedsYou{Count: n, Unread: &unread, HasOpenHandoffs: &handoffs}) // an error: not connected, told at the handshake
 			b.needsYouMu.Lock()
 			if !b.needsYou.again {
 				b.needsYou.telling = false

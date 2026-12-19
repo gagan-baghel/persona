@@ -530,15 +530,17 @@ func TestSnapshotStillWaitsWhenItShould(t *testing.T) {
 	})
 }
 
-// usageDevs answers UsageAccounts after delay.
+// usageDevs answers UsageAccounts once wait is closed (or immediately when nil).
 type usageDevs struct {
 	*fakeDevices
-	delay    time.Duration
+	wait     chan struct{}
 	accounts []proto.UsageAccount
 }
 
 func (d *usageDevs) UsageAccounts(context.Context) []proto.UsageAccount {
-	time.Sleep(d.delay)
+	if d.wait != nil {
+		<-d.wait
+	}
 	return d.accounts
 }
 
@@ -561,7 +563,8 @@ func TestSnapshotQuotaFromDevices(t *testing.T) {
 		t.Fatalf("no allowance line:\n%s", got)
 	}
 
-	devs.delay = 3 * snapshotQuotaWait
+	devs.wait = make(chan struct{})
+	t.Cleanup(func() { close(devs.wait) })
 	start := time.Now()
 	if accounts := s.snapshotUsage(context.Background()); len(accounts) != 1 || accounts[0].Name != "Claude" {
 		t.Fatalf("slow refresh lost the last accounts: %+v", accounts)

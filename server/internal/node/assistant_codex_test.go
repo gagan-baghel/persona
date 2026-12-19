@@ -412,6 +412,7 @@ func TestCodexTerminalCleanupSkipsCanceledRequest(t *testing.T) {
 // fakeHub answers the node's calls the way the hub would: the Feishu gate config, the snapshot, and the phone's answers.
 type fakeHub struct {
 	modeSets      []proto.ModeSetEvent
+	events        []string // every event's name, in order
 	mu            sync.Mutex
 	asked         []proto.Interaction
 	answer        func(proto.Interaction) proto.Resolution
@@ -572,6 +573,9 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 		return map[string]any{}, nil
 	}
 	hub.OnEvent = func(event string, params json.RawMessage) {
+		fh.mu.Lock()
+		fh.events = append(fh.events, event)
+		fh.mu.Unlock()
 		if event == proto.EventModeSet {
 			var e proto.ModeSetEvent
 			_ = json.Unmarshal(params, &e)

@@ -17,7 +17,6 @@ import {
   isCollaborationStep,
   isRowStep,
   isWorkflowStep,
-  planCardStep,
   planProgress,
   planTodos,
   spawnedChild,
@@ -690,16 +689,14 @@ describe("titles and plans", () => {
     expect(isThinkingOnlyGroup(liveThinking)).toBe(false);
   });
 
-  it("keeps every plan update in the manual trace, while planCardStep picks the latest list of two or more for the card", () => {
+  it("keeps every plan update in the manual trace, the latest list of two or more too", () => {
     const todos = (s: string[]) => ({ todos: s.map((content, i) => ({ content, status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending" })) });
     const items = [user("u1", 0), ...tool("p1", "TodoWrite", 1000, undefined, todos(["Read", "Edit"])), ...tool("t", "Bash", 2000), ...tool("p2", "TodoWrite", 3000, undefined, todos(["Read", "Edit", "Test"])), ...tool("one", "TodoWrite", 3500, undefined, todos(["One"])), say("a", "Done.", 4000)];
     const b = blocks(items);
     expect(topSteps(b)).toEqual(["a"]);
     for (const id of ["p1", "p2", "one"]) expect(folded(b, id)).toBe(true);
     const steps = exchangeSteps(segments(items)[0]);
-    const card = planCardStep(steps);
-    expect(card).toBe("p2#0");
-    const selected = steps.find((s) => s.id === card) as ToolStep;
+    const selected = steps.find((s) => s.id === "p2#0") as ToolStep;
     expect(planProgress(planTodos(selected))).toEqual({ done: 1, total: 3, current: "Edit", step: 2, allDone: false });
   });
 

@@ -57,6 +57,26 @@ afterEach(async () => {
   await initI18n("zh-Hans");
 });
 
+it("distinguishes gateway owners during search and after selection without changing the model ID", () => {
+  const gateway = { agent: "claude", models: [
+    { id: "first/model", name: "Model", owned_by: "studio", description: "Team gateway" },
+    { id: "studio/model", name: "Model", owned_by: "relay", description: "Team gateway" },
+    { id: "third/model", name: "Model", description: "Team gateway" },
+  ] };
+  act(() => root.render(<Picker models={{ status: "ready", list: gateway }} />));
+  const options = () => [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+  expect(options().find((row) => row.textContent?.includes("third/model"))?.textContent).toBe("Modelthird/model");
+  type(host.querySelector<HTMLInputElement>("input")!, "RELAY");
+  const selected = options().find((row) => row.textContent?.includes("studio/model"))!;
+  const source = t("ui-modelpanel.model_source", { owner: "relay" });
+  expect(selected.textContent).toContain(source);
+  expect(selected.title).toContain("Team gateway");
+  expect(options().some((row) => row.textContent?.includes("first/model"))).toBe(false);
+  act(() => selected.click());
+  expect(picked).toHaveBeenCalledWith("studio/model");
+  expect(host.querySelector("button[aria-expanded]")!.textContent).toContain(source);
+});
+
 describe("New agent: a typed model ID (#1644)", () => {
   it("lists the IDs typed before under their own heading, each with Forget", () => {
     act(() => root.render(<Picker models={{ status: "ready", list }} />));

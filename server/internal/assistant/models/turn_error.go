@@ -23,6 +23,11 @@ func TurnErrorCode(text string) string { return turnerr.TurnErrorCode(text) }
 // SessionTurnErrorCode uses the active refusal fallback only for a model-route failure.
 func SessionTurnErrorCode(c proto.Session) string { return turnerr.SessionTurnErrorCode(c) }
 
+// AccountPoolRetryAllowed applies the opt-in account-pool retry budget across all conversations.
+func AccountPoolRetryAllowed(c proto.Session, retries, limit int) bool {
+	return turnerr.AccountPoolRetryAllowed(c, retries, limit)
+}
+
 // SignedOut reports whether c's last turn ended "Not logged in".
 func SignedOut(c proto.Session) bool { return turnerr.SignedOut(c) }
 

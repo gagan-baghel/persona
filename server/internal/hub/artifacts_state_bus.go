@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -381,7 +382,7 @@ func (h *Hub) handleArtifactsStateSet(ctx context.Context, caller artifactBusCal
 		PendingID:     "st_" + randomHex(12),
 		Issuer:        issuer,
 		OwnerSubject:  ownerSubject,
-		SourceKind:    defaultArtifactSourceKind(p.SourceKind),
+		SourceKind:    artifactrules.DefaultSourceKind(p.SourceKind),
 		SourceManager: caller.storedManagerID(),
 		SourceMachine: strings.TrimSpace(string(p.MachineID)),
 		SourceSession: strings.TrimSpace(string(p.ConversationID)),
@@ -474,7 +475,7 @@ func (h *Hub) handleArtifactsStateDelete(ctx context.Context, caller artifactBus
 		PendingID:     "st_" + randomHex(12),
 		Issuer:        issuer,
 		OwnerSubject:  ownerSubject,
-		SourceKind:    defaultArtifactSourceKind(p.SourceKind),
+		SourceKind:    artifactrules.DefaultSourceKind(p.SourceKind),
 		SourceManager: caller.storedManagerID(),
 		SourceMachine: strings.TrimSpace(string(p.MachineID)),
 		SourceSession: strings.TrimSpace(string(p.ConversationID)),
@@ -499,13 +500,6 @@ func (h *Hub) handleArtifactsStateDelete(ctx context.Context, caller artifactBus
 		Key:           p.Key,
 		ExpiresAt:     op.ExpiresAt,
 	}, nil
-}
-
-func defaultArtifactSourceKind(k assistantwire.ArtifactSourceKind) assistantwire.ArtifactSourceKind {
-	if k == "" {
-		return assistantwire.ArtifactSourceAssistantTool
-	}
-	return k
 }
 
 func cloneInt64Ptr(v *int64) *int64 {

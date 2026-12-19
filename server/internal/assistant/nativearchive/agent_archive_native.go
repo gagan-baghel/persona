@@ -47,8 +47,12 @@ const (
 )
 
 // codeSessionNotFound is what a node, or the runtime it asks, answers for a session it does not have (the root's
-// agents_work_act.go).
-const codeSessionNotFound = "not_found"
+// agents_work_act.go). nativeArchiveFailed marks a failed tool attempt; retries stop after nativeArchiveMaxFailedTries.
+const (
+	codeSessionNotFound         = "not_found"
+	nativeArchiveFailed         = "native_archive_failed"
+	nativeArchiveMaxFailedTries = 10
+)
 
 var (
 	// nativeArchiveCallTimeout bounds one node call (the node's own bound on a Codex command is 30 s).
@@ -273,6 +277,13 @@ func (c *Component) nativeArchiveOnce(ctx context.Context, key string) bool {
 	case re != nil && (re.Code == "unsupported" || re.Code == "bad_request" ||
 		re.Code == "" && re.Message == fmt.Sprintf("invalid session id %q", rec.SessionID)):
 		next.State, next.Error, next.Tries = Unsupported, err.Error(), 0
+	case re != nil && re.Code == nativeArchiveFailed && rec.Tries+1 >= nativeArchiveMaxFailedTries:
+		next.State, next.Error, next.Tries = Unsupported, err.Error(), 0
+		next.Refusal = &nativeArchiveRefusal{
+			Listed:     listed,
+			SourceKind: row.SourceKind,
+			UpdatedAt:  row.UpdatedAt,
+		}
 	default:
 		next.State, next.Error = Pending, err.Error()
 		next.Tries++

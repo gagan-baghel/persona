@@ -13783,6 +13783,438 @@
     {
       "name": "follow_up_toggle_unconfirmed",
       "value": "サーバーで変更を確認できませんでした。"
+    },
+    {
+      "name": "unread_quiet_section_title",
+      "value": "未読の静音ルール"
+    },
+    {
+      "name": "unread_quiet_section_hint",
+      "value": "正常に完了したどのセッションを「表示」配下に折りたたむか設定します。エラー、未回答の質問、ピン留め、引き継ぎは常に表示されます。"
+    },
+    {
+      "name": "hide_background_unread",
+      "value": "未読でバックグラウンド実行のみ折りたたむ"
+    },
+    {
+      "name": "hide_background_unread_hint",
+      "value": "完了したサブエージェントや定期実行を「表示」にまとめ、引き継ぎや対応が必要な作業は表示したままにします。"
+    },
+    {
+      "name": "hide_routine_task_unread",
+      "value": "未読で定期タスク実行を折りたたむ"
+    },
+    {
+      "name": "hide_routine_task_unread_hint",
+      "value": "正常完了した定期タスクを「表示」に折りたたみ、エラー・未完了ToDo・引き継ぎは表示します。"
+    },
+    {
+      "name": "unread_quiet_origins",
+      "value": "起動元で完了セッションを折りたたむ"
+    },
+    {
+      "name": "unread_quiet_origins_hint",
+      "value": "選択した起動元のセッションがエラーや返信なしで完了した場合に折りたたみます。"
+    },
+    {
+      "name": "unread_quiet_origin_lark_agent",
+      "value": "チャット起動 (/agent)"
+    },
+    {
+      "name": "unread_quiet_origin_extension",
+      "value": "拡張機能セッション"
+    },
+    {
+      "name": "unread_quiet_origin_channel",
+      "value": "チャンネルセッション"
+    },
+    {
+      "name": "unread_quiet_prefixes",
+      "value": "タイトル接頭辞で完了セッションを折りたたむ"
+    },
+    {
+      "name": "unread_quiet_prefixes_hint",
+      "value": "指定したいずれかの接頭辞で始まる正常完了セッションを折りたたみます（最大 20 件）。"
+    },
+    {
+      "name": "unread_quiet_prefixes_placeholder",
+      "value": "接頭辞を追加（例: /cmd ·）"
+    },
+    {
+      "name": "unread_quiet_prefixes_add",
+      "value": "追加"
+    },
+    {
+      "name": "unread_quiet_prefixes_remove",
+      "value": "接頭辞 {prefix} を削除"
+    },
+    {
+      "name": "unread_quiet_prefixes_empty",
+      "value": "静音タイトル接頭辞は未設定です。"
+    },
+    {
+      "name": "unread_quiet_prefix_empty",
+      "value": "空でない接頭辞を入力してください。"
+    },
+    {
+      "name": "unread_quiet_prefix_control_char",
+      "value": "制御文字は使用できません。"
+    },
+    {
+      "name": "unread_quiet_prefix_too_long",
+      "value": "接頭辞は 64 文字以内にしてください。"
+    },
+    {
+      "name": "unread_quiet_prefix_limit_reached",
+      "value": "接頭辞は最大 20 件までです。"
+    },
+    {
+      "name": "unread_quiet_prefix_duplicate",
+      "value": "同じ接頭辞が既に追加されています。"
+    },
+    {
+      "name": "unread_settle_hours",
+      "value": "古い未読セッションを自動でまとめる"
+    },
+    {
+      "name": "unread_settle_hours_hint",
+      "value": "この期間を過ぎた正常完了の未読を、既読やアーカイブにせず「表示」配下へ移します。"
+    },
+    {
+      "name": "unread_settle_off",
+      "value": "オフ"
+    },
+    {
+      "name": "unread_settle_24h",
+      "value": "24 時間後"
+    },
+    {
+      "name": "unread_settle_48h",
+      "value": "48 時間後"
+    },
+    {
+      "name": "unread_settle_72h",
+      "value": "72 時間後"
+    },
+    {
+      "name": "unread_settle_168h",
+      "value": "7 日後"
+    },
+    {
+      "name": "unread_settle_custom",
+      "value": "{hours} 時間後"
+    },
+    {
+      "name": "done_close_title",
+      "value": "完了した Agent を自動停止する時間"
+    },
+    {
+      "name": "done_close_hint",
+      "value": "完了して待機中のセッションをこの時間後に停止します（0–{max} 分、0 で無効）。履歴は再開できます。"
+    },
+    {
+      "name": "done_close_unit",
+      "value": "分"
+    },
+    {
+      "name": "done_close_invalid",
+      "value": "整数の分数を入力してください。"
+    },
+    {
+      "name": "done_close_range",
+      "value": "分数は 0 から 525600 の間で指定してください。"
+    },
+    {
+      "name": "done_close_unconfirmed",
+      "value": "完了した Agent の停止時間設定の更新を確認できませんでした。"
+    },
+    {
+      "name": "extension_ui_unsupported_client",
+      "value": "この拡張機能は対応デバイスで開いてください。管理操作はここでも行えます。"
+    },
+    {
+      "name": "inbox_automation_title",
+      "value": "受信箱コマンドソースとスクリプト自動化"
+    },
+    {
+      "name": "inbox_automation_summary",
+      "value": "ソース / スクリプト / ルール: {summary}"
+    },
+    {
+      "name": "inbox_automation_sources_title",
+      "value": "コマンドソース"
+    },
+    {
+      "name": "inbox_automation_scripts_title",
+      "value": "許可スクリプト"
+    },
+    {
+      "name": "inbox_automation_rules_title",
+      "value": "ルーティングルール"
+    },
+    {
+      "name": "inbox_automation_source_name",
+      "value": "ソース名"
+    },
+    {
+      "name": "inbox_automation_script_name",
+      "value": "スクリプト名"
+    },
+    {
+      "name": "inbox_automation_rule_value",
+      "value": "一致値"
+    },
+    {
+      "name": "inbox_automation_add",
+      "value": "追加"
+    },
+    {
+      "name": "inbox_automation_submit",
+      "value": "承認を依頼"
+    },
+    {
+      "name": "inbox_automation_pending_changes",
+      "value": "{count} 件の未送信変更"
+    },
+    {
+      "name": "inbox_automation_audit_title",
+      "value": "最近の実行監査"
+    },
+    {
+      "name": "inbox_automation_script_in_use",
+      "value": "このスクリプトを参照するルールを先に削除してください。"
+    },
+    {
+      "name": "inbox_automation_status_pending",
+      "value": "承認待ち"
+    },
+    {
+      "name": "inbox_automation_status_approved",
+      "value": "承認済み"
+    },
+    {
+      "name": "inbox_automation_status_applied",
+      "value": "適用済み"
+    },
+    {
+      "name": "inbox_automation_status_declined",
+      "value": "却下"
+    },
+    {
+      "name": "inbox_automation_status_failed",
+      "value": "失敗"
+    },
+    {
+      "name": "inbox_automation_reset",
+      "value": "リセット"
+    },
+    {
+      "name": "unread_promote_section",
+      "value": "未読の表示"
+    },
+    {
+      "name": "unread_promote_action",
+      "value": "未読に表示"
+    },
+    {
+      "name": "unread_unpromote_action",
+      "value": "静かな未読に戻す"
+    },
+    {
+      "name": "unread_promoted_toast",
+      "value": "未読に表示しました"
+    },
+    {
+      "name": "unread_unpromoted_toast",
+      "value": "静かな未読に戻しました"
+    },
+    {
+      "name": "inbox_automation_load_failed",
+      "value": "受信箱オートメーション設定を読み込めませんでした"
+    },
+    {
+      "name": "inbox_automation_retry",
+      "value": "再試行"
+    },
+    {
+      "name": "inbox_automation_approval_timeout",
+      "value": "承認がタイムアウトしました。承認カードを確認して再試行してください。"
+    },
+    {
+      "name": "inbox_automation_status_unknown",
+      "value": "不明なステータス"
+    },
+    {
+      "name": "inbox_automation_rule_source",
+      "value": "ルールソース"
+    },
+    {
+      "name": "inbox_automation_rule_tag",
+      "value": "ルールタグ"
+    },
+    {
+      "name": "inbox_automation_rule_script",
+      "value": "対象スクリプト"
+    },
+    {
+      "name": "inbox_automation_err_duplicate_id",
+      "value": "同じ ID の項目がすでに存在します"
+    },
+    {
+      "name": "inbox_automation_err_script_in_use",
+      "value": "このスクリプトはルールで参照されているため削除できません"
+    },
+    {
+      "name": "inbox_automation_err_too_many_sources",
+      "value": "コマンドソースが多すぎます"
+    },
+    {
+      "name": "inbox_automation_err_too_many_scripts",
+      "value": "ホワイトリストスクリプトが多すぎます"
+    },
+    {
+      "name": "inbox_automation_err_too_many_rules",
+      "value": "オートメーションルールが多すぎます"
+    },
+    {
+      "name": "inbox_automation_err_id_required",
+      "value": "ID は必須です"
+    },
+    {
+      "name": "inbox_automation_err_id_pattern",
+      "value": "ID に無効な文字が含まれています"
+    },
+    {
+      "name": "inbox_automation_err_path_required",
+      "value": "パスは必須です"
+    },
+    {
+      "name": "inbox_automation_err_path_too_long",
+      "value": "パスが長すぎます"
+    },
+    {
+      "name": "inbox_automation_err_path_must_be_absolute",
+      "value": "パスは / で始まる絶対パスである必要があります"
+    },
+    {
+      "name": "inbox_automation_err_path_invalid_char",
+      "value": "パスに無効な文字または .. が含まれています"
+    },
+    {
+      "name": "inbox_automation_err_path_shell_meta",
+      "value": "パスに許可されていないシェルメタ文字が含まれています"
+    },
+    {
+      "name": "inbox_automation_err_interval_range",
+      "value": "実行間隔が許可範囲外です"
+    },
+    {
+      "name": "inbox_automation_err_timeout_range",
+      "value": "タイムアウトが許可範囲外です"
+    },
+    {
+      "name": "inbox_automation_err_args_max",
+      "value": "引数が多すぎます"
+    },
+    {
+      "name": "inbox_automation_err_arg_invalid",
+      "value": "引数が無効です"
+    },
+    {
+      "name": "inbox_automation_err_format_invalid",
+      "value": "出力形式が無効です"
+    },
+    {
+      "name": "inbox_automation_err_tier_invalid",
+      "value": "受信箱ティアが無効です"
+    },
+    {
+      "name": "inbox_automation_err_tag_invalid",
+      "value": "タグのキーまたは値が無効です"
+    },
+    {
+      "name": "inbox_automation_err_source_required",
+      "value": "ルールソースは必須です"
+    },
+    {
+      "name": "inbox_automation_err_source_invalid",
+      "value": "ルールソースが無効です"
+    },
+    {
+      "name": "inbox_automation_err_value_required",
+      "value": "ルールの一致値は必須です"
+    },
+    {
+      "name": "inbox_automation_err_script_unknown",
+      "value": "選択したスクリプトが存在しません"
+    },
+    {
+      "name": "done_close_save_failed",
+      "value": "完了後の自動クローズ時間を保存できませんでした"
+    },
+    {
+      "name": "unread_promote_show_all",
+      "value": "すべて表示（{count}）"
+    },
+    {
+      "name": "inbox_automation_err_id_reserved",
+      "value": "ソース ID が予約済みのルールソースと競合しています"
+    },
+    {
+      "name": "inbox_automation_remote_conflict",
+      "value": "受信トレイ自動化の設定がリモートで変更されました。送信前にリセットして最新設定を読み込んでください。"
+    },
+    {
+      "name": "assistant_new_segment_action",
+      "value": "新しいセグメント…"
+    },
+    {
+      "name": "assistant_new_segment_title",
+      "value": "新しいセグメントを開始"
+    },
+    {
+      "name": "assistant_new_segment_direction_body",
+      "value": "更新された方針メモ・指示・スキルで新しいセッションを開始します。サイドバー項目・履歴・タスクは保持されます。"
+    },
+    {
+      "name": "assistant_new_segment_body",
+      "value": "更新された指示とスキルで新しいセッションを開始します。以前のメッセージは履歴に残ります。"
+    },
+    {
+      "name": "assistant_new_segment_summary",
+      "value": "要約を引き継いで開始"
+    },
+    {
+      "name": "assistant_new_segment_summary_hint",
+      "value": "簡単な要約と直近の文脈を次のメッセージへ引き継ぎます。"
+    },
+    {
+      "name": "assistant_new_segment_none",
+      "value": "クリーンに開始"
+    },
+    {
+      "name": "assistant_new_segment_none_hint",
+      "value": "要約の抽出をスキップします。以前のメッセージは履歴に残ります。"
+    },
+    {
+      "name": "assistant_new_segment_done",
+      "value": "新しいセグメントを開始しました。"
+    },
+    {
+      "name": "assistant_new_segment_unavailable",
+      "value": "この会話では新しいセグメントを開始できません。"
+    },
+    {
+      "name": "assistant_new_segment_busy",
+      "value": "現在のターンまたは切り替えが完了するまでお待ちください。"
+    },
+    {
+      "name": "composer_queue_unconfirmed",
+      "value": "確認待ち"
+    },
+    {
+      "name": "agent_launch_discard_hint",
+      "value": "破棄すると、この失敗した起動と未送信のメッセージ・添付ファイルが削除されます。"
     }
   ]
 }

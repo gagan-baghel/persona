@@ -48,10 +48,35 @@ configuration, deployed clients, third-party integrations, private scripts and r
 For each required check, record an `evidence` entry with the matching `check` and an HTTPS `url` to the
 reviewed result. Reviewers verify the evidence itself. An empty scan alone cannot establish readiness.
 
+A provider can additionally declare `fallback_consumers`: selectors for the literal call points old clients
+keep using as a legacy-Hub fallback, each with `min_supported_hub_protocol`. A fallback hit is subtracted
+from the blocking consumers only while the compiled Hub protocol lies inside the declared window
+(`min_supported_hub_protocol <= protocol`); the inventory prints the protected locations separately. The
+declaration is scoped to those exact selectors and locations, so an undeclared residual occurrence of the
+same route, key or symbol still blocks removal, and a window whose floor is ahead of the current protocol
+protects nothing. This is only a precise exemption for a reviewed fallback path, never a blanket
+`consumers` waiver.
+
 Once all conditions hold and no consumers remain, remove only the named providers in a reviewed change.
 Set `state` to `removed`, record the release in `removed_in` and keep the selectors to block reintroduction.
 The guard compares with the merge base and follows Git file renames under the same ID. Keep runtime
 preflight rules separate from this source audit.
+
+### Node shim classes and the N-1 exit condition (#33387)
+
+Wave 6 separates node-root compatibility shells into two classes. **B-class** shells are zero-conflict pure
+aliases or forwarders to an extracted leaf package; once every internal and test call site binds the leaf, they
+are deleted in the same refactor (W6-5 removed the generated Cursor alias surface, the AGY account forwarders
+and the Orca close forwarders). A file that instead performs a structural type conversion or resolves node-only
+context stays in the root even though it imports the leaf (`portscan_shim.go`, `claudepeer.go`).
+
+**A-class** shells preserve an actual N-1 runtime or on-disk contract and are not refactor targets. The `v1`
+record import and the hub/manager legacy deployment path (`devices/deploy_legacy.go`, the node-update legacy
+drain and busy-refusal flow) remain until BOTH hold: the fleet's oldest supported node is past the version that
+needs the legacy path (the V1 → V2 `session_host_v1` acceptance completes) AND the retirement ledger
+(`server/internal/upgrade/testdata/retirements.json`) records the provider with passing evidence and no
+consumers. Only then is the A-class provider removed in a reviewed change, with its ledger entry set to `removed`;
+a Wave 6 cleanup must not delete or weaken it to shrink the root package.
 
 The `assistant.todos-v2-boolean`, `assistant.integrations-v2-boolean`, `assistant.settings-v2-boolean`,
 `assistant.expected-todos-v2` and `assistant.expected-integrations-v2` shells are removed in `v0.21.0`
@@ -214,6 +239,14 @@ the node answers from the sending tool calls in the transcripts on its disk (its
 | Timeout, a search stopped at its deadline, another error | As an older node for that computer's lines, and the computer is named under `incomplete`. |
 | A line under six runes asked with `delivered` (#28730), and a node before it | The node ignores the field and counts every call in the short lookback carrying the words: a short line may be taken for an Agent's, never the other way round. A node before it does not look its own short lines up either, so the manager judges them `unverified` and keeps none until that node is updated. |
 
+### Antigravity automatic compaction quota (#19409)
+
+A new node asks for `agy_idle_quotas` in `state.load`. Only a manager supporting revision-checked writes returns
+the object with the machine's current revision and account scopes. Only then may the node call
+`state.agy_idle_quotas`. A stale revision returns the current state and denies the attempted reservation. An older
+node never asks for the field. With an older manager the node keeps cooldowns and recovery pacing in memory for
+that connection, so a restart loses those limits until both sides are upgraded.
+
 ### Sessions started by Persona
 
 A manager sends the boolean `persona_started_sessions_only` in `node.configure` only to nodes that announce the
@@ -362,7 +395,7 @@ pure mapping `compat.FoldInnerCall` / `FoldCanonicalName` and builds the card fr
 arguments: the card title resolves through the hub's normal Persona-tool title catalog and the risk/decision
 classification sees the original action. The same canonical mapping is applied at the other display/tracking
 sites named in the design — tool-view correlation (`node/tool_views.go`), runtime permission interactions
-(`node/runtimes_events.go`) and the Codex live-tool reader (`node/codex_live_tools.go`) — with safe fallback for
+(`node/runtimes_events.go`) and the Codex live-tool reader (`node/codex_live_tools_shim.go`) — with safe fallback for
 empty names or non-object arguments.
 
 For an Agent session, choosing "Always" on such a card records only `foldGrants[sessionID][innerName]` in the
@@ -646,6 +679,13 @@ A launcher with no explicit model has an empty `model` on the wire; display text
 shell helpers could send the Chinese placeholder `默认` instead. Every client treats that legacy value exactly like an <!-- i18n-ignore -->
 empty model: the launcher's own default applies, its existing localized Default presentation is used, and no placeholder
 is sent as a model pick. Explicit model IDs are unchanged in both directions.
+
+### The main chat picker's held launcher list (#35317)
+
+After an ordinary `launchers.list` read times out, the hub asks the node again with `cache_only:true` for its last
+completed list, bounded to a tenth of the sync timeout. A node from before `cache_only` ignores the flag and runs a
+normal read, so the hub waits out that bound and falls back to its stored snapshot as before; the own-service window
+keeps its own share either way. Newer nodes answer with no shell wait. No client sees a field change.
 
 ### Managed channel bindings (#18185)
 
@@ -1245,6 +1285,22 @@ Clients adopt the tray entry by entry (#25810 phases 2 to 4); the fallback goes 
 | New manager and an extension manager without `inbox.thread_page` | It answers an unknown method: `schedule_followup` refuses `wake_on` and says to schedule without it. A follow-up already waiting keeps its time and runs at it. |
 | Older manager reading a task list a newer one saved | The unknown `wake_on` is ignored and dropped when that manager saves the list: the follow-up runs at its time, without waiting for a reply. |
 | Older clients | They ignore `wake_on` on a task, and their edits keep it: no app route sets or clears it. |
+
+## Feature channels (`feature_channels`)
+
+The manager names `feature_channels` once it stores a feature channel and answers its fields on `GET` and `PUT
+/api/v1/assistant` ([feature channels](../architecture/feature-channels.md#api)). The hub lists the feature only for the
+default manager.
+
+- New client, older manager: no capability, so the client shows no channel and Labs works on the stored choices as
+  before. An older manager ignores `feature_channel` and `feature_overrides`, so a client sends them only with the
+  capability.
+- Older client, new manager: the Labs fields still carry the stored choice, so on `beta` or `dev` an older client shows
+  a feature nobody chose as off while the manager runs it. The view's per-feature booleans carry the effective value.
+- A manager from before `cost` sends no `cost` in `features`; clients read it as `none` and mark nothing.
+- An older manager that writes the settings back keeps `feature_channel`, `feature_seen_stage` and
+  `feature_kept_previous`, as it keeps every field it does not know. It does not apply `feature_kept_previous`, so a
+  manager downgraded past it decides those features by their channel until it is upgraded again.
 
 ## Collaboration roles (`model_roles`)
 

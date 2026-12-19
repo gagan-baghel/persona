@@ -8,17 +8,19 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// Monotone receipt cursor within one authorization. A second table always has a
-// fresh ID, even when it uses the same group and root.
+// Monotone receipt cursor within one authorization. The numeric literals and
+// the mapping rules live in collabport; these aliases keep the manager's queue
+// and its tests on the same stable vocabulary. A second table always has a fresh
+// ID, even when it uses the same group and root.
 const (
-	collabLarkStarted  = 1
-	collabLarkFeedback = 2
-	collabLarkFinished = 3
+	collabLarkStarted  = collabport.LarkReceiptStarted
+	collabLarkFeedback = collabport.LarkReceiptFeedback
+	collabLarkFinished = collabport.LarkReceiptFinished
 )
 
 // Never hold the state lock over the engine or Feishu. Every write uses the
@@ -92,31 +94,19 @@ func (h *Manager) collabLarkPreview(ctx context.Context, b collabLarkBinding) *c
 		return nil
 	}
 	m, err := eng.Message(ctx, b.GroupID, b.Candidate)
-	if err != nil || !collabLarkChair(ctx, eng, b, m) {
+	if err != nil || !collabport.LarkChair(ctx, eng, b.GroupID, b.RunID, m) {
 		return nil
 	}
 	body := strings.TrimSpace(m.Text)
 	if body == "" {
 		return nil
 	}
-	if r := []rune(body); len(r) > collabLarkMaxRunes {
-		body = string(r[:collabLarkMaxRunes]) + "…"
-	}
-	text := "[" + m.SenderName + "] " + body
-	id := collabLarkDigest([]string{b.ID, b.ChatID, b.RootID, string(b.RunID), string(m.ID), strconv.Itoa(m.Revision), text})
+	text := collabport.LarkPreviewText(m.SenderName, body)
+	id := collabport.LarkDigest([]string{b.ID, b.ChatID, b.RootID, string(b.RunID), string(m.ID), strconv.Itoa(m.Revision), text})
 	if id == "" {
 		return nil
 	}
 	return &collabLarkSummaryPreview{ID: id, Text: text}
-}
-
-func collabLarkChair(ctx context.Context, eng *collab.Engine, b collabLarkBinding, m collabwire.GroupMessage) bool {
-	if m.Kind != collabwire.GroupMessageKindChairSummary || m.GroupID != b.GroupID || m.RunID != b.RunID ||
-		m.SenderID == collabOwnerID || m.SenderKind == collabwire.ParticipantKindHuman || m.ReturnedAfterTakeover {
-		return false
-	}
-	run, err := eng.GetRun(ctx, b.RunID)
-	return err == nil && run.GroupID == b.GroupID && run.Policy.ChairID == m.SenderID
 }
 
 // Event details, error messages, statements, links and evidence never become
@@ -126,26 +116,11 @@ func (h *Manager) collabLarkEvent(ev collabwire.CollabEvent) {
 		return
 	}
 	var out collabLarkOut
-	switch ev.Kind {
-	case collabwire.CollabEventKindPhaseChanged:
-		switch ev.Detail {
-		case string(collabwire.RoundtablePhaseConfirmed):
-			out.status = collabLarkStarted
-		case string(collabwire.RoundtablePhaseFeedbackWindow):
-			out.status = collabLarkFeedback
-		default:
-			return
-		}
-	case collabwire.CollabEventKindMessageAppended:
-		if ev.MessageID == "" {
-			return
-		}
-		out.message = ev.MessageID
-	case collabwire.CollabEventKindOwnerTakeover, collabwire.CollabEventKindRunStopped:
-		out.status = collabLarkFinished
-	default:
+	status, message, ok := collabport.LarkClassifyReceiptEvent(ev.Kind, ev.Detail, ev.MessageID)
+	if !ok {
 		return
 	}
+	out.status, out.message = status, message
 	st, err := h.collabLarkLoad(context.Background())
 	if err != nil || !st.Enabled {
 		return
@@ -212,7 +187,7 @@ func (h *Manager) collabLarkRelay(out collabLarkOut) {
 	}
 	if out.message != "" {
 		m, err := eng.Message(ctx, b.GroupID, out.message)
-		if err == nil && collabLarkChair(ctx, eng, b, m) {
+		if err == nil && collabport.LarkChair(ctx, eng, b.GroupID, b.RunID, m) {
 			h.collabLarkUpdate(ctx, b, func(x *collabLarkBinding) bool {
 				if x.Position >= m.Position {
 					return false
@@ -238,26 +213,7 @@ func (h *Manager) collabLarkRelay(out collabLarkOut) {
 		if err != nil || run.GroupID != b.GroupID {
 			return
 		}
-		switch run.Status {
-		case collabwire.GroupRunStatusConverged:
-			key = "hub-collab.lark_finished"
-			if out.followup != "" {
-				key = "hub-collab.lark_answered"
-			}
-		case collabwire.GroupRunStatusWaitingDecision:
-			key = "hub-collab.lark_decision_needed"
-		case collabwire.GroupRunStatusPaused:
-			key = "hub-collab.lark_paused"
-		case collabwire.GroupRunStatusStopped:
-			switch run.StopReason {
-			case collabwire.RunStopReasonDispatchDenied:
-				key = "hub-collab.lark_denied"
-			case collabwire.RunStopReasonDispatchFailed, collabwire.RunStopReasonDispatchInterrupted:
-				key = "hub-collab.lark_failed"
-			default:
-				key = "hub-collab.lark_stopped"
-			}
-		}
+		key = collabport.LarkFinishNoticeKey(run.Status, run.StopReason, out.followup != "")
 	}
 	if key == "" {
 		return
@@ -280,7 +236,7 @@ func (h *Manager) collabLarkRelay(out collabLarkOut) {
 
 // Reconcile committed changes missed between engine persistence and the event
 // listener. Never repeat an attempted external write or restart an Agent turn.
-func (h *Manager) collabLarkRecover(eng *collab.Engine) {
+func (h *Manager) collabLarkRecover(eng collabport.Engine) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	st, err := h.collabLarkLoad(ctx)
@@ -291,7 +247,7 @@ func (h *Manager) collabLarkRecover(eng *collab.Engine) {
 	go h.collabLarkReconcile(eng, st.Bindings)
 }
 
-func (h *Manager) collabLarkReconcile(eng *collab.Engine, bindings []collabLarkBinding) {
+func (h *Manager) collabLarkReconcile(eng collabport.Engine, bindings []collabLarkBinding) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, b := range bindings {
@@ -302,14 +258,7 @@ func (h *Manager) collabLarkReconcile(eng *collab.Engine, bindings []collabLarkB
 		if err != nil || run.GroupID != b.GroupID {
 			continue
 		}
-		status := collabLarkFinished
-		switch run.Status {
-		case collabwire.GroupRunStatusRunning:
-			status = collabLarkStarted
-			if run.RoundtablePhase == collabwire.RoundtablePhaseFeedbackWindow {
-				status = collabLarkFeedback
-			}
-		case collabwire.GroupRunStatusQueued:
+		if run.Status == collabwire.GroupRunStatusQueued {
 			// A crash between binding and confirmation must never start work.
 			// EndRun also fences off any later run in this same group.
 			if current, ok := h.collabLarkBindingFor(b.ChatID, b.RootID, b.Mode); ok && current.ID == b.ID {
@@ -317,12 +266,13 @@ func (h *Manager) collabLarkReconcile(eng *collab.Engine, bindings []collabLarkB
 			}
 			continue
 		}
+		status := collabport.LarkReconcileReceiptStatus(run.Status, run.RoundtablePhase)
 		if status > b.Status {
 			h.collabLarkQueueOut(collabLarkOut{binding: b, status: status})
 		}
 		msgs, _, _, _ := eng.ListGroupMessages(ctx, b.GroupID, 0, 0, collabDetailMessages)
 		for i := len(msgs) - 1; i >= 0; i-- {
-			if msgs[i].Position > b.Position && collabLarkChair(ctx, eng, b, msgs[i]) {
+			if msgs[i].Position > b.Position && collabport.LarkChair(ctx, eng, b.GroupID, b.RunID, msgs[i]) {
 				h.collabLarkQueueOut(collabLarkOut{binding: b, message: msgs[i].ID})
 				break
 			}

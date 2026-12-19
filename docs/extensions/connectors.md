@@ -596,3 +596,11 @@ turns recognition off; it does not delete existing Inbox history or undo previou
 host first, verify its capability, then upgrade collectors and perform the explicit legacy-thread migration using
 existing ledgers. Check two natural source observations and a later update against one visible matter before
 calling deployment verified; local synthetic tests alone are not production evidence.
+
+### Fixed-path OAuth browser authorization
+
+A connector can return `kind: "oauth2"` with an HTTPS authorization `url`, a fresh random `state` of at least 32 bytes encoded as base64url, a `step`, and an optional `expires_at`. The host supplies `callback_url` to `connector.login.step` when a trusted HTTPS or local loopback origin is available. Register that exact URL with the provider; its path is `/api/v1/auth/oauth/callback`. Do not put credentials in the prompt, status or error.
+
+Persona draws a QR code, exposes the fixed Redirect URI for copying, opens the provider in an external browser, and polls the same step with empty values. The callback consumes the pending state once and immediately submits `code`, `state` and `callback_url` to the connector. Successful sign-in closes the card; denial, expiration or exchange failure returns an error instead of polling forever. Older hosts omit `callback_url`; connectors should offer a manual fallback or another supported login flow.
+
+Every field returned for a form step is required on Web, Apple and Android. A connector supporting multiple authentication modes must return only the fields needed for the selected mode and step.

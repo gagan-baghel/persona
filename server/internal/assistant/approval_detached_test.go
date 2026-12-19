@@ -15,6 +15,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -52,7 +53,7 @@ func recoveryFail(m *fleetMem, failID string) (st *restoreOver, setFailID func(i
 func journalReadFail(m *fleetMem) (*restoreOver, *atomic.Bool) {
 	fail, r := new(atomic.Bool), &restoreMem{fleetMem: m}
 	return &restoreOver{restoreMem: r, setting: func(ctx context.Context, key string, out any) (bool, error) {
-		if key == approvalJournalKey && fail.Load() {
+		if key == approvaldurable.JournalSetting && fail.Load() {
 			return false, errors.New("synthetic approval journal read failure")
 		}
 		return r.Setting(ctx, key, out)
@@ -81,17 +82,17 @@ func expireReadFail(m *fleetMem) (*restoreOver, *atomic.Bool) {
 	}}, fail
 }
 
-func putTerminalOccurrenceJournal(t *testing.T, ft *fleetTest, ix proto.Interaction, status, detail string) approvalJournalEntry {
+func putTerminalOccurrenceJournal(t *testing.T, ft *fleetTest, ix proto.Interaction, status, detail string) approvaldurable.JournalEntry {
 	t.Helper()
-	createdAt, fingerprint, err := approvalJournalOccurrence(ix)
+	createdAt, fingerprint, err := approvaldurable.JournalOccurrence(ix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
+	entry := approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
 		CreatedAt: createdAt, Fingerprint: fingerprint, Status: status,
 		Result: approvalResultText(ix.ID, status, detail), Continuation: ix.Detachable && status == "approved",
 		UpdatedAt: time.Now().UTC()}
-	if err := ft.st.PutSetting(context.Background(), approvalJournalKey, []approvalJournalEntry{entry}); err != nil {
+	if err := ft.st.PutSetting(context.Background(), approvaldurable.JournalSetting, []approvaldurable.JournalEntry{entry}); err != nil {
 		t.Fatal(err)
 	}
 	return entry
@@ -102,6 +103,22 @@ func shortDetachedTimers(t *testing.T) {
 	oldInitial, oldWaiting := approvalInitialWait, approvalWaitingWindow
 	approvalInitialWait, approvalWaitingWindow = 20*time.Millisecond, 80*time.Millisecond
 	t.Cleanup(func() { approvalInitialWait, approvalWaitingWindow = oldInitial, oldWaiting })
+}
+
+// detachedGrantSeed mirrors the unexported approvaldurable grant JSON for direct seeding.
+type detachedGrantSeed struct {
+	Fingerprint string    `json:"fingerprint"`
+	CreatedAt   time.Time `json:"created_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+func seedDetachedGrant(t *testing.T, st Store, id, fingerprint string) {
+	t.Helper()
+	now := time.Now().UTC()
+	grants := map[string]detachedGrantSeed{id: {Fingerprint: fingerprint, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}}
+	if err := st.PutSetting(context.Background(), approvaldurable.DetachedGrantSetting, grants); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The original decision deadline can be fifteen minutes away. The turn is
@@ -470,7 +487,7 @@ func TestInterruptedApprovedGrantIsRevokedDuringRecovery(t *testing.T) {
 func TestFailedGrantRevocationKeepsRecoveryUntilAnotherRestart(t *testing.T) {
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
-	st, fail := settingWriteFail(ft.st, detachedGrantSetting, "synthetic grant revocation write failure")
+	st, fail := settingWriteFail(ft.st, approvaldurable.DetachedGrantSetting, "synthetic grant revocation write failure")
 	ft.s.setStore(func() Store { return st })
 	ix := detachedTestCard("ix_revocation_write_failure")
 	if err := ft.s.approvalJournalStarted(context.Background(), ix); err != nil {
@@ -506,9 +523,9 @@ func TestNonApprovedJournalCannotBeSpentThroughFreshRetry(t *testing.T) {
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
 	ix := detachedTestCard("ix_nonapproved_original")
-	entry := approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
+	entry := approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
 		Status: "failed", Result: approvalResultText(ix.ID, "failed", "Execution is uncertain."), UpdatedAt: time.Now().UTC()}
-	if err := ft.st.PutSetting(context.Background(), approvalJournalKey, []approvalJournalEntry{entry}); err != nil {
+	if err := ft.st.PutSetting(context.Background(), approvaldurable.JournalSetting, []approvaldurable.JournalEntry{entry}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{}); err != nil {
@@ -626,7 +643,7 @@ func TestDetachedTerminalJournalClosesRestoredCard(t *testing.T) {
 	preparedTestConversation(ft)
 	ix := detachedTestCard("ix_detached_terminal_before_history")
 	result := approvalResultText(ix.ID, "approved", "Retry the same tool now through its original approval hook.")
-	entry := approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
+	entry := approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
 		Status: "approved", Result: result, Continuation: true}
 	if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{}); err != nil {
 		t.Fatal(err)
@@ -634,7 +651,7 @@ func TestDetachedTerminalJournalClosesRestoredCard(t *testing.T) {
 	// Production persists the grant before the terminal journal. Keep this
 	// legacy journal occurrence-free while preserving that write ordering.
 	entry.UpdatedAt = time.Now().UTC()
-	if err := ft.st.PutSetting(context.Background(), approvalJournalKey, []approvalJournalEntry{entry}); err != nil {
+	if err := ft.st.PutSetting(context.Background(), approvaldurable.JournalSetting, []approvaldurable.JournalEntry{entry}); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a crash after the terminal journal write but before the pending
@@ -664,13 +681,13 @@ func TestRecoveryFinalizesWholeBatchBeforeDeliveringAnyResult(t *testing.T) {
 	preparedTestConversation(ft)
 	a := detachedTestCard("ix_recovery_batch_a")
 	b := detachedTestCard("ix_recovery_batch_b")
-	entries := []approvalJournalEntry{}
+	entries := []approvaldurable.JournalEntry{}
 	for _, ix := range []proto.Interaction{a, b} {
-		entries = append(entries, approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
+		entries = append(entries, approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
 			Status: "denied", Result: approvalResultText(ix.ID, "denied", "Nothing was executed."), UpdatedAt: time.Now().UTC()})
 		ft.s.record(ix)
 	}
-	if err := ft.st.PutSetting(context.Background(), approvalJournalKey, entries); err != nil {
+	if err := ft.st.PutSetting(context.Background(), approvaldurable.JournalSetting, entries); err != nil {
 		t.Fatal(err)
 	}
 	st, setFailID := recoveryFail(ft.st, b.ID)
@@ -1001,7 +1018,7 @@ func TestUnfinishedLegacyJournalKeepsItsOccurrenceCutoff(t *testing.T) {
 	ix := detachedTestCard("ix_legacy_cutoff")
 	updatedAt := time.Now().Add(-time.Hour).UTC()
 	ix.CreatedAt = updatedAt.Add(time.Minute)
-	putApprovalJournal(t, ft, approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, UpdatedAt: updatedAt})
+	putApprovalJournal(t, ft, approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, UpdatedAt: updatedAt})
 	ft.s.record(ix)
 	st := &restoreMem{fleetMem: ft.st}
 	restarted := newRestartedService(t, Options{Hub: ft.f, Store: func() Store { return st }, Logf: testLogf(t), Devices: ft.d})
@@ -1079,7 +1096,7 @@ func TestLegacyDenialDoesNotRevokeANewerGrant(t *testing.T) {
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
 	first := detachedTestCard("ix_legacy_denial_new_grant")
-	legacy := approvalJournalEntry{ID: first.ID, MachineID: first.MachineID, SessionID: first.SessionID,
+	legacy := approvaldurable.JournalEntry{ID: first.ID, MachineID: first.MachineID, SessionID: first.SessionID,
 		Status: "denied", Result: "Nothing was executed.", UpdatedAt: time.Now().Add(-time.Hour).UTC()}
 	putApprovalJournal(t, ft, legacy)
 	newer := first
@@ -1192,11 +1209,7 @@ func TestPreCanonicalDetachedGrantRemainsConsumable(t *testing.T) {
 	if legacy == canonical {
 		t.Fatal("fixture did not distinguish the PR1 raw and canonical fingerprints")
 	}
-	if err := ft.st.PutSetting(context.Background(), detachedGrantSetting, map[string]detachedGrant{ix.ID: {
-		Fingerprint: legacy, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	seedDetachedGrant(t, ft.st, ix.ID, legacy)
 	// Repeating Apply after an upgrade is idempotent with the old on-disk form.
 	if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{}); err != nil {
 		t.Fatalf("old grant was rejected as a different approval: %v", err)
@@ -1223,11 +1236,7 @@ func TestPreCanonicalDetachedGrantAcceptsReorderedRetry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := ft.st.PutSetting(context.Background(), detachedGrantSetting, map[string]detachedGrant{ix.ID: {
-				Fingerprint: legacy, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
-			}}); err != nil {
-				t.Fatal(err)
-			}
+			seedDetachedGrant(t, ft.st, ix.ID, legacy)
 			retry := ix
 			retry.ToolInput = json.RawMessage(`{"command":"pwd","x":1}`)
 			if tc.checkPut {
@@ -1480,7 +1489,7 @@ func testMissingContinuation(t *testing.T, status string, replace, legacy bool) 
 		}
 		result := waitApprovalResult(t, ft, ix.ID)
 		if in := prompts.ParseInjected(result); in == nil || in.State != "approval_consumed" ||
-			in.Title != detachedApprovalResultSummary || in.Detail != consumedContinuationText(ix.ID) ||
+			in.Title != detachedApprovalResultSummary || in.Detail != approvaldurable.ConsumedContinuationText(ix.ID) ||
 			!strings.Contains(result, "Do not retry") || strings.Contains(result, "Retry the same tool now") {
 			t.Fatalf("consumed continuation result = %q (%+v)", result, in)
 		}
@@ -1549,9 +1558,9 @@ func TestInlineDetachedContinuationRetiresDeliverySnapshot(t *testing.T) {
 		}
 		entry := putTerminalOccurrenceJournal(t, ft, ix, "approved", "Retry the exact call once.")
 		entry.Finalized = true
-		earlier := approvalJournalEntry{ID: "ix_earlier_result", MachineID: ix.MachineID, SessionID: ix.SessionID,
+		earlier := approvaldurable.JournalEntry{ID: "ix_earlier_result", MachineID: ix.MachineID, SessionID: ix.SessionID,
 			Status: "denied", Result: approvalResultText("ix_earlier_result", "denied", "Nothing ran."), Finalized: true}
-		if err := ft.st.PutSetting(t.Context(), approvalJournalKey, []approvalJournalEntry{earlier, entry}); err != nil {
+		if err := ft.st.PutSetting(t.Context(), approvaldurable.JournalSetting, []approvaldurable.JournalEntry{earlier, entry}); err != nil {
 			t.Fatal(err)
 		}
 		started, release := make(chan struct{}), make(chan struct{})
@@ -1587,7 +1596,7 @@ func TestContinuationRelayIdentitySurvivesTextRewrite(t *testing.T) {
 	msg := relayMsg{From: approvalResultFrom + "ix_continuation_identity", Tool: askAnswerTool,
 		Text: "Retry the same tool now", At: at, Continuation: true}
 	rewritten := msg
-	rewritten.Text = consumedContinuationText("ix_continuation_identity")
+	rewritten.Text = approvaldurable.ConsumedContinuationText("ix_continuation_identity")
 	if relayMsgID("s1", msg) != relayMsgID("s1", rewritten) {
 		t.Fatal("a continuation text rewrite changed its durable delivery identity")
 	}
@@ -1629,11 +1638,11 @@ func TestQueuedLegacyContinuationKeepsItsSentIdentity(t *testing.T) {
 		t.Fatalf("loaded legacy queue = %v, %+v, want one result with identity %q", loaded, queued, want)
 	}
 	rewritten := queued[0]
-	rewritten.Text = consumedContinuationText(id)
+	rewritten.Text = approvaldurable.ConsumedContinuationText(id)
 	if got := relayMsgID("s1", rewritten); got != want {
 		t.Fatalf("rewriting the upgraded continuation changed its ID: got %q want %q", got, want)
 	}
-	entry := approvalJournalEntry{ID: id, MachineID: "mac", SessionID: "s1", Status: "approved",
+	entry := approvaldurable.JournalEntry{ID: id, MachineID: "mac", SessionID: "s1", Status: "approved",
 		Result: msg.Text, Continuation: true, UpdatedAt: at, Finalized: true}
 	putApprovalJournal(t, ft, entry)
 	ft.s.deliverApprovalResults()
@@ -1652,7 +1661,7 @@ func TestFailedRelayWriteKeepsContinuationForRestart(t *testing.T) {
 	working := proto.Session{MachineID: "mac", SessionID: "s1", Assistant: true, Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking}
 	ft.f.setSessions("mac", working)
 	ft.d.setSessions("mac", []proto.Session{working})
-	putApprovalJournal(t, ft, approvalJournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, Status: "approved",
+	putApprovalJournal(t, ft, approvaldurable.JournalEntry{ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, Status: "approved",
 		Result: approvalResultText(ix.ID, "approved", detachedContinuationText(ix, proto.Resolution{}))})
 	ft.s.deliverApprovalResults()
 	if got := storedApprovalJournal(t, ft); len(got) != 1 || got[0].Result == "" {
@@ -1701,11 +1710,7 @@ func TestAlwaysAllowClosesLateSiblingWithoutAnotherContinuation(t *testing.T) {
 		if got := len(ft.s.pendingInteractions()); got != 0 {
 			t.Fatalf("the covered sibling stayed actionable; pending = %d", got)
 		}
-		ft.s.approvals.detached.mu.Lock()
-		_, siblingGrant := ft.s.approvals.detached.grants[sibling.ID]
-		_, sourceGrant := ft.s.approvals.detached.grants[source.ID]
-		ft.s.approvals.detached.mu.Unlock()
-		if siblingGrant || !sourceGrant {
+		if siblingGrant, sourceGrant := ft.s.approvals.detached.Contains(sibling.ID), ft.s.approvals.detached.Contains(source.ID); siblingGrant || !sourceGrant {
 			t.Fatalf("grants after Always: sibling=%v source=%v, want no sibling grant and the source's one retry", siblingGrant, sourceGrant)
 		}
 	})
@@ -2162,9 +2167,7 @@ func TestDetachedApprovalEditedTextDualFingerprint(t *testing.T) {
 					t.Fatalf("tampered retry %s unexpectedly consumed grant: %+v ok=%v err=%v", tc.name, got, ok, err)
 				}
 				// Grant must still remain intact after rejected tamper probe.
-				ft.s.approvals.detached.mu.Lock()
-				_, stillPresent := ft.s.approvals.detached.grants[ix.ID]
-				ft.s.approvals.detached.mu.Unlock()
+				stillPresent := ft.s.approvals.detached.Contains(ix.ID)
 				if !stillPresent {
 					t.Fatalf("rejected tamper probe %s evicted unused grant", tc.name)
 				}
@@ -2181,11 +2184,8 @@ func TestDetachedApprovalEditedTextDualFingerprint(t *testing.T) {
 		if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{Allow: &allow, EditedText: "edited body"}); err != nil {
 			t.Fatal(err)
 		}
-		ft.s.approvals.detached.mu.Lock()
-		grant := ft.s.approvals.detached.grants[ix.ID]
-		ft.s.approvals.detached.mu.Unlock()
-		if grant.EditedFingerprint != "" {
-			t.Fatalf("non-rewritable input unexpectedly populated EditedFingerprint=%q", grant.EditedFingerprint)
+		if editedFingerprint := ft.s.approvals.detached.EditedFingerprint(ix.ID); editedFingerprint != "" {
+			t.Fatalf("non-rewritable input unexpectedly populated EditedFingerprint=%q", editedFingerprint)
 		}
 		msg := detachedContinuationText(ix, proto.Resolution{Allow: &allow, EditedText: "edited body"})
 		if !strings.Contains(msg, "original unmodified input") || strings.Contains(msg, "Use the normal edited-answer path") {

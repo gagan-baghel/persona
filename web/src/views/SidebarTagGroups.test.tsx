@@ -26,7 +26,7 @@ import { setRecentCount } from "../lib/sidebar-recent";
 import { connect, disconnect, getState, patchAssistant, refresh, refreshAssistant, reset, upsertSession } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
 import { Toasts } from "../ui/atoms";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { HOLD_MS } from "./assistant/hold-arrange";
 import { preloadHoldArrange } from "./assistant/hold-arrange-trigger";
 

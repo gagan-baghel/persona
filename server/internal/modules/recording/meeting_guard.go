@@ -65,7 +65,8 @@ func (g *meetingGuard) remind(reason string, now time.Time) {
 // guardCheck looks at the run's reminders at now: the owner's settings are read outside the run's lock, the reminders
 // due go to the socket under it, and the push and the auto-end follow outside it.
 func (r *hubRun) guardCheck(now time.Time) {
-	quiet, limit, autoEnd := r.s.h.MeetingGuard(r.ctx)
+	policy := r.s.meetingPolicy(r.ctx)
+	quiet, limit, autoEnd := policy.GuardQuiet, policy.GuardLimit, policy.GuardAutoEnd
 	if quiet <= 0 && limit <= 0 {
 		return
 	}

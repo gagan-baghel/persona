@@ -301,7 +301,7 @@ func (n *Node) stopSettled(ctx context.Context, p *assistantProc) bool {
 		subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(p.id)
 		n.mu.Lock()
 		hookActive := n.hookFlights.active(p.id)
-		recovering := n.recoveries[p.id] != nil
+		recovering := n.recoveryReg().Lookup(p.id) != nil
 		p.mu.Lock()
 		alive, current := p.alive(), n.processes.Session(p.id) == p
 		working := alive && (p.workingLocked() || subagentActive || len(p.controls) > 0 || recovering || hookActive)
@@ -314,6 +314,7 @@ func (n *Node) stopSettled(ctx context.Context, p *assistantProc) bool {
 			}
 		}
 		p.mu.Unlock()
+		n.retireAuthority(stop && current, p, false) // p released: n->k, not p->k (#33387)
 		n.mu.Unlock()
 		if stop && alive {
 			p.stop()
@@ -436,7 +437,7 @@ func (n *Node) awaitRoundTurn(ctx context.Context, p *assistantProc) {
 	defer tick.Stop()
 	for {
 		n.mu.Lock()
-		current, recovering := n.processes.Session(p.id) == p, n.recoveries[p.id] != nil
+		current, recovering := n.processes.Session(p.id) == p, n.recoveryReg().Lookup(p.id) != nil
 		n.mu.Unlock()
 		if recovering {
 			n.cancelAssistantRecovery(p.id)

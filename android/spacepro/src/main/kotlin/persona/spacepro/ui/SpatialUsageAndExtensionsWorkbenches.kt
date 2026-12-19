@@ -135,33 +135,18 @@ object SpatialUsageExtensionsModel {
             UsageWorkbenchRange.Days30, UsageWorkbenchRange.Projects -> days30
         }
 
-        val useProjectTotals = range == UsageWorkbenchRange.Projects && selectedProjectRange != null
-        val input = if (useProjectTotals) {
-            selectedProjectRange!!.total.input.coerceAtLeast(0L)
-        } else {
-            windowDays.sumOf { it.input.coerceAtLeast(0L) }
-        }
-        val cacheRead = if (useProjectTotals) {
-            selectedProjectRange!!.total.cacheRead.coerceAtLeast(0L)
-        } else {
-            windowDays.sumOf { it.cacheRead.coerceAtLeast(0L) }
-        }
-        val cacheWrite = if (useProjectTotals) {
-            selectedProjectRange!!.total.cacheWrite.coerceAtLeast(0L)
-        } else {
-            windowDays.sumOf { it.cacheWrite.coerceAtLeast(0L) }
-        }
-        val output = if (useProjectTotals) {
-            selectedProjectRange!!.total.output.coerceAtLeast(0L)
-        } else {
-            windowDays.sumOf { it.output.coerceAtLeast(0L) }
-        }
+        val projectTotals = if (range == UsageWorkbenchRange.Projects) selectedProjectRange?.total else null
+        val input = projectTotals?.input?.coerceAtLeast(0L)
+            ?: windowDays.sumOf { it.input.coerceAtLeast(0L) }
+        val cacheRead = projectTotals?.cacheRead?.coerceAtLeast(0L)
+            ?: windowDays.sumOf { it.cacheRead.coerceAtLeast(0L) }
+        val cacheWrite = projectTotals?.cacheWrite?.coerceAtLeast(0L)
+            ?: windowDays.sumOf { it.cacheWrite.coerceAtLeast(0L) }
+        val output = projectTotals?.output?.coerceAtLeast(0L)
+            ?: windowDays.sumOf { it.output.coerceAtLeast(0L) }
         val total = (input + cacheRead + cacheWrite + output).coerceAtLeast(0L)
-        val requests = if (useProjectTotals) {
-            selectedProjectRange!!.total.requests.coerceAtLeast(0)
-        } else {
-            windowDays.sumOf { it.requests.coerceAtLeast(0) }
-        }
+        val requests = projectTotals?.requests?.coerceAtLeast(0)
+            ?: windowDays.sumOf { it.requests.coerceAtLeast(0) }
         val cacheHitOrNull = computeCacheHitPercent(input, cacheWrite, cacheRead)
         val cacheHit = cacheHitOrNull ?: 0
         val peak = windowDays.maxOfOrNull { it.total.coerceAtLeast(0L) } ?: 0L

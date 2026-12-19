@@ -365,5 +365,5 @@ func (n *Node) scrubRPCLine(line []byte) []byte {
 	if bytes.HasPrefix(line, []byte(framePrefix)) {
 		return line
 	}
-	return n.handoffs().scrub.filter(line)
+	return n.handoffs().scrub.Filter(line)
 }

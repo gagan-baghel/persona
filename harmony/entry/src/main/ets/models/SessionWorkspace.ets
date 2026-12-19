@@ -47,6 +47,7 @@ import {
   isArchiveFile,
   parseArchiveListResponse
 } from '../core/FileArchive';
+import { TerminalRenderPauseController } from '../core/WorkerWorkspaceSync';
 
 const TRANSFER_LIMIT: number = 32 * 1024 * 1024;
 const TERMINAL_COLS_MIN: number = 10;
@@ -362,6 +363,7 @@ export class SessionWorkspace {
   @Trace previewStartingName: string = '';
   @Trace terminalText: string = '';
   @Trace terminalError: string = '';
+  private terminalRenderPause: TerminalRenderPauseController<string> = new TerminalRenderPauseController<string>(true);
   @Trace terminalControlState: string = 'off';
   @Trace terminalControlRequested: boolean = false;
   @Trace terminalFitted: boolean = false;
@@ -450,6 +452,7 @@ export class SessionWorkspace {
     this.previewMessage = ''; this.previewPort = 0; this.previewPath = '/'; this.previewName = '';
     this.previewExternalUrl = '';
     this.terminalText = '';
+    this.terminalRenderPause.reset();
     this.terminalError = '';
     this.terminalControlState = 'off';
     this.terminalControlRequested = false;
@@ -2345,6 +2348,21 @@ export class SessionWorkspace {
     this.pollTerminal();
   }
 
+  setTerminalRenderVisible(shown: boolean): void {
+    const result = this.terminalRenderPause.setVisible(shown);
+    if (result.dirty) {
+      this.terminalText = this.renderTerminal();
+    } else if (result.flushed && result.frame !== undefined) {
+      this.terminalText = result.frame;
+    }
+  }
+
+  private publishTerminalText(text: string): void {
+    if (this.terminalRenderPause.pushFrame(text)) {
+      this.terminalText = text;
+    }
+  }
+
   // Text mode and a terminal fitted to the phone both read the visible screen instead of the stream.
   private snapshotTerminal(): boolean { return this.terminalTextMode || this.terminalControlState === 'fitted'; }
 
@@ -2356,7 +2374,7 @@ export class SessionWorkspace {
     this.textPollBusy = true;
     try {
       const result = await this.request('/api/v1/sessions/' + segment(this.machineId) + '/' + segment(this.sessionId) + '/screen?lines=60&source=visible');
-      if (current()) { this.terminalText = Wire.text(result, 'text'); if (!this.terminalTakenBack) this.terminalError = ''; }
+      if (current()) { this.publishTerminalText(Wire.text(result, 'text')); if (!this.terminalTakenBack) this.terminalError = ''; }
     } catch (error) {
       if (current()) this.terminalError = this.message(error as Error);
     } finally {
@@ -2400,7 +2418,9 @@ export class SessionWorkspace {
     if (full || cols !== this.terminalGridCols || rows !== this.terminalGridRows) this.resetTerminalGrid(cols, rows);
     this.applyTerminalBytes(bytes);
     this.terminalEpoch = epoch; this.terminalSeq = seq;
-    this.terminalText = this.renderTerminal();
+    if (this.terminalRenderPause.markDirty()) {
+      this.terminalText = this.renderTerminal();
+    }
     this.terminalError = '';
   }
 

@@ -6,7 +6,7 @@ import { closePalette, openPalette, setPaletteQuery } from "../lib/palette";
 import { noteChatShown, resetRecentChatsForTests } from "../lib/recent-chats";
 import { getState } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;

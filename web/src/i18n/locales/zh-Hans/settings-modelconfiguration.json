@@ -320,7 +320,7 @@
   "switch_all_pick_source_chat": "聊天命令设置的",
   "switch_all_pick_source_last_good": "恢复到上次可用设置",
   "reversible_settings_title": "允许助手更改可撤销的设置",
-  "reversible_settings_hint": "部分界面和实验室设置无需确认。可以请助手撤销更改。",
+  "reversible_settings_hint": "部分界面和实验室设置无需确认，可以请助手撤销。一次打开更多新功能时，仍会先问你。",
   "fleet_all_blocked_title": "默认通道「{name}」在所有在线电脑上均不可用",
   "fleet_partial_blocked_title": "默认通道「{name}」在部分电脑上不可用",
   "fleet_blocked_badge": "{unavailable}/{total} 台机不可用 · {reason}",

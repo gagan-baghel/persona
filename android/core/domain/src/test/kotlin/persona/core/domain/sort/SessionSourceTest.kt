@@ -3,11 +3,20 @@ package persona.core.domain.sort
 import persona.core.domain.zhAny
 
 import persona.core.domain.zh
+import persona.core.contracts.BuiltinDrivers
+import persona.core.contracts.ClaudeTakeoverCapability
+import persona.core.contracts.CodexTakeoverCapability
 import persona.core.contracts.CoreText
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverFamily
+import persona.core.contracts.DriverTakeoverKind
+import persona.core.contracts.DriverTakeoverWire
+import persona.core.contracts.DriverUsesWire
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCapabilities
+import persona.core.contracts.TakeoverCapability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -330,5 +339,69 @@ class SessionSourceTest {
         assertFalse(resumed.isBackgroundOnly())
         assertTrue(resumed.canInterrupt)
         assertTrue(resumed.isForegroundWorking)
+    }
+
+    @Test fun unifiedTakeoverCapabilityCoversCodexClaudeDriverAndFailsClosedOnUnknown() {
+        // Legacy Codex without descriptor
+        val legacyCodex = Session(
+            sessionId = "s-codex", agent = "codex", sourceKind = "codex_history",
+            capabilities = SessionCapabilities(read = true, send = false, takeover = CodexTakeoverCapability(running = true, canResume = true)),
+        )
+        assertEquals(
+            TakeoverCapability(supported = true, kind = DriverTakeoverKind.Codex, running = true, canResume = true),
+            legacyCodex.takeoverCapability,
+        )
+        assertTrue(legacyCodex.canContinueCodex && legacyCodex.canTakeover)
+
+        // Read-only Claude with claude_takeover capability (w7-f5)
+        val claudeTakeover = Session(
+            sessionId = "s-claude", agent = "claude", sourceKind = "claude_cli",
+            driver = BuiltinDrivers.Claude,
+            capabilities = SessionCapabilities(read = true, send = false, claudeTakeover = ClaudeTakeoverCapability(running = true, canResume = false, reason = "desktop")),
+        )
+        assertEquals(
+            TakeoverCapability(supported = true, kind = DriverTakeoverKind.Claude, running = true, canResume = false, reason = "desktop"),
+            claudeTakeover.takeoverCapability,
+        )
+        assertFalse(claudeTakeover.canContinueCodex)
+
+        // External driver declaring generic takeover kind "driver"
+        val customDriver = DriverDescriptorWire(
+            family = DriverFamily.Unknown("acme/custom"),
+            displayName = "Custom Agent",
+            takeover = DriverTakeoverWire(supported = true, kind = DriverTakeoverKind.Driver),
+        )
+        val extSession = Session(
+            sessionId = "s-ext", agent = "acme/custom", sourceKind = "runtime", driver = customDriver,
+            capabilities = SessionCapabilities(read = true, send = false, takeover = CodexTakeoverCapability(running = false, canResume = true)),
+        )
+        assertEquals(
+            TakeoverCapability(supported = true, kind = DriverTakeoverKind.Driver, running = false, canResume = true),
+            extSession.takeoverCapability,
+        )
+        assertTrue(extSession.canContinueCodex && extSession.canTakeover)
+
+        // Fail-closed when descriptor explicitly says supported=false or kind=Unknown
+        val unsupported = extSession.copy(driver = customDriver.copy(takeover = DriverTakeoverWire(supported = false, kind = DriverTakeoverKind.Driver)))
+        assertNull(unsupported.takeoverCapability)
+        assertFalse(unsupported.canContinueCodex)
+
+        val unknownKind = extSession.copy(driver = customDriver.copy(takeover = DriverTakeoverWire(supported = true, kind = DriverTakeoverKind.Unknown("future"))))
+        assertNull(unknownKind.takeoverCapability)
+        assertFalse(unknownKind.canContinueCodex)
+    }
+
+    @Test fun resumeCommandRespectsDescriptorUsesAndNeverFabricatesClaudeForUnknownDriver() {
+        val future = DriverDescriptorWire(
+            family = DriverFamily.Unknown("future-driver"),
+            displayName = "Future Agent",
+            uses = DriverUsesWire(resumeSession = true),
+        )
+        assertNull(Session(sessionId = "s1", cwd = "/work", driver = future).resumeCommand())
+
+        val noResume = BuiltinDrivers.Claude.copy(uses = BuiltinDrivers.Claude.uses!!.copy(resumeSession = false))
+        assertNull(Session(sessionId = "s2", cwd = "/work", agent = "claude", driver = noResume).resumeCommand())
+
+        assertEquals("traex resume 's3'", Session(sessionId = "s3", agent = "trae_cli", driver = BuiltinDrivers.Traex).resumeCommand())
     }
 }

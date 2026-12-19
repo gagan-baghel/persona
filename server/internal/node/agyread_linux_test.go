@@ -172,7 +172,7 @@ func TestAgyReadVerifiesPrefixDuringContinuousGrowth(t *testing.T) {
 	n.mu.Lock()
 	cached, ok := n.agySnapshots.peek(key)
 	if ok {
-		cached.primary.verifiedAt = time.Now().Add(-agyAppendVerifyInterval)
+		cached.primary.SetVerifiedAt(time.Now().Add(-agyAppendVerifyInterval))
 	}
 	n.mu.Unlock()
 	if !ok {

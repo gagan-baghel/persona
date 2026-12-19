@@ -191,13 +191,6 @@ func TestLegacyDoneRetriesUntilMainSupervisionTakesIt(t *testing.T) {
 	}
 }
 
-func TestSameRequest(t *testing.T) {
-	if !sameRequest("<persona-context kind=\"context\">x</persona-context>\niPad 横屏时登录页崩溃，修好并补测试", "iPad 横屏时登录页崩溃，修好并补测试") ||
-		sameRequest("再把「全部 N」挪到最左边", "iPad 横屏时登录页崩溃，修好并补测试") {
-		t.Fatal("sameRequest")
-	}
-}
-
 // A task's own start prompt carries a conversation source since #26538 (so the node does not report it as the owner
 // typing). The turn that answers it is the task's own work, not a side conversation: an Agent that finishes and
 // reports in prose, without report_to_supervisor, is judged on its final reply.

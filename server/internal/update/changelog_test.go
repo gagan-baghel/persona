@@ -81,3 +81,38 @@ func TestChangelogRecentWindowDoesNotTreatReceiptAsSince(t *testing.T) {
 		t.Fatalf("resolved=%q count=%d truncated=%t", resolved, len(changes), truncated)
 	}
 }
+
+// An upstream merge-base appended as "(upstream base)" when it falls outside the history window is a real deployed
+// commit for the deploy proof (it stays in the commits map), but it is not a contiguous changelog boundary: the
+// window between it and the oldest listed commit is missing. Requesting changes since it must stay truncated.
+func TestChangelogRecentWindowDoesNotTreatBaseMarkerAsSince(t *testing.T) {
+	cases := []struct {
+		name   string
+		marker string
+	}{
+		{"base marker only", "(upstream base)"},
+		{"base marker after a pr receipt", "(upstream base)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var log strings.Builder
+			log.WriteString(DeployedCommitsHeader + "\n# repo: nwverse/persona\n# base: " + strings.Repeat("b", 40) + "\n")
+			for i := 1; i <= changelogRecentCommits+2; i++ {
+				fmt.Fprintf(&log, "%040x fix: Change %d\n", i, i)
+			}
+			base := strings.Repeat("a", 40)
+			if tc.name == "base marker after a pr receipt" {
+				fmt.Fprintf(&log, "%s (head of PR 999)\n", strings.Repeat("c", 40))
+			}
+			fmt.Fprintf(&log, "%s %s\n", base, tc.marker)
+			list := parseDeployedCommits(log.String())
+			if !list.Contains(base) {
+				t.Fatal("base marker sha must remain in the commits map for the deploy proof")
+			}
+			resolved, changes, truncated := list.ChangesSince(base)
+			if resolved != "" || !truncated || len(changes) != changelogRecentCommits {
+				t.Fatalf("resolved=%q count=%d truncated=%t", resolved, len(changes), truncated)
+			}
+		})
+	}
+}

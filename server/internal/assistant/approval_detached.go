@@ -1,255 +1,72 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
-	"sync"
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A detached command approval does not make the manager a second shell. Its
-// only continuation is a durable, one-time grant for the exact call the node
-// already classified. The originating conversation retries that call after the
-// result message arrives, and the node executes it through its ordinary hook.
-const detachedGrantSetting = "assistant.detached_approval_grants"
+// wrapEditedExecutionError appends the owner's approved edited_text notice to a downstream execution error.
+var wrapEditedExecutionError = commandgate.WrapEditedExecutionError
 
-var (
-	detachedGrantTTL  = 24 * time.Hour
-	detachedGrantKeep = 128
-	// wrapEditedExecutionError appends the owner's approved edited_text notice to a downstream execution error.
-	wrapEditedExecutionError = commandgate.WrapEditedExecutionError
-)
-
-type detachedGrant struct {
-	Fingerprint       string                    `json:"fingerprint"`
-	EditedFingerprint string                    `json:"edited_fingerprint,omitempty"`
-	EditedText        string                    `json:"edited_text,omitempty"`
-	EditedFrom        string                    `json:"edited_from,omitempty"`
-	EditReason        proto.VoiceLintEditReason `json:"edit_reason,omitempty"`
-	CreatedAt         time.Time                 `json:"created_at"`
-	ExpiresAt         time.Time                 `json:"expires_at"`
-}
-
-type detachedGrantBook struct {
-	mu     sync.Mutex
-	loaded bool
-	grants map[string]detachedGrant // authoritative interaction id -> one unused approval
-}
-
-func (s *Service) loadDetachedGrantsLocked(ctx context.Context) error {
-	b := &s.approvals.detached
-	if b.loaded {
-		return nil
-	}
-	var grants map[string]detachedGrant
-	if st := s.store(); st != nil {
-		if _, err := st.Setting(ctx, detachedGrantSetting, &grants); err != nil {
-			return fmt.Errorf("read detached approval grants: %w", err)
-		}
-	}
-	if grants == nil {
-		grants = map[string]detachedGrant{}
-	}
-	b.grants, b.loaded = grants, true
-	return nil
-}
-
-func (s *Service) saveDetachedGrantsLocked(ctx context.Context, grants map[string]detachedGrant) error {
-	if st := s.store(); st != nil {
-		return st.PutSetting(ctx, detachedGrantSetting, grants)
-	}
-	return nil
-}
-
-// putDetachedGrant persists the grant before the approved result is journalled.
-// A repeated Apply of the same card is idempotent; a different grant under the
-// same card id is refused rather than replacing an unused owner decision.
+// putDetachedGrant is the root adapter for the durable one-time grant book
+// (approvaldurable.DetachedGrantBook), which owns the fingerprint, idempotency,
+// TTL, capacity and fail-closed persistence rules.
 func (s *Service) putDetachedGrant(ctx context.Context, ix proto.Interaction, r proto.Resolution) error {
-	fingerprint, err := commandgate.Fingerprint(ix)
-	if err != nil {
-		return err
-	}
-	editedFingerprint := ""
-	editedFrom := ""
-	if r.EditedText != "" && ix.EditableText != "" {
-		if _, canonEdited, ok := commandgate.EditedToolInput(ix.ToolInput, ix.EditableText, r.EditedText); ok {
-			if fp, err := commandgate.FingerprintWithInput(ix, canonEdited); err == nil && fp != "" {
-				editedFingerprint = fp
-			}
-		}
-		if r.EditedText != ix.EditableText {
-			editedFrom = ix.EditableText
-		}
-	}
-	b := &s.approvals.detached
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.loadDetachedGrantsLocked(ctx); err != nil {
-		return err
-	}
-	if old, ok := b.grants[ix.ID]; ok {
-		sameEditedFP := old.EditedFingerprint == editedFingerprint ||
-			old.EditedFingerprint == "" && old.EditedFrom == "" ||
-			old.EditedFingerprint != "" && editedFingerprint != "" && commandgate.FingerprintMatches(old.EditedFingerprint, editedFingerprint)
-		if commandgate.FingerprintMatches(old.Fingerprint, fingerprint) && old.EditedText == r.EditedText && old.EditReason == r.EditReason && sameEditedFP {
-			return nil
-		}
-		return errors.New("the approval already has a different continuation grant")
-	}
-	now := time.Now().UTC()
-	grants := maps.Clone(b.grants)
-	for id, grant := range grants {
-		if !grant.ExpiresAt.After(now) {
-			delete(grants, id)
-		}
-	}
-	for len(grants) >= detachedGrantKeep {
-		oldest := ""
-		for id, grant := range grants {
-			if oldest == "" || grant.CreatedAt.Before(grants[oldest].CreatedAt) {
-				oldest = id
-			}
-		}
-		delete(grants, oldest)
-	}
-	grants[ix.ID] = detachedGrant{
-		Fingerprint:       fingerprint,
-		EditedFingerprint: editedFingerprint,
-		EditedText:        r.EditedText,
-		EditedFrom:        editedFrom,
-		EditReason:        r.EditReason,
-		CreatedAt:         now,
-		ExpiresAt:         now.Add(detachedGrantTTL),
-	}
-	if err := s.saveDetachedGrantsLocked(ctx, grants); err != nil {
-		return fmt.Errorf("save detached approval grant: %w", err)
-	}
-	b.grants = grants
-	return nil
+	return s.approvals.detached.Put(ctx, s.store(), ix, r)
 }
 
-// consumeDetachedGrant removes and persists one matching grant before allowing
-// the retry. If that write fails, the in-memory grant remains and the command
-// is not allowed; a later attempt cannot execute twice on a partially consumed
-// approval. A changed input or a second retry creates no Allow.
+// consumeDetachedGrant adapts the book's ordered matching and single-consume
+// persistence to the root's approval journal and inline-result retirement.
 func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
-	fingerprint, err := commandgate.Fingerprint(ix)
-	if err != nil {
-		return proto.Resolution{}, false, err
-	}
-	b := &s.approvals.detached
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.loadDetachedGrantsLocked(ctx); err != nil {
-		return proto.Resolution{}, false, err
-	}
-	ids := slices.SortedFunc(maps.Keys(b.grants), func(i, j string) int {
-		return cmp.Or(b.grants[i].CreatedAt.Compare(b.grants[j].CreatedAt), cmp.Compare(i, j))
-	})
-	now := time.Now().UTC()
-	var (
-		candComputed    bool
-		candFingerprint string
+	// The journal lookup records the winning candidate's entry so the inline
+	// retire hook can remove that same record. Consume calls the lookup at most
+	// once for the candidate it goes on to consume.
+	var journal approvaldurable.JournalEntry
+	return s.approvals.detached.Consume(ctx, s.store(), ix,
+		func(ctx context.Context, id, fingerprint string, createdAt time.Time) (string, string, bool, bool, error) {
+			entry, found, err := s.approvalJournalGrantRecord(ctx, id, fingerprint, createdAt)
+			journal = entry
+			return entry.Status, entry.Result, entry.Finalized, found, err
+		},
+		func(ctx context.Context, sessionID, id string, matchContinuation func(digest string, cutoff time.Time) bool) {
+			s.retireInlineApprovalResult(ctx, sessionID, id, matchContinuation, journal)
+		},
 	)
-	for _, id := range ids {
-		if ix.ContinueApprovalID != "" && string(ix.ContinueApprovalID) != id {
-			continue
-		}
-		grant := b.grants[id]
-		if !grant.ExpiresAt.After(now) {
-			continue
-		}
-		matchedOriginal := commandgate.FingerprintMatches(grant.Fingerprint, fingerprint)
-		matchedEdited := false
-		if !matchedOriginal && grant.EditedFingerprint != "" {
-			if !candComputed {
-				candComputed = true
-				if canonInput, ok := commandgate.CanonicalEditedCandidate(ix.ToolInput); ok {
-					if fp, err := commandgate.FingerprintWithInput(ix, canonInput); err == nil {
-						candFingerprint = fp
-					}
-				}
-			}
-			if candFingerprint != "" {
-				matchedEdited = commandgate.FingerprintMatches(grant.EditedFingerprint, candFingerprint)
-			}
-		}
-		if !matchedOriginal && !matchedEdited {
-			continue
-		}
-		// A normal retry has a fresh interaction ID. Check the candidate grant's
-		// own journal, not the new request's ID, before allowing its exact call.
-		entry, journaled, err := s.approvalJournalGrantRecord(ctx, id, grant)
-		if err != nil {
-			return proto.Resolution{}, false, fmt.Errorf("check detached approval journal: %w", err)
-		}
-		if journaled && (entry.Status != "approved" || entry.Result == "") {
-			return proto.Resolution{Dismiss: true, ApprovalID: id,
-				Message: "This approval did not complete with an approved outcome; its continuation cannot execute."}, true, nil
-		}
-		inline := ix.ContinueApprovalID != ""
-		if inline && journaled && !entry.Finalized {
-			// Recovery still needs this record to close the original interaction.
-			return proto.Resolution{Dismiss: true, ApprovalID: id}, true, nil
-		}
-		grants := maps.Clone(b.grants)
-		delete(grants, id)
-		if err := s.saveDetachedGrantsLocked(ctx, grants); err != nil {
-			return proto.Resolution{}, false, fmt.Errorf("consume detached approval grant: %w", err)
-		}
-		b.grants = grants
-		if inline {
-			s.retireInlineApprovalResult(ctx, ix.SessionID, id, grant, entry)
-		}
-		allow := true
-		res := proto.Resolution{
-			Allow:      &allow,
-			ApprovalID: id,
-			EditedText: grant.EditedText,
-			EditReason: grant.EditReason,
-			Message:    "Allowed once by the earlier approval of this exact call.",
-		}
-		if matchedEdited {
-			res.EditedFrom = grant.EditedFrom
-		}
-		return res, true, nil
-	}
-	return proto.Resolution{}, false, nil
 }
 
 // Older entries have only an update-time cutoff. The original node can replay
 // with a fresh display timestamp; use the creation time of its exact stored call.
-func (s *Service) detachedReplayJournal(ctx context.Context, ix proto.Interaction) (approvalJournalEntry, bool, error) {
+func (s *Service) detachedReplayJournal(ctx context.Context, ix proto.Interaction) (approvaldurable.JournalEntry, bool, error) {
 	entry, found, err := s.approvalJournalRecord(ctx, ix)
 	if found || err != nil {
 		return entry, found, err
 	}
-	legacy, found, err := s.findApprovalJournal(ctx, func(a approvalJournalEntry) bool {
+	legacy, found, err := s.findApprovalJournal(ctx, func(a approvaldurable.JournalEntry) bool {
 		return a.ID == ix.ID && a.MachineID == ix.MachineID && a.SessionID == ix.SessionID &&
 			a.CreatedAt.IsZero() && a.Fingerprint == ""
 	})
 	if !found || err != nil {
-		return approvalJournalEntry{}, false, err
+		return approvaldurable.JournalEntry{}, false, err
 	}
 	st, ok := s.store().(interactionRecorder)
 	if !ok {
-		return approvalJournalEntry{}, false, nil
+		return approvaldurable.JournalEntry{}, false, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, historyTimeout)
 	defer cancel()
 	rec, err := st.InteractionRecord(readCtx, ix.ID)
 	if err != nil || rec == nil || !sameApprovalOccurrence(ix, rec.Interaction) {
-		return approvalJournalEntry{}, false, err
+		return approvaldurable.JournalEntry{}, false, err
 	}
-	return legacy, approvalJournalMatches(legacy, rec.Interaction), nil
+	return legacy, legacy.Matches(rec.Interaction), nil
 }
 
 // journaledDetachedReplay handles a recovered original before it can reach an
@@ -264,7 +81,7 @@ func (s *Service) journaledDetachedReplay(ctx context.Context, ix proto.Interact
 	}
 	// An original hook may reconnect before either startup pass. It has
 	// already released its turn and must never spend the continuation itself.
-	if !entry.live && entry.unansweredDetached() {
+	if !entry.Live && entry.UnansweredDetached() {
 		waiting, err := s.retainDetachedWaiting(ctx, entry)
 		if err == nil && waiting && !s.ownsDetachedWaiting(entry) {
 			// An original hook can arrive before either startup pass. Complete
@@ -340,14 +157,10 @@ func (s *Service) detachedOriginalReplay(ctx context.Context, ix proto.Interacti
 	if !ix.Resumable {
 		return false, nil
 	}
-	b := &s.approvals.detached
-	b.mu.Lock()
-	if err := s.loadDetachedGrantsLocked(ctx); err != nil {
-		b.mu.Unlock()
+	unused, err := s.approvals.detached.Has(ctx, s.store(), ix.ID)
+	if err != nil {
 		return false, err
 	}
-	_, unused := b.grants[ix.ID]
-	b.mu.Unlock()
 	if unused {
 		return true, nil
 	}
@@ -371,100 +184,18 @@ func (s *Service) detachedOriginalReplay(ctx context.Context, ix proto.Interacti
 	return status != "" && status != "pending", nil
 }
 
-// revokeDetachedGrant makes an interrupted or otherwise unsuccessful approval
-// unusable. It re-reads the durable book on every attempt so a previous failed
-// delete is really retried, not hidden by the in-memory cache. A newer occurrence
-// may reuse the interaction ID with a different call fingerprint; an older
-// journal must not revoke that newer grant. Legacy denied/expired/cancelled or
-// covered entries cannot have created a grant after their last update, while a
-// failed or unfinished entry still fails closed across the whole ID.
-func detachedGrantMatchesJournal(grant detachedGrant, entry approvalJournalEntry) bool {
-	if entry.Fingerprint == "" {
-		if !grant.CreatedAt.After(entry.UpdatedAt) {
-			return true
-		}
-		switch entry.Status {
-		case "denied", "expired", "cancelled", "covered":
-			return false
-		default:
-			return true
-		}
-	}
-	digest, ok := commandgate.StoredFingerprintDigest(grant.Fingerprint)
-	return ok && digest == entry.Fingerprint
+// revokeDetachedGrant is the root adapter for the book's fail-closed revocation
+// re-read; the journal occurrence match is the moved pure rule.
+func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvaldurable.JournalEntry) error {
+	return s.approvals.detached.Revoke(ctx, s.store(), entry.ID, func(fingerprint string, createdAt time.Time) bool {
+		return approvaldurable.DetachedGrantMatchesJournal(fingerprint, createdAt, entry.Fingerprint, entry.UpdatedAt, entry.Status)
+	})
 }
 
-func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvalJournalEntry) error {
-	b := &s.approvals.detached
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	id := entry.ID
-	var grants map[string]detachedGrant
-	if st := s.store(); st != nil {
-		if _, err := st.Setting(ctx, detachedGrantSetting, &grants); err != nil {
-			if b.loaded {
-				if grant, ok := b.grants[id]; ok && detachedGrantMatchesJournal(grant, entry) {
-					delete(b.grants, id)
-				}
-			}
-			return fmt.Errorf("read detached approval grant for revocation: %w", err)
-		}
-	} else {
-		if err := s.loadDetachedGrantsLocked(ctx); err != nil {
-			return err
-		}
-		grants = maps.Clone(b.grants)
-	}
-	if grants == nil {
-		grants = map[string]detachedGrant{}
-	}
-	grant, ok := grants[id]
-	if !ok {
-		if b.loaded {
-			delete(b.grants, id)
-		}
-		return nil
-	}
-	if !detachedGrantMatchesJournal(grant, entry) {
-		return nil
-	}
-	delete(grants, id)
-	if err := s.saveDetachedGrantsLocked(ctx, grants); err != nil {
-		if b.loaded {
-			if cached, exists := b.grants[id]; exists && detachedGrantMatchesJournal(cached, entry) {
-				delete(b.grants, id)
-			}
-		}
-		return fmt.Errorf("revoke detached approval grant: %w", err)
-	}
-	if b.loaded {
-		if cached, exists := b.grants[id]; exists && detachedGrantMatchesJournal(cached, entry) {
-			delete(b.grants, id)
-		}
-	}
-	return nil
-}
-
-// detachedContinuationPendingLocked reports whether the exact retry is still
-// available. s.approvals.detached.mu is held across the result handoff too, so a matching
-// call either consumes first (and the message becomes a no-retry notice) or the
-// continuation reaches the conversation first. New relays carry the journal's
-// canonical digest; legacy relays use their result timestamp as a conservative
-// cutoff instead of accepting any grant that later reused the ID.
+// detachedContinuationPendingLocked is the root adapter for the book's
+// continuation check; the caller holds the detached book lock across the handoff.
 func (s *Service) detachedContinuationPendingLocked(ctx context.Context, id, digest string, cutoff time.Time) (bool, error) {
-	if err := s.loadDetachedGrantsLocked(ctx); err != nil {
-		return false, err
-	}
-	grant, ok := s.approvals.detached.grants[id]
-	return ok && grant.ExpiresAt.After(time.Now()) && grant.matchesContinuation(digest, cutoff), nil
-}
-
-func (grant detachedGrant) matchesContinuation(digest string, cutoff time.Time) bool {
-	if digest != "" {
-		candidate, ok := commandgate.StoredFingerprintDigest(grant.Fingerprint)
-		return ok && candidate == digest
-	}
-	return !cutoff.IsZero() && !grant.CreatedAt.After(cutoff)
+	return s.approvals.detached.ContinuationPendingLocked(ctx, s.store(), id, digest, cutoff)
 }
 
 // A late release acknowledgement can arrive while the manager still has only
@@ -474,21 +205,21 @@ func (s *Service) detachedNodeEndAfterRelease(ctx context.Context, ix proto.Inte
 		return false, nil
 	}
 	entry, found, err := s.approvalJournalRecord(ctx, ix)
-	return found && entry.matchesStored(ix) &&
-		(entry.canResumeDetached(ix) || entry.Status == "applying" || entry.Result != ""), err
+	return found && entry.MatchesStored(ix) &&
+		(entry.CanResumeDetached(ix) || entry.Status == "applying" || entry.Result != ""), err
 }
 
 // prepareRestoredDetached runs before the validated pending card is visible.
 // Journaled commands use their retained deadline and late-decision path. Leave
 // terminal and unreconstructable journal entries to the startup finalizer.
-func (s *Service) prepareRestoredDetached(p *pending, stored proto.Interaction, entry approvalJournalEntry) bool {
+func (s *Service) prepareRestoredDetached(p *pending, stored proto.Interaction, entry approvaldurable.JournalEntry) bool {
 	if !p.ix.Detachable || entry.ID == "" {
 		return true
 	}
-	if !entry.matchesStored(stored) {
+	if !entry.MatchesStored(stored) {
 		return true // another pending occurrence reused the runtime ID
 	}
-	if !p.ix.CreatedAt.Equal(stored.CreatedAt) || !entry.canResumeDetached(stored) || !entry.WaitingUntil.After(time.Now()) {
+	if !p.ix.CreatedAt.Equal(stored.CreatedAt) || !entry.CanResumeDetached(stored) || !entry.WaitingUntil.After(time.Now()) {
 		return false
 	}
 	p.ix.ExpiresAt = stored.ExpiresAt
@@ -578,8 +309,10 @@ func (s *Service) waitDetachedCard(ctx context.Context, ix proto.Interaction) (p
 	return res, nil
 }
 
+// detachedWaitingResolution and detachedContinuationText are the root forwarders
+// of the approval wording rules in cardpolicy (#34788).
 func detachedWaitingResolution(id string) proto.Resolution {
-	return proto.Resolution{Dismiss: true, Pending: true, ApprovalID: id, Message: approvalops.WaitingText + " The command was not executed."}
+	return cardpolicy.WaitingResolution(id)
 }
 
 const detachedApprovalResultSummary = "Terminal"
@@ -587,11 +320,5 @@ const detachedApprovalResultSummary = "Terminal"
 // detachedContinuationText is the exact retry instruction. The approval journal
 // adds display metadata at relay delivery, outside these model-facing words.
 func detachedContinuationText(ix proto.Interaction, r proto.Resolution) string {
-	if r.EditedText != "" {
-		if displayInput, _, ok := commandgate.EditedToolInput(ix.ToolInput, ix.EditableText, r.EditedText); ok {
-			return fmt.Sprintf("The owner approved one retry of this exact tool call with edited text: %s. Nothing has run yet. Retry the same tool now with exactly this input: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", r.EditedText, displayInput)
-		}
-		return fmt.Sprintf("The owner approved one retry of this exact tool call with edited text: %s. Nothing has run yet. Retry the same tool now with exactly the original unmodified input so the approval gate applies the edited text automatically: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", r.EditedText, ix.ToolInput)
-	}
-	return fmt.Sprintf("The owner approved one retry of this exact tool call. Nothing has run yet. Retry the same tool now with exactly this input: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", ix.ToolInput)
+	return cardpolicy.DetachedContinuationText(ix, r)
 }

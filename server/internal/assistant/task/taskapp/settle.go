@@ -1287,16 +1287,6 @@ func FilterTaskRouteAgents(agents []proto.Session, restricted bool, liveOf func(
 	return live, last
 }
 
-// HasLivePeer reports whether any session in agents is not a ProvenStoppedRow.
-func HasLivePeer(agents []proto.Session) bool {
-	for _, c := range agents {
-		if !ProvenStoppedRow(c) {
-			return true
-		}
-	}
-	return false
-}
-
 // ReceiptResolution classifies how an interrupted receipt was resolved given its todo state.
 func ReceiptResolution(
 	loaded, hasRef, found, cancelled, rerouted, done, accepted, newAgentLinked, wentOn, workingAfter bool,

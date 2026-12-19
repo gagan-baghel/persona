@@ -423,5 +423,33 @@ describe("a terminal read by screen (#19343)", () => {
       feed = await opened("pane:w1:p3");
       expect(subscribes()[0].fit).toBeUndefined();
     });
+
+    it("suspends hidden screen redraws while hidden and flushes once when shown again", async () => {
+      hub.features = [];
+      localStorage.setItem("persona.terminal.watch", "1");
+      feed = await opened();
+      feed.setWrap(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(feed.snapshot().screen?.rows.length).toBeGreaterThan(0);
+
+      const snapshots: number[] = [];
+      const stop = feed.subscribe(() => snapshots.push(feed.snapshot().screen?.rows.length ?? 0));
+      feed.setShown(false);
+      snapshots.length = 0;
+
+      // Hidden screen updates must not schedule rAF screen reads or keep polling.
+      const callsBefore = vi.mocked(api).mock.calls.length;
+      feed.setWrap(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(snapshots).toHaveLength(0);
+      expect(vi.mocked(api).mock.calls.length).toBe(callsBefore);
+
+      // Showing the panel again resumes polling and flushes the deferred screen redraw.
+      feed.setShown(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(snapshots.length).toBeGreaterThanOrEqual(1);
+      expect(vi.mocked(api).mock.calls.length).toBeGreaterThan(callsBefore);
+      stop();
+    });
   });
 });

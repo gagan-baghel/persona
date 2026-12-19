@@ -67,7 +67,7 @@ func TestUpgradeCheckUsesExpectedStartupGenerations(t *testing.T) {
 		}
 		got, err := inspectUpgrade(ctx, home, rules, compatibility)
 		if got != want || (err == nil) != (want == directStart) {
-			t.Fatalf("%s with Hub=%d Manager=%d: %s, %v, want %s", declaration, hub, manager, got.code, err, want.code)
+			t.Fatalf("%s with Hub=%d Manager=%d: %s, %v, want %s", declaration, hub, manager, got.Code, err, want.Code)
 		}
 		return err
 	}
@@ -129,8 +129,8 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 	dir := filepath.Join(home, "update")
 	adoption := update.DevelopmentAdoptionPath(dir)
 	var out bytes.Buffer
-	ok, err := UpgradeCheck(t.Context(), &out)
-	if err != nil || !ok || strings.TrimSpace(out.String()) != directStart.code {
+	ok, err := UpgradeCheck(t.Context(), &out, false)
+	if err != nil || !ok || strings.TrimSpace(out.String()) != directStart.Code {
 		t.Fatalf("empty installation check = %q, %t, %v", &out, ok, err)
 	}
 	receipt := update.Pending{ToBuild: 2, InstallComplete: true, Development: &update.DevelopmentCandidate{}}
@@ -142,8 +142,8 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	ok, err = UpgradeCheck(t.Context(), &out)
-	if err != nil || ok || !strings.HasPrefix(out.String(), blockedRecovery.code) || !strings.Contains(out.String(), adoption) {
+	ok, err = UpgradeCheck(t.Context(), &out, false)
+	if err != nil || ok || !strings.HasPrefix(out.String(), blockedRecovery.Code) || !strings.Contains(out.String(), adoption) {
 		t.Fatalf("deploy candidate check = %q, %t, %v", &out, ok, err)
 	}
 	binary := filepath.Join(home, "candidate")
@@ -151,7 +151,7 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 		AdmitDirectSwitch(t.Context(), binary),
 		admitEdgeSwitch(t.Context(), dir, hubedge.Msg{Kind: hubedge.KindDeploy, Binary: binary}),
 	} {
-		if err == nil || !strings.HasPrefix(err.Error(), blockedRecovery.code) || !strings.Contains(err.Error(), adoption) {
+		if err == nil || !strings.HasPrefix(err.Error(), blockedRecovery.Code) || !strings.Contains(err.Error(), adoption) {
 			t.Fatalf("switch attempted to run a candidate while adoption was unfinished: %v", err)
 		}
 	}
@@ -184,7 +184,7 @@ func TestUpgradeCheckLeavesFreshDatabaseEmpty(t *testing.T) {
 	}
 	verdict, err := inspectUpgrade(t.Context(), t.TempDir(), declaration, compatibility)
 	if err != nil || verdict != directStart {
-		t.Fatalf("first use of an empty database: %s, %v", verdict.code, err)
+		t.Fatalf("first use of an empty database: %s, %v", verdict.Code, err)
 	}
 	hub, err := db.Attach(t.Context(), url, db.HubSet)
 	if err != nil {
@@ -216,14 +216,14 @@ printf '%s\n' '{"format":1,"checks":[]}'
 	}
 	candidate := &update.Published{Manifest: &update.Manifest{Build: 202611021700, HubPreflight: declaration}}
 	result := h.upd.candidatePreflight(t.Context(), candidate, path)
-	if !result.plan.Empty() || result.problem != "upgrade_check_unavailable" || len(result.checks) != 1 || result.checks[0].Code != proto.HubUpgradeCodeCheckRequired {
+	if !result.Plan().Empty() || result.Problem() != "upgrade_check_unavailable" || len(result.Checks()) != 1 || result.Checks()[0].Code != proto.HubUpgradeCodeCheckRequired {
 		t.Fatalf("baseline release bypassed candidate verification: %+v", result)
 	}
 	verified := strings.Replace(script, `"checks":[]`, `"checks":[],"checked_database_writes":true`, 1)
 	if err := os.WriteFile(path, []byte(verified), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if result := h.upd.candidatePreflight(t.Context(), candidate, path); !result.plan.Empty() || len(result.checks) != 0 || result.problem != "" {
+	if result := h.upd.candidatePreflight(t.Context(), candidate, path); !result.Plan().Empty() || len(result.Checks()) != 0 || result.Problem() != "" {
 		t.Fatalf("candidate proof at generation one: %+v", result)
 	}
 }
@@ -241,6 +241,6 @@ func TestUpgradeCheckBlocksContractMigrationDDL(t *testing.T) {
 	verdict, err := inspectUpgradeWithContract(t.Context(), t.TempDir(), declaration, db.CurrentCompatibility, contractCheck)
 	var msg *i18n.Message
 	if verdict != incompatibleStart || !errors.As(err, &msg) || msg.Key != "upgrade-recovery.check_contract_ddl" {
-		t.Fatalf("contract DDL verdict = %s (%v), want incompatible with upgrade-recovery.check_contract_ddl", verdict.code, err)
+		t.Fatalf("contract DDL verdict = %s (%v), want incompatible with upgrade-recovery.check_contract_ddl", verdict.Code, err)
 	}
 }

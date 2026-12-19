@@ -9,6 +9,8 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/subscriptions"
 )
 
@@ -154,5 +156,20 @@ func TestInboxVisibilitySelectedIMessageCannotEnableAI(t *testing.T) {
 	code, out := call(t, h.routes(), "PUT", "/api/v1/imessage/settings", h.cfg.Token, `{"ai":true}`)
 	if code != http.StatusConflict || h.imessageSurface().AI() {
 		t.Fatalf("selected unsupported iMessage enablement: code=%d AI=%v response=%v", code, h.imessageSurface().AI(), out)
+	}
+}
+
+func TestExtensionDisplayName(t *testing.T) {
+	h := newTestManager(t)
+	h.extensions = &extensions{h: h, reg: extension.NewRegistry(t.TempDir(), nil, nil, 0)}
+	dir := agentSkillsPackage(t, "work-context-helper")
+	if _, err := h.extensions.reg.AddDev(dir, nil, nil); err != nil {
+		t.Fatalf("AddDev: %v", err)
+	}
+	if got := h.ExtensionDisplayName("work-context-helper", i18n.En); got == "" {
+		t.Fatalf("ExtensionDisplayName(installed) = %q, want non-empty manifest name", got)
+	}
+	if got := h.ExtensionDisplayName("nonexistent-ext", i18n.En); got != "" {
+		t.Fatalf("ExtensionDisplayName(unknown) = %q, want empty", got)
 	}
 }

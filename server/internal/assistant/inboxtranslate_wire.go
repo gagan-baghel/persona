@@ -70,6 +70,9 @@ type translateJob struct {
 func (s *Service) translateInbox(ctx context.Context) {
 	// Like triageInbox: the pass outlives the caller, since a pull to refresh answers before it is done.
 	ctx = context.WithoutCancel(ctx)
+	if v, _ := s.settingsLastGood(ctx); !inboxTranslateEnabledOf(v) {
+		return // automatic translation is off; POST /translate/mail still works
+	}
 	cfg := s.inboxConfig(ctx)
 	targets := cfg.Translate
 	if len(targets) == 0 {
@@ -107,6 +110,9 @@ func (s *Service) translateInbox(ctx context.Context) {
 		for _, j := range jobs {
 			if ctx.Err() != nil {
 				return
+			}
+			if v, _ := s.settingsLastGood(ctx); !inboxTranslateEnabledOf(v) {
+				return // switched off while this pass was queued: the remaining jobs wait
 			}
 			allowed, visibilityErr := s.inboxVisibilityModelAllowed(ctx, j.it)
 			if visibilityErr != nil {

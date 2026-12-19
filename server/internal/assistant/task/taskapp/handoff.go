@@ -571,7 +571,7 @@ func shortSummaryHash(s string) string {
 }
 
 // ValidateHandoffRouteInput checks the HTTP body invariants for POST /api/v1/inbox/{id}/handoff.
-func ValidateHandoffRouteInput(hasSession bool, machineID, sessionID, kind, text string) error {
+func ValidateHandoffRouteInput(hasSession bool, machineID, sessionID, kind, text string, hasImages bool) error {
 	if hasSession {
 		switch {
 		case strings.TrimSpace(machineID) == "" || strings.TrimSpace(sessionID) == "":
@@ -580,10 +580,12 @@ func ValidateHandoffRouteInput(hasSession bool, machineID, sessionID, kind, text
 			return i18n.ErrEnglish("inbox-errors.handoff_kind")
 		case strings.TrimSpace(text) != "":
 			return i18n.ErrEnglish("inbox-errors.handoff_record_text")
+		case hasImages:
+			return i18n.ErrEnglish("inbox-errors.handoff_record_images")
 		}
 		return nil
 	}
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" && !hasImages {
 		return i18n.ErrEnglish("inbox-errors.text_required")
 	}
 	return nil

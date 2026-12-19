@@ -31,17 +31,18 @@ const (
 // key. RelayText and Answer are kept so a manager restart retries exactly the words the owner approved, not a newly
 // localized rendering of them.
 type decisionAnswerReceipt struct {
-	Choice        string `json:"choice"`
-	Response      string `json:"response,omitempty"`
-	RelayText     string `json:"relay_text"`
-	Answer        string `json:"answer"`
-	SourceReason  string `json:"source_reason,omitempty"`
-	SourceMessage string `json:"source_message,omitempty"`
-	SourceMachine string `json:"source_machine,omitempty"`
-	SourceSession string `json:"source_session,omitempty"`
-	FeedItemID    string `json:"feed_item_id,omitempty"`
-	Delivery      string `json:"delivery"`
-	LastError     string `json:"last_error,omitempty"`
+	SuccessorRuntime string `json:"successor_runtime,omitempty"`
+	Choice           string `json:"choice"`
+	Response         string `json:"response,omitempty"`
+	RelayText        string `json:"relay_text"`
+	Answer           string `json:"answer"`
+	SourceReason     string `json:"source_reason,omitempty"`
+	SourceMessage    string `json:"source_message,omitempty"`
+	SourceMachine    string `json:"source_machine,omitempty"`
+	SourceSession    string `json:"source_session,omitempty"`
+	FeedItemID       string `json:"feed_item_id,omitempty"`
+	Delivery         string `json:"delivery"`
+	LastError        string `json:"last_error,omitempty"`
 	// NeedsReconcile means the previous transport outcome may have reached the Agent. Replays must ask echo_status
 	// before sending again; an unknown echo result leaves the answer pending rather than risking duplicate input.
 	NeedsReconcile bool      `json:"needs_reconcile,omitempty"`
@@ -292,6 +293,7 @@ func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t T
 	receipt := &decisionAnswerReceipt{Choice: row.Choice, RelayText: relayText, Answer: answer,
 		SourceReason: row.Reason, SourceMessage: row.SourceMessage, SourceMachine: row.SourceMachine, SourceSession: row.SourceSession,
 		Delivery: decisionAnswerPending, UpdatedAt: at, Attestation: s.attestationForAnswer(ctx, cur, a, answer, row.ID)}
+	receipt.SuccessorRuntime, _ = ctx.Value(successorRuntimeKey{}).(string)
 	// Reserve before the receipt becomes visible to a sweep or a retry.
 	key := decisionAnswerSendKey(id, a.AskedAt)
 	if !s.beginDecisionAnswerSend(key) {
@@ -348,6 +350,8 @@ func (s *Service) deliverDecisionAnswerOnce(ctx context.Context, id string, aske
 		return s.finishAcceptanceAttestation(ctx, id, askedAt, a, receipt)
 	}
 	sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
+	// Only the original recorded answer selects a successor, even on a later retry.
+	sendCtx = context.WithValue(sendCtx, successorRuntimeKey{}, receipt.SuccessorRuntime)
 	var item FeedItem
 	var sendErr error
 	if receipt.Answer == "" {

@@ -196,8 +196,9 @@ func TestChannelRunIsNotHeldByANoWaitQuestion(t *testing.T) {
 		{"a message_send card restored without prepared state", []proto.Interaction{send}, &pending{ix: send, prepared: nil}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, sent, r := queuedRunHub(t, "")
-			f := s.hub.(*pagedHub).Hub.(*fakeHub)
+			s, h, sent, r, _ := endedRunHub(t)
+			h.items = append(h.items, proto.Item{ID: "a4", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "done"})
+			f := h.Hub.(*fakeHub)
 			f.mu.Lock()
 			f.hubCards = c.cards
 			f.mu.Unlock()

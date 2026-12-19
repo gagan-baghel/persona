@@ -651,6 +651,42 @@ func TestNeverNotedChatIsNotToldByAnotherComputersAssistantRow(t *testing.T) {
 	})
 }
 
+func TestDeletedConversationLookupUsesOriginMachine(t *testing.T) {
+	ctx := context.Background()
+	database := todoTestDB(t)
+	e := newTodoEnv(t, database)
+	setSettings(t, e.s, func(v *Settings) { v.MachineID, v.Main = "server", "conv1" })
+	row := func(machine, id, space string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"machine_id":%q,"session_id":%q,"space":%q}`, machine, id, space))
+	}
+	for _, id := range []string{"conv_gone", "conv_backfill_gone"} {
+		e.s.originSet(ctx, "studio", id, OriginLarkAgent, "", "")
+		if err := database.PutConversationDeletion(ctx, "studio", id, row("studio", id, "qa-notes")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A different primary tombstone must not answer for a conversation routed to its origin computer.
+	if err := database.PutConversationDeletion(ctx, "server", "conv_gone", row("server", "conv_gone", "qa-other")); err != nil {
+		t.Fatal(err)
+	}
+	got := e.s.conversationSpaces(ctx, []string{"conv_gone"})["conv_gone"]
+	if !got.known || got.space != "qa-notes" {
+		t.Fatalf("realtime deletion lookup = %+v, want the origin tombstone in qa-notes", got)
+	}
+	if _, err := e.s.createTaskTodo(ctx, "Synthetic deleted origin", "", "conv_backfill_gone", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.s.spaceBackfillScan(ctx, e.s.settings(ctx))
+	e.s.waitSpaceBackfillScan()
+	b := &e.s.spaceFill
+	b.mu.Lock()
+	state := b.state["conv_backfill_gone"]
+	b.mu.Unlock()
+	if state != 0 || slices.Contains(e.s.spaceBackfillKept(), "conv_backfill_gone") {
+		t.Fatalf("backfill took a conversation whose origin tombstone exists: state=%d", state)
+	}
+}
+
 // The backfill of the spaces of conversations never noted (conversation_space_backfill.go, #10941) as the owner meets
 // it: its read of every to-do's conversations holds up no write of the owner's, and a conversation is given up as
 // gone only once every computer that may have its transcript was on and listed it not. The names are made up.

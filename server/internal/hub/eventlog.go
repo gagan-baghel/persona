@@ -200,7 +200,7 @@ func (h *Hub) loadEventLog(ctx context.Context) {
 				err := json.Unmarshal(e.Body, &envelope)
 				if err == nil && envelope.Type == string(proto.HubUpdateEventType) {
 					var redacted []byte
-					redacted, err = envelope.redacted(h.userLang())
+					redacted, err = redactUpdateEnvelope(envelope, h.userLang())
 					if err == nil {
 						e.Body = stampEvent(redacted, e.Seq)
 					}

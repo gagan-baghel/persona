@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
@@ -68,7 +70,7 @@ func engineHistoryOf(ctx context.Context) ([]proto.EngineLeg, bool) {
 
 // isSwitchEngine reports whether engine participates in terminal Agent cross-engine switching.
 func isSwitchEngine(engine string) bool {
-	return engine == "claude" || engine == "codex" || engine == agyAgent
+	return agentexec.SupportsEngineSwitch(agentexec.Family(engine))
 }
 
 // agentEngine is the engine a live agent runs: "claude", "codex", or "agy"; "" for any other.
@@ -132,7 +134,26 @@ func (n *Node) launcherEngine(ctx context.Context, launcher string) (string, err
 			return "", refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s belongs to a runtime", launcher), nil)
 		}
 	}
-	return n.launcherModelsAgent(ctx, launcher, ""), nil
+	plan, err := n.resolveInteractivePlan(ctx, launcher)
+	if err != nil {
+		return "", err
+	}
+	return string(plan.Adapter.Family), nil
+}
+
+// resolveInteractivePlan classifies an interactive terminal launcher through
+// agentexec.Rules.Resolve. The node keeps its full interactive evidence chain
+// (launcherModelsAgent: explicit type, built-in names, a managed row, work-agent
+// kind, the Codex/runtime catalog, the cached probe, then the Claude default) as
+// the probe, so its precedence and its never-fail Claude fallback are unchanged;
+// agentexec owns the purpose and the adapter key the start path converges on.
+func (n *Node) resolveInteractivePlan(ctx context.Context, launcher string) (agentexec.LaunchPlan, error) {
+	rules := agentexec.Rules{
+		Probe: func(ctx context.Context, _ agentexec.LaunchPurpose, l proto.Launcher) (agentexec.AdapterKey, error) {
+			return agentexec.AsAdapterKey(agentexec.Family(n.launcherModelsAgent(ctx, l.Name, ""))), nil
+		},
+	}
+	return rules.Resolve(ctx, agentexec.LaunchRequest{Purpose: agentexec.InteractiveSession, Launcher: proto.Launcher{Name: launcher}})
 }
 
 // enginePlan is what carrying out a switch to the other engine needs, all of it worked out before the agent is quit.
@@ -484,31 +505,6 @@ func handoffSpans(legs []proto.EngineLeg, after int, cur, from string) []handoff
 	return append(out, handoffSpan{SessionID: cur, Agent: from, After: prev})
 }
 
-// engineMode is the permission mode engine to starts in, from mode, the one the session runs in now: plan stays plan
-// on Claude Code and Codex (and becomes interactive "default" on Antigravity so a read-only session never silently
-// escalates to bypassPermissions); bypassPermissions goes to Codex and Antigravity; acceptEdits/auto go to Antigravity;
-// the rest is the launcher's own.
-func engineMode(to, mode string) string {
-	if to == agyAgent {
-		switch mode {
-		case proto.ModeBypass, "acceptEdits", "auto":
-			return mode
-		case "plan", "default":
-			return "default"
-		}
-		return ""
-	}
-	switch mode {
-	case "plan":
-		return mode
-	case proto.ModeBypass:
-		if to == "codex" {
-			return mode
-		}
-	}
-	return ""
-}
-
 // applyEngineSwitch carries out session id's pending switch ps to the other engine before the user's message is typed,
 // inside send's turn (pane: the agent's; from: the engine it runs). handled false leaves the message to go as always:
 // a switch that no longer applies (too old, on that engine already) is dropped, one of a busy agent waits. handled
@@ -561,7 +557,7 @@ func (n *Node) applyEngineSwitch(ctx context.Context, id, pane, from string, ps 
 		r, back = n.resumeWith(id, sendOpts{}), n.ranExecution(id, prev)
 		modeNow = r.mode
 	}
-	mode := engineMode(ps.Agent, modeNow)
+	mode := secgate.EngineSwitchMode(ps.Agent, modeNow, prev.DispatchReadonly)
 	// The last look before the first Ctrl+C: the checks took a while, and a turn may have started, a dialog come up or
 	// someone typed at the computer meanwhile.
 	if why := n.engineBusy(ctx, id, from); why != "" {
@@ -572,7 +568,7 @@ func (n *Node) applyEngineSwitch(ctx context.Context, id, pane, from string, ps 
 		return true, err
 	}
 	row := proto.Session{SessionID: id, Cwd: plan.cwd, Launcher: ps.Launcher, Agent: ps.Agent, Status: proto.StatusIdle, Starting: true,
-		StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: plan.a.WorkspaceID, PendingSwitch: &ps}
+		StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: plan.a.WorkspaceID, SessionPending: &proto.SessionPending{PendingSwitch: &ps}}
 	row.SetEngineHistory(plan.legs)
 	if !n.switches().begin(id, row) {
 		n.logf("session %s: switch to %s refused: another one is under way", id, engineName(ps.Agent))
@@ -726,7 +722,7 @@ func (n *Node) startEngine(ctx context.Context, c *engineCarry, h *pendingHandof
 	began := time.Now()
 	id, err := p.parked, error(nil)
 	fresh := p.fresh
-	fresh.TaskInstructions = c.prev.TaskInstructions
+	fresh.TaskInstructions, fresh.EnforceReadonly = c.prev.TaskInstructions, c.prev.DispatchReadonly
 	switch {
 	case p.to == agyAgent:
 		launch, lerr := n.launcherFor(n.startKind(sctx))
@@ -794,8 +790,10 @@ func (n *Node) resumeParked(ctx context.Context, c *engineCarry, cwd, prompt str
 	var err error
 	if p.to == "claude" {
 		if err = n.openElsewhereRefusal(p.parked); err == nil {
+			resume := p.resume
+			resume.EnforceReadonly = c.prev.DispatchReadonly
 			var s *proto.Session
-			s, err = n.start(ctx, cwd, ps.Launcher, prompt, p.parked, p.a.WorkspaceID, c.mode, ps.Effort, "", "", "claude", p.resume)
+			s, err = n.start(ctx, cwd, ps.Launcher, prompt, p.parked, p.a.WorkspaceID, c.mode, ps.Effort, "", "", "claude", resume)
 			if err == nil && s.PaneID != p.a.PaneID {
 				// it came up somewhere else meanwhile: start found it running and typed nothing
 				err = fmt.Errorf("session %s runs in %s", p.parked, s.PaneID)
@@ -962,7 +960,7 @@ func (n *Node) resumeParkedCodex(ctx context.Context, c *engineCarry, prompt str
 	}
 	codexResumes.Delete(id)
 	st := sessionState{Pane: p.a.PaneID, Launcher: ps.Launcher, Cwd: p.parkedCwd, StartedAt: time.Now().UTC(), Model: p.resume.Model,
-		ModelEffort: p.resume.Effort, EngineHistory: c.legs, TaskInstructions: prev.TaskInstructions, TaskInstructionChannel: prev.TaskInstructionChannel}
+		ModelEffort: p.resume.Effort, EngineHistory: c.legs, DispatchReadonly: c.prev.DispatchReadonly || prev.DispatchReadonly, TaskInstructions: prev.TaskInstructions, TaskInstructionChannel: prev.TaskInstructionChannel}
 	if had && !prev.StartedAt.IsZero() {
 		st.StartedAt = prev.StartedAt
 	}
@@ -1055,7 +1053,7 @@ func (n *Node) engineSwitched(ctx context.Context, c *engineCarry, newID string)
 func (n *Node) engineSwitchedTo(ctx context.Context, c *engineCarry, newID string, old bool) {
 	p := c.plan
 	recorded := n.state.update(newID, func(v *sessionState) bool {
-		v.EngineHistory, v.PendingSwitch = slices.Clone(c.legs), nil
+		v.EngineHistory, v.PendingSwitch, v.DispatchReadonly = slices.Clone(c.legs), nil, v.DispatchReadonly || c.prev.DispatchReadonly
 		if p.to == "codex" && c.ps.Model != "" && v.Model == "" {
 			v.Model = c.ps.Model // what a Resume of it runs (resumeOtherWith)
 		}
@@ -1067,7 +1065,7 @@ func (n *Node) engineSwitchedTo(ctx context.Context, c *engineCarry, newID strin
 	if !recorded {
 		// A session Persona has no record of (a parked Codex thread started elsewhere, a late thread): one now, or the
 		// conversation's chain would end at the session switched away from and both be rows.
-		st := sessionState{Pane: p.a.PaneID, Launcher: c.ps.Launcher, Cwd: p.cwd, StartedAt: time.Now().UTC(), EngineHistory: slices.Clone(c.legs)}
+		st := sessionState{Pane: p.a.PaneID, Launcher: c.ps.Launcher, Cwd: p.cwd, StartedAt: time.Now().UTC(), EngineHistory: slices.Clone(c.legs), DispatchReadonly: c.prev.DispatchReadonly}
 		if newID == p.parked {
 			st.Cwd = p.parkedCwd
 		}
@@ -1159,7 +1157,8 @@ func (h *pendingHandoff) message(message string) string {
 // hand) is listed whatever names it.
 func parkedRow(s *proto.Session) bool {
 	if s.Starting {
-		return s.PendingSwitch != nil && s.PendingSwitch.Agent != ""
+		ps := s.PendingSwitchValue()
+		return ps != nil && ps.Agent != ""
 	}
 	if s.PaneID != "" {
 		return false

@@ -8,7 +8,11 @@ import {
   navigationCrumb,
   osOf,
   requestCrumb,
+  opCrumb,
+  reportBoundary,
+  reportError,
   setReporterForTest,
+  setSdkReporter,
   parseStack,
   pathPattern,
   QUEUE_KEY,
@@ -152,6 +156,19 @@ describe("ErrorReporter", () => {
     expect(rep.exceptions?.[0]).toMatchObject({ type: "Error", value: "boom", frames: [{ file: "/assets/index-abc.js", in_app: true }] });
     expect(rep.breadcrumbs).toEqual([{ time: "2026-11-06T09:00:00.000Z", category: "navigation", message: "settings", level: "info" }]);
     expect(rep.release).toBeUndefined();
+  });
+  it("tags a report with the running operation, only in its own shapes", () => {
+    let ctx: Record<string, string> | null = { op: "chat.send", trace: "4bf92f3577b34da6", page: "mac-1" };
+    const { r } = setup({ context: () => ctx });
+    r.capture(err("one"), { mechanism: "onerror" });
+    ctx = { op: "Send to Alice", trace: "4bf92f3577b34da6a3ce929d0e0e4736" };
+    r.capture(err("two"));
+    ctx = null;
+    r.capture(err("three"));
+    const [one, two, three] = r.pending();
+    expect(one.tags).toEqual({ op: "chat.send", trace: "4bf92f3577b34da6", mechanism: "onerror" });
+    expect(two.tags).toBeUndefined();
+    expect(three.tags).toBeUndefined();
   });
   it("keeps the last 30 breadcrumbs", () => {
     const { r } = setup();
@@ -364,5 +381,33 @@ describe("the page's breadcrumbs", () => {
       ["http", "GET /machines/:id/files 502", "error"],
       ["http", "POST /todos network", "error"],
     ]);
+  });
+});
+
+describe("while the Sentry SDK runs", () => {
+  it("hands it the page's errors, boundaries and operations once, and keeps a frozen page in the error reports", () => {
+    const { r } = setup();
+    setReporterForTest(r);
+    r.setFeatures(["error_reports"]);
+    const captured: { message: string; how: unknown }[] = [];
+    const crumbs: string[] = [];
+    setSdkReporter({
+      capture: (e, how) => captured.push({ message: (e as Error).message, how }),
+      crumb: (category, message, level) => crumbs.push(`${category} ${message} ${level}`),
+    });
+    reportError(err("boom"), "onerror");
+    reportBoundary(err("render"), "app", false, "at Composer");
+    opCrumb("chat.send", "failed");
+    expect(reportFreeze({ durationMs: 5234, mechanism: "long-animation-frame", frames: [] })).toBe(true);
+    setSdkReporter(null);
+    reportError(err("after"), "onerror");
+    setReporterForTest(null);
+
+    expect(captured).toEqual([
+      { message: "boom", how: { mechanism: "onerror" } },
+      { message: "render", how: { level: "fatal", mechanism: "app", componentStack: "at Composer" } },
+    ]);
+    expect(crumbs).toEqual(["ui.op chat.send failed warning"]);
+    expect(r.pending().map((p) => (p.kind === "anr" ? "anr" : p.message))).toEqual(["anr", "Error: after"]);
   });
 });

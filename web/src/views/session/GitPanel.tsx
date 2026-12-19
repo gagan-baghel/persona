@@ -3,22 +3,8 @@
 // per-file diffs.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText, isAbort } from "../../lib/api";
-import {
-  diffTotals,
-  dirName,
-  fileName,
-  gitLetter,
-  hasUnstaged,
-  isStaged,
-  refNames,
-  splitDiff,
-  syncBadge,
-  type GitCommit,
-  type GitDiff,
-  type GitFile,
-  type GitShow,
-  type GitStatus,
-} from "../../lib/files";
+import { dirName, fileName, type GitCommit, type GitDiff, type GitFile, type GitShow, type GitStatus } from "../../lib/files";
+import { diffTotals, gitLetter, hasUnstaged, isStaged, refNames, splitDiff, syncBadge } from "../../lib/file-panels";
 import { shortPath } from "../../lib/format";
 import { When } from "../../ui/When";
 import { useStore } from "../../lib/store";

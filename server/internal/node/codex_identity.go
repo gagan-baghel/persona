@@ -77,22 +77,11 @@ func (n *Node) computeCodexBlocked(id string) bool {
 	blocked := slices.Contains(r.config.BlockedIDs, id)
 	src, known := r.threads[id]
 	sameHome := src.home == r.config.LegacyHome
-	otherFile := r.claudeIDs[id]
 	r.mu.Unlock()
 	if blocked {
 		return true
 	}
-	if !known || !sameHome || src.thread != id {
-		return false
-	}
-	n.mu.Lock()
-	a, live := n.agents[id]
-	path := n.paths[id]
-	n.mu.Unlock()
-	if !otherFile && !(live && a.Agent != "codex") && !strings.Contains(path, "/projects/") {
-		return false
-	}
-	if n.ownedAssistantSource(id) {
+	if !known || !sameHome || src.thread != id || !n.otherProduct(id) {
 		return false
 	}
 	r.mu.Lock()
@@ -102,6 +91,19 @@ func (n *Node) computeCodexBlocked(id string) bool {
 	r.mu.Unlock()
 	n.rememberCodex()
 	return true
+}
+
+// otherProduct says whether id is a session of another product on this machine (its transcript, or its live pane) and
+// not a thread of the assistant's own. A pane bound to one does not make it a Codex thread (codexPaneIdentity).
+func (n *Node) otherProduct(id string) bool {
+	n.codices.mu.Lock()
+	file := n.codices.claudeIDs[id]
+	n.codices.mu.Unlock()
+	n.mu.Lock()
+	a, live := n.agents[id]
+	path := n.paths[id]
+	n.mu.Unlock()
+	return (file || (live && a.Agent != "codex") || strings.Contains(path, "/projects/")) && !n.ownedAssistantSource(id)
 }
 
 func markCodexConflict(s *proto.Session) {

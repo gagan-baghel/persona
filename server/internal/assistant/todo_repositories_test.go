@@ -192,11 +192,7 @@ func TestTodoRepositoryToolsExposeLinkRoles(t *testing.T) {
 }
 
 func TestTodoRepositoryAgentReportsUseUnifiedStore(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f := newQuietServiceOn(t, repositorystore.New(database))
 	todo := agentTask(t, s, f)
 	text := "Opened https://github.com/example/web/pull/7 and https://github.com/example/web/pull/8; https://gitlab.example.com/team/api/-/merge_requests/7"
@@ -235,11 +231,7 @@ func TestTodoRepositoryAgentReportsUseUnifiedStore(t *testing.T) {
 }
 
 func TestAgentRepositoryToolsStayOnTheirOwnTodo(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	e := newTodoEnv(t, database)
 	e.f.setSessions("box", proto.Session{SessionID: "linked"}, proto.Session{SessionID: "idle"})
 	own, other := e.create("Related work").ID, e.create("Other work").ID
@@ -271,11 +263,7 @@ func TestAgentRepositoryToolsStayOnTheirOwnTodo(t *testing.T) {
 }
 
 func TestTodoRepositoryReportsNotifyWithoutChangingLegacyProgress(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f := newQuietServiceOn(t, repositorystore.New(database))
 	todo := agentTask(t, s, f)
 	first := "https://github.com/example/web/pull/7"
@@ -313,11 +301,7 @@ func TestTodoRepositoryReportsNotifyWithoutChangingLegacyProgress(t *testing.T) 
 }
 
 func TestTodoRepositoryLegacyPRsImportOnceBeforeFirstEdit(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	todo, err := s.createPlainTodo(t.Context(), "Historic work", "", db.TodoEdit{})
 	if err != nil {
@@ -373,11 +357,7 @@ func TestTodoRepositoryLegacyPRsImportOnceBeforeFirstEdit(t *testing.T) {
 }
 
 func TestTodoRepositoryEmptyTodoNeedsNoCatalog(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	todo, err := s.createPlainTodo(t.Context(), "Plain work", "", db.TodoEdit{})
 	if err != nil {

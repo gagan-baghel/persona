@@ -166,7 +166,10 @@ struct TodoCalendarTests {
         let both = TodoCalendar.axis(days: days, todos: todos + [entry("d", at(10, 16, 30)), entry("e", at(10, 16, 40))],
                                      now: at(9, 16, 5), metrics: web, calendar: cal)
         let shared = both.part(hour: 16)!
-        #expect(shared.height == 6 + 26 * 4 + 10)
+        // Typed in steps outside #expect: Xcode 26.0's Swift spends seconds on literal chains that mix * into + (#34374).
+        let fourLines: Double = 26 * 4
+        let sharedHeight: Double = 6 + fourLines + 10
+        #expect(shared.height == sharedHeight)
         #expect(both.now == shared.top + 3 + 52 + 5)
         #expect(both.lines[1].map { $0.top - shared.top } == [65, 91])
         // the moment's hour with nothing in it: never folded, the line where it falls

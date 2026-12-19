@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"net"
@@ -268,6 +270,41 @@ func openProject(dir string) (*devProject, error) {
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
+// goBuildPackage selects the package pattern `go build` compiles. The default
+// "." builds a root command package. A bundled extension may instead keep its
+// root as an importable library (the composition root and the built-in
+// subcommand share its embedded manifest and Program) and place the executable
+// under cmd/<manifest.id>. Building "." for such a root only writes a static
+// archive, not the runnable program the manifest command points at, so build
+// that command package. The layout must keep one manifest/program for both
+// bundled and independent builds (server/extensions/AGENTS.md).
+func (p *devProject) goBuildPackage() string {
+	cmdDir := filepath.Join(p.dir, "cmd", p.manifest.ID)
+	if st, err := os.Stat(cmdDir); err == nil && st.IsDir() && !p.rootIsMainPackage() {
+		return "./cmd/" + p.manifest.ID
+	}
+	return "."
+}
+
+// rootIsMainPackage reports whether a non-test Go file directly in the
+// extension root declares package main.
+func (p *devProject) rootIsMainPackage() bool {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.dir, e.Name()), nil, parser.PackageClauseOnly)
+		if err == nil && f.Name.Name == "main" {
+			return true
+		}
+	}
+	return false
+}
+
 // goModule: dir is in a Go module, its own or a repository's whose go.mod is further up (the extension repositories
 // keep one go.mod at the root for every extensions/<id>/).
 func goModule(dir string) bool {
@@ -311,7 +348,7 @@ func (p *devProject) build(ctx context.Context, platform string, stderr io.Write
 	goos, goarch, _ := strings.Cut(platform, "-")
 	var cmd *exec.Cmd
 	if p.kind == "go" {
-		cmd = exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-trimpath", "-ldflags", "-s -w", "-o", out, ".")
+		cmd = exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-trimpath", "-ldflags", "-s -w", "-o", out, p.goBuildPackage())
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	} else {
 		arch := map[string]string{"amd64": "x64", "arm64": "arm64"}[goarch]

@@ -8,7 +8,7 @@ import type { Item } from "../../lib/types";
 
 // count how often Answer draws its menu, the first thing it renders, and what it hands the reply bar
 const drawn = vi.fn();
-vi.mock("./MessageActions", () => ({
+vi.mock("../shell/chat/MessageActions", () => ({
   MessageActions: ({ children, ...props }: { children: ReactNode; bar?: boolean; usage?: string; usageMs?: number }) => {
     drawn(props);
     return <>{children}</>;

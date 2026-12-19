@@ -381,6 +381,9 @@ func (r *Registry) SaveConfigPreserving(ctx context.Context, id string, raw json
 			return nil, err
 		}
 		if want != nil && (r.MeetingTranscription == nil || !program.SpeechAllowed()) {
+			if program.PendingSpeechPermission() {
+				return nil, ErrPendingPermissions
+			}
 			return nil, ErrSettingsMoved
 		}
 	}
@@ -726,6 +729,9 @@ func (r *Registry) Secrets(ctx context.Context, id string) (map[string]string, e
 	if p == nil {
 		return nil, nil
 	}
+	if p.PendingSpeechPermission() {
+		return nil, ErrPendingPermissions
+	}
 	if !p.SpeechAllowed() || p.SpeechProvider() != nil && epoch%2 != 0 {
 		return nil, ErrSettingsMoved
 	}
@@ -762,6 +768,9 @@ func (r *Registry) Secrets(ctx context.Context, id string) (map[string]string, e
 	}
 	if p.SpeechProvider() != nil {
 		live, latest := r.SnapshotExactWithSettingsEpoch(id)
+		if live.PendingSpeechPermission() {
+			return nil, ErrPendingPermissions
+		}
 		if epoch != latest || live == nil || !live.SpeechAllowed() || !p.sameProvider(live) {
 			return nil, ErrSettingsMoved
 		}
@@ -830,6 +839,9 @@ func (r *Registry) MissingWithReadError(ctx context.Context, p *Extension) ([]st
 // ErrSettingsMoved: the settings changed while a change of them was being checked (settings_check); nothing saved.
 var ErrSettingsMoved = i18n.Err("extension-status.settings_moved")
 
+// ErrPendingPermissions: an updated built-in extension is waiting for the owner to approve expanded permissions.
+var ErrPendingPermissions = i18n.Err("extension-status.pending_permissions")
+
 // checkConfigSettings checks exactly the post-cleanup state: no removed entry secret and no credential whose bound
 // address is changing is given to the extension together with the proposed configuration.
 func (r *Registry) checkConfigSettings(ctx context.Context, p *Extension, prepared preparedConfig) (*settingsChecked, error) {
@@ -874,6 +886,9 @@ type settingsChecked struct {
 
 func (r *Registry) checkSettings(ctx context.Context, id string, expected *Extension, name, value string) (*settingsChecked, error) {
 	p := r.Snapshot(id)
+	if p.PendingSpeechPermission() {
+		return nil, ErrPendingPermissions
+	}
 	if expected != nil && (p == nil || !p.sameProvider(expected) || !p.SpeechAllowed()) {
 		return nil, ErrSettingsMoved
 	}
@@ -916,6 +931,10 @@ func (r *Registry) stillChecked(p *Extension, c *settingsChecked) error {
 		return nil
 	}
 	r.mu.Lock()
+	if p.PendingSpeechPermission() {
+		r.mu.Unlock()
+		return ErrPendingPermissions
+	}
 	if c.provider != nil && c.provider.SpeechProvider() != nil && (!c.provider.sameProvider(p) || !p.SpeechAllowed()) {
 		r.mu.Unlock()
 		return ErrSettingsMoved

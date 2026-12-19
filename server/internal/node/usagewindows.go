@@ -3,23 +3,20 @@ package node
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Subscription rate-limit windows of the agents on this machine (#2432, docs/server/usage-windows.md): how much of an
@@ -40,11 +37,10 @@ import (
 // number for three days), and answers usage.windows from that. hub.json machines[].usage_windows false turns it off.
 
 const (
-	usageWindowsEvery  = 5 * time.Minute
-	usageWindowsFirst  = 20 * time.Second // the hub's node.configure (the off switch) comes first
-	usageWindowsMaxAge = 3 * 24 * time.Hour
-	usageWindowsTail   = 512 << 10 // how much of a rollout's end is searched for the last token_count
-	usageWindowsScan   = 12        // rollouts looked into per Codex home
+	usageWindowsEvery = 5 * time.Minute
+	usageWindowsFirst = 20 * time.Second // the hub's node.configure (the off switch) comes first
+	usageWindowsTail  = 512 << 10        // how much of a rollout's end is searched for the last token_count
+	usageWindowsScan  = 12               // rollouts looked into per Codex home
 )
 
 type usageWindowsState struct {
@@ -112,13 +108,11 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 	n.refreshUsageWindowsMode(ctx, usageRefreshScheduled)
 }
 
-type usageRefreshMode struct {
-	manual bool
-}
+type usageRefreshMode = orchestrator.RefreshMode
 
 var (
-	usageRefreshScheduled = usageRefreshMode{}
-	usageRefreshManual    = usageRefreshMode{manual: true}
+	usageRefreshScheduled = orchestrator.Scheduled
+	usageRefreshManual    = orchestrator.Manual
 )
 
 func (n *Node) refreshUsageWindowsMode(ctx context.Context, mode usageRefreshMode) {
@@ -220,70 +214,13 @@ func (n *Node) usageSnapshot() proto.UsageSnapshot {
 }
 
 func formatUsageSnapshot(view map[string]proto.UsageNodeAccount, at time.Time) proto.UsageSnapshot {
-	dedupeClaudeUsage(view, claudeUsageNow().UTC())
-	dedupeAgyUsage(view)
-	keys := make([]string, 0, len(view))
-	for k := range view {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := proto.UsageSnapshot{Enabled: true, CollectedAt: at, Accounts: []proto.UsageNodeAccount{}}
-	for _, k := range keys {
-		a := view[k]
-		if a.ReadingSource == proto.UsageReadingLocalFile && len(a.Windows) == 0 && a.Balance == nil {
-			continue
-		}
-		sanitizeClaudeDetailsAccount(&a)
-		normalizeAgyUsageTitle(&a.UsageAccount)
-		out.Accounts = append(out.Accounts, a)
-	}
-	return out
+	return usagequota.FormatSnapshot(view, at, claudeUsageNow().UTC())
 }
 
 // mergeUsage lays this poll over the kept samples. An old rollout does not displace a newer verified Codex
 // snapshot during a failed refresh. A quiet source keeps its last sample for usageWindowsMaxAge.
 func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) map[string]proto.UsageNodeAccount {
-	out := map[string]proto.UsageNodeAccount{}
-	for k, a := range kept {
-		if now.Sub(a.SampledAt) <= usageWindowsMaxAge {
-			out[k] = a
-		}
-	}
-	for k, a := range found {
-		previous, hadPrev := out[k]
-		if a.ReadingSource == proto.UsageReadingLocalFile && hadPrev && !a.SampledAt.After(previous.SampledAt) {
-			continue
-		}
-		if previous.AccountKey != "" && a.AccountKey == "" && !a.SampledAt.After(previous.SampledAt) {
-			continue
-		}
-		// A wrapper can read fresh quota windows even when its account status is temporarily unavailable.
-		if strings.HasPrefix(k, agyUsagePrefix) && isAgyUsageProvider(a.Provider) && isAgyUsageProvider(previous.Provider) &&
-			a.Name == "Antigravity" && a.Plan == "" && a.AccountKey == "" {
-			if !a.SampledAt.After(previous.SampledAt) {
-				continue
-			}
-			a.Name, a.Plan, a.AccountKey = previous.Name, previous.Plan, previous.AccountKey
-			a.AccountLabel = previous.AccountLabel
-		}
-		// Preserve a carried Claude tier on an unnamed status-line drop across repeated refreshes and CLI sample
-		// expiry while its active plan window still identifies the same account. Named drops (Details != nil) own
-		// their own persona_account metadata and never inherit heuristic plans from unnamed CLI readings.
-		if isClaudeStatusKey(k) && hadPrev && previous.Details == nil && a.Details == nil &&
-			a.Plan == "" && previous.Plan != "" && sameClaudeNodeAccount(previous, a) {
-			a.Plan = previous.Plan
-			if a.Name == "" || a.Name == "Claude" {
-				a.Name = claudeAccountName(previous.Plan)
-			}
-		}
-		if len(a.Launchers) == 0 && len(previous.Launchers) > 0 {
-			a.Launchers = previous.Launchers
-		}
-		out[k] = a
-	}
-	boundLocalUsageFiles(out)
-	carryClaudeCLIPlansToStatus(out)
-	return out
+	return usagequota.MergeUsage(kept, found, now)
 }
 
 // runtimeUsageWindows stores a local runtime's subscription snapshot by runtime id and, when known, account key.
@@ -523,17 +460,11 @@ func (n *Node) usageCodexHomes() []string {
 }
 
 func codexUsageKey(value string) string {
-	digest := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(digest[:])
+	return usagequota.HashKey(value)
 }
 
 func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return usagequota.ContainsString(list, s)
 }
 
 // codexUsageAccount is the account a Codex home is signed in to, as its newest rollout last saw it.
@@ -565,24 +496,13 @@ func codexUsageAccountIn(home string, now time.Time, pass *codexListPass) (proto
 }
 
 func codexAccountName(plan string) string {
-	if plan == "" {
-		return "Codex"
-	}
-	return "Codex " + strings.ToUpper(plan[:1]) + plan[1:]
+	return usagequota.CodexAccountName(plan)
 }
 
 // liveWindows drops the windows that have already reset (their number says nothing about the new one) and orders
 // the rest shortest first.
 func liveWindows(in []proto.UsageWindow, now time.Time) []proto.UsageWindow {
-	var out []proto.UsageWindow
-	for _, w := range in {
-		if w.ResetsAt != nil && !w.ResetsAt.After(now) {
-			continue
-		}
-		out = append(out, w)
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].WindowMinutes < out[j].WindowMinutes })
-	return out
+	return usagequota.LiveWindows(in, now)
 }
 
 // codexLimitSample is one token_count event's rate_limits.
@@ -639,61 +559,19 @@ type codexLimitWindow struct {
 // parseCodexRateLimits reads one rollout line; ok only for a token_count event of Codex's own limit that carries at
 // least one window with a length.
 func parseCodexRateLimits(line []byte) (codexLimitSample, bool) {
-	if !bytes.Contains(line, []byte(`"rate_limits"`)) {
+	s, ok := usagequota.ParseCodexRateLimits(line)
+	if !ok {
 		return codexLimitSample{}, false
 	}
-	var l struct {
-		Timestamp string `json:"timestamp"`
-		Payload   struct {
-			Type       string `json:"type"`
-			RateLimits *struct {
-				LimitID   *string           `json:"limit_id"`
-				PlanType  *string           `json:"plan_type"`
-				Primary   *codexLimitWindow `json:"primary"`
-				Secondary *codexLimitWindow `json:"secondary"`
-			} `json:"rate_limits"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal(line, &l) != nil || l.Payload.Type != "token_count" || l.Payload.RateLimits == nil {
-		return codexLimitSample{}, false
-	}
-	rl := l.Payload.RateLimits
-	if rl.LimitID != nil && *rl.LimitID != "" && *rl.LimitID != "codex" { // a model's own limit ("premium")
-		return codexLimitSample{}, false
-	}
-	at, err := time.Parse(time.RFC3339Nano, l.Timestamp)
-	if err != nil {
-		return codexLimitSample{}, false
-	}
-	s := codexLimitSample{at: at}
-	if rl.PlanType != nil {
-		s.plan = strings.ToLower(strings.TrimSpace(*rl.PlanType))
-	}
-	for _, w := range []*codexLimitWindow{rl.Primary, rl.Secondary} {
-		if w != nil {
-			s.windows = appendCodexWindow(s.windows, w.UsedPercent, w.WindowMinutes, w.ResetsAt)
-		}
-	}
-	return s, len(s.windows) > 0
+	return codexLimitSample{at: s.At, plan: s.Plan, windows: s.Windows}, true
 }
 
 func appendCodexWindow(windows []proto.UsageWindow, usedPercent *float64, minutes *int, resetsAt *int64) []proto.UsageWindow {
-	if usedPercent == nil || minutes == nil || *minutes <= 0 {
-		return windows
-	}
-	win := proto.UsageWindow{Label: proto.WindowLabel(*minutes), WindowMinutes: *minutes, UsedPercent: clampPercent(*usedPercent)}
-	if resetsAt != nil && *resetsAt > 0 {
-		t := time.Unix(*resetsAt, 0).UTC()
-		win.ResetsAt = &t
-	}
-	return append(windows, win)
+	return usagequota.AppendCodexWindow(windows, usedPercent, minutes, resetsAt)
 }
 
 func clampPercent(p float64) float64 {
-	if math.IsNaN(p) || p < 0 {
-		return 0
-	}
-	return math.Min(p, 100)
+	return usagequota.ClampPercent(p)
 }
 
 // claudeStatusWindows are the rate_limits keys of Claude Code's status line input and the length of each window.
@@ -707,57 +585,12 @@ var claudeStatusWindows = []struct {
 // is described in Claude Code's changelog ("rate_limits … 5-hour and 7-day windows with used_percentage and
 // resets_at"); resets_at is read as epoch seconds (milliseconds and RFC 3339 are accepted too).
 func parseClaudeStatusLimits(data []byte, mod, now time.Time) (proto.UsageAccount, bool) {
-	var in struct {
-		RateLimits map[string]json.RawMessage `json:"rate_limits"`
-	}
-	if json.Unmarshal(data, &in) != nil {
-		return proto.UsageAccount{}, false
-	}
-	var wins []proto.UsageWindow
-	for _, def := range claudeStatusWindows {
-		raw, ok := in.RateLimits[def.key]
-		if !ok {
-			continue
-		}
-		var w struct {
-			UsedPercentage *float64        `json:"used_percentage"`
-			ResetsAt       json.RawMessage `json:"resets_at"`
-		}
-		if json.Unmarshal(raw, &w) != nil || w.UsedPercentage == nil {
-			continue
-		}
-		win := proto.UsageWindow{Label: proto.WindowLabel(def.minutes), WindowMinutes: def.minutes, UsedPercent: clampPercent(*w.UsedPercentage)}
-		if t, ok := transcript.ParseResetsAt(w.ResetsAt); ok {
-			win.ResetsAt = &t
-		}
-		wins = append(wins, win)
-	}
-	wins = liveWindows(wins, now)
-	if len(wins) == 0 {
-		return proto.UsageAccount{}, false
-	}
-	return proto.UsageAccount{Provider: "claude", Name: "Claude", Windows: wins, SampledAt: mod.UTC()}, true
+	return usagequota.ParseClaudeStatusLimits(data, mod, now)
 }
 
 // parseClaudeStatusAccount reads the persona_account object a local collector may write beside rate_limits
 // (docs/server/usage-windows.md "Account details"): the email and plan of the account the windows are for. nil when the
 // drop has none, or only empty or oversized values.
 func parseClaudeStatusAccount(data []byte) *proto.UsageAccountDetails {
-	var in struct {
-		Account *proto.UsageAccountDetails `json:"persona_account"`
-	}
-	if json.Unmarshal(data, &in) != nil || in.Account == nil {
-		return nil
-	}
-	email, plan := strings.TrimSpace(in.Account.Email), strings.TrimSpace(in.Account.Plan)
-	if len(email) > 254 {
-		email = ""
-	}
-	if len(plan) > 64 {
-		plan = ""
-	}
-	if email == "" && plan == "" {
-		return nil
-	}
-	return &proto.UsageAccountDetails{Email: email, Plan: plan}
+	return usagequota.ParseClaudeStatusAccount(data)
 }

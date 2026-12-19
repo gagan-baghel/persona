@@ -34,4 +34,9 @@
     <string name="chat_local_image_denied">アクセス権限がありません</string>
     <string name="chat_local_image_unreadable">画像を読み取れません</string>
     <string name="chat_local_image_open_file">ファイルを開く</string>
+    <string name="chat_composer_long_image_badge">%1$d 枚に分割</string>
+    <string name="chat_attach_photo_sliced">%1$s、%2$d 枚に分割</string>
+    <string name="chat_composer_long_image_note">（長い画像を順番に %1$d 枚に分割）</string>
+    <string name="chat_composer_long_image_note_partial">（長い画像を順番に %1$d 枚に分割、最初の %2$d 枚のみ添付）</string>
+    <string name="chat_composer_long_image_partial">長い画像が 1 件のメッセージに収まりません。%2$d 枚のうち最初の %1$d 枚だけ送信します。</string>
 </resources>

@@ -5,6 +5,7 @@
 // value again and keeps what a save leaves out (lib/channel-runtime.ts).
 import { useId, useState } from "react";
 import { t } from "../../i18n";
+import { withModelSource } from "../../lib/model-copy";
 import type { ChannelModel } from "../../lib/execution";
 import {
   addModel, filterModels, hasModel, patchModel, removeModel, toggleLevel,
@@ -78,6 +79,7 @@ export function ChannelModelsSection({ models, removed, onChange, busy, claudeDe
                     aria-label={t("execution.channel_model_remove", { model: m.canonical })} onChange={() => onChange(removeModel(models, m.canonical))} />
                   <span className="min-w-0 truncate font-mono" title={m.canonical}>{m.canonical}</span>
                 </label>
+                {m.owned_by && <span className="min-w-0 truncate text-submeta text-ink-3" title={m.owned_by}>{withModelSource(m.owned_by)}</span>}
                 {isDefault && <Pill size="sm">{t("execution.channel_model_is_default")}</Pill>}
                 {m.context_window ? <span className="shrink-0 text-submeta text-ink-3">{formatTokens(m.context_window)}</span> : null}
                 {/* the levels in a word while folded; the id keeps its width first */}
@@ -220,7 +222,7 @@ export function ClaudeCodeSection({ form, onChange, models, busy, problem }: {
       badge={set ? t("execution.channel_claude_code_badge") : undefined}>
       <div data-channel-claude-code={form.alias ?? ""} className="flex flex-col gap-3">
         <p className="text-submeta text-ink-3">{t("execution.channel_claude_code_note", { alias: form.alias ?? "" })}</p>
-        <datalist id={listId}>{models.map((m) => <option key={m.canonical} value={m.canonical} />)}</datalist>
+        <datalist id={listId}>{models.map((m) => <option key={m.canonical} value={m.canonical} label={m.owned_by ? withModelSource(m.owned_by) : undefined} />)}</datalist>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {modelInput("model", t("execution.channel_claude_model"), t("execution.channel_runtime_auto"))}
           <label className="block">

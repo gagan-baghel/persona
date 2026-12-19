@@ -31,6 +31,7 @@ import {
   actionForStreamEvent, extensionUIActionSlotsForView, extensionUIFieldValues, parseExtensionUIFrame, parseExtensionUIEvent,
   reduceExtensionUIStream, streamRequestText, validStreamInteractionValue
 } from '../core/ExtensionViewTree';
+import { isUnsupportedExtensionClientError } from '../core/ExtensionSchedulesClients';
 export type {
   ExtensionClientSupportPresentation,
   ExtensionScheduleLastRun,
@@ -42,6 +43,7 @@ export {
   EXTENSION_PLATFORMS,
   formatExtensionScheduleHint,
   formatExtensionScheduleNextSegment,
+  isUnsupportedExtensionClientError,
   normalizeExtensionClients,
   parseExtensionSchedules,
   presentExtensionClientSupport,
@@ -1034,7 +1036,16 @@ export class ExtensionUIModel implements ExtensionPresentation {
     page.hasView = true; page.view = cloneRecord(value); page.state = Wire.text(value, 'state', page.state); this.publishPage(page); this.phase = 'ready';
   }
   private safeError(error: Error): string {
-    const code = error && error.message ? error.message : 'extension_ui_failed';
+    const rec: Record<string, Object> = (error && typeof error === 'object')
+      ? (error as Object as Record<string, Object>)
+      : ({} as Record<string, Object>);
+    const status = Wire.number(rec, 'status', 0);
+    const errCode = Wire.text(rec, 'code');
+    const message = error && error.message ? error.message : '';
+    const code = errCode || message || 'extension_ui_failed';
+    if (isUnsupportedExtensionClientError(status, errCode) || isUnsupportedExtensionClientError(status, message)) {
+      return 'extension_ui_unsupported_client';
+    }
     return /^[a-z0-9_]{1,64}$/.test(code) ? code : 'extension_ui_failed';
   }
   open(): void { this.openCurrent().catch((error: Error) => this.error = this.safeError(error)); }

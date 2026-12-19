@@ -149,7 +149,10 @@ belongs in an audited `page_roots` directory rather than in a shell or conversat
   `modules/weekly-review/`, `modules/recording/` and `modules/health/`).
 - **Android:** the isolated Gradle feature and module roots such as `feature/files/`,
   `feature/machines/`, `feature/settings/`, `feature/terminal/`, `module/knowledge-ui/`,
-  `module/task-workspace/` and `module/weekly-review/`.
+  `module/task-workspace/` and `module/weekly-review/`. The standalone PICO Space Pro headset module
+  `android/spacepro/` is additionally a temporary, broader `android` root during its catch-up phase; its
+  registered window hosts and protected-name sources are explicitly excluded (see
+  [Staged headset root](#staged-headset-root-androidspacepro)).
 - **Apple:** the standalone `Modules/Health/`, `Modules/ScreenShare/` and `Modules/WeeklyReview/`
   feature modules.
 - **HarmonyOS:** the main `pages/` directory contains the `Index` entry and registered hosts, so it
@@ -168,6 +171,53 @@ An entry point that belongs to the core shell or the conversation main interface
 action, a chat/composer control, a root overlay) is **not** a page exemption. It must join the
 unified slot contract in [`slots.json`](../../spec/ui-governance/slots.json), render through the
 registered host, and start hidden in every scope; enabling it is a separate, reviewed decision.
+
+### Staged headset root (`android/spacepro/`)
+
+The PICO Space Pro headset client (`android/spacepro/`, a standalone Kotlin + Jetpack Spatial Compose APK,
+not a phone `feature/*` or `module/*` module) is admitted as one broad `android` `page_root` during a staged
+fast catch-up. The root relaxes independent workbenches, secondary panes, status/tool catalogs and the
+`state/`, `pairing/`, `photo/`, `remote/`, `tunnel/`, `hooks/`, `voice/` and `i18n/` layers so new non-core
+headset controls iterate without per-file page audits. It is temporary and narrowing-ready, with the
+fail-closed boundary kept explicit:
+
+- The **eleven `android-spacepro` hosts registered in `slots.json`** — the main cockpit, Agents pane, quick
+  switcher, detached/overview/remote/voice-orb windows, agent subwindow, workbenches and session review and
+  dictation surfaces — are named in the root's `exclude` and stay fully governed as core window shells.
+- The **conversation/composer and top-level Settings surfaces** — `AssistantPane.kt` (`ConversationPane` plus
+  `SessionComposer`), `SpatialSavedPromptsPalette.kt` (composer entry) and `SettingsPane.kt` (the first-level
+  category switcher mounted in the cockpit Settings slot) — are excluded because the permanent message-stream
+  and top-level-category boundaries never become page exemptions.
+- The **optional-control builders supplied to those registered windows** follow the builder-and-caller rule:
+  `SpatialAgentLifecycleUi.kt`, `SpatialAgentModesUi.kt` (header actions and trays mounted by the subwindow and
+  detached hosts) and `SpatialPermissionAndItemsUi.kt` (approval/permission controls mounted by the subwindow)
+  are excluded with their callers.
+- The **five production sources whose names hit the protected shell/conversation/message/main rule**
+  (`Main.kt`, `photo/PhotoMessage.kt`, the message-send and starred-messages coordinators and
+  `SpatialStarredMessagesUi.kt`) are also excluded. Any future path carrying a protected name or a shared
+  symbol is rejected automatically rather than covered.
+
+Pure catalogs and design primitives (`SpatialEntries`, `SpatialThemeTokens`), the markdown renderer,
+read-only status and the 3D scene, atomic-only inspector/workbench bodies, the web-parity content pane and the
+SSH secondary settings body remain root-covered: they add no optional entry or first-level navigation of their
+own. The root holds **22 explicit excludes** in total.
+
+The exact `exclude` list and rationale are the source of truth in
+[`page-exemptions.json`](../../spec/ui-governance/page-exemptions.json). The contributor-facing directory map
+and control-registration steps live in [`android/spacepro/CLAUDE.md`](../../android/spacepro/CLAUDE.md) (its
+`AGENTS.md` is a relative symlink to `CLAUDE.md`) and the
+[PICO Space Pro guide](../android/pico-space-pro.md#code-layout-and-core-ui-governance). Once the headset
+surfaces stabilize, new shared shell controls should be folded into `slots.json` and the root narrowed or
+removed.
+
+Each client carries a short `CLAUDE.md` with its local structure and registration rules, plus an `AGENTS.md`
+symlink to it; [`scripts/test/test_agents_md.py`](../../scripts/test/test_agents_md.py) enforces the relative
+symlink convention and keeps nested guides concise. The client indexes are
+[`web/CLAUDE.md`](../../web/CLAUDE.md), [`apple/CLAUDE.md`](../../apple/CLAUDE.md),
+[`android/CLAUDE.md`](../../android/CLAUDE.md) and
+[`android/spacepro/CLAUDE.md`](../../android/spacepro/CLAUDE.md). The registration contract is identical on
+every end: a stable ID in `slots.json`, the exact host path with its `containers`/`bindings`, reuse an existing
+placement before adding a slot, and start the new scope hidden with progressive disclosure.
 
 ## Upgrade decisions
 
@@ -409,9 +459,9 @@ to the new path and add a temporary `migrations` array alongside `slots`. This i
 
 The `migrations` mechanism remains implemented and enforced in [`slots.py`](../../scripts/ci/ui_governance/slots.py):
 the array is optional, every record must name distinct existing source and destination paths, the pair must be one-to
-one, and the old host must retire while the new host registers. Today [`slots.json`](../../spec/ui-governance/slots.json)
-contains only `slots`, so the active migration count is zero. That empty state is the steady state; keep the mechanism
-and its validation available for the next host move rather than treating the unused list as removable code.
+one, and the old host must retire while the new host registers. Records are temporary: remove each one in a later
+change once the move has settled, and keep the mechanism and its validation available for the next host move rather
+than treating the list as removable code.
 
 Each path can occur in only one pair. The checker reads the original host from the parent and the new
 file from the merge. It compares all roles, symbols and bindings under the same client, surface and
@@ -424,6 +474,98 @@ the supplied component through its import, including an alias. Preserve each cal
 
 Remove the record in a later change. An inherited record grants no exemption. Keep product changes
 separate from the move so reviewers can verify the same controls remain reachable.
+
+### Retiring a registered host
+
+A `migrations` record accounts for a control that moved to a live destination. When the whole owning
+source is removed for good and no successor exists, register the removal in an optional top-level
+`retirements` ledger instead of deleting the slot line silently. Each record locks one canonical
+production `path` and the exact managed slot keys it retires, and carries a non-empty `reason` and a
+tracking `issue` reference:
+
+```json
+{
+  "path": "android/feature/agents/src/main/kotlin/persona/feature/agents/LegacyCalendar.kt",
+  "slots": [
+    {"client": "android", "surface": "task-toolbar", "adapter": "compose",
+     "role": "bindings", "symbol": "LegacyOptionsButton"}
+  ],
+  "reason": "The unreachable legacy calendar subtree was removed after the tasks kernel migration.",
+  "issue": "#34278"
+}
+```
+
+The ledger is fail-closed and enforced in [`slots.py`](../../scripts/ci/ui_governance/slots.py). A
+record is accepted only when every locked key is a real slot in the parent catalog, the parent has a
+non-empty source blob, and the merge tree has **deleted that exact path** (the snapshot is `None`).
+A file that still exists — even an empty one — cannot be de-governed by a ledger entry, and an
+under-claim still leaves every unlisted slot as a removed-slot failure. Records already present in the
+parent grant no new exemption; only records added by the change are verified. Duplicate paths or slot
+keys, unknown roles, empty `reason`/`issue` and non-canonical paths are parse errors.
+
+Because the workflow runs the **merge-base** checker, the parser that understands `retirements` must
+land on `main` first. Ship the mechanism and its tests alone in the first change (with no
+`retirements` key in [`slots.json`](../../spec/ui-governance/slots.json), which the older parser would
+reject); add the records together with the source deletions in a later change once the new checker is
+the trusted base. Core owners review the checker behavior and each retirement record.
+
+## Merge gate and branch protection
+
+Core UI Governance is enforced at two independent layers. The [merge hook](../../scripts/hooks/merge-pr.sh) runs the
+full [change checker](../../scripts/ci/changed_ratchets.py) in its default mode on the exact fetched base and head
+before any squash merge; the full mode includes the same `ui_governance_failures` checks as `--ui-only`, plus the
+other ratchets. A finding or an input the checker cannot verify exits non-zero and refuses the merge.
+`PERSONA_MERGE_SKIP_VERIFY=1` bypasses only the separate build/test stage in
+[merge_verify.py](../../scripts/ci/merge_verify.py); it never skips privacy, issue/text, changed-ratchet, docs,
+gofmt, wire-type or Core UI Governance checks. The watcher's `semantic_only` profile additionally runs
+`changed_ratchets.py --ui-only`: exit 1 is a hard `VerificationError`, while any other non-zero exit is a retryable
+"could not run" error, never a warning. The local gate is authoritative for the automated watcher and for
+`merge-pr.sh`, so a remote check that is pending, red or absent cannot open a scripted merge when the local gate
+fails.
+
+The hosted layer is the [Core UI Governance workflow](../../.github/workflows/ui-governance.yml). Both its workflow
+name and its job name are **Core UI Governance**, so the required status check context is exactly
+`Core UI Governance`. It triggers on every `pull_request` (there is no `paths` filter) and on manual
+`workflow_dispatch`; a PR that touches no UI file still receives a completed success, so a required-check rule cannot
+hang pending because of a path filter. The job checks the synthetic two-parent merge with the first parent's trusted
+guards: exit 0 means no new violation, exit 1 means a violation, and exit 2 means the merge could not be verified
+(the check is red and must be retried, not waived).
+
+### Administrator checklist: require Core UI Governance on `main`
+
+The repository's active `main` ruleset currently requires only `All available release-PR checks passed`;
+`Core UI Governance` is not yet a required check there. Until an administrator adds it, a merge performed directly
+on GitHub (the merge button or API) is not blocked by the hosted UI check, although `merge-pr.sh` still refuses a red
+or unverifiable gate.
+
+With a repository ruleset (preferred; **Settings → Rules → Rulesets** → the active `main` ruleset):
+
+1. Edit the branch ruleset that targets `refs/heads/main`.
+2. Enable **Require a status check to pass** under **Branch rules**.
+3. Add `Core UI Governance` to **Required checks**. The name must match the check run exactly; it becomes
+   selectable after the workflow has run once on any PR.
+4. Optionally enable **Require branches to be up to date before merging**, then save and enforce the ruleset.
+
+With classic branch protection (**Settings → Branches** → the `main` rule):
+
+1. Enable **Require status checks to pass before merging**.
+2. Search **Status checks that are required** for `Core UI Governance` and select it.
+3. Save changes.
+
+Verify the configuration and the check itself:
+
+- A clean PR — including a docs-only or other non-UI PR — completes a green `Core UI Governance` check; it must not
+  remain pending.
+- A PR that adds an unregistered control makes `Core UI Governance` red and the ruleset blocks the merge.
+- Read the check runs for a head SHA from a terminal:
+  `gh api repos/nwverse/persona/commits/<head-sha>/check-runs --jq '.check_runs[] | .name + " " + (.conclusion // .status)'`
+  and confirm `Core UI Governance success` on a clean head.
+- The equivalent ruleset API change is a `required_status_checks` rule whose
+  `parameters.required_status_checks[].context` is `Core UI Governance` (update the existing `main` ruleset by its
+  id; repository administrators only).
+
+The required check is the backstop for merges made outside `merge-pr.sh`; the local exact-head gate remains the
+authoritative enforcement for the automated merge path.
 
 ## Maintaining a change
 

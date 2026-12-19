@@ -12,7 +12,7 @@ import { ChatActionsContext } from "./chat-actions";
 import { CommentBar, placeCommentBar, placePaneDockedBar, type CommentBarBounds } from "./CommentBar";
 import { preloadCommentBar } from "./CommentBarOverlay";
 import * as sideChat from "../../lib/side-chat";
-import { SidePanel, SidesPanel } from "../side-panel-chunks";
+import { SidePanel, SidesPanel } from "../shell/overlays/side-panel-chunks";
 import { CommentMarks } from "./CommentMarks";
 import { preloadCommentsPopover } from "./CommentCard";
 import { QuoteBars } from "./ComposerQuoteBars";

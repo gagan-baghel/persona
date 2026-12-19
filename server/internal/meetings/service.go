@@ -68,6 +68,7 @@ const (
 	doneKeep         = 48 * time.Hour       // a handed-over or skipped occurrence is remembered this long past its start
 	defaultDays      = 14                   // the calendar page's default length
 	maxDays          = 38                   // and its longest
+	extBusyDays      = 7                    // appointments.read consent window for extension busy blocks
 	maxListed        = 300                  // the most meetings one page lists
 	maxCached        = 1000                 // the most calendar occurrences kept per account
 	callTimeout      = 20 * time.Second     // one provider call
@@ -441,7 +442,24 @@ func (s *Service) Kick() {
 // (GET /api/v1/meetings/upcoming), with each one's bookings and the assistant's join of it. meetingwire.ErrOff: no
 // provider can join meetings here; ErrNotReady: none can tell yet, or the bookings cannot be read.
 func (s *Service) Upcoming(ctx context.Context, from time.Time, days int) (meetingwire.MeetingsUpcoming, error) {
-	out := meetingwire.MeetingsUpcoming{Providers: []meetingwire.MeetingProviderStatus{}, Events: []meetingwire.MeetingOccurrence{}}
+	detailed, err := s.UpcomingDetailed(ctx, from, days, false)
+	out := meetingwire.MeetingsUpcoming{
+		Providers: detailed.Providers,
+		Events:    make([]meetingwire.MeetingOccurrence, len(detailed.Events)),
+		Until:     detailed.Until,
+	}
+	for i, ev := range detailed.Events {
+		out.Events[i] = ev.MeetingOccurrence
+	}
+	return out, err
+}
+
+// UpcomingDetailed is Upcoming with optional location and attendee fields per event for owner apps. When busyOnly is
+// true (extension callers holding appointments.read), the response stays within that scope's consent: providers carry
+// only provider and calendar status (no grant_link or grant_pending), the window is capped at seven days from now, and
+// every event is reduced to a busy block (provider, start, end, in_progress; title and event_id empty).
+func (s *Service) UpcomingDetailed(ctx context.Context, from time.Time, days int, busyOnly bool) (meetingwire.UpcomingResponse, error) {
+	out := meetingwire.UpcomingResponse{Providers: []meetingwire.MeetingProviderStatus{}, Events: []meetingwire.UpcomingEvent{}}
 	bs := s.bindings()
 	ready := readyOf(bs)
 	if len(ready) == 0 {
@@ -455,10 +473,16 @@ func (s *Service) Upcoming(ctx context.Context, from time.Time, days int) (meeti
 	if err := s.ready(ctx); err != nil {
 		return out, err
 	}
-	if days <= 0 {
-		days = defaultDays
+	if busyOnly {
+		if days <= 0 || days > extBusyDays {
+			days = extBusyDays
+		}
+	} else {
+		if days <= 0 {
+			days = defaultDays
+		}
+		days = min(days, maxDays)
 	}
-	days = min(days, maxDays)
 	now := s.clock()
 	first := from.IsZero() || !from.After(now)
 	start := now
@@ -469,6 +493,14 @@ func (s *Service) Upcoming(ctx context.Context, from time.Time, days int) (meeti
 		}
 	}
 	horizon := start.Add(time.Duration(days) * 24 * time.Hour)
+	if busyOnly {
+		if limit := now.Add(extBusyDays * 24 * time.Hour); horizon.After(limit) {
+			horizon = limit
+		}
+		if start.After(horizon) {
+			start = horizon
+		}
+	}
 	readFrom := start
 	if first {
 		readFrom = now.Add(-calendarBack)
@@ -488,12 +520,17 @@ func (s *Service) Upcoming(ctx context.Context, from time.Time, days int) (meeti
 			s.logf("reading the %s calendar: %v", p.ID(), err)
 			continue
 		}
-		out.Providers = append(out.Providers, meetingwire.MeetingProviderStatus{Provider: p.ID(), Calendar: cal.Access,
-			GrantPending: cal.GrantPending, GrantLink: cal.GrantLink})
+		ps := meetingwire.MeetingProviderStatus{Provider: p.ID(), Calendar: cal.Access}
+		if !busyOnly {
+			ps.GrantPending, ps.GrantLink = cal.GrantPending, cal.GrantLink
+		}
+		out.Providers = append(out.Providers, ps)
 		if cal.Access != meetingwire.MeetingCalendarAccessReady {
 			continue
 		}
-		s.cache(calKey{p.ID(), b.b.Account}, cal.Occurrences, s.clock(), !first)
+		if !busyOnly {
+			s.cache(calKey{p.ID(), b.b.Account}, cal.Occurrences, s.clock(), !first)
+		}
 		for _, o := range cal.Occurrences {
 			if !o.End.After(start) || !o.Start.Before(horizon) {
 				continue
@@ -505,19 +542,39 @@ func (s *Service) Upcoming(ctx context.Context, from time.Time, days int) (meeti
 	if len(out.Providers) == 0 && failed != nil {
 		return out, fmt.Errorf("%w: %w", errCalendar, failed)
 	}
+	base := make([]meetingwire.MeetingOccurrence, len(listed))
 	for i, o := range listed {
-		out.Events = append(out.Events, meetingwire.MeetingOccurrence{Provider: providerOf[i], EventID: o.Event, Title: o.Title,
+		base[i] = meetingwire.MeetingOccurrence{Provider: providerOf[i], EventID: o.Event, Title: o.Title,
 			Start: o.Start, End: o.End, MeetingDisplay: o.Display, IsOrganizer: o.IsOrganizer, OrganizerName: o.OrganizerName,
-			InProgress: !o.Start.After(now), Private: o.Private, Repeating: o.Series != ""})
+			InProgress: !o.Start.After(now), Private: o.Private, Repeating: o.Series != ""}
 	}
-	s.markBooked(out.Events, listed, now)
-	slices.SortStableFunc(out.Events, func(a, b meetingwire.MeetingOccurrence) int {
+	s.markBooked(base, listed, now)
+	for i, o := range listed {
+		out.Events = append(out.Events, meetingwire.UpcomingEvent{
+			MeetingOccurrence: base[i],
+			Location:          o.Location,
+			Attendees:         slices.Clone(o.Attendees),
+		})
+	}
+	slices.SortStableFunc(out.Events, func(a, b meetingwire.UpcomingEvent) int {
 		if c := a.Start.Compare(b.Start); c != 0 {
 			return c
 		}
 		return strings.Compare(string(a.EventID), string(b.EventID))
 	})
 	out.Events = out.Events[:min(len(out.Events), maxListed)]
+	if busyOnly {
+		for i, ev := range out.Events {
+			out.Events[i] = meetingwire.UpcomingEvent{
+				MeetingOccurrence: meetingwire.MeetingOccurrence{
+					Provider:   ev.Provider,
+					Start:      ev.Start,
+					End:        ev.End,
+					InProgress: ev.InProgress,
+				},
+			}
+		}
+	}
 	return out, nil
 }
 

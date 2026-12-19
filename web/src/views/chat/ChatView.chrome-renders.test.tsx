@@ -77,7 +77,7 @@ import { resetManagerChoice } from "../../lib/manager-choice";
 import type { Interaction, Item, Machine, Session } from "../../lib/types";
 import type { Todo } from "../../lib/todos";
 import { t } from "../../i18n";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -101,11 +101,11 @@ let root: Root;
 let opened = "";
 let fetcher: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 // An agent's header loads its compare menu lazily (ChatView: import("../../lib/compare-runs")) and finished replies
-// load their bar lazily (MessageActions: import("./ReplyBar")), each drawing again when it arrives. Loaded here first,
+// load their bar lazily (MessageActions: import("../shell/chat/ReplyBar")), each drawing again when it arrives. Loaded here first,
 // neither arrives mid-test under a full parallel run and counts as a render caused by pushes or turn transitions.
 beforeAll(async () => {
   await import("../../lib/compare-runs");
-  await import("./ReplyBar");
+  await import("../shell/chat/ReplyBar");
 });
 
 beforeEach(() => {
@@ -164,7 +164,7 @@ it("shows and answers the linked task's current decision above the Agent compose
   const fallback = fetcher.getMockImplementation() as typeof fetch;
   fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
     const path = new URL(String(url), location.origin).pathname; // the list read carries closed_limit (#16680)
-    if (path.endsWith("/todos/task1/accept") && init?.method === "POST") {
+    if ((path.endsWith("/tasks/task1/accept") || path.endsWith("/todos/task1/accept")) && init?.method === "POST") {
       todos = [{ ...task, ask: undefined }];
       return Response.json({});
     }
@@ -189,7 +189,7 @@ it("shows and answers the linked task's current decision above the Agent compose
   const alternate = [...card()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Wait for verification");
   expect(alternate).toBeDefined();
   await act(async () => { alternate!.click(); });
-  const sends = posted("/todos/task1/accept");
+  const sends = posted("/tasks/task1/accept");
   expect(sends).toHaveLength(1);
   expect(JSON.parse((sends[0][1] as RequestInit).body as string)).toEqual({ asked_at: round, option: "Wait for verification" });
   await vi.waitFor(() => expect(card()).toBeNull());
@@ -207,7 +207,7 @@ it("offers no suggested reply while the linked task's decision waits above the c
   const fallback = fetcher.getMockImplementation() as typeof fetch;
   fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
     const path = new URL(String(url), location.origin).pathname;
-    if (path.endsWith("/todos/task1/accept") && init?.method === "POST") {
+    if ((path.endsWith("/tasks/task1/accept") || path.endsWith("/todos/task1/accept")) && init?.method === "POST") {
       todos = [{ ...task, ask: undefined }];
       return Response.json({});
     }

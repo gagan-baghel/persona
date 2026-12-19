@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -54,8 +55,10 @@ func TestLauncherWithoutDriverDecodesAsNil(t *testing.T) {
 }
 
 // A descriptor block from a newer node carrying fields this build does not
-// know, and a family this build does not know, must decode without error and
-// keep the known fields. Clients render it as a generic driver.
+// know, and a family/protocol/vocabulary values this build does not know, must
+// decode without error. Unknown enum values collapse to the explicit unknown
+// case (never a real value), while the known fields still decode so the client
+// can render a generic driver with its brand and affordances.
 const futureDriverWire = `{
   "version": 2,
   "family": "future-driver",
@@ -63,8 +66,14 @@ const futureDriverWire = `{
   "display_name": "Future Agent",
   "aliases": ["future", "future-cli"],
   "icon": {"kind": "builtin", "key": "future"},
-  "permission_modes": ["default", "plan"],
-  "effort_levels": ["low", "high"],
+  "permission_modes": ["default", "plan", "future-mode"],
+  "chat_permission_modes": ["acceptEdits", "future-chat-mode"],
+  "effort_levels": ["low", "high", "future-effort"],
+  "default_effort": "future-effort",
+  "mode_mapping": {
+    "permission": {"plan": "read-only", "future-mode": "future-argv"},
+    "effort": {"high": "HIGH", "future-effort": "FUTURE"}
+  },
   "uses": {"interactive_session": true, "model_invocation": true},
   "takeover": {"supported": true, "kind": "driver"},
   "unknown_future_capability": {"quantum": true},
@@ -76,7 +85,47 @@ func TestDriverDescriptorWireToleratesUnknownFieldsAndFamily(t *testing.T) {
 	if err := json.Unmarshal([]byte(futureDriverWire), &d); err != nil {
 		t.Fatalf("future descriptor failed to decode: %v", err)
 	}
-	if d.Family != "future-driver" || d.DisplayName != "Future Agent" {
+	// Unknown closed enums stop at the explicit unknown case, never a value.
+	if d.Family != DriverFamilyUnknown {
+		t.Errorf("Family = %q, want DriverFamilyUnknown for a newer-peer family", d.Family)
+	}
+	if d.Protocol != DriverProtocolUnknown {
+		t.Errorf("Protocol = %q, want DriverProtocolUnknown", d.Protocol)
+	}
+	if d.DefaultEffort != DriverEffortLevelUnknown {
+		t.Errorf("DefaultEffort = %q, want DriverEffortLevelUnknown", d.DefaultEffort)
+	}
+	// Known vocabulary elements survive; unknown elements collapse to unknown.
+	wantModes := []DriverPermissionMode{
+		DriverPermissionModeDefault, DriverPermissionModePlan, DriverPermissionModeUnknown,
+	}
+	if !reflect.DeepEqual(d.PermissionModes, wantModes) {
+		t.Errorf("PermissionModes = %v, want %v", d.PermissionModes, wantModes)
+	}
+	wantChat := []DriverPermissionMode{DriverPermissionModeAcceptEdits, DriverPermissionModeUnknown}
+	if !reflect.DeepEqual(d.ChatPermissionModes, wantChat) {
+		t.Errorf("ChatPermissionModes = %v, want %v", d.ChatPermissionModes, wantChat)
+	}
+	wantEfforts := []DriverEffortLevel{DriverEffortLow, DriverEffortHigh, DriverEffortLevelUnknown}
+	if !reflect.DeepEqual(d.EffortLevels, wantEfforts) {
+		t.Errorf("EffortLevels = %v, want %v", d.EffortLevels, wantEfforts)
+	}
+	// Unknown mapping keys collapse to the unknown key; known keys stay typed.
+	if got := d.ModeMapping.Permission[DriverPermissionModePlan]; got != "read-only" {
+		t.Errorf("known permission map value lost: %q", got)
+	}
+	if _, ok := d.ModeMapping.Permission[DriverPermissionModeUnknown]; !ok {
+		t.Errorf("unknown permission map key did not collapse to DriverPermissionModeUnknown: %v", d.ModeMapping.Permission)
+	}
+	if got := d.ModeMapping.Effort[DriverEffortHigh]; got != "HIGH" {
+		t.Errorf("known effort map value lost: %q", got)
+	}
+	if _, ok := d.ModeMapping.Effort[DriverEffortLevelUnknown]; !ok {
+		t.Errorf("unknown effort map key did not collapse to DriverEffortLevelUnknown: %v", d.ModeMapping.Effort)
+	}
+
+	// Known scalar/object fields remain usable for generic rendering.
+	if d.DisplayName != "Future Agent" {
 		t.Fatalf("known identity fields lost: %+v", d)
 	}
 	if len(d.Aliases) != 2 || d.Aliases[1] != "future-cli" {
@@ -90,6 +139,26 @@ func TestDriverDescriptorWireToleratesUnknownFieldsAndFamily(t *testing.T) {
 	}
 	if d.Takeover.Kind != DriverTakeoverDriver || !d.Takeover.Supported {
 		t.Fatalf("takeover lost: %+v", d.Takeover)
+	}
+}
+
+// Known canonical families decode to their typed constants and round-trip, so
+// the closed enum does not reject the four built-in drivers.
+func TestDriverDescriptorWireKnownEnums(t *testing.T) {
+	raw := `{"family":"traex","protocol":"cli","permission_modes":["default","plan","bypassPermissions"],` +
+		`"effort_levels":["minimal","ultra"],"default_effort":"high"}`
+	var d DriverDescriptorWire
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		t.Fatalf("known descriptor failed to decode: %v", err)
+	}
+	if d.Family != DriverFamilyTraex || d.Protocol != DriverProtocolCLI {
+		t.Fatalf("family/protocol = %q/%q, want traex/cli", d.Family, d.Protocol)
+	}
+	if d.DefaultEffort != DriverEffortHigh {
+		t.Fatalf("DefaultEffort = %q, want high", d.DefaultEffort)
+	}
+	if !d.Family.Known() {
+		t.Fatal("traex family should be known")
 	}
 }
 

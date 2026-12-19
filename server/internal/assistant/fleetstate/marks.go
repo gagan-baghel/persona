@@ -10,17 +10,20 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+const logThreshold = 20
+
+// FillMode controls how Book.Fill updates stored marks for a decorated list.
+// The zero value is read-only.
+type FillMode struct {
+	publish bool
+	prune   bool
+}
+
 // Mark is a session's last published state and when it entered that state.
 type Mark struct {
 	state string
 	at    time.Time
 }
-
-// State is the last published state.
-func (m Mark) State() string { return m.state }
-
-// At is when the session entered its published state.
-func (m Mark) At() time.Time { return m.at }
 
 // Book holds published marks and the per-machine log times. Its zero value is
 // ready to use. The caller serializes access and any related hook cleanup.
@@ -34,6 +37,35 @@ type Book struct {
 type Counts struct {
 	moved, created, deleted int
 }
+
+// FillReadOnly fills StateSince from published marks without mutating the book.
+func FillReadOnly() FillMode { return FillMode{} }
+
+// FillPublish updates and creates marks for listed sessions without pruning
+// unlisted ones. Use when publishing an incomplete or provisional list.
+func FillPublish() FillMode { return FillMode{publish: true} }
+
+// FillPublishComplete updates and creates marks for listed sessions and prunes
+// marks (and hook flags) for sessions absent from a complete list.
+func FillPublishComplete() FillMode { return FillMode{publish: true, prune: true} }
+
+// PublishMode chooses the FillMode for a decoration pass: read-only unless
+// publishing, and pruning only when the published list is complete.
+func PublishMode(publishing, complete bool) FillMode {
+	if !publishing {
+		return FillReadOnly()
+	}
+	if !complete {
+		return FillPublish()
+	}
+	return FillPublishComplete()
+}
+
+// State is the last published state.
+func (m Mark) State() string { return m.state }
+
+// At is when the session entered its published state.
+func (m Mark) At() time.Time { return m.at }
 
 // Len reports the number of published marks across all machines.
 func (b *Book) Len() int { return len(b.marks) }
@@ -54,12 +86,13 @@ func (b *Book) Set(machine, session, state string, at time.Time) Mark {
 	return mark
 }
 
-// Fill sets StateSince on each row. Only a publication of the whole list can
-// change marks. When it prunes a mark, it calls forget, if supplied, so the
-// caller can clear the session's hook flag under the same lock.
-func (b *Book) Fill(machine string, list []proto.Session, now time.Time, publishing bool, forget func([2]string)) Counts {
+// Fill sets StateSince on each row. Only a publication can create or move
+// marks, and only a complete publication prunes marks absent from list (calling
+// forget, if supplied, so the caller can clear the session's hook flag under
+// the same lock).
+func (b *Book) Fill(machine string, list []proto.Session, now time.Time, mode FillMode, forget func([2]string)) Counts {
 	var counts Counts
-	if !publishing {
+	if !mode.publish {
 		for i := range list {
 			// Even if a read sees a different state, its time still comes from
 			// the publication. A row without a mark gets this read's time.
@@ -84,6 +117,9 @@ func (b *Book) Fill(machine string, list []proto.Session, now time.Time, publish
 		}
 		list[i].StateSince = mark.at
 	}
+	if !mode.prune {
+		return counts
+	}
 	if b.listed == nil {
 		b.listed = make(map[string]bool, len(list))
 	} else {
@@ -105,8 +141,6 @@ func (b *Book) Fill(machine string, list []proto.Session, now time.Time, publish
 	}
 	return counts
 }
-
-const logThreshold = 20
 
 // AllowLog records and admits a batch of at least 20 changes, at most once per
 // machine per minute. Call only when a logger is available.

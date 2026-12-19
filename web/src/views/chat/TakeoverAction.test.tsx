@@ -311,4 +311,24 @@ describe("TakeoverAction interactions", () => {
     expect(state.api.mock.calls.map(([, opts]) => opts?.method ?? "GET")).toEqual(["GET"]);
     expect(document.body.textContent).toContain(t("chat-takeover.takeover_running_confirm"));
   });
+
+  it("routes takeover via unified DriverDescriptorWire takeover.kind and fails closed for unsupported driver kind", () => {
+    const customCodex = {
+      ...baseSession,
+      agent: "future-codex",
+      driver: { family: "future-codex", takeover: { supported: true, kind: "codex" } },
+      capabilities: { takeover: { running: false, can_resume: true } },
+    } as Session;
+    render(customCodex);
+    expect(button(host, t("chat-takeover.takeover"))).toBeTruthy();
+
+    const genericDriver = {
+      ...baseSession,
+      agent: "future-driver",
+      driver: { family: "future-driver", takeover: { supported: true, kind: "driver" } },
+      capabilities: { takeover: { running: false, can_resume: true } },
+    } as Session;
+    render(genericDriver);
+    expect(host.querySelectorAll("button")).toHaveLength(0);
+  });
 });

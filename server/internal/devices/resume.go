@@ -78,6 +78,8 @@ func (m *Machine) resumeConn(c *nodeConn, err error) {
 		m.fellBack(lostAt, "the node restarts")
 		return
 	}
+	c.resumeExpired.Store(true)
+	m.d.metrics.onLost(m.cfg.ID)
 	_, lostVia := c.route()
 	m.d.logf("[%s] connection over %s lost (%v): resuming within %s", m.cfg.ID, lostVia, oneLineErr(err), resumeWindow)
 	deadline := lostAt.Add(resumeWindow)
@@ -108,8 +110,9 @@ func (m *Machine) resumeConn(c *nodeConn, err error) {
 			m.fellBack(lostAt, "another path: "+pathName(m.d, better)+": "+oneLineErr(rerr))
 			return
 		}
+		sleepWait := m.d.fullJitter(min(wait, time.Until(deadline)))
 		select {
-		case <-time.After(min(wait, time.Until(deadline))):
+		case <-time.After(sleepWait):
 		case <-c.peer.Done():
 		case <-c.ctx.Done():
 			return
@@ -128,12 +131,17 @@ func (m *Machine) resumeConn(c *nodeConn, err error) {
 
 // resumeSucceeded counts and logs a connection taken back, naming the path it now uses.
 func (m *Machine) resumeSucceeded(c *nodeConn, lostAt time.Time, try int) {
-	took := time.Since(lostAt)
+	c.resumeExpired.Store(false)
+	now := time.Now()
+	took := now.Sub(lostAt)
 	m.mu.Lock()
 	m.resumes.resumed++
 	m.resumes.last, m.resumes.most = took, max(m.resumes.most, took)
 	counts := m.resumes
 	m.mu.Unlock()
+	if m.nodeConnected(c.peer) {
+		m.d.metrics.onResumed(m.cfg.ID, m.d.metrics.clockNow())
+	}
 	p, via := c.route()
 	m.d.logf("[%s] connection over %s resumed after %s (try %d, path %s): %s %s", m.cfg.ID, via, took.Round(time.Millisecond),
 		try, pathName(m.d, p), counts, c.peer.LaneStats())

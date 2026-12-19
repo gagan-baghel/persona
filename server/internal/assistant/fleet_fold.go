@@ -4,7 +4,9 @@ import (
 	"context"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -24,7 +26,7 @@ func (s *Service) reviewerHiddenFor(machine string) map[string]bool {
 
 // foldSeedMachine builds lightweight fold entries for another machine that has not yet entered foldMeta (for instance
 // when a cross-machine child arrives after its parent machine was already folded via the single-machine fast path).
-func (s *Service) foldSeedMachine(machine string) []fleetinventory.Entry {
+func (s *Service) foldSeedMachine(machine string, opts ...inventoryOption) []fleetinventory.Entry {
 	if !s.fleetOn() {
 		return nil
 	}
@@ -32,9 +34,9 @@ func (s *Service) foldSeedMachine(machine string) []fleetinventory.Entry {
 	if len(raw) == 0 {
 		return nil
 	}
-	rows := s.decorateInventory(machine, raw, false)
+	rows := s.decorateInventory(machine, raw, false, opts...)
 	if snap := s.agentArchives.snapshot.Load(); snap != nil && len(*snap) > 0 {
-		markAgentArchives(machine, rows, *snap, nil, 0)
+		archiveread.MarkSessions(machine, rows, *snap, nil, 0)
 	}
 	for i := range rows {
 		rows[i].SetHiddenByDirectory(s.hiddenByDirectory(machine, rows[i]))
@@ -121,9 +123,9 @@ func (s *Service) dropRemovedFoldMachinesLocked() []string {
 		return nil
 	}
 	keep := s.devs.Has
-	if d, ok := s.devs.(*logicalDevices); ok {
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
 		keep = fleetinventory.FoldMachinePresence(d.Devices.Has, func() ([]db.LogicalConversation, error) {
-			rows, _, err := s.readLogicalIndex(true)
+			rows, _, err := s.logicalHistory().ReadLogicalIndex(true)
 			return rows, err
 		})
 	}
@@ -240,14 +242,14 @@ func (s *Service) notifyFoldDependents(republish []string, cardMachines map[stri
 // machines fold only their connected cross-machine component, skip recomputation when fold-relevant fields are
 // unchanged, prune removed machines, republish affected parent/child machines asynchronously, and refresh pending
 // interaction cards whose folded target changed.
-func (s *Service) foldInventory(machine string, list []proto.Session) {
-	s.foldInventoryWithRetained(machine, list, archivedPart{})
+func (s *Service) foldInventory(machine string, list []proto.Session, opts ...inventoryOption) {
+	s.foldInventoryWithRetained(machine, list, archiveread.Part{}, opts...)
 }
 
 // foldInventoryWithRetained folds list (which may exclude archived sessions under Hello.ArchivedApart) while
 // keeping archived sessions in the per-machine subagent negative-cache retention set so alternating publish
 // and live-refresh rounds do not evict archived entries.
-func (s *Service) foldInventoryWithRetained(machine string, list []proto.Session, archived archivedPart) {
+func (s *Service) foldInventoryWithRetained(machine string, list []proto.Session, archived archiveread.Part, opts ...inventoryOption) {
 	// Include remembered archive rows added after live inventory decoration, then prune negative
 	// lookup cache entries against the machine's full visible + archived retention set.
 	s.decorateSubagents(context.Background(), machine, list)
@@ -294,7 +296,7 @@ func (s *Service) foldInventoryWithRetained(machine string, list []proto.Session
 	if len(missing) > 0 {
 		seeded = make(map[string][]fleetinventory.Entry, len(missing))
 		for _, pm := range missing {
-			if rows := s.foldSeedMachine(pm); rows != nil {
+			if rows := s.foldSeedMachine(pm, opts...); rows != nil {
 				seeded[pm] = rows
 			}
 		}

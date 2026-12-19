@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -14,18 +15,11 @@ import (
 // RunCodexHook).
 const Command = "codex-hook"
 
-// legacyNodeBinary and legacyDaemonBinary are the pre-Persona binary spellings
-// (compat.NodeUpgrade / compat.DaemonBinary); old installs still carry them.
-const (
-	legacyNodeBinary   = "jarvis-node"
-	legacyDaemonBinary = "jarvisd"
-)
-
 // Binary reports whether path is a Persona node or daemon binary, including the
 // legacy spellings old installs still use.
 func Binary(path string) bool {
 	name := strings.TrimSuffix(strings.ToLower(codexdiscovery.CrossBaseName(path)), ".exe")
-	return name == "persona-node" || name == "personad" || name == legacyNodeBinary || name == legacyDaemonBinary
+	return name == "persona-node" || name == "personad" || name == compat.NodeUpgrade || name == compat.DaemonBinary
 }
 
 // CommandLine is the hook command line for the Persona node at dir/bin with the

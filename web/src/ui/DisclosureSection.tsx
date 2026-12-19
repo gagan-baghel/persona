@@ -9,7 +9,7 @@ import { DisclosureChevron, type DataAttributes } from "./Disclosure";
 
 /** The header alone, for a caller that holds the open state: a button with the caller's row in it and the chevron at
  *  its start or end. Without a `className` it is a full-width row; one replaces that layout whole. */
-export function DisclosureHeader({ open, onToggle, children, className, chevron = "start", chevronSize, chevronClassName, controls, testId, ref }: {
+export function DisclosureHeader({ open, onToggle, children, className, chevron = "start", chevronSize, chevronClassName, controls, testId, ref, ...data }: {
   open: boolean;
   onToggle: () => void;
   children: ReactNode;
@@ -20,10 +20,10 @@ export function DisclosureHeader({ open, onToggle, children, className, chevron 
   controls?: string;
   testId?: string;
   ref?: Ref<HTMLButtonElement>;
-}) {
+} & DataAttributes) {
   const mark = <DisclosureChevron open={open} size={chevronSize} className={cx("shrink-0", chevronClassName)} />;
   return (
-    <button ref={ref} type="button" aria-expanded={open} aria-controls={controls} data-testid={testId} onClick={onToggle}
+    <button ref={ref} type="button" aria-expanded={open} aria-controls={controls} data-testid={testId} onClick={onToggle} {...data}
       className={cx("text-left", className ?? "flex w-full min-w-0 items-center gap-2")}>
       {chevron === "start" && mark}
       {children}

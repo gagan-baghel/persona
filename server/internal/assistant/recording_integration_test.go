@@ -19,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -517,7 +518,7 @@ func TestAttendeeCheckFleet(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	fastDone(ft)
 	s, ctx := ft.s, context.Background()
-	h := recordingHost{s}
+	h := recordingHost{s: s}
 	work := proto.Session{SessionID: "s1", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, PaneID: "p1", UpdatedAt: time.Now()}
 	done := work
 	done.Status, done.LastText = proto.StatusDone, "Done."
@@ -599,14 +600,11 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	const key = "mac/s1"
 	check := func() { // the delayed check of the latest end
 		t.Helper()
-		book := ft.s.turnsBook()
-		book.mu.Lock()
-		tr := book.turns[key]
-		book.mu.Unlock()
-		if tr == nil {
+		gen, ok := donealert.TurnGen(ft.s.turnsBook(), key)
+		if !ok {
 			t.Fatal("no turn tracked")
 		}
-		ft.s.notifyFinishedNow("mac", "s1", tr.gen, ft.s.notifyTimings(), supervisionEnd{})
+		ft.s.notifyFinishedNow("mac", "s1", gen, ft.s.notifyTimings(), supervisionEnd{})
 	}
 	work := proto.Session{SessionID: "s1", Title: "Main", Cwd: "/code/app", Agent: "claude", Assistant: true, Status: proto.StatusWorking,
 		PaneID: "p1", UpdatedAt: now()}
@@ -631,7 +629,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	if got := ft.pushesOf(assistantwire.NotifyDone, 1, 0); len(got) != 0 {
 		t.Fatalf("the Just me work's end was pushed: %+v", got)
 	}
-	if !ft.s.turnsBook().startOf(key).IsZero() {
+	if !ft.s.turnsBook().StartOf(key).IsZero() {
 		t.Fatal("the Just me turn stays tracked: the next turn would take its start and its hold")
 	}
 	advance(time.Minute)
@@ -647,10 +645,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 	const key = "assistant.meeting_attendance_default"
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func() string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 	set := func(value string) (string, bool) {
 		return tool(`{"action":"set","key":"` + key + `","value":` + value + `}`)
@@ -747,8 +742,7 @@ func TestMeetingPhotoNoteTool(t *testing.T) {
 	}
 
 	// A room started before the tool existed keeps the tools it started with: not listed, refused.
-	if err := r.s.guestPut(context.Background(), other, &guestConv{MachineID: "server", Tools: []string{"meeting_lines", "meeting_earlier"},
-		Kind: guestKindMeeting, Recording: meetingOther}); err != nil {
+	if err := r.s.guestSetRoom(context.Background(), "server", other, meetingOther, "meeting_lines", "meeting_earlier"); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
@@ -877,7 +871,7 @@ func TestMeetingRoomCountedAsAssistant(t *testing.T) {
 
 	// Path 4: the core tells the recording module the room's origin, by which it never attends another meeting (the
 	// module's TestAttendeeVerdict and its room tests).
-	if origins, ok := (recordingHost{s}).ConversationOrigins(); !ok || origins[roomSess.SessionID].Origin != OriginMeeting {
+	if origins, ok := (recordingHost{s: s}).ConversationOrigins(); !ok || origins[roomSess.SessionID].Origin != OriginMeeting {
 		t.Errorf("the room's origin %+v (%v), want %q", origins[roomSess.SessionID], ok, OriginMeeting)
 	}
 }

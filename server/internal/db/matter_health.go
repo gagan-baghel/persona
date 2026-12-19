@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,6 +90,44 @@ func (d *DB) MatterWakeCount(ctx context.Context, id, owner string, at time.Time
 	return count, err
 }
 
+type MatterWakeRow struct {
+	ID, Title, Supervisor, State string
+	Minutes                      int
+	DoneWhen                     []string
+}
+
+// MatterWakeDetails returns the facts behind the same episode MatterWakeCount
+// validates. The state timestamp is when this violation or escalation opened;
+// an escalation already waited the initial 30 minutes before it opened.
+func (d *DB) MatterWakeDetails(ctx context.Context, id, owner string, at time.Time) ([]MatterWakeRow, error) {
+	rows, err := d.pool.Query(ctx, `WITH nodes AS (`+openMatterNodes+`)
+ SELECT t.id,t.title,s.supervisor,m.invariant_state,
+ (CASE WHEN m.invariant_state='escalated' THEN 30 ELSE 0 END
+  + GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (now()-m.updated_at))/60))::int) AS minutes,
+ s.done_when
+ FROM matter_contracts m JOIN nodes n ON n.id=m.todo_id AND n.part_of=''
+ JOIN todos t ON t.id=n.id
+ JOIN todo_supervision s ON s.todo_id=m.todo_id AND s.supervisor<>''
+ WHERE m.updated_at=$3 AND (($1='' AND m.invariant_state='escalated')
+ OR (m.todo_id=$1 AND s.supervisor=$2 AND m.invariant_state='violation'))
+ ORDER BY t.id`, id, owner, at)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MatterWakeRow
+	for rows.Next() {
+		var r MatterWakeRow
+		var done []byte
+		if err := rows.Scan(&r.ID, &r.Title, &r.Supervisor, &r.State, &r.Minutes, &done); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(done, &r.DoneWhen)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 type MatterHealthRow struct {
 	Kind, ID, Owner, Origin, Destination, Title, State, Reason string
 	Since                                                      time.Time
@@ -107,9 +146,10 @@ func (d *DB) MatterHealth(ctx context.Context, overdue time.Time) ([]MatterHealt
  WHERE h.acked_at IS NULL AND h.updated_at <= $1
  UNION ALL SELECT 'job',j.id,j.supervisor_id,coalesce(t.origin,''),coalesce(s.supervisor,''),j.title,
  CASE WHEN `+activeJob+` THEN 'ok' WHEN j.alert_state='healthy' THEN j.observed_state ELSE j.alert_state END,
- j.reason_code,coalesce(j.incident_opened_at,j.last_progress_at,j.updated_at)
+ coalesce(nullif(j.latest_reason_code,''),j.reason_code),coalesce(j.stopped_at,j.incident_opened_at,j.last_progress_at,j.updated_at)
  FROM supervised_jobs j LEFT JOIN todos t ON t.id=j.todo_id LEFT JOIN todo_supervision s ON s.todo_id=t.id
  WHERE j.enabled AND NOT j.shadow AND j.observed_state<>'completed' AND j.alert_state<>'completed'
+ AND NOT (j.alert_state='healthy' AND j.reason_code='intentional_stop')
  ORDER BY 9,2`, overdue)
 	if err != nil {
 		return nil, err

@@ -967,6 +967,19 @@ func assessTodoRun(t *testing.T, s *Service, id string, change func()) (schedule
 }
 
 // assessTodoBaseline runs task id's first linked check, which only sets the baseline the next one compares with.
+// checkAskedTwice runs todo's progress check until it found no progress twice and so asked the owner, and returns the
+// check and that decision.
+func checkAskedTwice(t *testing.T, s *Service, todo string) (schedule.Task, *acceptAsk) {
+	t.Helper()
+	s.todoAskAfter = time.Nanosecond
+	task := todoProgressTask(todo)
+	setTasks(s, task)
+	assessTodoBaseline(t, s, task.ID)
+	assessTodoRun(t, s, task.ID, nil)
+	assessTodoRun(t, s, task.ID, nil)
+	return task, askOf(s, todo)
+}
+
 func assessTodoBaseline(t *testing.T, s *Service, id string) {
 	t.Helper()
 	if _, result := assessTodoRun(t, s, id, nil); result.State != "baseline" || result.NoProgress != 0 {

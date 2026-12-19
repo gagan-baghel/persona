@@ -90,7 +90,7 @@ export function pushUrl(m: PushMessage, scope: string): string {
   const root = scope.endsWith("/") ? scope : `${scope}/`;
   const link = m.link ?? "";
   const named = validPushLink(link) ? root + link.slice(1) : "";
-  // an urgent call: its conversation, where the page shows the incoming call (views/assistant/IncomingCallHost.tsx)
+  // an urgent call: its conversation, where the page shows the incoming call (views/shell/overlays/IncomingCallHost.tsx)
   if (m.kind === "call" && m.id) return `${named || root}?call=${enc(m.id)}`;
   if (named) return named; // the page it names
   if (m.session_id && m.machine_id) return `${root}s/${enc(m.machine_id)}/${enc(m.session_id)}`;

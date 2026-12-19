@@ -117,14 +117,6 @@ func (s *Service) beginPageRoutineStart(ctx context.Context, machine string, p S
 	return s.pageRoutine().Begin(ctx, machine, source.Routine, p.OriginRef, p.NewSessionID)
 }
 
-func (s *Service) bindPageRoutineStart(ctx context.Context, id, machine, session string) error {
-	return s.pageRoutine().Bind(ctx, id, machine, session)
-}
-
-func (s *Service) finishPageRoutineStart(ctx context.Context, id string, startErr error) {
-	s.pageRoutine().Finish(ctx, id, startErr)
-}
-
 func (s *Service) pendingPageRoutineStartBound(machine, session string) (*sessionauth.PageRoutineStart, bool) {
 	machine = s.canonical(machine)
 	return s.startingAssistants.PageRoutineStarts().Bound(machine, session, time.Now().UTC())
@@ -151,10 +143,16 @@ func (s *Service) pageRoutineGrant(ctx context.Context, machine, session, id, ro
 	if listing && action == "" && pageID == "" {
 		if capture, captured := ctx.Value(guardDecisionKey{}).(*guardDecisionCapture); captured {
 			if !capture.pageGrantSampled {
-				_, _, _, _, capture.pageGrantErr = s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)
+				page, _, _, _, err := s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)
+				// Listing still checks ownership. Keep only that evidence in this
+				// discovery capture. Calls must obtain their own current grant.
+				if err == nil && page != nil {
+					capture.pageGrantOwner = &db.AssistantPageRow{OwnerKind: page.OwnerKind, OwnerMachine: page.OwnerMachine, OwnerRef: page.OwnerRef}
+				}
+				capture.pageGrantErr = err
 				capture.pageGrantSampled = true
 			}
-			return nil, "", "", "", capture.pageGrantErr
+			return capture.pageGrantOwner, "", "", "", capture.pageGrantErr
 		}
 	}
 	return s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)

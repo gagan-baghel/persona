@@ -23,6 +23,7 @@ export function needsYouTime(item: NeedsYouItem): NeedsYouTime | undefined {
   let time: NeedsYouTime | undefined;
   if (item.kind === "plan") time = { since: item.plan.created_at, asked: false, holds: false };
   else if (item.kind === "message") time = { since: item.item.at, asked: false, holds: false };
+  else if (item.kind === "card") return interactionTime(item.card);
   else if (item.asks.length) return interactionTime(item.asks[0]);
   else if (item.kind === "task") {
     const ask = openAsk(item.todo);

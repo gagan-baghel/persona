@@ -191,8 +191,8 @@ type pushPolicy struct {
 	derivedLevel bool
 	asked        bool
 	mainConv     bool
-	// scheduledBriefing marks a scheduled briefing's own first-turn notify_user, which push grading must let through
-	// so the briefing can deliver the owner-approved notice it was configured for.
+	// scheduledBriefing marks a scheduled briefing's own delivery (its first-turn notify_user, or the routine's
+	// finished push with its counts), which push grading must let through so the briefing reaches the owner.
 	scheduledBriefing bool
 	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
 	link string
@@ -418,7 +418,7 @@ func (p *Pusher) resolveEffectiveFromSnapshot(
 	}
 	baseCfg = resolvePushGrading(base, nil, "")
 	cfg = resolvePushGrading(base, layer, layerSource)
-	if ownerExplicit && (base == nil || !base.Enabled.set || base.Enabled.null) {
+	if ownerExplicit && (base == nil || !base.Enabled.Set || base.Enabled.Null) {
 		baseCfg.Enabled = ownerEnabled
 		baseCfg.By["enabled"] = "base"
 		cfg.Enabled = ownerEnabled

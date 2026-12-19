@@ -238,8 +238,8 @@ func ExtractCloseHardBrakeTarget(
 	return t, t.HasWork()
 }
 
-// FlushHardBrakes drains committed hard-brake targets for items, dropping targets whose storage write failed
-// and rolled back to open, and suppressing twin sessions immediately upon commit.
+// FlushHardBrakes drains committed hard-brake targets for items, dropping failed writes
+// and rows that reopened, and suppressing twin sessions immediately upon commit.
 func FlushHardBrakes[T any](
 	q *HardBrakeQueue,
 	items []T,
@@ -257,7 +257,7 @@ func FlushHardBrakes[T any](
 		if id == "" {
 			continue
 		}
-		if failed[id] && isOpen(id) {
+		if failed[id] || isOpen(id) {
 			q.Drop(id)
 			continue
 		}

@@ -20,8 +20,8 @@ export function useDirectionClear(mid: string, sid: string, enabled: boolean, hi
   useEffect(() => {
     if (!enabled) return;
     const ctl = new AbortController();
-    void import("../../lib/conversation-switch").then(({ conversationSwitchState }) =>
-      conversationSwitchState({ machine_id: mid, session_id: sid }, ctl.signal)).then((state) => {
+    void import("../../lib/conversation-switch").then(({ directionClearState }) =>
+      directionClearState({ machine_id: mid, session_id: sid }, ctl.signal, history, refresh)).then((state) => {
         if (ctl.signal.aborted) return;
         const epoch = state.direction_clear === true && Number.isSafeInteger(state.epoch) && state.epoch > 0 ? state.epoch : undefined;
         setReady({ scope: eligibility, epoch });

@@ -51,7 +51,7 @@ func (n *Node) agyPaneTitleIn(s *proto.Session, conversation string, pass *codex
 		s.Title = ""
 	}
 	if conversation != "" {
-		if r, _, ok := n.runtimes.rowOf(agyAgent + "-" + conversation); ok && r.Title != "" && !agyStandInTitle(r) {
+		if r, _, ok := n.runtimes.rowOf(agyAgent + "-" + conversation); ok && r.Title != "" && (r.TitleManual || !agyStandInTitle(r)) {
 			s.Title, s.TitleManual, s.TitleSource = r.Title, r.TitleManual, r.TitleSource
 			return
 		}

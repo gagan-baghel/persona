@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -49,8 +50,8 @@ func launcherProxyVars(l proto.ManagedLauncher) [][2]string {
 }
 
 // envClearFor is what to drop before l runs: a launcher from before #2455 keeps the shell's proxy and timeout, as it
-// always has; a provider keeps the shell's proxy unless it has one (a dead one is dropped at launch,
-// withoutDeadProxies). Its bypass list replaces the shell's in both spellings (`personad launch` adds the inherited
+// always has; a provider keeps the shell's proxy unless it has one (netdiag.WithoutDeadProxies drops a dead one
+// at launch). Its bypass list replaces the shell's in both spellings (`personad launch` adds the inherited
 // ones to it first when it follows the shell's proxy, mergesNoProxy). What the launcher's own environment sets (Env)
 // goes too, a proxy variable in both spellings: its value is the one that counts. So does the reply limit when the
 // provider's models set one.
@@ -130,19 +131,9 @@ func addNoProxy(ours string, lookup func(string) string) (upper, lower string) {
 }
 
 // mergeNoProxy is two bypass lists as one, each host once (the first's order first); "*" in either is all of them.
+// The canonical rule lives in node/netdiag so the proxy core and the launcher env builder share one implementation.
 func mergeNoProxy(a, b string) string {
-	var out []string
-	seen := map[string]bool{}
-	for _, h := range strings.FieldsFunc(a+","+b, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-		if h == "*" {
-			return "*"
-		}
-		if k := strings.ToLower(h); !seen[k] {
-			seen[k] = true
-			out = append(out, h)
-		}
-	}
-	return strings.Join(out, ",")
+	return netdiag.MergeNoProxy(a, b)
 }
 
 // otherSpelling is k's other spelling when k is one of proxyNames in either case, none otherwise.

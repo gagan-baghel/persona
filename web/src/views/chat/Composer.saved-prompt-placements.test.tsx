@@ -21,7 +21,7 @@ import {
   type UIPlacementBucket,
   type UIPlacementOwnerRef,
 } from "../../lib/ui-placements-wire";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 import {
   COMPOSER_SAVED_PROMPTS_REGION,
   projectPinnedComposerSavedPrompts,

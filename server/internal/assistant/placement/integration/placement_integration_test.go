@@ -39,6 +39,8 @@ type intTestHub struct {
 	statHook     func(context.Context, json.RawMessage) (json.RawMessage, error)
 	statCalls    int
 	statDuration time.Duration
+	repoOrigin   string
+	dispatchOn   bool
 }
 
 func newIntTestHub() *intTestHub {
@@ -67,8 +69,13 @@ func newIntTestHub() *intTestHub {
 	}
 }
 
-func (*intTestHub) Hello(context.Context) (assistant.Hello, error) {
-	return assistant.Hello{Owner: "owner", Locale: "en", Assistant: assistant.Placement{MachineID: "hub-box"}}, nil
+func (h *intTestHub) Hello(context.Context) (assistant.Hello, error) {
+	hello := assistant.Hello{Owner: "owner", Locale: "en", Assistant: assistant.Placement{MachineID: "hub-box"}}
+	if h.dispatchOn {
+		on := true
+		hello.Agents.Dispatch.Enabled = &on
+	}
+	return hello, nil
 }
 
 func (h *intTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
@@ -92,6 +99,12 @@ func (h *intTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 		return json.RawMessage(`{"ok":false}`), nil
 	case assistant.DeviceLaunchersList:
 		return json.Marshal(map[string]any{"launchers": h.launchers[call.Device]})
+	case "git.status":
+		var req struct {
+			Cwd string `json:"cwd"`
+		}
+		_ = json.Unmarshal(call.Params, &req)
+		return json.Marshal(proto.RepositoryIdentity{Version: 1, IsRepo: true, Cwd: req.Cwd, Origin: h.repoOrigin})
 	case "session.create", "session.start":
 		h.lastStart = call.Params
 		h.starts <- call.Device
@@ -394,13 +407,18 @@ func (st *intMemStore) PutPlacement(_ context.Context, row db.PlacementRow) erro
 	return nil
 }
 
-func newIntegrationService(t *testing.T, adm map[string]any) (*assistant.Service, *intTestHub, *intTestDevices, *intMemStore) {
+func newIntegrationService(t *testing.T, adm map[string]any, health ...models.LauncherHealth) (*assistant.Service, *intTestHub, *intTestDevices, *intMemStore) {
 	t.Helper()
 	ctx := context.Background()
 	st := &intMemStore{
 		MemStore:       &platformtest.MemStore{},
 		planUpdated:    make(chan db.TaskPlanRow, 16),
 		placementAdded: make(chan struct{}, 1),
+	}
+	if len(health) > 0 {
+		if err := st.PutSetting(ctx, models.LaunchersHealthKey, models.HealthStore{Records: health}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := st.PutSetting(ctx, "assistant", map[string]any{
 		"machine_id":           "hub-box",
@@ -706,6 +724,153 @@ func TestAutomaticPlacementPrefersHealthyDiskAndRecordsConcreteReason(t *testing
 		case <-timer.C:
 			t.Fatal("no persisted fallback_recommend placement record found")
 		}
+	}
+}
+
+func dispatchNodeResult(t *testing.T, svc *assistant.Service, machine, session, args string) proto.ToolResult {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"session_id": session, "name": "dispatch_start", "args": json.RawMessage(args)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, handled, err := svc.NodeRequest(t.Context(), machine, "mcp.call", raw)
+	if err != nil || !handled {
+		t.Fatalf("dispatch node request handled=%v err=%v", handled, err)
+	}
+	result, ok := out.(proto.ToolResult)
+	if !ok {
+		t.Fatalf("dispatch result type %T", out)
+	}
+	return result
+}
+
+func TestDispatchStartAutoPlacementContracts(t *testing.T) {
+	t.Run("invalid constraints", func(t *testing.T) {
+		svc, hub, _, _ := newIntegrationService(t, nil)
+		hub.dispatchOn = true
+		res := dispatchNodeResult(t, svc, "hub-box", "caller-1", `{"machine":"auto","cwd":"/home/dev/repo","prompt":"choose","placement_constraints":{"os":"plan9"}}`)
+		if !res.IsError || !strings.Contains(fmt.Sprint(res), "placement_constraints.os") {
+			t.Fatalf("invalid constraints result = %+v", res)
+		}
+	})
+
+	t.Run("unknown caller", func(t *testing.T) {
+		svc, hub, _, _ := newIntegrationService(t, nil)
+		hub.dispatchOn = true
+		res := dispatchNodeResult(t, svc, "missing", "caller-1", `{"machine":"auto","cwd":"/home/dev/repo","prompt":"choose"}`)
+		if !res.IsError {
+			t.Fatalf("unknown caller result = %+v", res)
+		}
+	})
+
+	t.Run("workload reaches slot admission", func(t *testing.T) {
+		for _, tc := range []struct {
+			workload string
+			refuse   bool
+		}{{"light", false}, {"heavy", true}} {
+			t.Run(tc.workload, func(t *testing.T) {
+				svc, hub, devs, _ := newIntegrationService(t, map[string]any{"enabled": true, "dynamic_slots": "on"})
+				hub.dispatchOn = true
+				devs.samples["healthy-disk"] = makeSample(1.2, 32, 25, 1, proto.DiskSpace{Mount: "/", Free: 240 * testGiB, Total: 500 * testGiB})
+				args := fmt.Sprintf(`{"machine":"auto","cwd":"/home/dev/repo","prompt":"choose","placement_constraints":{"candidate_machines":["healthy-disk"],"workload":%q}}`, tc.workload)
+				res := dispatchNodeResult(t, svc, "hub-box", "caller-1", args)
+				if tc.refuse {
+					if !res.IsError || !strings.Contains(fmt.Sprint(res), "no available computer") {
+						t.Fatalf("heavy workload result = %+v", res)
+					}
+					return
+				}
+				if res.IsError {
+					t.Fatalf("light workload failed: %+v", res)
+				}
+				select {
+				case picked := <-hub.starts:
+					if picked != "healthy-disk" {
+						t.Fatalf("light workload picked %q", picked)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("timed out waiting for light workload dispatch")
+				}
+			})
+		}
+	})
+
+	t.Run("require hub", func(t *testing.T) {
+		svc, hub, _, _ := newIntegrationService(t, nil)
+		hub.dispatchOn = true
+		res := dispatchNodeResult(t, svc, "low-disk", "caller-1", `{"machine":"auto","cwd":"/home/dev/repo","prompt":"choose","placement_constraints":{"require_hub":true}}`)
+		if res.IsError {
+			t.Fatalf("require_hub dispatch failed: %+v", res)
+		}
+		select {
+		case picked := <-hub.starts:
+			if picked != "hub-box" {
+				t.Fatalf("require_hub picked %q, want hub-box", picked)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for hub dispatch")
+		}
+	})
+}
+
+func TestAdmissionReroutePersistsMappedRepositoryCwd(t *testing.T) {
+	const mapped = "/srv/repos/app"
+	svc, hub, _, st := newIntegrationService(t, map[string]any{
+		"enabled": true,
+		"machines": map[string]any{
+			"low-disk": map[string]any{"min_memory_bytes": 128 * testGiB},
+		},
+		"repo_paths": map[string]any{
+			"github.com/example/app": map[string]any{"healthy-disk": mapped},
+		},
+	})
+	hub.repoOrigin = "github.com/example/app"
+	res := svc.Tool(t.Context(), assistant.ToolCall{
+		MachineID: "hub-box",
+		SessionID: "main-sess",
+		Name:      "task_plan",
+		Arguments: json.RawMessage(`{
+			"tasks":[{
+				"title":"Reroute mapped repository",
+				"prompt":"Run checks",
+				"cwd":"/home/dev/repo",
+				"machine":"low-disk",
+				"machine_policy":"flexible",
+				"launcher":"",
+				"readonly":true,
+				"user_requested":true,
+				"placement_constraints":{"candidate_machines":["healthy-disk"]}
+			}]
+		}`),
+	})
+	if res.IsError {
+		t.Fatalf("task_plan failed: %+v", res)
+	}
+	select {
+	case picked := <-hub.starts:
+		if picked != "healthy-disk" {
+			t.Fatalf("reroute picked %q, want healthy-disk", picked)
+		}
+	case <-time.After(10 * time.Second):
+		st.mu.Lock()
+		for _, plan := range st.plans {
+			t.Logf("plan state=%s tasks=%s", plan.State, plan.Tasks)
+		}
+		t.Logf("statCalls=%d placements=%d", hub.statCalls, len(st.placements))
+		st.mu.Unlock()
+		t.Fatal("timed out waiting for rerouted start")
+	}
+	hub.mu.Lock()
+	raw := hub.lastStart
+	hub.mu.Unlock()
+	var start struct {
+		Cwd string `json:"cwd"`
+	}
+	if err := json.Unmarshal(raw, &start); err != nil {
+		t.Fatal(err)
+	}
+	if start.Cwd != mapped {
+		t.Fatalf("rerouted start cwd = %q, want mapped %q; params=%s", start.Cwd, mapped, raw)
 	}
 }
 

@@ -9,7 +9,7 @@
 // - Prototype-chain rejection (`__proto__`, `constructor`, `prototype`) on all paths, keys, and models.
 // - `< 1 ms` evaluation budget guard + safe static fallback on error, non-finite numbers, or division by 0.
 import { colorOf } from "./extension-ui-colors";
-import { TONES } from "./extension-ui-presentation";
+import { TONES } from "./extension-tone";
 import type { UITone } from "./extension-ui-slots";
 import type { UIColor } from "./extension-ui-v6";
 

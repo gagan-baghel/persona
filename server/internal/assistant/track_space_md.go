@@ -94,7 +94,7 @@ func (h documentFleet) Controlled(ctx context.Context, id string) bool {
 	return !h.s.machinePending(ctx, id) && !slices.ContainsFunc(h.s.hello(ctx).Assistant.WorkMachines, func(work string) bool { return h.s.sameMachine(id, work) })
 }
 func (h documentFleet) Announced(id string) bool {
-	nodes, ok := h.s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := h.s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(id, nodeproto.TrackSpaceMD)
 }
 func (h documentFleet) Call(ctx context.Context, id string, c assistantwire.SpaceMDCall) (out assistantwire.SpaceMD, err error) {
@@ -199,7 +199,7 @@ func (s *Service) spaceStateRefusal(ctx context.Context, machine, self string) s
 	if !ok {
 		return refused
 	}
-	if k, ok := kindOf(s.trackKinds(ctx), e.Kind); !ok || !k.Extension || k.Owner == "" || k.Owner != o.Ext {
+	if k, ok := s.trackKinds(ctx).Find(e.Kind); !ok || !k.OwnedBy(o.Ext) {
 		return refused
 	}
 	return ""

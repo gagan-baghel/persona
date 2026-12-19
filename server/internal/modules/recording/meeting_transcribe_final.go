@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
@@ -99,7 +100,7 @@ func (s *Recordings) finalPasses(ctx context.Context) {
 // finalRound is one look at every hub-mode recording still needing the manager (while the assistant is connected
 // and not on standby: the knowledge base is its, kbLoop).
 func (s *Recordings) finalRound(ctx context.Context) {
-	if !s.kbConnected() || s.hello(ctx).Assistant.Standby {
+	if !s.h.KBConnected() || s.hello(ctx).Assistant.Standby {
 		return
 	}
 	e, err := s.kbGet(ctx)
@@ -446,21 +447,15 @@ func (s *Recordings) finalSpeakers(wr *writers.Writers, id string, st *finalPass
 }
 
 // coveredHeld is the part of spans (in time order) within the audio held: the recording seconds a speaker timeline
-// covers.
+// covers. The rule is livealgo.CoveredHeld; the named SpeakerSpan shape is mapped back for the import request.
 func coveredHeld(spans, held [][2]float64) []recordingwire.SpeakerSpan {
-	var out []recordingwire.SpeakerSpan
-	for _, sp := range spans {
-		for _, h := range held {
-			from, to := max(sp[0], h[0]), min(sp[1], h[1])
-			if to <= from {
-				continue
-			}
-			if n := len(out); n > 0 && from <= out[n-1][1] {
-				out[n-1][1] = max(out[n-1][1], to)
-				continue
-			}
-			out = append(out, recordingwire.SpeakerSpan{from, to})
-		}
+	got := livealgo.CoveredHeld(spans, held)
+	if got == nil {
+		return nil
+	}
+	out := make([]recordingwire.SpeakerSpan, len(got))
+	for i, s := range got {
+		out[i] = recordingwire.SpeakerSpan(s)
 	}
 	return out
 }
@@ -480,39 +475,67 @@ func finalAsksSpeakers(info extwire.TranscriptionInfo, m recordingwire.Meeting, 
 }
 
 // mergeFinal is the final transcript: the pass's sentences in the windows it did not keep, and the live sentences
-// (whose middle is) elsewhere, in time order.
+// (whose middle is) elsewhere, in time order. The pure merge is livealgo.MergeFinal; every kbwire field maps
+// through so Echo, speaker and the rest survive unchanged.
 func mergeFinal(windows []finalWindow, live []kbwire.RecordingSegment) []kbwire.RecordingSegment {
-	var out []kbwire.RecordingSegment
-	for _, w := range windows {
-		if !w.kept {
-			out = append(out, w.sentences...)
-		}
+	merged := livealgo.MergeFinal(toAlgoFinalWindows(windows), toAlgoSegments(live))
+	if merged == nil {
+		return nil
 	}
-	for _, sg := range live {
-		if !passedOver(windows, sg) {
-			out = append(out, sg)
-		}
+	out := make([]kbwire.RecordingSegment, len(merged))
+	for i, sg := range merged {
+		out[i] = fromAlgoSegment(sg)
 	}
-	slices.SortStableFunc(out, func(a, b kbwire.RecordingSegment) int { return cmp.Compare(a.Start, b.Start) })
 	return out
 }
 
-// passedOver: live sentence sg gives way to the pass (its middle is in a window the pass did not keep).
+// passedOver: live sentence sg gives way to the pass (its middle is in a window the pass did not keep). The rule is
+// livealgo.PassedOver.
 func passedOver(windows []finalWindow, sg kbwire.RecordingSegment) bool {
-	mid := (sg.Start + sg.End) / 2
-	return slices.ContainsFunc(windows, func(w finalWindow) bool { return !w.kept && w.from <= mid && mid < w.to })
+	return livealgo.PassedOver(toAlgoFinalWindows(windows), toAlgoSegment(sg))
 }
 
 // finalTiming is the timing of the final transcript mergeFinal makes: exact when each window the pass did not keep
 // came from a job that declared exact_times, and each live sentence left in it was exact (liveTiming); else spread.
+// The rule is livealgo.FinalTiming.
 func finalTiming(windows []finalWindow, live []kbwire.RecordingSegment, liveTiming recordingwire.TranscriptTiming) recordingwire.TranscriptTiming {
-	if slices.ContainsFunc(windows, func(w finalWindow) bool { return !w.kept && !w.exact }) {
-		return recordingwire.TimingSpread
+	return recordingwire.TranscriptTiming(livealgo.FinalTiming(toAlgoFinalWindows(windows), toAlgoSegments(live), livealgo.TranscriptTiming(liveTiming)))
+}
+
+// toAlgoFinalWindows maps the replay windows onto the pure contract, keeping
+// only the span/keep/exact/sentence fields the merge and timing rules read.
+func toAlgoFinalWindows(windows []finalWindow) []livealgo.FinalWindow {
+	out := make([]livealgo.FinalWindow, len(windows))
+	for i, w := range windows {
+		out[i] = livealgo.FinalWindow{From: w.from, To: w.to, Kept: w.kept, Exact: w.exact, Sentences: toAlgoSegments(w.sentences)}
 	}
-	if liveTiming != recordingwire.TimingExact && slices.ContainsFunc(live, func(sg kbwire.RecordingSegment) bool { return !passedOver(windows, sg) }) {
-		return recordingwire.TimingSpread
+	return out
+}
+
+// toAlgoSegments maps transcript-of-record segments onto the pure contract.
+func toAlgoSegments(in []kbwire.RecordingSegment) []livealgo.TranscriptSegment {
+	if in == nil {
+		return nil
 	}
-	return recordingwire.TimingExact
+	out := make([]livealgo.TranscriptSegment, len(in))
+	for i, sg := range in {
+		out[i] = toAlgoSegment(sg)
+	}
+	return out
+}
+
+func toAlgoSegment(sg kbwire.RecordingSegment) livealgo.TranscriptSegment {
+	return livealgo.TranscriptSegment{
+		Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Source: sg.Source,
+		Echo: sg.Echo, Speaker: livealgo.SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
+	}
+}
+
+func fromAlgoSegment(sg livealgo.TranscriptSegment) kbwire.RecordingSegment {
+	return kbwire.RecordingSegment{
+		Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Source: sg.Source,
+		Echo: sg.Echo, Speaker: kbwire.SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
+	}
 }
 
 // replay runs a replay job over recording id's audio held from the first window not done: the transcript of record
@@ -801,34 +824,18 @@ func (s *Recordings) finalProgress(wr *writers.Writers, id string, doneTo float6
 	}
 }
 
-// nextHeld is the first sample of the audio held after sample pos (-1: none).
+// nextHeld is the first sample of the audio held after sample pos (-1: none). The rule is livealgo.NextHeld.
 func nextHeld(held [][2]float64, pos int64) int64 {
-	for _, h := range held {
-		if from := int64(math.Round(h[0] * recordingwire.AudioRate)); from > pos {
-			return from
-		}
-	}
-	return -1
+	return livealgo.NextHeld(held, pos)
 }
 
 // unackedSamples returns how many samples of actual audio lie in [acked, sent), excluding empty holes that
-// were skipped over with seek.
+// were skipped over with seek. The rule is livealgo.UnackedSamples.
 func unackedSamples(acked, sent int64, holes [][2]int64) int64 {
-	if sent <= acked {
-		return 0
-	}
-	n := sent - acked
-	for _, h := range holes {
-		lo := max(h[0], acked)
-		hi := min(h[1], sent)
-		if hi > lo {
-			n -= hi - lo
-		}
-	}
-	return n
+	return livealgo.UnackedSamples(acked, sent, holes)
 }
 
-// pruneHoles drops seeked-over holes that are already completely behind acked.
+// pruneHoles drops seeked-over holes that are already completely behind acked. The rule is livealgo.PruneHoles.
 func pruneHoles(holes [][2]int64, acked int64) [][2]int64 {
-	return slices.DeleteFunc(holes, func(h [2]int64) bool { return h[1] <= acked })
+	return livealgo.PruneHoles(holes, acked)
 }

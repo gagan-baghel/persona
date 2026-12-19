@@ -295,12 +295,19 @@ export interface NodeRuntime {
 
 /**
  * What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
- * permissions.
+ * permissions, or to register agents through the computer's runtime socket.
  */
 export interface NodePermissions {
   network?: string[];
   files?: boolean;
   macos_privacy?: boolean;
+  /**
+   * Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+   * socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+   * runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+   * extension-namespaced runtime id and cannot claim a built-in family.
+   */
+  agent_runtimes?: boolean;
 }
 
 export interface SecretSpec {
@@ -465,6 +472,7 @@ export interface Contributes {
   cloud_hosts?: CloudHostItem[];
   code_intelligence?: CodeIntelligenceItem[];
   terminal_sessions?: TerminalSessionItem[];
+  outbound?: OutboundItem[];
   messaging?: MessagingItem[];
   /** Extra keys are opaque JSON; declared properties keep their own types. */
   [key: string]: unknown;
@@ -1048,6 +1056,23 @@ export interface TerminalSessionItem {
   description?: string;
   /** Optional concurrent session cap (default and hard limit 4 per extension). */
   max_sessions?: number;
+}
+
+/**
+ * A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program
+ * to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never
+ * sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or
+ * returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.
+ */
+export interface OutboundItem {
+  id: string;
+  /** Optional display name for the contribution; the extension id when absent. */
+  name?: string;
+  /**
+   * The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface
+   * in outbound.schema.json.
+   */
+  surfaces: string[];
 }
 
 /**
@@ -2069,10 +2094,11 @@ export interface AuthStatus {
 }
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill.
  */
-export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth";
-export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth"];
+export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth" | "oauth2";
+export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth", "oauth2"];
 
 /** A AuthPromptKind this app does not know, kept as it came. */
 export interface UnknownAuthPromptKind {
@@ -2090,21 +2116,20 @@ export function parseAuthPromptKind(raw: string): AuthPromptKind | UnknownAuthPr
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. Free text, not a
- * closed set.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. Free text, not a closed set.
  */
 export type AuthPromptState = string;
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 export interface AuthStepParams {
   step: string;
   values?: Record<string, string>;
   /**
-   * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-   * http://[::1]:<port>/...) for loopback_oauth.
+   * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+   * for loopback_oauth.
    */
   callback_url?: string;
 }
@@ -2119,17 +2144,18 @@ export interface AuthField {
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 export interface AuthPrompt {
   step?: string;
   fields?: AuthField[];
-  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth. */
+  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2. */
   kind?: AuthPromptKind;
   url?: string;
   /**
-   * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
-   * code.
+   * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
+   * authorization code.
    */
   state?: AuthPromptState;
   user_code?: string;
@@ -2620,8 +2646,8 @@ export interface NotifyActionInput {
 /**
  * Which part of Persona an error report comes from.
  */
-export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | (string & {});
-export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision"] as const;
+export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | "node" | (string & {});
+export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node"] as const;
 
 /**
  * What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of
@@ -2644,6 +2670,28 @@ export interface ErrorFrame {
   column?: number;
   /** Persona's own code, not a library's or the system's. */
   in_app?: boolean;
+  /**
+   * A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the
+   * debug symbols symbolicates it.
+   */
+  address?: string;
+}
+
+/**
+ * A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are
+ * found) and where it was loaded.
+ */
+export interface ErrorImage {
+  /** The image's file name, never a path. */
+  name?: string;
+  /** The image's build UUID (Mach-O LC_UUID), lowercase. */
+  uuid: string;
+  /** Where the image was loaded, lowercase hexadecimal. */
+  address: string;
+  /** The image's size in bytes, when known. */
+  size?: number;
+  /** The CPU architecture, such as arm64e. */
+  arch?: string;
 }
 
 /**
@@ -2692,6 +2740,8 @@ export interface ErrorReport {
   tags?: Record<string, string>;
   /** It happened in an earlier run of the app and is sent now. */
   previous_launch?: boolean;
+  /** The binary images the frames' addresses fall in, for symbolication. */
+  images?: ErrorImage[];
   /** Set by the manager: reports with the same one are the same problem. */
   fingerprint?: string;
   /** Set by the manager: how many of this fingerprint it folded into this one (1 or more). */
@@ -6405,11 +6455,11 @@ export type ConnectorTagKey = "repo" | "chat" | "sender" | "branch" | (string & 
 export const CONNECTOR_TAG_KEYS = ["repo", "chat", "sender", "branch"] as const;
 
 /**
- * ConnectorPrompt.kind besides fields to fill in (empty): a code to enter on a web page, or a URL to scan as a QR
- * code. For both the app asks the same step again, without values, every interval seconds.
+ * ConnectorPrompt.kind besides fields to fill in (empty): device_code, qr, or oauth2 browser authorization. The app
+ * asks the same step again, without values, every interval seconds.
  */
-export type ConnectorPromptKind = "device_code" | "qr" | (string & {});
-export const CONNECTOR_PROMPT_KINDS = ["device_code", "qr"] as const;
+export type ConnectorPromptKind = "device_code" | "qr" | "oauth2" | (string & {});
+export const CONNECTOR_PROMPT_KINDS = ["device_code", "qr", "oauth2"] as const;
 
 /**
  * What connector.posts.put says of each post: first time in the archive, its comment count moved, or refused (no id,
@@ -7275,6 +7325,9 @@ export interface ConnectorInboxThing {
   mentioned?: boolean;
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
+  content_coverage?: ConnectorContentCoverage;
+  /** Short machine code explaining partial or opaque content extraction. */
+  content_coverage_reason?: string;
   at?: string;
   /** Marks the newest move: a different last adds to the open item. */
   last?: string;
@@ -7333,6 +7386,27 @@ export interface ConnectorInboxThing {
   owner_promise?: ConnectorOwnerPromise;
   owner_response?: ConnectorOwnerResponse;
   channel?: ConnectorThingChannel;
+}
+
+/**
+ * Worst extracted visibility across the item's new activity batch (opaque > partial > full).
+ */
+export type ConnectorContentCoverage = "full" | "partial" | "opaque";
+export const CONNECTOR_CONTENT_COVERAGES: readonly ConnectorContentCoverage[] = ["full", "partial", "opaque"];
+
+/** A ConnectorContentCoverage this app does not know, kept as it came. */
+export interface UnknownConnectorContentCoverage {
+  unknown: string;
+}
+
+/** A raw ConnectorContentCoverage: one this app knows, or UnknownConnectorContentCoverage with the raw value. */
+export function parseConnectorContentCoverage(raw: string): ConnectorContentCoverage | UnknownConnectorContentCoverage {
+  const known = CONNECTOR_CONTENT_COVERAGES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorContentCoverage = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -8200,6 +8274,8 @@ export interface ConnectorSnapshotMeeting {
  */
 export interface ConnectorLoginParams {
   contribution: string;
+  /** Host-provided fixed OAuth redirect URI; absent on older hosts. */
+  callback_url?: string;
   step?: string;
   values?: Record<string, string>;
 }
@@ -8211,11 +8287,17 @@ export interface ConnectorLoginParams {
 export interface ConnectorPrompt {
   step?: string;
   fields?: ConnectorField[];
-  /** ConnectorPromptKind, or empty for fields. */
+  /**
+   * ConnectorPromptKind, or empty for fields. oauth2 opens url in a browser and polls this step; link carries the
+   * fixed redirect URI.
+   */
   kind?: string;
+  /** Opaque OAuth state generated by the connector. */
+  state?: string;
+  expires_at?: string;
   url?: string;
   user_code?: string;
-  /** Seconds between asks of a device_code or qr step. */
+  /** Seconds between asks of a device_code, qr or oauth2 step. */
   interval?: number;
   qr?: ConnectorQRCode;
   /** An absolute URL where this step's action is completed; empty means no link. */
@@ -9775,17 +9857,45 @@ export function kBRecordingMeetingID(raw: string): KBRecordingMeetingID {
 
 /**
  * One engine-labelled speaking interval encoded as [start_seconds, end_seconds, cluster]. The hub validates the
- * finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or voiceprints are
- * accepted. Opaque JSON: Heterogeneous JSON tuple [start, end, cluster].
+ * finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or biometric profiles
+ * are accepted. Opaque JSON: Heterogeneous JSON tuple [start, end, cluster].
  */
 export type KBRawSpeakerTurn = unknown;
+
+/**
+ * A generic role hint for one raw speaker cluster. The hub uses owner only for its existing owner-speaker mark and
+ * never stores a name, biometric profile or extension-specific profile.
+ */
+export type KBSpeakerRole = "owner" | "other" | "unknown";
+export const KBSPEAKER_ROLES: readonly KBSpeakerRole[] = ["owner", "other", "unknown"];
+
+/** A KBSpeakerRole this app does not know, kept as it came. */
+export interface UnknownKBSpeakerRole {
+  unknown: string;
+}
+
+/** A raw KBSpeakerRole: one this app knows, or UnknownKBSpeakerRole with the raw value. */
+export function parseKBSpeakerRole(raw: string): KBSpeakerRole | UnknownKBSpeakerRole {
+  const known = KBSPEAKER_ROLES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBSpeakerRole = { unknown: raw };
+  return unknown;
+}
+
+export interface KBSpeakerRoleHint {
+  role: KBSpeakerRole;
+  /** Optional finite confidence in the role, from 0 to 1. */
+  confidence?: number;
+}
 
 /**
  * kb.put_speaker_turns (permission kb.put_speaker_turns, granted by name only): import a generic raw speaker timeline
  * into a day recording or a meeting accepted by the existing speaker layer. run identifies this attempt for
  * idempotent retries: the same run and body change nothing, and the same run with another body returns run_reused.
  * engine names the producing tool. covered optionally lists the analyzed spans in recording seconds. Only times and
- * raw cluster labels are accepted; the hub never stores embeddings, voiceprint vectors, speaker names or
+ * raw cluster labels are accepted; the hub never stores embeddings, biometric profiles, speaker names or
  * extension-specific profile fields. A cleared roster, expired transcript, unsupported recording, deleted recording
  * or read-only knowledge base is refused with a structured code.
  */
@@ -9798,6 +9908,12 @@ export interface KBPutSpeakerTurnsParams {
   /** Analyzed [start, end] spans in recording seconds; omitted when unknown. */
   covered?: (number[])[];
   turns: KBRawSpeakerTurn[];
+  /**
+   * Optional role hints keyed by a cluster label appearing in turns. At most one cluster may be owner. The hints join
+   * the import idempotency digest. The hub applies owner to its existing owner-speaker mark only while the user has
+   * not manually edited speaker identity.
+   */
+  speakers?: Record<string, KBSpeakerRoleHint>;
 }
 
 export interface KBPutSpeakerTurnsResult {
@@ -9855,6 +9971,15 @@ export interface KBReadRecordingAudioResult {
    * after a gap. Absent when no held audio remains at or after this read.
    */
   next_from_seconds?: number;
+  /**
+   * Present for an active day-audio staging window: whether the uploader marked the set complete. Absent for meetings
+   * and after the window closes or expires.
+   */
+  audio_upload_complete?: boolean;
+  /** RFC 3339 time of the first completion mark; present only when audio_upload_complete is true. */
+  audio_sealed_at?: string;
+  /** RFC 3339 deadline of the active day-audio staging window; absent for meetings and after closure or expiry. */
+  audio_until?: string;
 }
 
 /**
@@ -9865,6 +9990,11 @@ export interface KBReadRecordingAudioResult {
  */
 export interface KBRegenerateRecapParams {
   id: KBRecordingID;
+  /**
+   * When true, refreshing a day recap does not arm a new historical or next-day push. An already waiting normal
+   * evening push remains armed. Ignored for meeting minutes.
+   */
+  silent?: boolean;
 }
 
 export interface KBRegenerateRecapResult {
@@ -10574,6 +10704,14 @@ export interface ModelCompleteParams {
   messages: ModelMessage[];
   /** Room for the answer; 0 is 4096. Connections speaking the Responses API are sent none. */
   max_tokens?: number;
+  /**
+   * Optional sampling temperature, aligned with the hub's ai.Request.Temperature: higher values make the answer more
+   * random, 0 is the most deterministic. Omit it to keep the model/provider default; an explicit 0 is preserved and
+   * means fully deterministic. The hub forwards it only when the chosen protocol and model accept it and it is in
+   * that protocol's range; protocols that require temperature 1 with extended thinking, or that enable non-off
+   * reasoning, omit it per their existing compatibility rules.
+   */
+  temperature?: number;
   /**
    * A JSON Schema the answer must match: the hub asks for JSON matching it, checks the reply (type, enum, const,
    * properties, required, additionalProperties, items, prefixItems, lengths, bounds, allOf / anyOf / oneOf, local
@@ -15371,6 +15509,116 @@ export interface TerminalClosedEvent {
   reason?: string;
 }
 
+/**
+ * The kind of outbound content a prepare call describes: conversational/addressed text (message) or a document
+ * body/edit (document).
+ */
+export type OutboundSurface = "message" | "document" | (string & {});
+export const OUTBOUND_SURFACES = ["message", "document"] as const;
+
+/**
+ * The neutral structural category of one placeholder slot.
+ */
+export type OutboundSlotKind = "entity_ref" | "mention" | "link" | (string & {});
+export const OUTBOUND_SLOT_KINDS = ["entity_ref", "mention", "link"] as const;
+
+/**
+ * How advisory an annotation is. Neither value blocks sending; the hub decides what to surface.
+ */
+export type OutboundSeverity = "soft" | "info" | (string & {});
+export const OUTBOUND_SEVERITIES = ["soft", "info"] as const;
+
+/**
+ * Metadata about one placeholder slot in text. It carries only the slot identity, structural kind and a short display
+ * label, never the raw referenced value, mention target, URL or other sensitive payload.
+ */
+export interface OutboundSlot {
+  /** The stable slot identifier as the hub knows it. */
+  id: string;
+  kind: OutboundSlotKind;
+  /** A short, non-sensitive display label for the slot. */
+  label?: string;
+}
+
+/**
+ * A provider-produced note about the content. Candidate feedback only; the hub decides whether and how to surface it.
+ */
+export interface OutboundAnnotation {
+  /** A stable, machine-readable annotation code in the provider's own namespace. */
+  code: string;
+  severity: OutboundSeverity;
+  /** A short human-readable note. It must not repeat secrets the hub did not send. */
+  message: string;
+}
+
+/**
+ * The neutral input to outbound.prepare. text and ask are model-facing content; slots describe structure only and
+ * never hold raw sensitive values. The set of categorical vocabularies (purpose, channel, origin, audience,
+ * privacy_scope) is open: unknown values are informational and a provider may ignore them rather than reject the
+ * call.
+ */
+export interface OutboundPrepareParams {
+  surface: OutboundSurface;
+  /** The neutral intent, e.g. inform, ask, review or signoff; open vocabulary. */
+  purpose?: string;
+  /** The transport category (im, email, doc, code_review, channel_reply, web_publish, generic); not a vendor. */
+  channel?: string;
+  /**
+   * The Core entry point that produced the content (main, leader, inbox_agent, desktop, api, bot_group, node_cli).
+   */
+  origin?: string;
+  /** The intended reader register, e.g. engineer or executive. */
+  audience?: string;
+  /** How far the content may travel (owner_private, internal_workspace, external_shared, public). */
+  privacy_scope?: string;
+  /** The current outbound text the provider may propose a candidate for. */
+  text?: string;
+  /** An optional ask or instruction about the rewrite. */
+  ask?: string;
+  /** BCP-47-ish language hint for the text, e.g. en or zh-Hans. */
+  lang?: string;
+  /** Number of recipients the content is addressed to, when known. */
+  recipient_count?: number;
+  /** Whether the audience is a group or chat rather than one person. */
+  is_group?: boolean;
+  /** Non-sensitive structural metadata about placeholders in text. */
+  slots?: OutboundSlot[];
+  /** Annotations already known to the hub, so the provider can avoid repeating them. */
+  annotations_in?: OutboundAnnotation[];
+}
+
+/**
+ * A provider's candidate output. An empty text means no rewrite is proposed and the hub keeps the original. All
+ * fields are optional; the hub validates any candidate text through its visible-write airlock before adoption.
+ */
+export interface OutboundPrepareResult {
+  /** An optional candidate rewrite. */
+  text?: string;
+  annotations?: OutboundAnnotation[];
+  /** Stable guard/rule codes the provider raised; candidate signals only. */
+  guard_codes?: string[];
+  /** The model that produced the result when the provider used one. */
+  model?: string;
+}
+
+/**
+ * A best-effort delivery observation. It carries only non-sensitive, non-reversible metadata; the provider must not
+ * use it to send anything.
+ */
+export interface OutboundObserveParams {
+  surface: OutboundSurface;
+  /** sent: a message was delivered; doc_write: a document was written. */
+  kind: string;
+  /** The neutral transport category. */
+  channel?: string;
+  /** A non-reversible hash of the sending account, never the account itself. */
+  account_hash?: string;
+  /** An opaque document reference when kind is doc_write. */
+  doc_ref?: string;
+  /** RFC 3339 UTC time at which the delivery happened. */
+  timestamp?: string;
+}
+
 /** One call or event of an extension point's protocol: who sends it, and the definitions its params and
  * its answer hold to (no result: any JSON; an event has no answer). */
 export interface Call {
@@ -15554,6 +15802,8 @@ export const CALLS: Record<string, Call> = {
   "terminal.close": { from: "hub", params: "TerminalCloseParams", result: "Empty" },
   "terminal.frame": { from: "program", params: "TerminalFrameEvent", event: true },
   "terminal.closed": { from: "program", params: "TerminalClosedEvent", event: true },
+  "outbound.prepare": { from: "hub", params: "OutboundPrepareParams", result: "OutboundPrepareResult" },
+  "outbound.observe": { from: "hub", params: "OutboundObserveParams" },
 };
 
 export const WEB_BUNDLE_FILE_BYTES_MOST = 2097152;

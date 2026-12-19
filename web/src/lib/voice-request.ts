@@ -2,7 +2,11 @@
 // opens its conversation and talks there, and a missed call's Call back talks in its conversation. The voice module's
 // composer entry (modules/voice/chat/slots.tsx) takes the request when its page shows that conversation and can call;
 // the core never imports the module. The click that asked has already happened: the call starts on the page's sticky
-// user activation, as a browser allows after any earlier gesture.
+// user activation, as a browser allows after any earlier gesture. The waiting request and its two first-screen reads live
+// in lib/voice-request-state.ts.
+import { pendingVoiceRequest, setPendingVoiceRequest, type PendingVoiceRequest } from "./voice-request-state";
+
+export { hasVoiceRequest, onVoiceRequest } from "./voice-request-state";
 
 /** Reusable context packet for launching an outbound call into a realtime duplex voice session. */
 export interface OutboundCallContextPacket {
@@ -37,18 +41,6 @@ export interface OutboundVoiceRequest {
 const REQUEST_MS = 20_000;
 const DEFAULT_FALLBACK_MS = 2_000;
 
-interface PendingVoiceRequest {
-  mid: string;
-  sid: string;
-  until: number;
-  outbound?: OutboundVoiceRequest;
-  deadlineTimer?: ReturnType<typeof setTimeout>;
-  settle?: (outcome: "ready" | "fallback") => void;
-}
-
-let pending: PendingVoiceRequest | null = null;
-const listeners = new Set<() => void>();
-
 function clearPendingDeadline(p: PendingVoiceRequest | null): void {
   if (p?.deadlineTimer !== undefined) {
     clearTimeout(p.deadlineTimer);
@@ -61,7 +53,7 @@ function clearPendingDeadline(p: PendingVoiceRequest | null): void {
  *  When `outbound` is provided, its fallback timer starts immediately at answer time so a missing or unready page
  *  cannot hang past `fallbackAfterMs` (default 2000 ms). */
 export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, outbound?: OutboundVoiceRequest): void {
-  clearPendingDeadline(pending);
+  clearPendingDeadline(pendingVoiceRequest());
   let req: PendingVoiceRequest;
   if (outbound?.onOutcome) {
     let settled = false;
@@ -71,7 +63,7 @@ export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, 
       if (settled) return;
       settled = true;
       clearPendingDeadline(req);
-      if (pending === req) pending = null;
+      if (pendingVoiceRequest() === req) setPendingVoiceRequest(null);
       if (outcome === "fallback" && !controller.signal.aborted) {
         controller.abort();
       }
@@ -89,13 +81,7 @@ export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, 
   } else {
     req = { mid, sid, until: Date.now() + within, outbound };
   }
-  pending = req;
-  listeners.forEach((l) => l());
-}
-
-/** Lets a page load the handler for an explicit request without consuming it. */
-export function hasVoiceRequest(mid: string, sid: string): boolean {
-  return pending?.mid === mid && pending.sid === sid && Date.now() <= pending.until;
+  setPendingVoiceRequest(req, true);
 }
 
 /** The request for this conversation, taken (true once): false when there is none, or it is too old. */
@@ -106,18 +92,12 @@ export function takeVoiceCall(mid: string, sid: string): boolean {
 /** Takes the pending request for this conversation along with any outbound call metadata.
  *  The answer-moment deadline timer remains armed until `outbound.onOutcome("ready" | "fallback")` settles. */
 export function takeVoiceCallRequest(mid: string, sid: string): { outbound?: OutboundVoiceRequest } | null {
-  const p = pending;
+  const p = pendingVoiceRequest();
   if (!p || p.mid !== mid || p.sid !== sid) return null;
-  pending = null;
+  setPendingVoiceRequest(null);
   if (Date.now() > p.until) {
     p.settle?.("fallback");
     return null;
   }
   return { outbound: p.outbound };
-}
-
-/** Tells l of each new request; returns the stop. */
-export function onVoiceRequest(l: () => void): () => void {
-  listeners.add(l);
-  return () => void listeners.delete(l);
 }

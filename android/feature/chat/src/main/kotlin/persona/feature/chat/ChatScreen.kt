@@ -2027,8 +2027,13 @@ private fun ChatPageActiveFooter(
         val allRequests = ctx.pageSources.allRequests.value
         val taps = ctx.pageRequests.taps.value
         val taskKeys = ctx.pageRequests.taskKeys
-        val trayRequests = remember(allRequests, taps, ctx.key, taskKeys, host.sessions, owner, managerChoice.defaultId) {
-            persona.core.domain.tasks.trayRequests(ctx.key, taps.shown(allRequests), host.sessions, taskKeys, owner, managerChoice.defaultId)
+        val mainConversation by host.tasks.mainConversation.collectAsStateWithLifecycle()
+        val isMainConversation = mainConversation != null && mainConversation == ctx.key.sessionId
+        val trayRequests = remember(allRequests, taps, ctx.key, taskKeys, host.sessions, owner, managerChoice.defaultId, isMainConversation) {
+            persona.core.domain.tasks.trayRequests(
+                ctx.key, taps.shown(allRequests), host.sessions, taskKeys, owner, managerChoice.defaultId,
+                includeSessionlessOwnerCards = isMainConversation,
+            )
         }
         val inboxDrafts = pageTrays.inboxDrafts.value
         val trayInboxDrafts = remember(inboxDrafts, owner, managerChoice.defaultId) {

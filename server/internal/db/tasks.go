@@ -35,7 +35,8 @@ type FeedRow struct {
 }
 
 func (d *DB) CreateTaskPlan(ctx context.Context, p TaskPlanRow) error {
-	_, err := d.pool.Exec(ctx, `INSERT INTO task_plans (id, conversation, tasks, state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+	_, err := d.pool.Exec(ctx, `INSERT INTO task_plans (id, conversation, tasks, state, created_at, updated_at, has_queue)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE(jsonb_path_exists($3::jsonb, '$[*].queue ? (@.type() == "object")'), false))`,
 		p.ID, p.Conversation, []byte(p.Tasks), p.State, p.CreatedAt, p.UpdatedAt)
 	return err
 }
@@ -126,7 +127,8 @@ func (d *DB) StartedTaskPlansForTodo(ctx context.Context, todoID string) ([]Task
 func (d *DB) TaskPlansQueued(ctx context.Context, since time.Time) ([]TaskPlanRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
 		WHERE state IN ('started', 'dismissed')
-		AND (updated_at >= $1 OR jsonb_path_exists(tasks, '$[*].queue ? (@.type() == "object")')) ORDER BY updated_at, id`, since)
+		AND (updated_at >= $1 OR (has_queue IS NOT FALSE AND (has_queue IS TRUE OR jsonb_path_exists(tasks, '$[*].queue ? (@.type() == "object")'))))
+		ORDER BY updated_at, id`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +138,9 @@ func (d *DB) TaskPlansQueued(ctx context.Context, since time.Time) ([]TaskPlanRo
 // TaskPlansQueuedForTodo reads the started plans with a queue for this exact execution binding.
 func (d *DB) TaskPlansQueuedForTodo(ctx context.Context, todoID string) ([]TaskPlanRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
-		WHERE state = 'started' AND jsonb_path_exists(tasks, '$[*] ? (@.todo_id == $id && @.queue.type() == "object")',
+		WHERE state = 'started' AND has_queue IS NOT FALSE
+		AND tasks @> jsonb_build_array(jsonb_build_object('todo_id', $1::text))
+		AND jsonb_path_exists(tasks, '$[*] ? (@.todo_id == $id && @.queue.type() == "object")',
 			jsonb_build_object('id', $1::text))`, todoID)
 	if err != nil {
 		return nil, err
@@ -152,7 +156,8 @@ func (d *DB) TaskPlansQueuedForTodos(ctx context.Context, todoIDs []string) ([]T
 		return nil, nil
 	}
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans p
-		WHERE p.state = 'started' AND EXISTS (
+		WHERE p.state = 'started' AND p.has_queue IS NOT FALSE
+		AND p.tasks @> '[{"queue": {}}]'::jsonb AND EXISTS (
 			SELECT 1 FROM jsonb_array_elements(
 				CASE WHEN jsonb_typeof(p.tasks) = 'array' THEN p.tasks ELSE '[]'::jsonb END
 			) task
@@ -167,7 +172,7 @@ func (d *DB) TaskPlansQueuedForTodos(ctx context.Context, todoIDs []string) ([]T
 // TaskPlansWithOpenWriteScopes reads started plans that declare a scope for an open to-do.
 func (d *DB) TaskPlansWithOpenWriteScopes(ctx context.Context) ([]TaskPlanRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans p
-		WHERE p.state = 'started' AND EXISTS (
+		WHERE p.state = 'started' AND p.tasks @> '[{"write_scope": {}}]'::jsonb AND EXISTS (
 			SELECT 1 FROM jsonb_array_elements(
 				CASE WHEN jsonb_typeof(p.tasks) = 'array' THEN p.tasks ELSE '[]'::jsonb END
 			) task
@@ -198,7 +203,9 @@ func scanTaskPlans(rows pgx.Rows) ([]TaskPlanRow, error) {
 // UpdateTaskPlan moves a plan from state from to state to with its (edited) tasks; false when it was not in from
 // (someone else started or dismissed it first).
 func (d *DB) UpdateTaskPlan(ctx context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5 WHERE id = $1 AND state = $2`,
+	tag, err := d.pool.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5,
+		has_queue = COALESCE(jsonb_path_exists($4::jsonb, '$[*].queue ? (@.type() == "object")'), false)
+		WHERE id = $1 AND state = $2`,
 		id, from, to, []byte(tasks), at)
 	if err != nil {
 		return false, err
@@ -208,7 +215,8 @@ func (d *DB) UpdateTaskPlan(ctx context.Context, id, from, to string, tasks json
 
 // UpdateTaskPlanIfUnchanged also checks the observed version when an automatic retry replaces a settled failure.
 func (d *DB) UpdateTaskPlanIfUnchanged(ctx context.Context, id, from, to string, tasks json.RawMessage, at, previous time.Time) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5
+	tag, err := d.pool.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5,
+		has_queue = COALESCE(jsonb_path_exists($4::jsonb, '$[*].queue ? (@.type() == "object")'), false)
 		WHERE id = $1 AND state = $2 AND updated_at = $6`, id, from, to, []byte(tasks), at, previous)
 	return tag.RowsAffected() == 1, err
 }
@@ -226,7 +234,8 @@ func (d *DB) UpdateTaskPlanWithSettingRevision(ctx context.Context, id, from, to
 		}
 		var rows int64
 		if previous == nil {
-			tag, err := tx.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5
+			tag, err := tx.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5,
+				has_queue = COALESCE(jsonb_path_exists($4::jsonb, '$[*].queue ? (@.type() == "object")'), false)
 				WHERE id = $1 AND state = $2
 				AND COALESCE((SELECT (value->>'revision')::bigint FROM `+d.settingsTable()+` WHERE key = $6), 0) = $7`,
 				id, from, to, []byte(tasks), at, settingKey, expectedRev)
@@ -235,7 +244,8 @@ func (d *DB) UpdateTaskPlanWithSettingRevision(ctx context.Context, id, from, to
 			}
 			rows = tag.RowsAffected()
 		} else {
-			tag, err := tx.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5
+			tag, err := tx.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5,
+				has_queue = COALESCE(jsonb_path_exists($4::jsonb, '$[*].queue ? (@.type() == "object")'), false)
 				WHERE id = $1 AND state = $2 AND updated_at = $6
 				AND COALESCE((SELECT (value->>'revision')::bigint FROM `+d.settingsTable()+` WHERE key = $7), 0) = $8`,
 				id, from, to, []byte(tasks), at, *previous, settingKey, expectedRev)
@@ -294,7 +304,9 @@ func (d *DB) EditStartedPlanTaskWithSettingRevision(ctx context.Context, id stri
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRAY[$2::integer::text], $3::jsonb), updated_at = clock_timestamp()
+		err = tx.QueryRow(ctx, `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRAY[$2::integer::text], $3::jsonb),
+			has_queue = COALESCE(jsonb_path_exists(jsonb_set(tasks, ARRAY[$2::integer::text], $3::jsonb), '$[*].queue ? (@.type() == "object")'), false),
+			updated_at = clock_timestamp()
 			WHERE id = $1 AND (tasks->$2::integer) IS DISTINCT FROM $3::jsonb
 			AND COALESCE((SELECT (value->>'revision')::bigint FROM `+d.settingsTable()+` WHERE key = $4), 0) = $5
 			RETURNING id, conversation, tasks, state, created_at, updated_at`, id, index, next, settingKey, expectedRev).
@@ -339,7 +351,9 @@ func (d *DB) EditStartedPlanTask(ctx context.Context, id string, index int, edit
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRAY[$2::integer::text], $3::jsonb), updated_at = clock_timestamp()
+		err = tx.QueryRow(ctx, `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRAY[$2::integer::text], $3::jsonb),
+			has_queue = COALESCE(jsonb_path_exists(jsonb_set(tasks, ARRAY[$2::integer::text], $3::jsonb), '$[*].queue ? (@.type() == "object")'), false),
+			updated_at = clock_timestamp()
 			WHERE id = $1 AND (tasks->$2::integer) IS DISTINCT FROM $3::jsonb
 			RETURNING id, conversation, tasks, state, created_at, updated_at`, id, index, next).
 			Scan(&row.ID, &row.Conversation, &row.Tasks, &row.State, &row.CreatedAt, &row.UpdatedAt)
@@ -358,15 +372,33 @@ func (d *DB) EditStartedPlanTask(ctx context.Context, id string, index int, edit
 
 const compareTaskQueueSQL = `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRAY[$2::integer::text],
 	(tasks->$2::integer) || jsonb_build_object('queue', $5::jsonb) ||
-	CASE WHEN $7::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('placement',$7::jsonb) END), updated_at = $6
+	CASE WHEN $7::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('placement',$7::jsonb) END),
+	has_queue = COALESCE(jsonb_path_exists(jsonb_set(tasks, ARRAY[$2::integer::text],
+		(tasks->$2::integer) || jsonb_build_object('queue', $5::jsonb) ||
+		CASE WHEN $7::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('placement',$7::jsonb) END),
+		'$[*].queue ? (@.type() == "object")'), false),
+	updated_at = $6
 	WHERE id = $1 AND state = 'started' AND tasks->$2::integer->>'todo_id' = $3 AND COALESCE(tasks->$2::integer->'queue', 'null'::jsonb) = $4::jsonb`
 
 // CompareTaskQueue changes a queued start only if both its queue and run still match.
 // A dispatch claim checks the current gate under the same transaction as the CAS.
 func (d *DB) CompareTaskQueue(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, at time.Time, gate *TodoDispatchGate) (bool, error) {
+	return d.compareTaskQueue(ctx, id, index, todoID, before, after, placement, run, "", false, at, gate)
+}
+
+// CompareTaskQueueAttempt changes a queued start only if its queue, run, and start_attempt key all still match.
+func (d *DB) CompareTaskQueueAttempt(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, attemptKey string, at time.Time, gate *TodoDispatchGate) (bool, error) {
+	return d.compareTaskQueue(ctx, id, index, todoID, before, after, placement, run, attemptKey, true, at, gate)
+}
+
+func (d *DB) compareTaskQueue(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, attemptKey string, checkAttempt bool, at time.Time, gate *TodoDispatchGate) (bool, error) {
 	observed, _ := json.Marshal(run)
 	query := compareTaskQueueSQL + ` AND COALESCE(tasks->$2::integer->'todo_run', 'null'::jsonb) = $8::jsonb`
 	args := []any{id, index, todoID, []byte(before), []byte(after), at, []byte(placement), observed}
+	if checkAttempt {
+		query += ` AND COALESCE(tasks->$2::integer->'start_attempt'->>'idempotency_key', '') = $9`
+		args = append(args, attemptKey)
+	}
 	if gate == nil {
 		tag, err := d.pool.Exec(ctx, query, args...)
 		return tag.RowsAffected() == 1, err

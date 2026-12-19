@@ -40,10 +40,11 @@ export function resolveCategoryIcon(icon?: string): IconName {
   return supportsIcon(icon) ? (icon as IconName) : "tag";
 }
 
-/** Localized copy keys and icons for all 21 built-in server modules (kept in lazy settings-integrations namespace). */
+/** Localized copy keys and icons for all 22 built-in server modules (kept in lazy settings-integrations namespace). */
 const BUILTIN_MODULE_META: Record<string, { key: string; icon: IconName }> = {
   briefing: { key: "briefing", icon: "sun" },
   "cache-monitor": { key: "cache_monitor", icon: "gauge" },
+  "computer-use": { key: "computer_use", icon: "machine" },
   "engines-extra": { key: "engines_extra", icon: "terminal" },
   "execution-pools": { key: "execution_pools", icon: "hub" },
   github: { key: "github", icon: "git" },
@@ -65,7 +66,7 @@ const BUILTIN_MODULE_META: Record<string, { key: string; icon: IconName }> = {
   "weekly-review": { key: "weekly_review", icon: "calendar" },
 };
 
-/** Human-readable localized title and description for any of the 21 built-in modules. */
+/** Human-readable localized title and description for any of the 22 built-in modules. */
 export function builtinModuleCopy(moduleId: string | undefined): { title: string; description: string } | null {
   if (!moduleId || !Object.prototype.hasOwnProperty.call(BUILTIN_MODULE_META, moduleId)) return null;
   const key = BUILTIN_MODULE_META[moduleId]!.key;

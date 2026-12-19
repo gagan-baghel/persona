@@ -424,10 +424,7 @@ func TestQuestionTimeoutSettingDefaultsAndView(t *testing.T) {
 func TestQuestionTimeoutSettingToolApprovalAndReadback(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "conv1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "conv1")
 	if got, isErr := tool(`{"action":"get","key":"assistant.question_timeout_minutes"}`); isErr || got != "0" {
 		t.Fatalf("default readback: %q error=%v", got, isErr)
 	}

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/a2acontinuation"
 	"github.com/nwverse/persona/server/internal/assistant/a2adirectory"
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
@@ -214,13 +213,13 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 	if err != nil {
 		if name == "a2a_send" && t != nil && t.Launch != nil && t.Owner == c.Owner && relaypriority.A2ATerminal(t.State) {
 			to := t.target()
-			return nil, errors.New(a2acontinuation.Terminal(t.State, to.Machine, to.Session))
+			return nil, errors.New(relaypriority.Terminal(t.State, to.Machine, to.Session))
 		}
 		if name == "a2a_send" && a.Task == "" && a.CWD == "" && errors.Is(err, errA2AUnavailable) {
 			if link, ok := s.lookupSubagentLink(ctx, a.a2aRef.Machine, a.a2aRef.Session); ok && link.A2ATaskID != "" {
 				if lt, getErr := s.a2aGet(ctx, st, cfg, c, link.A2ATaskID); getErr == nil && lt.Owner == c.Owner &&
 					lt.Launch != nil && lt.target() == a.a2aRef {
-					return nil, errors.New(a2acontinuation.Unavailable(a.a2aRef.Machine, a.a2aRef.Session))
+					return nil, errors.New(relaypriority.Unavailable(a.a2aRef.Machine, a.a2aRef.Session))
 				}
 			}
 		}

@@ -217,7 +217,7 @@ nonisolated enum VoiceAvatarEndpoint {
         let query = comps?.queryItems ?? []
         comps?.queryItems = query + [URLQueryItem(name: "call", value: token)]
         var req = URLRequest(url: comps?.url ?? http, timeoutInterval: 15)
-        api.config.authorize(&req)
+        api.authorize(&req)
         for (name, value) in api.routing(path, [:]) { req.setValue(value, forHTTPHeaderField: name) }
         return req
     }

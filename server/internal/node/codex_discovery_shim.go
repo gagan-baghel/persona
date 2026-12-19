@@ -64,39 +64,9 @@ func codexProcessArgs(pid int, args []string, env string) (codexProcess, bool) {
 	return mapCodexDiscoveryProcess(p), ok
 }
 
-func codexCommand(args []string) (execPath string, rest []string, gui bool, ok bool) {
-	return codexdiscovery.Command(args)
-}
-
-func codexAppServerIndex(rest []string) int { return codexdiscovery.AppServerIndex(rest) }
-
-func codexAppServerArgs(after []string) (listen, subcmd string) {
-	return codexdiscovery.AppServerArgs(after)
-}
-
-func isCodexBinary(arg string) bool { return codexdiscovery.IsBinary(arg) }
-
-func isCodexJSRuntime(arg string) bool { return codexdiscovery.IsJSRuntime(arg) }
-
-func isCodexScript(arg string) bool { return codexdiscovery.IsScript(arg) }
-
-func jsRuntimeScriptIndex(args []string) int { return codexdiscovery.JSRuntimeScriptIndex(args) }
-
-func jsRuntimeFlagTakesValue(flag string) bool { return codexdiscovery.JSRuntimeFlagTakesValue(flag) }
-
-func codexGlobalFlagTakesValue(flag string) bool { return codexdiscovery.GlobalFlagTakesValue(flag) }
-
-func codexDesktopAppBundle(exe string) bool { return codexdiscovery.DesktopAppBundle(exe) }
-
 func codexDesktopAppGUI(exe string) bool { return codexdiscovery.DesktopAppGUI(exe) }
 
-func crossBaseName(path string) string { return codexdiscovery.CrossBaseName(path) }
-
 func isRegularFile(path string) bool { return codexdiscovery.IsRegularFile(path) }
-
-func reassembleAbsPathAt(args []string, start int, isFile func(string) bool) []string {
-	return codexdiscovery.ReassembleAbsPathAt(args, start, isFile)
-}
 
 func reassemblePSCommand(args []string, isFile func(string) bool) []string {
 	return codexdiscovery.ReassemblePSCommand(args, isFile)

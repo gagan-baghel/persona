@@ -508,7 +508,7 @@ func TestPowerShell7BuiltinAgyModelRunUsesAbsoluteExecutable(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", t.TempDir())
 	n, _ := testNode(t)
 	n.runtimeHost = &RuntimeHost{}
-	n.runtimeHost.agy.bin = program
+	n.runtimeHost.agy().bin = program
 	params := proto.ModelRunParams{Launcher: "builtin-agy-test", Model: "model ' $[]", Effort: "high", Prompt: "exact 中文\r\n' $[]", System: "isolated system"}
 	answer, err := n.modelRunAgyCold(t.Context(), params, true, context.DeadlineExceeded)
 	if err != nil || answer.Text != "agy-ok" {

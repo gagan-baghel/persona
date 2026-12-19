@@ -13,7 +13,7 @@ vi.hoisted(() => {
 import { resetManagerChoice, settleRosterDefault } from "../lib/manager-choice";
 import { getWorkspaceBoardSetting, resetWorkspaceBoardSettingForTest } from "../lib/workspace-board-setting";
 import { AgentGroup } from "./settings/AgentGroup";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { WorkspaceBoard } from "./WorkspaceBoard";
 import { CATALOG_POLL_MS } from "../lib/workspace-catalog";
 

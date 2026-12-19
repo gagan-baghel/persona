@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -36,7 +35,7 @@ func codexNativeQueueItemsIn(home string, pass *codexListPass) (texts map[string
 	var db string
 	if pass != nil {
 		if names, err := pass.dirNames(home); err == nil {
-			db = nodekit.PickLatestCodexQueueDB(home, names)
+			db = codexqueue.PickLatestCodexQueueDB(home, names)
 		}
 	} else {
 		db = codexqueue.LatestDB(home)

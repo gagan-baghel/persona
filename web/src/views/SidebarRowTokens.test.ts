@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 // (docs/apple/sidebar.md, #1647): the same size in every language.
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 // The sidebar's source is Sidebar.tsx and the files split out of it.
-const sidebar = ["./Sidebar.tsx", "./SidebarParts.tsx", "./SidebarRows.tsx", "./SidebarTree.tsx", "./SidebarRail.tsx"].map(source).join("\n");
+const sidebar = ["./shell/navigation/Sidebar.tsx", "./SidebarParts.tsx", "./shell/navigation/SidebarRows.tsx", "./SidebarTree.tsx", "./shell/navigation/SidebarRail.tsx"].map(source).join("\n");
 const css = source("../styles.css");
 
 // A sidebar row: a row with the sidebar's row corner (rounded-row) and horizontal inset, or one that presses (active:scale): where a fold

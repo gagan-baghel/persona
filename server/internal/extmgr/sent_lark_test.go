@@ -81,7 +81,7 @@ func TestRecordNodeSentWritesARow(t *testing.T) {
 	if origin := objectOf(t, r.Origin); origin["machine_id"] != "box" || origin["session_id"] != "conv1" || len(origin) != 2 {
 		t.Fatalf("origin %s", r.Origin)
 	}
-	if through := objectOf(t, r.LetThrough); through["kind"] != "card" || through["interaction_id"] != "ix_9" || through["answered_by"] != "assistant" || through["edited_from"] != "original text" || len(through) != 4 {
+	if through := objectOf(t, r.LetThrough); through["kind"] != "card" || through["interaction_id"] != "ix_9" || through["answered_by"] != "assistant" || through["edited_from"] != "original text" || !hasValidSentEventID(through) || len(through) != 5 {
 		t.Fatalf("let through %s", r.LetThrough)
 	}
 
@@ -91,7 +91,7 @@ func TestRecordNodeSentWritesARow(t *testing.T) {
 	if origin := objectOf(t, rows[1].Origin); origin["session_id"] != nil || len(origin) != 1 {
 		t.Fatalf("a write the node knew no conversation of: origin %s", rows[1].Origin)
 	}
-	if through := objectOf(t, rows[1].LetThrough); through["kind"] != "conversation_always" || len(through) != 1 {
+	if through := objectOf(t, rows[1].LetThrough); through["kind"] != "conversation_always" || !hasValidSentEventID(through) || len(through) != 2 {
 		t.Fatalf("let through %s", rows[1].LetThrough)
 	}
 
@@ -146,7 +146,7 @@ func TestRecordNodeSentTrustsTheConnectionOnly(t *testing.T) {
 	if origin := objectOf(t, rows[0].Origin); origin["machine_id"] != "box" || len(origin) != 1 {
 		t.Fatalf("origin %s", rows[0].Origin)
 	}
-	if through := objectOf(t, rows[0].LetThrough); through["kind"] != "conversation_always" || len(through) != 1 {
+	if through := objectOf(t, rows[0].LetThrough); through["kind"] != "conversation_always" || !hasValidSentEventID(through) || len(through) != 2 {
 		t.Fatalf("let through %s", rows[0].LetThrough)
 	}
 }

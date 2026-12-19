@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -202,8 +203,8 @@ func TestCursorACPSessionModesAutoFallbackAndReply(t *testing.T) {
 	}
 
 	// Verify persisted state on disk reflects bypassPermissions, not default.
-	uuid, _ := cursorACPUUIDFromID(sid)
-	st := readCursorACPState(filepath.Join(cursorACPSessionsRoot(home), uuid))
+	uuid, _ := cursor.ECursorACPUUIDFromID(sid)
+	st := cursor.EReadCursorACPState(filepath.Join(cursor.ECursorACPSessionsRoot(home), uuid))
 	if st.PermissionMode != proto.ModeBypass {
 		t.Fatalf("persisted state permission_mode = %q, want %q", st.PermissionMode, proto.ModeBypass)
 	}
@@ -268,9 +269,9 @@ func TestCursorACPModeChangeWhileIdleReclaimedSurvivesSessionLoad(t *testing.T) 
 	sid := startFakeCursorSession(t, n, workDir, proto.ModeDefault)
 
 	// Reclaim the idle subprocess so s.ProcForTest() == nil.
-	rh.cursorACP.mu.Lock()
-	bridge := rh.cursorACP.active
-	rh.cursorACP.mu.Unlock()
+	rh.cursorACP().mu.Lock()
+	bridge := rh.cursorACP().active
+	rh.cursorACP().mu.Unlock()
 	if bridge == nil {
 		t.Fatal("cursorACPBridge not active")
 	}

@@ -387,12 +387,12 @@ func TestInboxReplyPolicyOmittedSourcesNonLarkCoverAllStagesLegacySchema(t *test
 		it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
 		g := finalReviewInstallMirror(h, it, "Authorized non-Lark mirror before the source list changes")
 		entered := make(chan struct{})
-		once := &inboxReply{beforeLock: func() { close(entered) }}
-		once.mu.Lock()
+		once := newInboxReply(func() { close(entered) })
+		once.Lock()
 		unlocked := false
 		defer func() {
 			if !unlocked {
-				once.mu.Unlock()
+				once.Unlock()
 			}
 		}()
 		h.Service.inbox.replies.Store(it.ID, once)
@@ -411,7 +411,7 @@ func TestInboxReplyPolicyOmittedSourcesNonLarkCoverAllStagesLegacySchema(t *test
 		omitted := legacyReplyPolicyTestConfig()
 		omitted.Sources = nil
 		h.setConfig(func(out *assistantwire.InboxConfig) { out.ReplyPolicy = omitted })
-		once.mu.Unlock()
+		once.Unlock()
 		unlocked = true
 		select {
 		case err := <-result:
@@ -736,12 +736,12 @@ func TestInboxReplyPolicyOmittedSourcesNonLarkCoverAllStages(t *testing.T) {
 		g := finalReviewInstallMirror(h, it, "Authorized non-Lark mirror before the source list changes")
 		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 		entered := make(chan struct{})
-		once := &inboxReply{beforeLock: func() { close(entered) }}
-		once.mu.Lock()
+		once := newInboxReply(func() { close(entered) })
+		once.Lock()
 		unlocked := false
 		defer func() {
 			if !unlocked {
-				once.mu.Unlock()
+				once.Unlock()
 			}
 		}()
 		h.Service.inbox.replies.Store(it.ID, once)
@@ -765,7 +765,7 @@ func TestInboxReplyPolicyOmittedSourcesNonLarkCoverAllStages(t *testing.T) {
 		omitted := replyPolicyTestConfig()
 		omitted.Sources = nil
 		h.setConfig(func(out *assistantwire.InboxConfig) { out.ReplyPolicy = omitted })
-		once.mu.Unlock()
+		once.Unlock()
 		unlocked = true
 		select {
 		case err := <-result:

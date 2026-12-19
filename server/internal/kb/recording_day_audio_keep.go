@@ -100,6 +100,3 @@ func (s *Store) expireDayAudio(id recordingwire.ID, now time.Time) error {
 func (c recordingCore) DayAudioDeadlineLocked(id recordingwire.ID) (time.Time, error) {
 	return c.e.Store.dayAudioDeadlineLocked(id)
 }
-func (c recordingCore) CloseDayAudioLocked(id recordingwire.ID) error {
-	return c.e.Store.closeDayAudioLocked(id)
-}

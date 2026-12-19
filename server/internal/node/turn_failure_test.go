@@ -26,9 +26,9 @@ const (
 
 var claudeLimitReset = time.Date(2026, 1, 1, 16, 20, 0, 0, time.UTC)
 
-func writeLines(t *testing.T, path string, lines []string) os.FileInfo {
+func writeBody(t *testing.T, path, body string) os.FileInfo {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(path)
@@ -36,6 +36,25 @@ func writeLines(t *testing.T, path string, lines []string) os.FileInfo {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func writeLines(t *testing.T, path string, lines []string) os.FileInfo {
+	t.Helper()
+	return writeBody(t, path, strings.Join(lines, "\n")+"\n")
+}
+
+func TestQuickLineLargeHumanPromptResetsUpstreamStreak(t *testing.T) {
+	var tm transcript.Meta
+	tm.UpstreamErrorStreak = 2
+	line := []byte(`{"type":"user","uuid":"u-large","message":{"role":"user","content":"` +
+		strings.Repeat("pasted text ", 800) + ` auto-continue"}}`)
+	if len(line) <= 8<<10 {
+		t.Fatalf("test line is %d bytes, want over 8 KiB", len(line))
+	}
+	quickLine(line, &tm, nil)
+	if tm.UpstreamErrorStreak != 0 {
+		t.Fatalf("a human paste mentioning auto-continue kept the streak at %d", tm.UpstreamErrorStreak)
+	}
 }
 
 // The quick read carries Claude Code's limit with its reset and promise. A prompt line too big to parse (a long task

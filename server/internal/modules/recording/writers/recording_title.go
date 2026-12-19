@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // A recording's title written from what was said (#8873, docs/assistant/meeting-minutes.md "Titles"): one nobody named
@@ -30,38 +31,28 @@ const (
 
 const (
 	// liveTitleFirstChars is the meeting text (Chars: the transcript of record, Persona's echo left out) the first
-	// live title waits for: about two minutes of talk.
-	liveTitleFirstChars = 400
+	// live title waits for: about two minutes of talk. The rule's value lives in livealgo.
+	liveTitleFirstChars = livealgo.LiveTitleFirstChars
 	// Another live title is asked for only once the text has doubled since the last and liveTitleEvery has passed,
 	// at most liveTitleMax calls a recording (failed ones included), and only while it is uploaded to: one with no
 	// upload for liveTitleStale (a lost phone) is left as it is.
-	liveTitleEvery = 10 * time.Minute
-	liveTitleMax   = 4
-	liveTitleStale = 12 * time.Hour
+	liveTitleEvery = livealgo.LiveTitleEvery
+	liveTitleMax   = livealgo.LiveTitleMax
+	liveTitleStale = livealgo.LiveTitleStale
 	// What a call reads of a long transcript: its start and its latest part.
-	liveTitleHead = 2000
-	liveTitleTail = 4000
+	liveTitleHead = livealgo.LiveTitleHead
+	liveTitleTail = livealgo.LiveTitleTail
 	// liveTitleCallTime bounds one call: the answer is a few words.
 	liveTitleCallTime = time.Minute
-	// titleRunes is the most of a model's title kept (a cut ends on "…"): a list row shows one line of it.
-	titleRunes = 60
+	// titleRunes is the most of a model's title kept (a cut ends on "…"): a list row shows one line of it. The rule
+	// lives in livealgo.
+	titleRunes = livealgo.TitleRunes
 )
 
-// liveTitleDue: r, still recording and named by nobody, has enough new text for its next live title.
+// liveTitleDue: r, still recording and named by nobody, has enough new text for its next live title. The pure rule is
+// livealgo.LiveTitleDue.
 func liveTitleDue(r *Recording, now time.Time) bool {
-	switch {
-	case r.Complete, r.Trimmed(), r.Kind == RecordingDay:
-		return false
-	case r.Renamed != "" || r.Title != "" || calendarTitle(r) != "": // the owner's or the calendar's name comes first
-		return false
-	case r.AITitleFrom == AITitleSummary || r.AITitleFrom == AITitleMinutes: // settled
-		return false
-	case r.Chars < liveTitleFirstChars, r.LiveTitles >= liveTitleMax, now.Sub(r.Updated) > liveTitleStale:
-		return false
-	case r.LiveTitles > 0 && (now.Sub(r.LiveTitleAt) < liveTitleEvery || r.Chars < 2*r.LiveTitleChars):
-		return false
-	}
-	return true
+	return livealgo.LiveTitleDue(toAlgoTitleDue(r), now)
 }
 
 // ErrBadTitle: a name given on the web is not one line of at most renameRunes characters.
@@ -109,12 +100,9 @@ func (e *engine) RenameRecording(rawID, title string, now time.Time) (*Recording
 	return r, nil
 }
 
-// titleLine is a title the model wrote, on one line, without marks or the quotes around it, at most titleRunes.
-func titleLine(s string) string {
-	s = strings.Join(strings.Fields(stripMarks(s)), " ")
-	s = strings.TrimSpace(strings.Trim(s, "\"'“”‘’「」『』《》"))
-	return clipAtMost(s, titleRunes)
-}
+// titleLine is a title the model wrote, on one line, without marks or the quotes around it, at most titleRunes. The
+// pure rule is livealgo.TitleLine.
+func titleLine(s string) string { return livealgo.TitleLine(s) }
 
 // liveTitle is the model's answer for a live title (kb/recording_title).
 type liveTitle struct {
@@ -220,11 +208,6 @@ func (e *engine) titleRecording(ctx context.Context, id string, now time.Time) (
 	return true, err
 }
 
-// headAndTail is s when it has at most head+tail runes, else its first head and last tail runes around a mark.
-func headAndTail(s string, head, tail int) string {
-	if utf8.RuneCountInString(s) <= head+tail {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:head]) + "\n…（中间省略）…\n" + string(r[len(r)-tail:])
-}
+// headAndTail is s when it has at most head+tail runes, else its first head and last tail runes around a mark. The
+// pure rule is livealgo.HeadAndTail.
+func headAndTail(s string, head, tail int) string { return livealgo.HeadAndTail(s, head, tail) }

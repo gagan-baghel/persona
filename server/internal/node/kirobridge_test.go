@@ -163,9 +163,9 @@ func TestKiroBridgeSupervisesAndYieldsToExternal(t *testing.T) {
 	builtin := dialRuntime(t, n, map[string]any{"runtime": "kiro", "name": "Kiro CLI", "launcher": "kiro", "instance": builtinInstance, "caps": caps})
 	defer builtin.conn.Close()
 	waitFor(t, "built-in hello noted", func() bool {
-		n.runtimeHost.kiro.mu.Lock()
-		defer n.runtimeHost.kiro.mu.Unlock()
-		return n.runtimeHost.kiro.hello.received
+		n.runtimeHost.kiro().mu.Lock()
+		defer n.runtimeHost.kiro().mu.Unlock()
+		return n.runtimeHost.kiro().hello.received
 	})
 
 	external := dialRuntime(t, n, map[string]any{"runtime": "kiro", "name": "Kiro CLI", "launcher": "kiro", "instance": "external-1", "caps": caps})

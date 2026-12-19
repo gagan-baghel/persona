@@ -258,7 +258,11 @@ internal class ModelSwitchAllModel(
 
     suspend fun preview() { val _ = send(dryRun = true) }
 
-    /** True when the switch was written. */
+    /**
+     * True when the switch was written for the page's current request, so the page should close. A write that answers
+     * after the page was closed (and maybe reopened) still keeps its Undo receipt and reloads the catalog, but answers
+     * false: closing now would close the page the person reopened (#34578 review).
+     */
     suspend fun apply(): Boolean = send(dryRun = false)
 
     private suspend fun send(dryRun: Boolean): Boolean {
@@ -294,7 +298,8 @@ internal class ModelSwitchAllModel(
                             }
                         }
                         reload()
-                        true
+                        // Checked again after the reload: the page may have been closed and reopened while it ran.
+                        requestGeneration == generation
                     }
                 ModelSwitchAllOutcome.Conflict -> {
                     if (requestGeneration != generation) return false

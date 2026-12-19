@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // clock is a settable now for the counts.
@@ -466,6 +467,12 @@ func TestExtensionHTTPCounted(t *testing.T) {
 	}
 	if httpRoute("lark", "/api/v1/lark/chats/oc_1/messages") != "HTTP /api/v1/lark" {
 		t.Fatal("an api prefix's route")
+	}
+	// telemetry sends each route as the method it is (telemetry.ExtensionCall), not dropped as unlisted
+	for _, route := range []string{"HTTP /models", httpRoute("lark", "/api/v1/lark/chats/oc_1"), httpRoute("far", "/api/v1/extensions/far")} {
+		if !telemetry.NewEgress().String("persona.extension.method", route) {
+			t.Errorf("telemetry drops the route %q", route)
+		}
 	}
 	ps.logf("plugin far: %s", "restarted")
 	if lines, _ := ps.stats.of("far").Lines(-1, "", 0); len(lines) != 1 || lines[0].Text != "restarted" {

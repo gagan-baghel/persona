@@ -209,7 +209,7 @@ func (s core) topicOfMessage(ctx context.Context, id string) (string, error) {
 // sees it was taken; what keeps it from opening is answered under the message, in that group, and nowhere else. Anything
 // that is not the owner's "/ai" is dropped.
 func (s core) feishuElsewhere(ev botcard.MessageEvent, st FeishuStatus) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := s.inboundCtx(ev.Message.MessageID)
 	defer cancel()
 	msg := ev.Message
 	if ev.Sender.SenderType != "user" || st.Owner == "" || ev.Sender.SenderID.OpenID != st.Owner {

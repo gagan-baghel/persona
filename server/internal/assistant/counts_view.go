@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -102,16 +103,15 @@ func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interac
 	t.mu.Unlock()
 	cfg := s.settings(ctx)
 	in := assistantwire.TrayInput{Main: wireids.ConversationID(cfg.Main), BackgroundSupervisor: wireids.SessionID(cfg.BackgroundSupervisor), Interactions: ixs, Now: time.Now()}
-	var sessions []*proto.Session
-	for _, a := range slices.Concat(agents, quiet) {
-		sessions = append(sessions, a.Session)
-	}
 	plans := func(ids []string) []byte {
+		if st := s.store(); st != nil { // a plan is decoded again only once its row changed (#34657)
+			return traytell.PlanJSON(ctx, &s.fleet.live.trays, ids, st.TaskPlansByID, planFromRow)
+		}
 		plans, _ := s.taskPlanMap(ctx, ids)
 		b, _ := json.Marshal(plans)
 		return b
 	}
-	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, sessions, zoneOf(cfg.Timezone)) {
+	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, traytell.Sessions(agents, quiet), zoneOf(cfg.Timezone)) {
 		s.conversationEvent(ctx, string(ev.Conversation), assistantwire.ConversationTrayEvent{Type: assistantwire.ConversationTrayChanged, Conversation: ev.Conversation, Tray: ev.Tray})
 	}
 }

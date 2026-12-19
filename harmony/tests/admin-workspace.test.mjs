@@ -715,3 +715,87 @@ test('assistant Next-Message Suggestions switch writes directly via AdminWorkspa
   assert.equal(await old.setNextSuggestions(old.capture('/api/v1/assistant'), true), false);
   assert.deepEqual(legacy.shared.calls.filter((c) => c.method === 'PUT'), []);
 });
+
+test('Wave 63 R3: AdminWorkspace validates done_close_minutes input and verifies matching, mismatched, and partial echoes', async () => {
+  let putReply = { done_close_minutes: 30, idle_close_hours: 12, notes: 'ok' };
+  let getDoneClose = 30;
+  let getCalls = 0;
+  const env = fixture({ root: { onCall: async (call) => {
+    if (call.path === '/api/v1/assistant' && call.method === 'PUT') {
+      return putReply;
+    }
+    if (call.path === '/api/v1/assistant') {
+      getCalls++;
+      return { done_close_minutes: getDoneClose, idle_close_hours: 12, notes: 'ok' };
+    }
+    return undefined;
+  } } });
+  const workspace = createAdminWorkspace();
+  await workspace.open(env.root, 'assistant', true);
+  for (const bad of ['', '   ', '1e2', '-1', '525601']) {
+    workspace.setForm('done_close_minutes', bad);
+    assert.equal(await workspace.saveAssistant(workspace.capture('/api/v1/assistant')), false, `should reject ${JSON.stringify(bad)}`);
+    assert.equal(workspace.error, 'admin_invalid_number');
+  }
+
+  // Mismatched echo (30 vs 60) -> failure, dirty draft preserved.
+  workspace.setForm('done_close_minutes', '60');
+  putReply = { done_close_minutes: 30, idle_close_hours: 12, notes: 'ok' };
+  assert.equal(await workspace.saveAssistant(workspace.capture('/api/v1/assistant')), false);
+  assert.equal(workspace.error, 'request_updated');
+  assert.equal(workspace.writeState, 'failed');
+  assert.equal(workspace.formText('done_close_minutes'), '60');
+
+  // Matching echo (60) -> success, clears dirty draft.
+  putReply = { done_close_minutes: 60, idle_close_hours: 12, notes: 'ok' };
+  assert.equal(await workspace.saveAssistant(workspace.capture('/api/v1/assistant')), true);
+  assert.equal(workspace.draftDirty, false);
+
+  // Partial echo missing done_close_minutes -> GET reconciliation (mismatch fails, match succeeds).
+  workspace.setForm('done_close_minutes', '90');
+  putReply = { ok: true };
+  getDoneClose = 60;
+  const beforeGets = getCalls;
+  assert.equal(await workspace.saveAssistant(workspace.capture('/api/v1/assistant')), false);
+  assert.ok(getCalls > beforeGets, 'must trigger GET reconciliation when PUT omits done_close_minutes');
+  assert.equal(workspace.error, 'request_updated');
+  assert.equal(workspace.formText('done_close_minutes'), '90');
+
+  getDoneClose = 90;
+  assert.equal(await workspace.saveAssistant(workspace.capture('/api/v1/assistant')), true);
+  assert.equal(workspace.draftDirty, false);
+
+  // R4 (Astra R3-P2-03): rejected stale verification GET after owner switch must NOT pollute new owner.
+  let rejectStaleGet;
+  let staleGetStarted;
+  const staleStartedP = new Promise((r) => { staleGetStarted = r; });
+  const envA = fixture({ root: { onCall: async (call) => {
+    if (call.path === '/api/v1/assistant' && call.method === 'PUT') return { ok: true };
+    if (call.path === '/api/v1/assistant') {
+      if (rejectStaleGet === undefined) {
+        return { done_close_minutes: 30, idle_close_hours: 12, notes: 'A' };
+      }
+      staleGetStarted();
+      return new Promise((_, rej) => { rejectStaleGet = rej; });
+    }
+    return undefined;
+  } } });
+  const envB = fixture({ root: { onCall: async (call) => {
+    if (call.path === '/api/v1/assistant') return { done_close_minutes: 45, idle_close_hours: 12, notes: 'B' };
+    return undefined;
+  } } });
+  const wsSwitch = createAdminWorkspace();
+  await wsSwitch.open(envA.root, 'assistant', true);
+  wsSwitch.setForm('done_close_minutes', '75');
+  rejectStaleGet = null;
+  const saveAP = wsSwitch.saveAssistant(wsSwitch.capture('/api/v1/assistant'));
+  await staleStartedP;
+  await wsSwitch.open(envB.root, 'assistant', true);
+  assert.equal(wsSwitch.error, '');
+  assert.equal(wsSwitch.formText('done_close_minutes'), '45');
+  rejectStaleGet(new Error('stale_get_failed'));
+  assert.equal(await saveAP, true);
+  assert.equal(wsSwitch.error, '');
+  assert.equal(wsSwitch.formText('done_close_minutes'), '45');
+  assert.equal(wsSwitch.assistantData.notes, 'B');
+});

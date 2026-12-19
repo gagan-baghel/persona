@@ -24,6 +24,8 @@ export const EFFORT_LEVELS = EFFORT_IDS;
 
 /** proto.ProviderModel. */
 export interface ProviderModel extends ReportedMeta {
+  /** Owner reported by the gateway, for display only. */
+  owned_by?: string;
   id: string;
   name?: string;
   context_window?: number;

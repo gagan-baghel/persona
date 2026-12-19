@@ -89,10 +89,13 @@ func (s *Service) superviseInbox(ctx context.Context, items []*InboxItem, linked
 	}
 	b := &s.inbox
 	b.mu.Lock()
-	todos := make([]string, len(items))
+	todos, news := make([]string, len(items)), make([]superviseSignal, len(items))
 	for i, it := range items {
-		if it.Agent != nil {
-			todos[i] = it.Agent.TodoID
+		if a := it.Agent; a != nil {
+			was, wasOf := a.signaled, a.signaledOf
+			todos[i] = a.TodoID
+			news[i], _ = inboxSignalOf(it, linked[it]) // a look: counted below, once its task's PR roles read
+			a.signaled, a.signaledOf = was, wasOf
 		}
 	}
 	b.mu.Unlock()
@@ -117,6 +120,13 @@ func (s *Service) superviseInbox(ctx context.Context, items []*InboxItem, linked
 			}
 		}
 	}
+	foreign, unread := make([]bool, len(items)), make([]bool, len(items))
+	for i, g := range news { // the PR roles of the task that can hear an item's new content, read once
+		if r := tasks[todos[i]]; g.Inbox != nil && (r.active || r.accepted || r.needsUser) {
+			f, err := s.inboxForeignPRChecked(ctx, r.task, g.Inbox.Item, g.Inbox.PRs)
+			foreign[i], unread[i] = f, err != nil
+		}
+	}
 	type needsUserInboxWake struct {
 		task Todo
 		sig  superviseSignal
@@ -128,13 +138,13 @@ func (s *Service) superviseInbox(ctx context.Context, items []*InboxItem, linked
 	for i, it := range items {
 		r := tasks[todos[i]]
 		afterAcceptance := r.accepted && acceptedPRFeedback(r.task, inboxOpenPR(it))
-		if it.Agent == nil || it.Agent.TodoID != todos[i] || !afterAcceptance && !r.active && !r.needsUser {
-			continue // relinked meanwhile, or its task cannot hear it: the messages wait, uncounted
+		if it.Agent == nil || it.Agent.TodoID != todos[i] || !afterAcceptance && !r.active && !r.needsUser || unread[i] || news[i].Key != it.ID+"@"+it.Last {
+			continue // relinked or new meanwhile, or its task cannot hear it (or its PR roles be read): the messages wait, uncounted
 		}
 		if forwarding && it.Agent.TaskMatchOf != "" && it.Agent.TaskMatchOf == it.Last {
 			continue // the existing forwarding ledger owns high-confidence delivery; low confidence is a suggestion
 		}
-		if g, ok := inboxSignalOf(it, linked[it]); ok {
+		if g, ok := inboxSignalOf(it, linked[it]); ok && !foreign[i] { // another task's PR: counted, not told
 			if r.needsUser && !afterAcceptance {
 				needsUserOut = append(needsUserOut, needsUserInboxWake{task: r.task, sig: g})
 				continue
@@ -148,8 +158,7 @@ func (s *Service) superviseInbox(ctx context.Context, items []*InboxItem, linked
 		if w.sig.Inbox == nil {
 			continue
 		}
-		source, summary := formatInboxExternalInfo(*w.sig.Inbox)
-		s.emitNeedsUserExternalInfo(ctx, w.task, source, summary, "inbox:"+w.sig.Key)
+		s.emitNeedsUserInboxInfo(ctx, w.task, *w.sig.Inbox, "inbox:"+w.sig.Key)
 	}
 	for _, g := range out {
 		b.mu.Lock()
@@ -159,7 +168,7 @@ func (s *Service) superviseInbox(ctx context.Context, items []*InboxItem, linked
 		if err != nil || !allowed {
 			continue
 		}
-		if g.Inbox.AfterAcceptance || g.Inbox.URL == "" || !s.taskHasAgent(g.Todo) {
+		if g.Inbox.AfterAcceptance || !githubThreadURL.MatchString(g.Inbox.URL) || !s.taskHasAgent(g.Todo) {
 			s.signal(g)
 			continue
 		}
@@ -188,8 +197,16 @@ func (s *Service) inboxToAgent(ctx context.Context, g superviseSignal) {
 	}
 	in := *g.Inbox
 	g.Inbox = &in
-	if t, ok := s.todoNow(g.Todo); ok && taskOpen(t) {
-		if _, kind := inboxLinkRef(in.URL); kind == "pull_request" && t.InboxItem != in.Item && !s.stagePRDelivers(ctx, t.ID, in.URL) {
+	t, ok := s.todoNow(g.Todo)
+	if foreign, unread := s.inboxForeignPRChecked(ctx, t, in.Item, s.inboxItemLinksNow(in.Item, in.URL, in.PRs...)); unread != nil {
+		b.mu.Lock() // its PR roles unread: neither sent nor told, and uncounted again, so the next pass takes it
+		if it := b.items[in.Item]; it != nil && it.Agent != nil && g.Key == it.ID+"@"+it.Agent.signaledOf {
+			it.Agent.signaled, it.Agent.signaledOf = max(it.Agent.signaled-in.Count, 0), ""
+		}
+		b.mu.Unlock()
+		return
+	} else if ok && taskOpen(t) {
+		if foreign {
 			return
 		}
 		v := t.Supervision
@@ -230,7 +247,7 @@ func (s *Service) taskHasAgent(id string) bool {
 
 // githubThreadURL: a pull request's or an issue's page on github.com (a comment's anchor allowed), the discussions
 // whose new comments and reviews go to the task's agent; not a CI run (/actions…) or any other page.
-var githubThreadURL = lazyre.New(`^https://github\.com/[\w.-]+/[\w.-]+/(?:pull|issues)/[1-9][0-9]*(?:[/#?].*)?$`)
+var githubThreadURL = lazyre.New(`(?i)^https://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/(?:pull|issues)/[1-9][0-9]*(?:[/#?].*)?$`)
 
 // inboxThreadURL is the web address of a GitHub connector item's PR or issue discussion, the only kind whose new
 // messages go to the task's agent as well (#7346); "" for any other item, a GitHub CI item included.
@@ -409,9 +426,10 @@ func inboxSignalOf(it *InboxItem, linked bool) (superviseSignal, bool) {
 	n, seq := receivedSince(it, a.signaled, linked)
 	a.signaled = seq
 	a.signaledOf = it.Last
+	prs, _ := inboxItemPRs(it)
 	return superviseSignal{Todo: a.TodoID, Kind: sigInbox, Key: it.ID + "@" + it.Last, Inbox: &prompts.SuperviseInbox{
 		Item: it.ID, Title: clip(oneLine(it.Title), 80), Sender: clip(oneLine(it.Sender), 40), Preview: clip(oneLine(it.Preview), 140),
-		Count: n, URL: inboxThreadURL(it)}}, true
+		Count: n, URL: inboxThreadURL(it), PRs: prs}}, true
 }
 
 // receivedSince counts the messages received since the item's count was last signaled, and returns the current count

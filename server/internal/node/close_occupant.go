@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -227,18 +228,13 @@ func (n *Node) describeOccupant(ctx context.Context, hh *herdrHost, target herdr
 // processMark is pid with its start, so a reused pid is a different process.
 func processMark(pid int) string { return strconv.Itoa(pid) + "@" + procStartMark(pid) }
 
-// agentProductName is an agent kind as people know it; product names are not translated.
+// agentProductName is an agent kind as people know it; product names are not translated. The four built-in drivers take
+// their branded display name from the DriverDescriptor table; external runtimes without one keep their own label.
 func agentProductName(kind string) string {
-	switch kind {
-	case "claude":
-		return "Claude Code"
-	case "codex":
-		return "Codex"
-	case traexAgent:
-		return "TRAE CLI"
-	case agyAgent:
-		return "Antigravity"
-	case "opencode":
+	if d, ok := builtin.DescriptorForFamily(kind); ok {
+		return d.Presentation.DisplayName
+	}
+	if kind == "opencode" {
 		return "OpenCode"
 	}
 	return kind

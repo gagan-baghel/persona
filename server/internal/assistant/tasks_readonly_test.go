@@ -193,11 +193,8 @@ func TestReadonlyTaskDispatchBoundary(t *testing.T) {
 
 func TestReadonlyTaskResolveStartFailureDoesNotSavePlan(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
+	var err error
 	s, f := newTaskServiceOn(t, database)
 	f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}}
 	if err := s.models().PutSetting(ctx, models.LaunchersManagedKey, []models.StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{
@@ -266,11 +263,7 @@ func TestReadonlyTaskUnsupportedLauncherReportsFailure(t *testing.T) {
 
 func TestReadonlyTaskPlanPersistsAcrossRestart(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	s, _ := newTaskServiceOn(t, database)
 	read := readonlyTestTask("bypassPermissions")
 	edit := readonlyTestTask("bypassPermissions")
@@ -411,11 +404,7 @@ func TestReadonlyPlanExitDoesNotSuppressOtherApprovals(t *testing.T) {
 
 func TestReadonlyTaskExitPlanModeAfterRestart(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	for _, reuse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reuse=%v", reuse), func(t *testing.T) {
 			s, _ := newTaskServiceOn(t, database)

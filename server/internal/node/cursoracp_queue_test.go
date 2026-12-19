@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -98,17 +99,17 @@ func waitCursorACPCondition(t *testing.T, timeout time.Duration, cond func() boo
 
 func waitCursorACPSessionClosed(t *testing.T, n *Node, sid string) {
 	t.Helper()
-	uuid, ok := cursorACPUUIDFromID(sid)
+	uuid, ok := cursor.ECursorACPUUIDFromID(sid)
 	if !ok {
 		t.Fatalf("invalid cursor acp session id: %q", sid)
 	}
-	waitCursorACPIdleReclaimed(t, filepath.Join(cursorACPSessionsRoot(n.home), uuid))
+	waitCursorACPIdleReclaimed(t, filepath.Join(cursor.ECursorACPSessionsRoot(n.home), uuid))
 }
 
 func waitCursorACPIdleReclaimed(t *testing.T, sessionDir string) {
 	t.Helper()
 	waitCursorACPCondition(t, 5*time.Second, func() bool {
-		lock, err := acquireCursorACPSessionLock(sessionDir)
+		lock, err := cursor.EAcquireCursorACPSessionLock(sessionDir)
 		if err != nil {
 			return false
 		}

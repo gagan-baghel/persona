@@ -133,7 +133,9 @@ struct VoiceConversationTests {
         rig.audio.capture(.pcm(1600))
         socket.ready(rig.key, input: 24000, output: 24000)
         #expect(rig.audio.reconfigured == [VoiceAudioFormat(inputRate: 24000, outputRate: 24000)])
-        #expect(socket.audio.reduce(0) { $0 + $1.count } == 2400 * 2, "the tenth of a second held, at the new rate")
+        let heldBytes: Int = 2400 * 2 // typed outside #expect for Xcode 26.0 (#34374)
+        #expect(socket.audio.reduce(0) { (sum: Int, chunk: Data) -> Int in sum + chunk.count } == heldBytes,
+                "the tenth of a second held, at the new rate")
         #expect(call.phase == .live(.listening))
 
         // The next call of the group records at those rates from the start.

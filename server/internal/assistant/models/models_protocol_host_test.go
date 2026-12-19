@@ -176,7 +176,10 @@ func TestProviderDiscoveryPaginationAndWindows(t *testing.T) {
 					t.Errorf("path: %s", r.URL.Path)
 				}
 				if calls == 1 {
-					page := map[string]any{"data": []any{map[string]any{"id": "claude-opus-4-8", "context_window": 123}, map[string]any{"id": "own"}}}
+					page := map[string]any{"data": []any{
+						map[string]any{"id": "claude-opus-4-8", "context_window": 123, "owned_by": " first "},
+						map[string]any{"id": "own"},
+					}}
 					switch kind {
 					case "after_id":
 						page["has_more"], page["last_id"] = true, "own"
@@ -212,7 +215,7 @@ func TestProviderDiscoveryPaginationAndWindows(t *testing.T) {
 				if r.URL.Query().Get(key) != value {
 					t.Errorf("query: %s", r.URL.RawQuery)
 				}
-				_, _ = w.Write([]byte(`{"data":[{"id":"own","max_model_len":64000},{"id":"other","context_length":32768}]}`))
+				_, _ = w.Write([]byte(`{"data":[{"id":"own","max_model_len":64000,"owned_by":"second"},{"id":"other","context_length":32768,"owned_by":42}]}`))
 			}))
 			defer gw.Close()
 			s, _ := launcherTestService(t)
@@ -223,6 +226,9 @@ func TestProviderDiscoveryPaginationAndWindows(t *testing.T) {
 			}
 			if models[0].ContextWindow != 1000000 || models[1].ContextWindow != 64000 || models[2].ContextWindow != 32768 {
 				t.Fatalf("models: %+v", models)
+			}
+			if models[0].OwnedBy != "first" || models[1].OwnedBy != "second" || models[2].OwnedBy != "" {
+				t.Fatalf("reported owners: %+v", models)
 			}
 		})
 	}

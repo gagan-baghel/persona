@@ -10,7 +10,7 @@ import {
   type ConversationBinding,
 } from "../../lib/extension-conversation";
 import { closePanel, openPanel, useSidePanelHost } from "../../lib/panel";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import ExtensionConversationPanel from "./ExtensionConversationPanel";
 
 const chatSpies = vi.hoisted(() => ({
@@ -18,7 +18,7 @@ const chatSpies = vi.hoisted(() => ({
   lastProps: null as Record<string, unknown> | null,
 }));
 
-vi.mock("./ChatView", () => ({
+vi.mock("../shell/chat/ChatView", () => ({
   ChatView: (props: Record<string, unknown>) => {
     useEffect(() => {
       chatSpies.mounts += 1;

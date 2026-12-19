@@ -155,10 +155,10 @@ func TestAgyRuntimeBackgroundWaitingFromQuietShell(t *testing.T) {
 		t.Fatalf("quiet background shell with a finished foreground reply: waiting %v, stalled %v", s.BackgroundWaiting, s.BackgroundStalledSince)
 	}
 	meta, ok := n.agyTranscriptMeta(agyTestID)
-	if !ok || len(meta.background.finiteShells) != 1 || s.Background[0].Daemon || !s.Background[1].Daemon || !s.Background[2].Daemon {
+	if !ok || meta.background.FiniteShellCount() != 1 || s.Background[0].Daemon || !s.Background[1].Daemon || !s.Background[2].Daemon {
 		t.Fatalf("expected one finite command and two daemons: %+v", s.Background)
 	}
-	if running, ended := meta.background.running, meta.background.ended; len(running) != 3 ||
+	if running, ended := meta.background.Running(), meta.background.Ended(); len(running) != 3 ||
 		!running[0].StartedAt.Equal(at) || len(ended) != 1 || !ended[0].EndedAt.Equal(finished) ||
 		running[1].Kind != "shell" || !running[1].Daemon || running[2].Kind != "monitor" || !running[2].Daemon {
 		t.Fatalf("native task metadata: running %+v, ended %+v", running, ended)
@@ -229,14 +229,14 @@ func TestAgyBackgroundScheduleMessages(t *testing.T) {
 			steps, _ := parseAgySteps([]byte(planner+agyBackgroundStep(1, "RUNNING", started, 1, tc.description, "")+notice), agyTestID)
 			tasks := agyBackground(steps, agyTestID, "", nil)
 			if tc.completed {
-				if len(tasks.running) != 0 || len(tasks.ended) != 1 {
+				if len(tasks.Running()) != 0 || len(tasks.Ended()) != 1 {
 					t.Fatalf("expected one ended timer: %+v", tasks)
 				}
-				ended := tasks.ended[0]
+				ended := tasks.Ended()[0]
 				if ended.ID != id || ended.Status != proto.BackgroundTaskStatusCompleted || ended.EndedAt.Format(time.RFC3339) != fired {
 					t.Fatalf("unexpected timer outcome: %+v", ended)
 				}
-			} else if len(tasks.running) != 1 || tasks.running[0].ID != id || len(tasks.ended) != 0 {
+			} else if len(tasks.Running()) != 1 || tasks.Running()[0].ID != id || len(tasks.Ended()) != 0 {
 				t.Fatalf("expected the task to keep running: %+v", tasks)
 			}
 		})
@@ -264,11 +264,11 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 			agyBackgroundStep(6, "RUNNING", resumed, 4, "Build after restart", "")
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 1 || tasks.running[0].ID != agyTestID+"/task-4" {
-			t.Fatalf("expected only post-restart task running: %+v", tasks.running)
+		if len(tasks.Running()) != 1 || tasks.Running()[0].ID != agyTestID+"/task-4" {
+			t.Fatalf("expected only post-restart task running: %+v", tasks.Running())
 		}
-		if len(tasks.ended) != 3 {
-			t.Fatalf("expected 3 ended tasks: %+v", tasks.ended)
+		if len(tasks.Ended()) != 3 {
+			t.Fatalf("expected 3 ended tasks: %+v", tasks.Ended())
 		}
 		want := []struct {
 			id     proto.BackgroundTaskID
@@ -280,7 +280,7 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 			{agyTestID + "/task-2", proto.BackgroundTaskStatusKilled, restarted},
 		}
 		for i, w := range want {
-			got := tasks.ended[i]
+			got := tasks.Ended()[i]
 			if got.ID != w.id || got.Status != w.status || got.EndedAt.Format(time.RFC3339) != w.at {
 				t.Fatalf("ended[%d] = %+v, want %+v", i, got, w)
 			}
@@ -292,7 +292,7 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 		steps, _ := parseAgySteps([]byte(agyBackgroundStep(0, "RUNNING", started, 1, "Prior task", "")+
 			fmt.Sprintf(`{"step_index":1,"type":"SYSTEM_MESSAGE","created_at":%q,"content":%q}`+"\n", restarted, bare)), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 0 || len(tasks.ended) != 1 || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != restarted {
+		if len(tasks.Running()) != 0 || len(tasks.Ended()) != 1 || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != restarted {
 			t.Fatalf("unexpected bare restart outcome: %+v", tasks)
 		}
 
@@ -300,7 +300,7 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 		steps, _ = parseAgySteps([]byte(agyBackgroundStep(0, "RUNNING", started, 1, "Prior task", "")+
 			fmt.Sprintf(`{"step_index":1,"type":"SYSTEM_MESSAGE","content":%q}`+"\n", wrapped)), agyTestID)
 		tasks = agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 0 || len(tasks.ended) != 1 || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != restarted {
+		if len(tasks.Running()) != 0 || len(tasks.Ended()) != 1 || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != restarted {
 			t.Fatalf("unexpected fallback timestamp outcome: %+v", tasks)
 		}
 	})
@@ -316,13 +316,13 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 			agyBackgroundStep(4, "RUNNING", afterSecond, 3, "After second restart", "")
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 1 || tasks.running[0].ID != agyTestID+"/task-3" {
-			t.Fatalf("expected only task-3 running: %+v", tasks.running)
+		if len(tasks.Running()) != 1 || tasks.Running()[0].ID != agyTestID+"/task-3" {
+			t.Fatalf("expected only task-3 running: %+v", tasks.Running())
 		}
-		if len(tasks.ended) != 2 ||
-			tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != restarted ||
-			tasks.ended[1].ID != agyTestID+"/task-2" || tasks.ended[1].Status != proto.BackgroundTaskStatusKilled || tasks.ended[1].EndedAt.Format(time.RFC3339) != secondRestart {
-			t.Fatalf("unexpected multi-restart outcomes: %+v", tasks.ended)
+		if len(tasks.Ended()) != 2 ||
+			tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != restarted ||
+			tasks.Ended()[1].ID != agyTestID+"/task-2" || tasks.Ended()[1].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[1].EndedAt.Format(time.RFC3339) != secondRestart {
+			t.Fatalf("unexpected multi-restart outcomes: %+v", tasks.Ended())
 		}
 	})
 
@@ -335,7 +335,7 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 			fmt.Sprintf(`{"step_index":3,"type":"SYSTEM_MESSAGE","created_at":%q,"content":%q}`+"\n", restarted, fromSubagent)
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 2 || len(tasks.ended) != 0 {
+		if len(tasks.Running()) != 2 || len(tasks.Ended()) != 0 {
 			t.Fatalf("false-positive restart notice killed running tasks: %+v", tasks)
 		}
 	})
@@ -353,13 +353,13 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 			subagentStart + restartStep
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 1 || tasks.running[0].ID != agyTestID+"/task-3" || tasks.running[0].Kind != proto.BackgroundTaskKindAgent {
-			t.Fatalf("expected only auto-resumed subagent task running: %+v", tasks.running)
+		if len(tasks.Running()) != 1 || tasks.Running()[0].ID != agyTestID+"/task-3" || tasks.Running()[0].Kind != proto.BackgroundTaskKindAgent {
+			t.Fatalf("expected only auto-resumed subagent task running: %+v", tasks.Running())
 		}
-		if len(tasks.ended) != 2 ||
-			tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != restarted ||
-			tasks.ended[1].ID != agyTestID+"/task-2" || tasks.ended[1].Status != proto.BackgroundTaskStatusKilled || tasks.ended[1].EndedAt.Format(time.RFC3339) != restarted {
-			t.Fatalf("expected shell and cron tasks killed at restart: %+v", tasks.ended)
+		if len(tasks.Ended()) != 2 ||
+			tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != restarted ||
+			tasks.Ended()[1].ID != agyTestID+"/task-2" || tasks.Ended()[1].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[1].EndedAt.Format(time.RFC3339) != restarted {
+			t.Fatalf("expected shell and cron tasks killed at restart: %+v", tasks.Ended())
 		}
 
 		// Legacy notice ("subagents and background tasks") still kills both background tasks and subagent tasks.
@@ -370,8 +370,8 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 			agyBackgroundStep(2, "RUNNING", started, 2, "Cron: */5 * * * * Poll", "")+
 			subagentStart+legacyRestart), agyTestID)
 		legacyTasks := agyBackground(legacySteps, agyTestID, "", nil)
-		if len(legacyTasks.running) != 0 || len(legacyTasks.ended) != 3 {
-			t.Fatalf("legacy restart must kill both background and subagent tasks: running=%+v ended=%+v", legacyTasks.running, legacyTasks.ended)
+		if len(legacyTasks.Running()) != 0 || len(legacyTasks.Ended()) != 3 {
+			t.Fatalf("legacy restart must kill both background and subagent tasks: running=%+v ended=%+v", legacyTasks.Running(), legacyTasks.Ended())
 		}
 	})
 }
@@ -425,10 +425,10 @@ func TestAgyBackgroundTaskListReconciliation(t *testing.T) {
 				agyBackgroundStep(1, "RUNNING", started, 2, "Check status", "")+planner+result+
 				agyBackgroundStep(3, "RUNNING", later, 3, "Started after list", "")), agyTestID)
 			tasks := agyBackground(steps, agyTestID, "", nil)
-			if len(tasks.ended) != tc.wantEnded || len(tasks.running) != 3-tc.wantEnded || tasks.running[len(tasks.running)-1].ID != agyTestID+"/task-3" {
+			if len(tasks.Ended()) != tc.wantEnded || len(tasks.Running()) != 3-tc.wantEnded || tasks.Running()[len(tasks.Running())-1].ID != agyTestID+"/task-3" {
 				t.Fatalf("unexpected inventory reconciliation: %+v", tasks)
 			}
-			for i, ended := range tasks.ended {
+			for i, ended := range tasks.Ended() {
 				if ended.ID != proto.BackgroundTaskID(fmt.Sprintf("%s/task-%d", agyTestID, i+1)) || ended.Status != proto.BackgroundTaskStatusCompleted || ended.EndedAt.Format(time.RFC3339) != listed {
 					t.Fatalf("unexpected outcome: %+v", ended)
 				}
@@ -475,11 +475,11 @@ func TestAgyBackgroundTaskListOwnership(t *testing.T) {
 			steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 			tasks := agyBackground(steps, agyTestID, "", nil)
 			if tc.endedAt == "" {
-				if len(tasks.running) != 1 || len(tasks.ended) != 0 {
+				if len(tasks.Running()) != 1 || len(tasks.Ended()) != 0 {
 					t.Fatalf("expected the task to keep running: %+v", tasks)
 				}
-			} else if len(tasks.running) != 0 || len(tasks.ended) != 1 ||
-				tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted || tasks.ended[0].EndedAt.Format(time.RFC3339Nano) != tc.endedAt {
+			} else if len(tasks.Running()) != 0 || len(tasks.Ended()) != 1 ||
+				tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted || tasks.Ended()[0].EndedAt.Format(time.RFC3339Nano) != tc.endedAt {
 				t.Fatalf("expected the task to end at its own list call (%s): %+v", tc.endedAt, tasks)
 			}
 		})
@@ -502,13 +502,13 @@ func TestAgyBackgroundTaskListUsesCallTimeAndLatestTaskUpdate(t *testing.T) {
 		agyBackgroundStep(4, "RUNNING", changed, 4, "Started after the list call", "") + result + message + update
 	steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 	tasks := agyBackground(steps, agyTestID, "", nil)
-	if len(tasks.ended) != 1 || tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted ||
-		tasks.ended[0].EndedAt.Format(time.RFC3339Nano) != called {
+	if len(tasks.Ended()) != 1 || tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted ||
+		tasks.Ended()[0].EndedAt.Format(time.RFC3339Nano) != called {
 		t.Fatalf("expected only the older, unchanged task to end at the list call: %+v", tasks)
 	}
-	if len(tasks.running) != 3 || tasks.running[0].ID != agyTestID+"/task-2" ||
-		tasks.running[1].ID != agyTestID+"/task-3" || tasks.running[2].ID != agyTestID+"/task-4" {
-		t.Fatalf("expected all tasks seen after the list call to stay running: %+v", tasks.running)
+	if len(tasks.Running()) != 3 || tasks.Running()[0].ID != agyTestID+"/task-2" ||
+		tasks.Running()[1].ID != agyTestID+"/task-3" || tasks.Running()[2].ID != agyTestID+"/task-4" {
+		t.Fatalf("expected all tasks seen after the list call to stay running: %+v", tasks.Running())
 	}
 }
 
@@ -529,12 +529,12 @@ func TestAgyBackgroundRestartAndTaskListOrdering(t *testing.T) {
 			fmt.Sprintf(`{"step_index":4,"type":"SYSTEM_MESSAGE","created_at":%q,"content":%q}`+"\n", restartTime, restartMsg)
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 0 || len(tasks.ended) != 2 {
+		if len(tasks.Running()) != 0 || len(tasks.Ended()) != 2 {
 			t.Fatalf("unexpected tasks: %+v", tasks)
 		}
-		if tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted || tasks.ended[0].EndedAt.Format(time.RFC3339) != listTime ||
-			tasks.ended[1].ID != agyTestID+"/task-2" || tasks.ended[1].Status != proto.BackgroundTaskStatusKilled || tasks.ended[1].EndedAt.Format(time.RFC3339) != restartTime {
-			t.Fatalf("unexpected outcomes: %+v", tasks.ended)
+		if tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != listTime ||
+			tasks.Ended()[1].ID != agyTestID+"/task-2" || tasks.Ended()[1].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[1].EndedAt.Format(time.RFC3339) != restartTime {
+			t.Fatalf("unexpected outcomes: %+v", tasks.Ended())
 		}
 	})
 
@@ -545,11 +545,11 @@ func TestAgyBackgroundRestartAndTaskListOrdering(t *testing.T) {
 			fmt.Sprintf(`{"step_index":3,"type":"GENERIC","status":"DONE","created_at":%q,"content":"No background tasks are currently running."}`+"\n", laterListTime)
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 0 || len(tasks.ended) != 1 {
+		if len(tasks.Running()) != 0 || len(tasks.Ended()) != 1 {
 			t.Fatalf("unexpected tasks: %+v", tasks)
 		}
-		if tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != restartTime {
-			t.Fatalf("unexpected outcome: %+v", tasks.ended[0])
+		if tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != restartTime {
+			t.Fatalf("unexpected outcome: %+v", tasks.Ended()[0])
 		}
 	})
 }
@@ -718,10 +718,10 @@ func TestAgyBackgroundTimerCondition(t *testing.T) {
 			steps, _ := parseAgySteps([]byte(planner+agyBackgroundStep(1, "RUNNING", started, 1, tc.description, "")+notice), agyTestID)
 			tasks := agyBackground(steps, agyTestID, "", nil)
 			if tc.canceled {
-				if len(tasks.running) != 0 || len(tasks.ended) != 1 || tasks.ended[0].ID != id || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != tc.at {
+				if len(tasks.Running()) != 0 || len(tasks.Ended()) != 1 || tasks.Ended()[0].ID != id || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != tc.at {
 					t.Fatalf("expected canceled timer: %+v", tasks)
 				}
-			} else if len(tasks.running) != 1 || tasks.running[0].ID != id || len(tasks.ended) != 0 {
+			} else if len(tasks.Running()) != 1 || tasks.Running()[0].ID != id || len(tasks.Ended()) != 0 {
 				t.Fatalf("expected timer to keep running: %+v", tasks)
 			}
 		})
@@ -738,7 +738,7 @@ func TestAgyBackgroundTimerCondition(t *testing.T) {
 			fmt.Sprintf(`{"step_index":4,"type":"GENERIC","status":"DONE","created_at":%q,"content":%q}`+"\n", listedAt, listOut)
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 1 || tasks.running[0].ID != id || len(tasks.ended) != 0 {
+		if len(tasks.Running()) != 1 || tasks.Running()[0].ID != id || len(tasks.Ended()) != 0 {
 			t.Fatalf("expected later list proof to keep timer running: %+v", tasks)
 		}
 	})
@@ -751,7 +751,7 @@ func TestAgyBackgroundTimerCondition(t *testing.T) {
 			agyBackgroundStep(1, "RUNNING", started, 1, "Timer: 60s", "")
 		steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 0 || len(tasks.ended) != 1 || tasks.ended[0].ID != id || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != received {
+		if len(tasks.Running()) != 0 || len(tasks.Ended()) != 1 || tasks.Ended()[0].ID != id || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != received {
 			t.Fatalf("expected late-exported timer to be canceled: %+v", tasks)
 		}
 	})
@@ -775,9 +775,9 @@ func TestAgyBackgroundRestartAndTimerConditionOrdering(t *testing.T) {
 	steps, _ := parseAgySteps([]byte(transcript), agyTestID)
 	now, _ := time.Parse(time.RFC3339, afterRestart)
 	tasks := agyBackgroundAt(steps, agyTestID, "", nil, now)
-	if len(tasks.running) != 0 || len(tasks.ended) != 2 ||
-		tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[0].EndedAt.Format(time.RFC3339) != beforeRestart ||
-		tasks.ended[1].ID != agyTestID+"/task-2" || tasks.ended[1].Status != proto.BackgroundTaskStatusKilled || tasks.ended[1].EndedAt.Format(time.RFC3339) != restartTime {
+	if len(tasks.Running()) != 0 || len(tasks.Ended()) != 2 ||
+		tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != beforeRestart ||
+		tasks.Ended()[1].ID != agyTestID+"/task-2" || tasks.Ended()[1].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[1].EndedAt.Format(time.RFC3339) != restartTime {
 		t.Fatalf("unexpected timer outcomes: %+v", tasks)
 	}
 }
@@ -810,11 +810,11 @@ func TestAgyBackgroundTaskListJSONArray(t *testing.T) {
 				agyBackgroundStep(1, "RUNNING", started, 2, "Active command", "")+planner+result+
 				agyBackgroundStep(4, "RUNNING", later, 3, "Started after list", "")), agyTestID)
 			tasks := agyBackground(steps, agyTestID, "", nil)
-			if len(tasks.ended) != tc.wantEnded || len(tasks.running) != 3-tc.wantEnded {
+			if len(tasks.Ended()) != tc.wantEnded || len(tasks.Running()) != 3-tc.wantEnded {
 				t.Fatalf("unexpected JSON inventory reconciliation: %+v", tasks)
 			}
-			if tc.wantEnded == 1 && (tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted || tasks.ended[0].EndedAt.Format(time.RFC3339) != listed) {
-				t.Fatalf("unexpected ended task: %+v", tasks.ended[0])
+			if tc.wantEnded == 1 && (tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != listed) {
+				t.Fatalf("unexpected ended task: %+v", tasks.Ended()[0])
 			}
 		})
 	}
@@ -842,10 +842,10 @@ func TestAgyBackgroundTaskStatusReconciliation(t *testing.T) {
 				agyBackgroundStep(1, "RUNNING", started, 2, "Other task", "")+planner+result), agyTestID)
 			tasks := agyBackground(steps, agyTestID, "", nil)
 			if tc.wantStatus != "" {
-				if len(tasks.running) != 1 || tasks.running[0].ID != agyTestID+"/task-2" || len(tasks.ended) != 1 || tasks.ended[0].ID != id || tasks.ended[0].Status != tc.wantStatus {
+				if len(tasks.Running()) != 1 || tasks.Running()[0].ID != agyTestID+"/task-2" || len(tasks.Ended()) != 1 || tasks.Ended()[0].ID != id || tasks.Ended()[0].Status != tc.wantStatus {
 					t.Fatalf("unexpected status reconciliation: %+v", tasks)
 				}
-			} else if len(tasks.running) != 2 || len(tasks.ended) != 0 {
+			} else if len(tasks.Running()) != 2 || len(tasks.Ended()) != 0 {
 				t.Fatalf("expected RUNNING status to preserve both tasks: %+v", tasks)
 			}
 		})
@@ -866,15 +866,15 @@ func TestAgyBackgroundMaxIterations(t *testing.T) {
 		agyBackgroundStep(3, "RUNNING", started, 3, "Timer: 15m", "") +
 		iter(4, 1, t1, 1) + iter(5, 2, t1, 1)
 	steps1, _ := parseAgySteps([]byte(base), agyTestID)
-	if tasks := agyBackground(steps1, agyTestID, "", nil); len(tasks.running) != 3 || len(tasks.ended) != 0 {
+	if tasks := agyBackground(steps1, agyTestID, "", nil); len(tasks.Running()) != 3 || len(tasks.Ended()) != 0 {
 		t.Fatalf("expected both crons and the timer running after iteration 1: %+v", tasks)
 	}
 	steps2, _ := parseAgySteps([]byte(base+iter(6, 1, t2, 2)+iter(7, 2, t2, 2)), agyTestID)
 	tasks := agyBackground(steps2, agyTestID, "", nil)
-	if len(tasks.running) != 1 || tasks.running[0].ID != agyTestID+"/task-2" || len(tasks.ended) != 2 || tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted {
+	if len(tasks.Running()) != 1 || tasks.Running()[0].ID != agyTestID+"/task-2" || len(tasks.Ended()) != 2 || tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted {
 		t.Fatalf("expected bounded cron to finish on iteration 2: %+v", tasks)
 	}
-	if timer := tasks.ended[1]; timer.ID != agyTestID+"/task-3" || timer.Status != proto.BackgroundTaskStatusKilled || timer.EndedAt.Format(time.RFC3339) != t2 {
+	if timer := tasks.Ended()[1]; timer.ID != agyTestID+"/task-3" || timer.Status != proto.BackgroundTaskStatusKilled || timer.EndedAt.Format(time.RFC3339) != t2 {
 		t.Fatalf("expected bounded cron completion to cancel the timer: %+v", timer)
 	}
 }
@@ -896,7 +896,7 @@ func TestAgyBackgroundManageSubagents(t *testing.T) {
 			fmt.Sprintf(`{"step_index":5,"type":"PLANNER_RESPONSE","created_at":%q,"tool_calls":[{"name":"manage_subagents","args":{"Action":"\"kill_all\""}}]}`+"\n", actAt)+
 			fmt.Sprintf(`{"step_index":6,"type":"GENERIC","status":"DONE","created_at":%q,"content":"Successfully killed 2 subagent(s)."}`+"\n", actAt)), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 2 || len(tasks.ended) != 2 || tasks.ended[0].ID != agyTestID+"/task-3" || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled || tasks.ended[1].ID != agyTestID+"/task-4" {
+		if len(tasks.Running()) != 2 || len(tasks.Ended()) != 2 || tasks.Ended()[0].ID != agyTestID+"/task-3" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled || tasks.Ended()[1].ID != agyTestID+"/task-4" {
 			t.Fatalf("unexpected kill_all outcome: %+v", tasks)
 		}
 	})
@@ -906,7 +906,7 @@ func TestAgyBackgroundManageSubagents(t *testing.T) {
 			fmt.Sprintf(`{"step_index":5,"type":"PLANNER_RESPONSE","created_at":%q,"tool_calls":[{"name":"manage_subagents","args":{"Action":"kill","ConversationIds":[%q]}}]}`+"\n", actAt, sub1)+
 			fmt.Sprintf(`{"step_index":6,"type":"GENERIC","status":"DONE","created_at":%q,"content":"Successfully killed 1 subagent(s)."}`+"\n", actAt)), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 3 || len(tasks.ended) != 1 || tasks.ended[0].ID != agyTestID+"/task-3" || tasks.ended[0].Status != proto.BackgroundTaskStatusKilled {
+		if len(tasks.Running()) != 3 || len(tasks.Ended()) != 1 || tasks.Ended()[0].ID != agyTestID+"/task-3" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusKilled {
 			t.Fatalf("unexpected selective kill outcome: %+v", tasks)
 		}
 	})
@@ -916,7 +916,7 @@ func TestAgyBackgroundManageSubagents(t *testing.T) {
 			fmt.Sprintf(`{"step_index":5,"type":"PLANNER_RESPONSE","created_at":%q,"tool_calls":[{"name":"manage_subagents","args":{"Action":"list"}}]}`+"\n", actAt)+
 			fmt.Sprintf(`{"step_index":6,"type":"GENERIC","status":"DONE","created_at":%q,"content":"You have 0 active subagent(s):\n[]"}`+"\n", actAt)), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 2 || len(tasks.ended) != 2 || tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted {
+		if len(tasks.Running()) != 2 || len(tasks.Ended()) != 2 || tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted {
 			t.Fatalf("unexpected empty subagent list outcome: %+v", tasks)
 		}
 	})
@@ -928,11 +928,11 @@ func TestAgyBackgroundManageSubagents(t *testing.T) {
 			fmt.Sprintf(`{"step_index":5,"type":"SYSTEM_MESSAGE","created_at":%q,"content":%q}`+"\n", actAt, idleNotice)+
 			fmt.Sprintf(`{"step_index":6,"type":"SYSTEM_MESSAGE","created_at":%q,"content":%q}`+"\n", actAt, spoofedNotice)), agyTestID)
 		tasks := agyBackground(steps, agyTestID, "", nil)
-		if len(tasks.running) != 3 || len(tasks.ended) != 1 ||
-			tasks.ended[0].ID != agyTestID+"/task-3" ||
-			tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted ||
-			tasks.ended[0].EndedAt == nil || tasks.ended[0].EndedAt.Format(time.RFC3339) != actAt {
-			t.Fatalf("unexpected subagent idle outcome: running=%+v ended=%+v", tasks.running, tasks.ended)
+		if len(tasks.Running()) != 3 || len(tasks.Ended()) != 1 ||
+			tasks.Ended()[0].ID != agyTestID+"/task-3" ||
+			tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted ||
+			tasks.Ended()[0].EndedAt == nil || tasks.Ended()[0].EndedAt.Format(time.RFC3339) != actAt {
+			t.Fatalf("unexpected subagent idle outcome: running=%+v ended=%+v", tasks.Running(), tasks.Ended())
 		}
 	})
 }
@@ -955,16 +955,16 @@ func TestAgyBackgroundTimerExpiryWithoutTranscriptUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, ok := n.agyTranscriptMetaAt(agyTestID, expiry.Add(-time.Nanosecond))
-	if tasks := meta.background; !ok || len(tasks.running) != 3 || len(tasks.ended) != 0 || !tasks.nextExpiry.Equal(expiry) {
+	if tasks := meta.background; !ok || len(tasks.Running()) != 3 || len(tasks.Ended()) != 0 || !tasks.NextExpiry().Equal(expiry) {
 		t.Fatalf("unexpected state during grace period: %+v", tasks)
 	}
 	meta, ok = n.agyTranscriptMetaAt(agyTestID, expiry)
-	if tasks := meta.background; !ok || len(tasks.running) != 2 || len(tasks.ended) != 1 || !tasks.nextExpiry.Equal(fallbackExpiry) ||
-		tasks.ended[0].ID != agyTestID+"/task-1" || tasks.ended[0].Status != proto.BackgroundTaskStatusCompleted || !tasks.ended[0].EndedAt.Equal(deadline) {
+	if tasks := meta.background; !ok || len(tasks.Running()) != 2 || len(tasks.Ended()) != 1 || !tasks.NextExpiry().Equal(fallbackExpiry) ||
+		tasks.Ended()[0].ID != agyTestID+"/task-1" || tasks.Ended()[0].Status != proto.BackgroundTaskStatusCompleted || !tasks.Ended()[0].EndedAt.Equal(deadline) {
 		t.Fatalf("expected first timer expired at grace boundary: %+v", tasks)
 	}
 	meta, ok = n.agyTranscriptMetaAt(agyTestID, fallbackExpiry)
-	if tasks := meta.background; !ok || len(tasks.running) != 1 || tasks.running[0].ID != agyTestID+"/task-2" || len(tasks.ended) != 2 || !tasks.nextExpiry.IsZero() {
+	if tasks := meta.background; !ok || len(tasks.Running()) != 1 || tasks.Running()[0].ID != agyTestID+"/task-2" || len(tasks.Ended()) != 2 || !tasks.NextExpiry().IsZero() {
 		t.Fatalf("expected only cron to stay running after both timers expire: %+v", tasks)
 	}
 }

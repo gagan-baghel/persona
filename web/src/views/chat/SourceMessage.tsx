@@ -14,14 +14,15 @@ import { t } from "../../i18n";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { CollaborationHeader, ROLE_ACTIVITY_SURFACE, roleActivityBinding } from "./CollaborationHeader";
-import { readSupervisionPrompt, supervisionFallbackText, supervisionTriggerLabel, type SupervisionPrompt } from "./supervision-prompt";
+import { readSupervisionPrompt, supervisionFallbackText, type SupervisionPrompt } from "./supervision-prompt";
+import { supervisionTriggerLabel } from "./supervision-trigger";
 import { DisclosureButton } from "../../ui/Disclosure";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { useClamped } from "../../ui/use-clamped";
 import { useChatContext } from "./chat-context";
 import { useExpanded } from "./expanded";
 import { useFullText } from "./FullText";
-import { keepLineBreaks } from "./Messages";
+import { keepLineBreaks } from "../shell/chat/Messages";
 import { useReveal } from "./search-reveal";
 import { AttachedPhotos } from "./LazyPhotos";
 import { LazyFileCards } from "./LazyFileCards";
@@ -234,7 +235,7 @@ function RelayedSourceMessage({ msg, mid, sid }: SourceProps) {
     setOpen((value) => !value);
   };
   const toggle = (long || promoted) && <DisclosureButton kind="full" open={open}
-    className={promoted ? "ml-auto shrink-0 whitespace-nowrap" : undefined} controls={promoted ? detail : undefined}
+    className={promoted ? "ml-auto shrink-0 whitespace-nowrap" : "-ml-2"} controls={promoted ? detail : undefined}
     onToggle={toggleExpanded} />;
   return (
     <div className={cx("chat-source", promoted && "py-1.5")} data-message-source={source.kind} data-compact-automated={compactAutomated ? "true" : undefined} data-source-conversation={source.conversation_id} data-items={ids.join(" ")}>

@@ -3,7 +3,7 @@
 // refusal throws, so a bad module cannot land.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadModule, registeredModules, registerModule, resetModulesForTest, type ModuleDescriptor } from "../core/module-host";
-import { MODULES, registerModules } from ".";
+import { MODULES, registerModules } from "./";
 
 const module = (id: string, over: Partial<ModuleDescriptor> = {}): ModuleDescriptor => ({ id, title: () => id, description: () => id, load: async () => ({}), ...over });
 // refused: its page would take a core address

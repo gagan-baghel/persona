@@ -28,13 +28,12 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extension/uistream"
 	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
-
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // How the manager runs this code: Run starts what the hub used to start (hub.go's start, in the same order), the
@@ -59,6 +58,8 @@ func AnswerLocalAssistant(ctx context.Context, answer rpc.Handler, method string
 // Run starts the extensions, connectors and bots and runs their loops until ctx ends; then it stops the programs.
 func (h *Manager) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
+	telemetry.Names(h.scrubNames) // telemetry's free text hides the computers' names too, through the shutdown
+	defer telemetry.Names(nil)
 	defer h.shutdown()
 	defer cancel()
 	if h.opts.ModuleAliasesChanged != nil {
@@ -124,6 +125,7 @@ func (h *Manager) publishReady() {
 	h.syncGitHubConnector()
 	h.syncMailConnector()
 	close(h.started)
+	h.tracksChanged()
 }
 
 func (h *Manager) shutdown() {
@@ -242,6 +244,9 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	h.larkDocsRoutes(api)        // a Feishu document for the native reader, through lark-cli (lark_docs.go)
 	h.aggregateCursorRoutes(api) // read-only, off unless assistant.aggregate_cursor is on
 	api.HandleFunc("POST /api/v1/error-reports", h.postErrorReports)
+	api.HandleFunc("POST /api/v1/telemetry/web", h.postWebTelemetry) // the web app's own timings (web_telemetry.go)
+	// the apps' Sentry SDK envelopes, forwarded to the operator's backend (sdk_envelope.go)
+	api.HandleFunc("POST /api/v1/telemetry/envelope", h.postSDKEnvelope)
 	withMachine := func(fn func(http.ResponseWriter, *http.Request, *Machine)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			m := h.localMachine(r.PathValue("mid"))
@@ -1007,6 +1012,7 @@ func (h *Manager) AgentTools(ctx context.Context, assistant bool) (agents, assis
 		assistantOnly = append(assistantOnly, h.iphoneTools()...)
 		assistantOnly = append(assistantOnly, h.subscriptionTools()...)
 		assistantOnly = append(assistantOnly, h.orcaBotTools()...)
+		assistantOnly = append(assistantOnly, h.meetingTools()...) // while a provider can join meetings (meetings_tools.go)
 		if hp, _ := h.larkImageSource(); hp != nil && connector.StatusOf(ctx, h.connectors.Get(connector.Lark)).State == connector.StateOK {
 			assistantOnly = append(assistantOnly, mcpTool(larkImageTool))
 		}
@@ -1096,6 +1102,8 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 		return h.callSubscriptionTool(ctx, asker{machine, session}, name, args), true
 	case assistant && isOrcaBotTool(name):
 		return h.callOrcaBotTool(ctx, name, args), true
+	case assistant && isMeetingTool(name):
+		return h.callMeetingTool(ctx, name, args), true
 	}
 	return proto.ToolResult{}, false
 }
@@ -1148,6 +1156,8 @@ func (h *Manager) ToolAccess(name string) (known, readOnly bool) {
 			name == "subscription_sources" || name == "subscription_dry_run"
 	case isOrcaBotTool(name):
 		return true, name != orcaBotSendTool
+	case isMeetingTool(name): // booking and cancelling act; listing reads
+		return true, meetingToolReads(name)
 	}
 	return false, false
 }

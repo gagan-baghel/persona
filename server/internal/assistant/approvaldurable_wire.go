@@ -65,17 +65,17 @@ func (s *Service) updatePreparedApprovalExpiry(ctx context.Context, p *pending, 
 	return nil
 }
 
-func (s *Service) ownsDurableWaiting(entry approvalJournalEntry) bool {
+func (s *Service) ownsDurableWaiting(entry approvaldurable.JournalEntry) bool {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[entry.ID]
-	return p != nil && p.prepared != nil && p.prepared.durable != nil && p.prepared.waiting && entry.matchesStored(p.ix)
+	return p != nil && p.prepared != nil && p.prepared.durable != nil && p.prepared.waiting && entry.MatchesStored(p.ix)
 }
 
 // retainDurableWaiting says whether the journal's waiting durable card entry is still to be kept after a restart
 // (the component's RetainWaiting).
-func (s *Service) retainDurableWaiting(ctx context.Context, entry approvalJournalEntry) (bool, error) {
-	return s.approvalDurable().RetainWaiting(ctx, entry.ID, entry.CreatedAt, func() bool { return s.ownsDurableWaiting(entry) })
+func (s *Service) retainDurableWaiting(ctx context.Context, entry approvaldurable.JournalEntry) (bool, error) {
+	return s.approvalDurable().RetainWaitingWithAbort(ctx, entry, func() bool { return s.ownsDurableWaiting(entry) }, s.approvalJournalAborted)
 }
 
 // prepareRestoredDurableLocked rehydrates a pending durable prepared card under s.fleet.mu (the component's
@@ -117,30 +117,8 @@ type repositoryAddDurableMeta struct {
 	Binding RepositoryBinding `json:"binding"`
 }
 
-func buildRepositoryAddDurable(
-	machine, session, tool string,
-	in repositorySaveRequest,
-	binding RepositoryBinding,
-	card proto.Interaction,
-	replacement, denied, unanswered string,
-) *approvalops.Durable {
-	rawArgs, err := json.Marshal(in)
-	if err != nil {
-		return nil
-	}
-	d, err := approvalops.NewDurable(approvalops.FamilyRepositoryAdd, tool, rawArgs)
-	if err != nil {
-		return nil
-	}
-	d, err = d.WithMeta(repositoryAddDurableMeta{Binding: binding})
-	if err != nil {
-		return nil
-	}
-	d = d.WithOrigin(machine, session).
-		WithPolicy(card.DecisionClass, card.Private, false).
-		WithOccurrence(card.ID, card.CreatedAt, card.ExpiresAt).
-		WithOutcomeText(replacement, denied, unanswered)
-	return &d
+func buildRepositoryAddDurable(machine, session, tool string, in repositorySaveRequest, binding RepositoryBinding, card proto.Interaction, replacement, denied, unanswered string) *approvalops.Durable {
+	return approvaldurable.BuildRepositoryAddDurable(machine, session, tool, in, binding, card, replacement, denied, unanswered)
 }
 
 type messageSendInput struct {
@@ -163,6 +141,7 @@ type messageSendInput struct {
 
 type messageSendDurableMeta struct {
 	SendID                string                              `json:"send_id"`
+	EventID               string                              `json:"outbound_event_id,omitempty"`
 	Identity              string                              `json:"identity"`
 	Scenario              string                              `json:"scenario"`
 	PlainBotGroupRequest  bool                                `json:"plain_bot_group_request,omitempty"`
@@ -180,6 +159,7 @@ type messageSendDurableMeta struct {
 	DraftRendererVersion  string                              `json:"draft_renderer_version,omitempty"`
 	FrozenEditableText    string                              `json:"frozen_editable_text,omitempty"`
 	FrozenDraftMentions   []connectorwire.OutboundMention     `json:"frozen_draft_mentions,omitempty"`
+	BaselineDraftHash     string                              `json:"baseline_draft_hash,omitempty"`
 	DraftPayloadHash      string                              `json:"draft_payload_hash,omitempty"`
 	ApprovedPayloadHash   string                              `json:"approved_payload_hash,omitempty"`
 	ApprovedOptions       []outboundvoice.FrozenOptionPayload `json:"approved_options,omitempty"`
@@ -238,16 +218,7 @@ func (s *Service) discardDurableMessageSend(ctx context.Context, d approvalops.D
 }
 
 func (s *Service) recordMessageSendDecline(ctx context.Context, machine, session, cardID string, in messageSendInput, meta messageSendDurableMeta) {
-	if !meta.PlainBotGroupRequest || meta.NeedsPrivacyReview {
-		return
-	}
-	reset := map[string]bool{in.Target: true}
-	for _, opt := range meta.PrepOptions {
-		if opt.Connector == "larkcli" && validMessageChat(opt.DispatchTarget) && opt.DispatchTarget == in.Target {
-			reset[opt.DispatchTarget] = true
-		}
-	}
-	for target := range reset {
+	for _, target := range approvaldurable.MessageSendDeclineTargets(meta.PlainBotGroupRequest, meta.NeedsPrivacyReview, in.Target, meta.PrepOptions, validMessageChat) {
 		s.ownerMessageSendDecided(ctx, machine, session, "larkcli", target, meta.Scenario, "bot", false, cardID)
 	}
 }
@@ -326,6 +297,7 @@ func (s *Service) applyPreparedMessageSend(
 	}
 	a := outboundApproval{
 		ID:         cardID,
+		EventID:    meta.EventID,
 		Kind:       approvalKind,
 		Scenario:   meta.Scenario,
 		Identity:   meta.Identity,

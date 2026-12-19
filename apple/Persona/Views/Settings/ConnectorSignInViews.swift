@@ -391,7 +391,9 @@ struct ConnectorSignInSteps: View {
                     Text(e).font(Theme.Font.label).foregroundStyle(Theme.danger)
                         .accessibilityIdentifier("connector.signInError")
                 }
-                if p.isDeviceCode || p.isPairCode {
+                if p.isOAuth2 {
+                    OAuthAuthorizationCard(prompt: p)
+                } else if p.isDeviceCode || p.isPairCode {
                     deviceCode(p)
                 } else if p.isQRCode {
                     qrCode(p)
@@ -411,7 +413,9 @@ struct ConnectorSignInSteps: View {
                 if await model.waitForAuthorization() { await reload() }
             }
             Section {
-                if p.isDeviceCode {
+                if p.isOAuth2 {
+                    EmptyView()
+                } else if p.isDeviceCode {
                     if let s = p.url, let url = URL(string: s) {
                         Link(destination: url) {
                             Label("Open \(name) to Enter Code", systemImage: Theme.Icon.openExternal).lineLimit(1).frame(maxWidth: .infinity)

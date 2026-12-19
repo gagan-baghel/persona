@@ -26,11 +26,11 @@ func TestInboxNotificationMatchesExactParkedObject(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			idx := newInboxForwardTodoIndex()
-			idx.add(task, nil)
+			idx.add(task, nil, nil)
 			if tc.ambiguous {
 				other := task
 				other.ID = "other-task"
-				idx.add(other, nil)
+				idx.add(other, nil, nil)
 			}
 			it := &InboxItem{Source: "connector", Kind: KindBot, Preview: tc.text, UpdatedAt: at.Add(time.Second)}
 			if tc.old {
@@ -91,7 +91,7 @@ func TestInboxNotificationOnlyCurrentSourceContentWakes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			idx := newInboxForwardTodoIndex()
-			idx.add(task, nil)
+			idx.add(task, nil, nil)
 			item := &InboxItem{Source: tc.source, Kind: KindBot, Context: tc.context, UpdatedAt: at, Last: "event-current", BodyOf: tc.bodyOf}
 			if tc.mail {
 				item.Mail = &InboxMail{}

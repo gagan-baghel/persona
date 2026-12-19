@@ -108,7 +108,7 @@ func TestInboxSuggestionSendFailureReasons(t *testing.T) {
 				t.Fatal(err)
 			}
 			if status != c.status || out["code"] != c.code || out["delivered"] != "none" || out["retryable"] != c.retryable ||
-				out["error"] != i18n.T("", inboxSendFailures[c.code].key) || out["detail"] != nil {
+				out["error"] != i18n.T("", inboxSendFailures[c.code].Key()) || out["detail"] != nil {
 				t.Fatalf("%d %s", status, raw)
 			}
 			if c.data != "" && (out["retry_after"] != float64(30) || retryAfter != "30") {

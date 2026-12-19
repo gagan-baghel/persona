@@ -175,7 +175,12 @@ func TestTracksAPI(t *testing.T) {
 		{Slug: "qa-kind", Title: "Again", Config: apiKindConfig()},
 		{Slug: "qa-loose", Title: "Loose", Config: func() assistantwire.TrackKindConfig {
 			c := apiKindConfig()
-			c.Usage = []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "finance", Rule: "allow"}}
+			c.Usage = []assistantwire.TrackUsageRule{{Scene: "others", Category: "finance", Rule: "allow"}}
+			return c
+		}()},
+		{Slug: "qa-loose-kb", Title: "Loose KB", Config: func() assistantwire.TrackKindConfig {
+			c := apiKindConfig()
+			c.Usage = []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "allow"}}
 			return c
 		}()},
 	} {

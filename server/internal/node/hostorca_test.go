@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
@@ -54,6 +55,7 @@ func isolateNodeTestHome() (string, func()) {
 	if err != nil {
 		panic(err)
 	}
+	codexhome.RemoveStaleTempDirs(dir, "cxbus", time.Now())
 	if resolved, err := filepath.EvalSymlinks(home); err == nil {
 		home = resolved
 	}
@@ -95,6 +97,7 @@ func TestMain(m *testing.M) {
 	if externalAdapterStageDir != "" {
 		_ = os.RemoveAll(externalAdapterStageDir)
 	}
+	code = codexhome.CheckTempFixtures(code, "", "cxbus")
 	cleanupHome()
 	os.Exit(code)
 }

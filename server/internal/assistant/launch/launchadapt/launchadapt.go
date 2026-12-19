@@ -28,6 +28,7 @@ type Facts struct {
 	pairOffers          map[string][]launch.MachinePairOffer
 	unhealthy           map[string][]launch.UnhealthyPair
 	readonlyUnsupported map[string][]launch.LauncherAlias
+	readonlyEnforced    map[string][]launch.RuntimeName
 	presets             []launch.PresetDecl
 	spaceDefaults       launch.DefaultsLayer
 	modelDefaults       launch.DefaultsLayer
@@ -342,6 +343,18 @@ func (f *Facts) MarkReadonlyUnsupported(machine, name string) {
 	f.readonlyUnsupported[machine] = append(f.readonlyUnsupported[machine], alias)
 }
 
+// MarkReadonlyEnforced records a runtime whose companion on machine enforces read-only isolation.
+func (f *Facts) MarkReadonlyEnforced(machine, runtime string) {
+	rt, err := outcome.Unpack(launch.ParseRuntimeName(runtime))
+	if err != nil {
+		return
+	}
+	if f.readonlyEnforced == nil {
+		f.readonlyEnforced = make(map[string][]launch.RuntimeName)
+	}
+	f.readonlyEnforced[machine] = append(f.readonlyEnforced[machine], rt)
+}
+
 // Build validates and returns the assembled launch.LaunchFacts.
 func (f *Facts) Build() outcome.Of[launch.LaunchFacts, launch.Fail] {
 	var machines []launch.MachineFact
@@ -372,6 +385,7 @@ func (f *Facts) Build() outcome.Of[launch.LaunchFacts, launch.Fail] {
 		}
 		b := launch.NewMachineFactBuilder(id, online, readiness).
 			WithReadonlyUnsupported(launch.NewLauncherAliasList(f.readonlyUnsupported[mr.Machine])).
+			WithReadonlyEnforced(launch.NewRuntimeNameList(f.readonlyEnforced[mr.Machine])).
 			WithInventory(
 				launch.NewRuntimeNameList(rts),
 				launch.NewChannelNameList(chs),

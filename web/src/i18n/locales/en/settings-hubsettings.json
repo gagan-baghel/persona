@@ -242,6 +242,8 @@
   "upgrade_confirm_clients_title": "Apps on these devices will need an update",
   "upgrade_confirm_clients_lead": "The new Persona server will no longer work with these app versions. Update your apps first before upgrading the server.",
   "upgrade_confirm_clients_consequence": "If you upgrade the Persona server now, these devices will need an updated app before they can continue working.",
+  "upgrade_confirm_self_lockout_title": "This device will be disconnected after upgrading",
+  "upgrade_confirm_self_lockout_body": "The browser or device you are using right now will lose access once the Persona server upgrades and cannot roll back from here. Update this device first, or make sure you have another way to recover before continuing.",
   "upgrade_confirm_update_apps_first": "Update apps first",
   "upgrade_confirm_proceed": "Upgrade server anyway",
   "upgrade_confirm_loading_details": "Loading affected devices…",

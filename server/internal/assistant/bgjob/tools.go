@@ -26,6 +26,9 @@ type options struct {
 	Require  *bool           `json:"require_cursor_move"`
 	Shadow   *bool           `json:"shadow"`
 	Enabled  *bool           `json:"enabled"`
+	// SupervisorID sets an explicit, validated ownership binding. An empty
+	// string clears it and returns a managed row to the default resolution.
+	SupervisorID *string `json:"supervisor_id"`
 }
 type registration struct {
 	options
@@ -60,6 +63,22 @@ func (o options) apply(j *w.Job) error {
 	}
 	if o.Enabled != nil {
 		j.Enabled = *o.Enabled
+		// Any explicit operator enabled/disabled edit owns the row from now on;
+		// a later reconcile must not mistake it for its own global-stop suspension.
+		j.ReconcileSuspended = false
+	}
+	if o.SupervisorID != nil {
+		previous := j.SupervisorID
+		j.OwnerBinding = strings.TrimSpace(*o.SupervisorID)
+		if j.OwnerBinding != "" {
+			j.SupervisorID = w.SupervisorID(j.OwnerBinding)
+		}
+		if previous != j.SupervisorID && j.IncidentOpenedAt != nil {
+			// Match reconciler ownership transfer: preserve the episode and ack,
+			// but make its current reminder due once to the new supervisor.
+			j.NotifyCount = 0
+			j.LastNotifiedAt = nil
+		}
 	}
 	if o.Require != nil {
 		j.RequireCursorMove = *o.Require
@@ -86,7 +105,7 @@ func (o options) apply(j *w.Job) error {
 func (m Module) call(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	c := m.host.JobCaller(ctx)
 	write := name != "bgjob_status"
-	if c.Session == "" || c.Guest || (!c.Main && !c.Leader) || write && (!c.Trusted || c.Tainted) {
+	if c.Session == "" || c.Guest || (!c.Main && !c.Leader && !c.Background) || write && (!c.Trusted || c.Tainted) {
 		return "", errDenied
 	}
 	st := m.host.JobStore()
@@ -109,6 +128,11 @@ func (m Module) call(ctx context.Context, name string, args json.RawMessage) (st
 		if err := a.apply(&j); err != nil {
 			return "", err
 		}
+		if a.SupervisorID != nil {
+			if err := m.validateOwnerBinding(ctx, c, j.OwnerBinding); err != nil {
+				return "", err
+			}
+		}
 		if err := m.validateProbe(ctx, c, a); err != nil {
 			return "", err
 		}
@@ -122,6 +146,17 @@ func (m Module) call(ctx context.Context, name string, args json.RawMessage) (st
 		if !write {
 			if decode(args, &ref) != nil || bytes.Equal(bytes.TrimSpace(args), []byte("null")) {
 				return "", errInvalid
+			}
+			if ref.ID == "coverage" {
+				if !c.Main {
+					return "", errDenied
+				}
+				report, err := m.historyCoverage(ctx, st)
+				if err != nil {
+					return "", errUnavailable
+				}
+				data, err := json.Marshal(report)
+				return string(data), err
 			}
 			if ref.ID == "" {
 				jobs, err := st.SupervisorJobs(ctx, c.Session)
@@ -152,6 +187,11 @@ func (m Module) call(ctx context.Context, name string, args json.RawMessage) (st
 			}
 			if decode(args, &a) != nil || a.apply(&j) != nil {
 				return "", errInvalid
+			}
+			if a.SupervisorID != nil {
+				if err := m.validateOwnerBinding(ctx, c, j.OwnerBinding); err != nil {
+					return "", err
+				}
 			}
 		case "bgjob_ack":
 			var a struct {
@@ -190,4 +230,25 @@ func (m Module) call(ctx context.Context, name string, args json.RawMessage) (st
 	}
 	b, err := json.Marshal(j)
 	return string(b), err
+}
+
+// validateOwnerBinding permits self/main assignment for an eligible caller and
+// lets the main conversation bind another known, non-private supervisor. It
+// never copies an arbitrary registration caller into automatic ownership.
+func (m Module) validateOwnerBinding(ctx context.Context, c w.Caller, owner string) error {
+	if owner == "" {
+		return nil
+	}
+	main, _, _, _ := m.host.JobRoute(ctx, "")
+	if owner == main || owner == string(c.Session) {
+		return nil
+	}
+	if !c.Main {
+		return errDenied
+	}
+	_, _, private, _ := m.host.JobRoute(ctx, owner)
+	if private {
+		return errDenied
+	}
+	return nil
 }

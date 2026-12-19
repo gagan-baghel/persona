@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
+	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -25,8 +24,9 @@ const (
 	ownerOverlapOverrideReason = "Owner confirmed separate start"
 	planOverlapCacheTTL        = 2 * time.Minute
 	planOverlapRefreshDebounce = 150 * time.Millisecond
-	planOverlapRefreshTimeout  = 20 * time.Second
-	justLinkedAgentGrace       = 15 * time.Second
+	// Leaves room for multiple launcher-backed dispatch similarity checks (50 s each) in one background refresh.
+	planOverlapRefreshTimeout = 2 * time.Minute
+	justLinkedAgentGrace      = 15 * time.Second
 )
 
 type planOverlapCache struct {
@@ -39,38 +39,6 @@ type planStartOptions struct {
 	skipIndices         []int
 	allowOverlapIndices []int
 	shareDelegation     *devicewire.ShareDelegationRequest
-}
-
-func planStartOptionsFromInput(skipIndices, allowOverlapIndices []int) planStartOptions {
-	return planStartOptions{
-		skipIndices:         slices.Clone(skipIndices),
-		allowOverlapIndices: slices.Clone(allowOverlapIndices),
-	}
-}
-
-func (o planStartOptions) validate(taskCount int) (skipSet, allowSet map[int]bool, err error) {
-	if len(o.skipIndices) > 0 {
-		skipSet = make(map[int]bool, len(o.skipIndices))
-		for _, idx := range o.skipIndices {
-			if idx < 0 || idx >= taskCount {
-				return nil, nil, fmt.Errorf("skip_indices contains out-of-range task index %d", idx)
-			}
-			skipSet[idx] = true
-		}
-	}
-	if len(o.allowOverlapIndices) > 0 {
-		allowSet = make(map[int]bool, len(o.allowOverlapIndices))
-		for _, idx := range o.allowOverlapIndices {
-			if idx < 0 || idx >= taskCount {
-				return nil, nil, fmt.Errorf("allow_overlap_indices contains out-of-range task index %d", idx)
-			}
-			if skipSet[idx] {
-				return nil, nil, fmt.Errorf("task index %d cannot be in both skip_indices and allow_overlap_indices", idx)
-			}
-			allowSet[idx] = true
-		}
-	}
-	return skipSet, allowSet, nil
 }
 
 type planOverlapConflict struct {
@@ -262,25 +230,6 @@ func (s *Service) cachedTaskRepo(machine, dir string) string {
 	return strings.TrimSpace(repoOfStatus(entry.val))
 }
 
-func cleanScopePath(dir string) string {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return ""
-	}
-	if strings.Contains(dir, "\\") && !strings.HasPrefix(dir, "/") {
-		return strings.ToLower(filepath.Clean(dir))
-	}
-	return path.Clean(strings.ReplaceAll(dir, "\\", "/"))
-}
-
-func isScratchDir(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	clean := strings.ReplaceAll(strings.TrimSpace(dir), "\\", "/")
-	return strings.Contains(clean, "/scratch/todo_")
-}
-
 func (s *Service) samePlanScopeMachine(ctx context.Context, a, b string) bool {
 	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	if a == "" || b == "" {
@@ -297,131 +246,19 @@ func (s *Service) samePlanScopeMachine(ctx context.Context, a, b string) bool {
 	if okA && strings.EqualFold(ma.ID, b) {
 		return true
 	}
-	if okB && strings.EqualFold(mb.ID, a) {
-		return true
-	}
-	return false
+	return okB && strings.EqualFold(mb.ID, a)
 }
 
-func sameOriginOrDirection(self string, task PlanTask, todo Todo) bool {
-	taskDir := strings.TrimSpace(task.DirectionID)
-	todoDir := strings.TrimSpace(todo.DirectionID)
-	if taskDir != "" && todoDir != "" {
-		return taskDir == todoDir
-	}
-	if self != "" && todo.Origin == self {
-		return true
-	}
-	if self != "" && todoDir != "" && todoDir == self {
-		return true
-	}
-	if taskDir != "" && todo.Origin == taskDir {
-		return true
-	}
-	return false
-}
-
-// effectiveScopeMatches reports whether task and todo target the same effective workspace scope:
-//   - Same resolved Git Repo when both sides have one
-//   - Same Machine + Cwd when both target non-scratch folders
-//   - Same Project + Direction/Origin (and Machine when set) when both use scratch workspaces or neither names a folder
-//
-// Cross-repo and cross-folder matches return false so they remain suspected rather than auto-dismissed. So does a
-// host directory (hostDir: the home, "/", /tmp), where unrelated work starts: it is no folder scope, and a repository
-// rooted at one (a home kept in Git) is no repository scope.
 func (s *Service) effectiveScopeMatches(ctx context.Context, self string, task PlanTask, todo Todo) bool {
-	isHost := s.hostDirs(ctx)
-	taskMachine := strings.TrimSpace(task.Machine)
-	taskDir := cleanScopePath(taskRunDir(task))
-	taskScratch := task.scratchWorkspace() || isScratchDir(taskDir)
-	taskHost := !taskScratch && taskDir != "" && isHost(taskMachine, taskDir)
-	taskRepo := cleanScopePath(task.Repo)
-	if taskRepo == "" && !taskScratch && taskDir != "" {
-		taskRepo = cleanScopePath(s.cachedTaskRepo(taskMachine, taskDir))
-	}
-	if taskHost || taskRepo != "" && isHost(taskMachine, taskRepo) {
-		taskRepo = ""
-	}
-
-	type machineDir struct {
-		machine string
-		dir     string
-		host    bool
-	}
-	var todoRepos []string
-	var todoDirs []machineDir
-	var todoMachines []string
-	todoHasScratch := false
+	var agents []dispatchmatch.Location
 	for _, a := range todo.Agents {
-		if a.ReleasedAt != nil || a.DismissedAt != nil || a.StartError != "" {
-			continue
-		}
-		m := strings.TrimSpace(a.MachineID)
-		if m != "" {
-			todoMachines = append(todoMachines, m)
-		}
-		d := cleanScopePath(a.Cwd)
-		if d == "" {
-			continue
-		}
-		if isScratchDir(d) {
-			todoHasScratch = true
-			continue
-		}
-		todoDirs = append(todoDirs, machineDir{machine: m, dir: d, host: isHost(m, d)})
-		if r := cleanScopePath(s.cachedTaskRepo(m, d)); r != "" && !isHost(m, r) {
-			todoRepos = append(todoRepos, r)
+		if a.active() && a.StartError == "" {
+			agents = append(agents, dispatchmatch.NewLocation(a.MachineID, a.Cwd))
 		}
 	}
-
-	// 1. Resolved Git repository scope takes precedence when both sides know their repo.
-	if taskRepo != "" && len(todoRepos) > 0 {
-		return slices.Contains(todoRepos, taskRepo)
-	}
-
-	// 2. Both tasks run in per-todo scratch folders: match on project + direction/origin (+ machine if set).
-	if taskScratch && todoHasScratch {
-		if !strings.EqualFold(strings.TrimSpace(task.Project), strings.TrimSpace(todo.Project)) {
-			return false
-		}
-		if !sameOriginOrDirection(self, task, todo) {
-			return false
-		}
-		if taskMachine != "" && len(todoMachines) > 0 {
-			return slices.ContainsFunc(todoMachines, func(m string) bool { return s.samePlanScopeMachine(ctx, taskMachine, m) })
-		}
-		return true
-	}
-
-	// 3. Both tasks name concrete non-scratch folders: require matching directory (and machine when known). A host
-	//    directory on either side matches nothing; rule 4 still does not apply, since a folder was named.
-	if !taskScratch && taskDir != "" && len(todoDirs) > 0 {
-		for _, td := range todoDirs {
-			if taskHost || td.host || td.dir != taskDir {
-				continue
-			}
-			if taskMachine == "" || td.machine == "" || s.samePlanScopeMachine(ctx, taskMachine, td.machine) {
-				return true
-			}
-		}
-		return false
-	}
-
-	// 4. Neither side has concrete folder/repo scope: match on project + direction/origin (+ machine if set).
-	if !taskScratch && taskRepo == "" && taskDir == "" && !todoHasScratch && len(todoRepos) == 0 && len(todoDirs) == 0 {
-		if !strings.EqualFold(strings.TrimSpace(task.Project), strings.TrimSpace(todo.Project)) {
-			return false
-		}
-		if !sameOriginOrDirection(self, task, todo) {
-			return false
-		}
-		if taskMachine != "" && len(todoMachines) > 0 {
-			return slices.ContainsFunc(todoMachines, func(m string) bool { return s.samePlanScopeMachine(ctx, taskMachine, m) })
-		}
-		return true
-	}
-
-	return false
+	return dispatchmatch.EffectiveScopeMatches(task.Machine, taskRunDir(task), task.Repo, task.Project, todo.Project,
+		task.scratchWorkspace(), dispatchmatch.SameOriginOrDirection(self, task.DirectionID, todo.Origin, todo.DirectionID), agents, s.hostDirs(ctx),
+		func(a, b string) bool { return s.samePlanScopeMachine(ctx, a, b) }, s.cachedTaskRepo)
 }
 
 func (s *Service) overlapCandidateTodos(ctx context.Context) []Todo {
@@ -464,9 +301,22 @@ func (s *Service) makeOverlapMatch(ctx context.Context, taskIndex int, certainty
 	}
 }
 
+// supersededContinuation reports whether the target closed for good strictly after this plan was created. A plan made
+// at/after the close is a new explicit continuation; a zero creation time preserves legacy behavior.
+func supersededContinuation(planCreatedAt time.Time, t Todo) bool {
+	return !planCreatedAt.IsZero() && t.closedForGood() && t.DoneAt != nil && t.DoneAt.After(planCreatedAt)
+}
+
 // deterministicTaskOverlap is the O(N) in-memory matcher: confirmed overlaps may auto-reconcile, suspected ones need review.
-func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePlanID string, taskIndex int, task PlanTask, candidates []Todo) *planOverlapMatch {
-	if task.Skipped || strings.TrimSpace(task.Continues) != "" {
+func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePlanID string, taskIndex int, task PlanTask, candidates []Todo, planCreatedAt ...time.Time) *planOverlapMatch {
+	if task.Skipped {
+		return nil
+	}
+	if continuesID := strings.TrimSpace(task.Continues); continuesID != "" {
+		todo, ok, err := s.todo(ctx, continuesID)
+		if err == nil && ok && len(planCreatedAt) > 0 && supersededContinuation(planCreatedAt[0], todo) {
+			return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
+		}
 		return nil
 	}
 
@@ -529,7 +379,7 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 		if sameReq && sameTitle && (task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly) {
 			return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
 		}
-		if sameReq && sameOriginOrDirection(self, task, todo) {
+		if sameReq && dispatchmatch.SameOriginOrDirection(self, task.DirectionID, todo.Origin, todo.DirectionID) {
 			if suspected == nil {
 				suspected = s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
 			} else {
@@ -548,7 +398,7 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 			if !active && !reusable {
 				continue
 			}
-			if sameOriginOrDirection(self, task, todo) && s.effectiveScopeMatches(ctx, self, task, todo) && (task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly) {
+			if dispatchmatch.SameOriginOrDirection(self, task.DirectionID, todo.Origin, todo.DirectionID) && s.effectiveScopeMatches(ctx, self, task, todo) && (task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly) {
 				return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
 			}
 		} else if time.Since(*todo.DoneAt) > dispatchRecentClose || !s.reusableDispatchAgent(ctx, todo) {
@@ -573,7 +423,7 @@ func (s *Service) planOverlaps(ctx context.Context, p *TaskPlan) []assistantwire
 		if task.Skipped {
 			continue
 		}
-		if match := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, task, candidates); match != nil {
+		if match := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, task, candidates, p.CreatedAt); match != nil {
 			byIdx[i] = match.overlap
 		}
 	}
@@ -645,7 +495,7 @@ func (s *Service) reconcileOpenPlansForTodo(ctx context.Context, todo Todo) {
 			if task.Skipped {
 				continue
 			}
-			if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, task, single); m != nil && m.overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed {
+			if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, task, single, p.CreatedAt); m != nil && m.overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed {
 				hasMatch = true
 				break
 			}
@@ -667,7 +517,7 @@ func (s *Service) reconcileOpenPlansForTodo(ctx context.Context, todo Todo) {
 			if cur.Tasks[i].Skipped {
 				continue
 			}
-			m := s.deterministicTaskOverlap(ctx, cur.Conversation, cur.ID, i, cur.Tasks[i], allCandidates)
+			m := s.deterministicTaskOverlap(ctx, cur.Conversation, cur.ID, i, cur.Tasks[i], allCandidates, cur.CreatedAt)
 			if m != nil && m.overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed {
 				cur.Tasks[i].Skipped = true
 				cur.Tasks[i].CoveredBy = &assistantwire.PlanTaskCoveredBy{
@@ -754,10 +604,10 @@ func (s *Service) refreshOpenPlanSuspectedOverlaps(ctx context.Context, conversa
 	}
 	candidates := s.overlapCandidateTodos(ctx)
 	for _, p := range plans {
-		if p == nil || p.State != planOpen || len(p.Tasks) == 0 {
+		if p == nil || p.State != planOpen || p.directWorkerPlan() || len(p.Tasks) == 0 {
 			continue
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.currentTodoOverlapVersion() != version {
 			return
 		}
 		skip := make(map[int]bool, len(p.Tasks))
@@ -766,7 +616,7 @@ func (s *Service) refreshOpenPlanSuspectedOverlaps(ctx context.Context, conversa
 				skip[i] = true
 				continue
 			}
-			if s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, t, candidates) != nil {
+			if s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, t, candidates, p.CreatedAt) != nil {
 				skip[i] = true
 			}
 		}
@@ -785,6 +635,12 @@ func (s *Service) refreshOpenPlanSuspectedOverlaps(ctx context.Context, conversa
 			}
 		}
 		for i, t := range p.Tasks {
+			if s.currentTodoOverlapVersion() != version {
+				return
+			}
+			if ctx.Err() != nil {
+				break
+			}
 			if skip[i] || strings.TrimSpace(t.Continues) != "" || strings.TrimSpace(t.ReuseTodo) != "" {
 				continue
 			}
@@ -792,7 +648,7 @@ func (s *Service) refreshOpenPlanSuspectedOverlaps(ctx context.Context, conversa
 			if t.Brief != nil {
 				req = t.Brief.Request
 			}
-			if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, t, req, false); err != nil {
+			if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, t, req, false, true); err != nil {
 				var ov dispatchOverlap
 				if errors.As(err, &ov) && ov.todoID != "" {
 					suspected = append(suspected, assistantwire.PlanTaskOverlap{
@@ -889,15 +745,14 @@ func (s *Service) overlapErrorForMatch(ctx context.Context, caller string, task 
 			ids = append(ids, string(id))
 		}
 		target, canSend := s.overlapAuthorizedAgentSendTarget(ctx, caller, todo)
-		err = dispatchmatch.ExistingTodoError(todo.ID, todo.Title, "matches this request", target, canSend,
-			dispatchmatch.Missing(ids, distinctReasonMap(task)))
+		err = dispatchmatch.ExistingTodoErrorForState(todo.ID, todo.Title, "matches this request", target, canSend, todo.DoneAt != nil, dispatchmatch.Missing(ids, distinctReasonMap(task)))
 	}
 	return dispatchOverlap{error: err, todoID: todo.ID, todoTitle: todo.Title, taskIndex: match.overlap.TaskIndex,
 		certainty: match.overlap.Certainty, todoState: match.overlap.TodoState, hardIdentity: match.hardIdentity}
 }
 
 func appendDistinctFrom(task *PlanTask, todoID, reason string) {
-	if task == nil || todoID == "" || reason == "" {
+	if task == nil || todoID == "" || reason == "" || task.Continues != "" {
 		return
 	}
 	if i := slices.IndexFunc(task.DistinctFrom, func(d TaskDistinctFrom) bool { return strings.TrimSpace(d.TodoID) == todoID }); i >= 0 {
@@ -910,7 +765,7 @@ func appendDistinctFrom(task *PlanTask, todoID, reason string) {
 }
 
 func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, from string, retryVersion *time.Time, opts planStartOptions) (settled bool, _ *TaskPlan, _ error) {
-	skipSet, allowSet, optErr := opts.validate(len(p.Tasks))
+	skipSet, allowSet, optErr := planproposal.StartIndices(len(p.Tasks), opts.skipIndices, opts.allowOverlapIndices)
 	if optErr != nil {
 		return false, nil, planInvalid{optErr}
 	}
@@ -929,7 +784,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 			continue
 		}
 		if p.Tasks[i].CoveredBy == nil {
-			if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, p.Tasks[i], candidates); m != nil {
+			if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, p.Tasks[i], candidates, p.CreatedAt); m != nil {
 				p.Tasks[i].CoveredBy = &assistantwire.PlanTaskCoveredBy{
 					TodoID:    m.overlap.TodoID,
 					TodoTitle: m.overlap.TodoTitle,
@@ -954,7 +809,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		if p.Tasks[i].Skipped {
 			continue
 		}
-		if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, p.Tasks[i], candidates); m != nil {
+		if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, p.Tasks[i], candidates, p.CreatedAt); m != nil {
 			matched[i] = true
 			conflicts = append(conflicts, planOverlapConflict{
 				taskIndex:    i,
@@ -991,7 +846,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		if p.Tasks[i].Brief != nil {
 			req = p.Tasks[i].Brief.Request
 		}
-		if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, p.Tasks[i], req, true); err != nil {
+		if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, p.Tasks[i], req, true, false); err != nil {
 			var ov dispatchOverlap
 			if errors.As(err, &ov) {
 				conflicts = append(conflicts, planOverlapConflict{
@@ -1042,7 +897,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 
 	if len(blocking) > 0 {
 		s.setPlanOverlapCache(p.ID, s.currentTodoOverlapVersion(), s.planConflictsToOverlaps(ctx, blocking))
-		if autoCoveredAny && from == planOpen {
+		if autoCoveredAny && from == planOpen && !p.directWorkerPlan() {
 			now := time.Now()
 			if !now.After(prevUpdated) {
 				now = prevUpdated.Add(time.Nanosecond)
@@ -1148,4 +1003,68 @@ func rewriteSkippedIntraPlanDeps(tasks []PlanTask) {
 			tasks[i].After = next
 		}
 	}
+}
+
+// Compare saved assignments, never the possibly abbreviated title on the to-do.
+func workerAssignment(t PlanTask) dispatchmatch.Worker {
+	return dispatchmatch.NewWorker(t.Parent, t.Machine, t.Cwd, t.Project).
+		WithBrief(t.Title, t.Prompt, t.Goal, t.DoneWhen).
+		WithExecution(t.Model, t.Permission, t.Readonly)
+}
+
+// A legacy direct dispatch can only point at work already admitted by this
+// manager. It cannot become an owner grant, even when no match survives.
+func (s *Service) resolveLegacyWorkerPlan(ctx context.Context, p *TaskPlan) (*TaskPlan, error) {
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return nil, planproposal.ErrWorkerRejected
+	}
+	plans, err := s.conversationPlans(ctx, p.Conversation)
+	if err != nil {
+		return nil, planproposal.ErrWorkerRejected
+	}
+	tasks := make([]dispatchmatch.Worker, len(p.Tasks))
+	for i, t := range p.Tasks {
+		if t.ReuseTodo != "" || t.Continues != "" || t.TodoID != "" || t.Skipped || t.Role != "worker" {
+			return nil, planproposal.ErrWorkerRejected
+		}
+		tasks[i] = workerAssignment(t)
+	}
+	live := make(map[string]dispatchmatch.Worker)
+	titles := make(map[string]string)
+	for _, other := range plans {
+		if other.State != planStarted || other.ID == p.ID || other.Conversation != p.Conversation {
+			continue
+		}
+		for _, t := range other.Tasks {
+			if t.TodoID == "" || t.Parent == "" || t.Role != "worker" || t.ReuseTodo != "" || t.Continues != "" || t.Skipped || t.Error != "" {
+				continue
+			}
+			todo, ok := s.todoNow(t.TodoID)
+			if !ok || todo.PlanID != other.ID || todo.Origin != p.Conversation || todo.DoneAt != nil || todo.Cancelled() || todo.StartError != "" {
+				continue
+			}
+			if t.Queue == nil && todo.Supervision.state(todo) != reviewPending && !slices.ContainsFunc(todo.Agents, func(a TodoAgent) bool {
+				return a.active() && a.Source == sourceWorker && a.Via == t.Parent && a.StartError == "" && a.SessionID != ""
+			}) {
+				continue
+			}
+			live[t.TodoID], titles[t.TodoID] = workerAssignment(t), todo.Title
+		}
+	}
+	ids := dispatchmatch.UniqueCoverage(tasks, live)
+	if ids == nil {
+		return nil, planproposal.ErrWorkerRejected
+	}
+	for i, id := range ids {
+		p.Tasks[i].Skipped = true
+		p.Tasks[i].CoveredBy = &assistantwire.PlanTaskCoveredBy{TodoID: wireids.TodoID(id), TodoTitle: titles[id], TodoURL: s.planOverlapTodoURL(ctx, id), Auto: true}
+	}
+	previous := p.UpdatedAt
+	p.State, p.Resolution = planDismissed, planResolutionCovered
+	if moved, err := s.movePlanVersion(ctx, p, planOpen, &previous); err != nil || !moved {
+		return nil, planproposal.ErrWorkerRejected
+	}
+	s.clearPlanOverlapCache(p.ID)
+	s.publishTaskPlan(ctx, p)
+	return p, nil
 }

@@ -46,6 +46,43 @@ import UIKit
         #expect(view.caretReveals == 0)
     }
 
+    @Test func singleLineDraftSkipsLayoutIfNeededAndCaretScroll() async {
+        let view = DraftView(frame: CGRect(x: 0, y: 0, width: 300, height: 44))
+        view.font = .systemFont(ofSize: 17)
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.text = "支持下"
+        view.layoutIfNeeded()
+        view.layoutFlushes = 0
+        view.caretReveals = 0
+
+        for step in ["支持下c", "支持下co", "支持下cod", "支持下code", "支持下codex", "支持下codex和", "支持下codex和agy"] {
+            view.text = step
+            view.selectedRange = NSRange(location: (step as NSString).length, length: 0)
+            #expect(!TextViewScroll.needsSettling(view, exceedsMaxLines: false))
+            TextViewScroll.scheduleSettling(view, revealCaret: true, exceedsMaxLines: false)
+        }
+        await nextMainQueueTurn()
+        #expect(view.layoutFlushes == 0, "single-line typing must not force synchronous layoutIfNeeded()")
+        #expect(view.caretReveals == 0, "single-line typing must not force scrollRangeToVisible(_:)")
+    }
+
+    @Test func imeMarkedTextOnNonOverflowingDraftSkipsForcedLayout() async {
+        let view = DraftView(frame: CGRect(x: 0, y: 0, width: 300, height: 44))
+        view.font = .systemFont(ofSize: 17)
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.setMarkedText("zhichi", selectedRange: NSRange(location: 6, length: 0))
+        view.layoutIfNeeded()
+        view.layoutFlushes = 0
+        view.caretReveals = 0
+
+        TextViewScroll.scheduleSettling(view, revealCaret: true, exceedsMaxLines: false)
+        await nextMainQueueTurn()
+        #expect(view.layoutFlushes == 0)
+        #expect(view.caretReveals == 0)
+    }
+
     private func draftView() -> DraftView {
         let view = DraftView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
         view.font = .systemFont(ofSize: 17)
@@ -62,6 +99,11 @@ import UIKit
 
     private final class DraftView: UITextView {
         var caretReveals = 0
+        var layoutFlushes = 0
+        override func layoutIfNeeded() {
+            layoutFlushes += 1
+            super.layoutIfNeeded()
+        }
         override func scrollRangeToVisible(_ range: NSRange) {
             caretReveals += 1
             super.scrollRangeToVisible(range)

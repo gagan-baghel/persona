@@ -1,6 +1,7 @@
 package agentexec
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -119,30 +120,94 @@ type Presentation struct {
 	SearchTerms []string `json:"search_terms,omitempty"`
 }
 
+// PermissionMode is one Persona permission id the descriptor vocabulary can
+// name. The set is closed: every id the core understands is a constant here,
+// and ParsePermissionMode maps a value this build does not know (for example
+// one sent by a newer peer) to PermissionModeUnknown rather than to a real
+// mode. The wire boundary owns JSON decoding; the contract uses these typed
+// values so a mode cannot be passed where another string is expected.
+type PermissionMode string
+
+const (
+	// PermissionModeUnknown is the explicit zero/unknown case. It is never a
+	// valid mode and must not be offered to a client or sent to a driver.
+	PermissionModeUnknown PermissionMode = ""
+	PermissionModeDefault PermissionMode = proto.ModeDefault
+	PermissionModeAccept  PermissionMode = "acceptEdits"
+	PermissionModePlan    PermissionMode = proto.ModePlan
+	PermissionModeAuto    PermissionMode = "auto"
+	PermissionModeBypass  PermissionMode = proto.ModeBypass
+)
+
+// ParsePermissionMode returns the canonical mode for id, or
+// PermissionModeUnknown when id is not one of the closed set.
+func ParsePermissionMode(id string) PermissionMode {
+	switch PermissionMode(id) {
+	case PermissionModeDefault, PermissionModeAccept, PermissionModePlan,
+		PermissionModeAuto, PermissionModeBypass:
+		return PermissionMode(id)
+	default:
+		return PermissionModeUnknown
+	}
+}
+
+// EffortLevel is one reasoning-effort id across the driver vocabularies
+// (Claude's five plus Codex's minimal/ultra). It is a closed set with the same
+// unknown-case contract as PermissionMode.
+type EffortLevel string
+
+const (
+	EffortLevelUnknown EffortLevel = ""
+	EffortLevelMinimal EffortLevel = "minimal"
+	EffortLevelLow     EffortLevel = "low"
+	EffortLevelMedium  EffortLevel = "medium"
+	EffortLevelHigh    EffortLevel = "high"
+	EffortLevelXHigh   EffortLevel = "xhigh"
+	EffortLevelMax     EffortLevel = "max"
+	EffortLevelUltra   EffortLevel = "ultra"
+)
+
+// ParseEffortLevel returns the canonical effort for id, or EffortLevelUnknown
+// when id is outside the closed set.
+func ParseEffortLevel(id string) EffortLevel {
+	switch EffortLevel(id) {
+	case EffortLevelMinimal, EffortLevelLow, EffortLevelMedium, EffortLevelHigh,
+		EffortLevelXHigh, EffortLevelMax, EffortLevelUltra:
+		return EffortLevel(id)
+	default:
+		return EffortLevelUnknown
+	}
+}
+
 // Vocabulary is the per-driver mode and effort word set. Empty lists mean the
 // platform default for the dimension, unless an explicit refusal flag says the
-// driver takes none.
+// driver takes none. Every list is an explicit, effective set: the inbox list
+// already applies the universal inbox.agent plan prohibition.
 type Vocabulary struct {
 	// PermissionModes are the Persona permission ids a normal session start
 	// accepts, in Persona order (default/acceptEdits/plan/auto/bypassPermissions).
 	// An empty list with RefusesStartPermissionModes is true means the start takes
 	// no permission mode at all (traex's terminal launcher).
-	PermissionModes []string `json:"permission_modes,omitempty"`
+	PermissionModes []PermissionMode `json:"permission_modes,omitempty"`
 	// RefusesStartPermissionModes reports that naming a permission mode at start
 	// is refused for this driver (dispatchcap refuseMode).
 	RefusesStartPermissionModes bool `json:"refuses_start_permission_modes,omitempty"`
 	// ChatPermissionModes are the Persona ids the app-server/chat surface accepts
 	// when it differs from the start list (traex's chat modes).
-	ChatPermissionModes []string `json:"chat_permission_modes,omitempty"`
-	// InboxPermissionModes are the Persona ids the inbox/agent purpose may use
-	// when that purpose is narrower than the start list (Antigravity forbids plan
-	// and auto for origin:inbox). Empty means the start list applies.
-	InboxPermissionModes []string `json:"inbox_permission_modes,omitempty"`
+	ChatPermissionModes []PermissionMode `json:"chat_permission_modes,omitempty"`
+	// InboxPermissionModes are the exact effective permission ids the
+	// inbox.agent purpose accepts for this driver, value-for-value the result of
+	// dispatchcap.PermissionModeSupportedForPurpose(PurposeAgent, family, 0, mode)
+	// over proto.PermissionModes. It is always explicit (never "empty means the
+	// start list"): the core rejects plan for every agent under inbox.agent, and
+	// agy additionally masks out auto.
+	InboxPermissionModes []PermissionMode `json:"inbox_permission_modes,omitempty"`
 
 	// EffortLevels are the effort ids this driver takes, weakest first.
-	EffortLevels []string `json:"effort_levels,omitempty"`
-	// DefaultEffort is the driver's own default; empty lets the CLI decide.
-	DefaultEffort string `json:"default_effort,omitempty"`
+	EffortLevels []EffortLevel `json:"effort_levels,omitempty"`
+	// DefaultEffort is the driver's own default; the unknown/empty value lets the
+	// CLI decide.
+	DefaultEffort EffortLevel `json:"default_effort,omitempty"`
 	// AllowAutoEffort reports whether the "auto" selection is valid for model.run
 	// (Codex and the Claude default branch accept it; agy and traex do not).
 	AllowAutoEffort bool `json:"allow_auto_effort,omitempty"`
@@ -152,10 +217,12 @@ type Vocabulary struct {
 }
 
 // ModeMapping maps Persona canonical mode/effort ids to native driver values.
-// The server performs the mapping; clients send only canonical ids.
+// The server performs the mapping; clients send only canonical ids. Map keys
+// are the closed vocabulary types so an unknown canonical id cannot be hidden
+// behind a bare string key.
 type ModeMapping struct {
-	Permission map[string]string `json:"permission,omitempty"`
-	Effort     map[string]string `json:"effort,omitempty"`
+	Permission map[PermissionMode]string `json:"permission,omitempty"`
+	Effort     map[EffortLevel]string    `json:"effort,omitempty"`
 }
 
 // Uses is the affordance matrix: which entry points this driver serves.
@@ -287,6 +354,41 @@ type PackageRef struct {
 	Path    string      `json:"path,omitempty"`
 }
 
+// Clone returns a deep copy of d. Every slice and map the descriptor owns is
+// duplicated, and the optional Package pointer is copied, so mutating the
+// returned descriptor's nested fields cannot reach the source, a package
+// global or the registry's stored copy. Scalar and value-struct fields are
+// copied by value.
+func (d DriverDescriptor) Clone() DriverDescriptor {
+	c := d
+
+	c.Presentation.Aliases = slices.Clone(d.Presentation.Aliases)
+	c.Presentation.SearchTerms = slices.Clone(d.Presentation.SearchTerms)
+
+	c.Vocabulary.PermissionModes = slices.Clone(d.Vocabulary.PermissionModes)
+	c.Vocabulary.ChatPermissionModes = slices.Clone(d.Vocabulary.ChatPermissionModes)
+	c.Vocabulary.InboxPermissionModes = slices.Clone(d.Vocabulary.InboxPermissionModes)
+	c.Vocabulary.EffortLevels = slices.Clone(d.Vocabulary.EffortLevels)
+	if d.Vocabulary.ModeMapping.Permission != nil {
+		c.Vocabulary.ModeMapping.Permission = maps.Clone(d.Vocabulary.ModeMapping.Permission)
+	}
+	if d.Vocabulary.ModeMapping.Effort != nil {
+		c.Vocabulary.ModeMapping.Effort = maps.Clone(d.Vocabulary.ModeMapping.Effort)
+	}
+
+	c.Runtime.WireProtocols = slices.Clone(d.Runtime.WireProtocols)
+	c.Runtime.LiveSwitch = slices.Clone(d.Runtime.LiveSwitch)
+	c.Runtime.ModelFamilies = slices.Clone(d.Runtime.ModelFamilies)
+
+	c.Behaviors.TranscriptKinds = slices.Clone(d.Behaviors.TranscriptKinds)
+
+	if d.Package != nil {
+		pkg := *d.Package
+		c.Package = &pkg
+	}
+	return c
+}
+
 // normalizeFamilyID folds case and the separators clients and CLIs vary on
 // ("trae-cli", "trae_cli", "TraeCLI", "trae cli" all become "traecli"). It is
 // used for identification only; session ids and historical agent strings are
@@ -315,6 +417,9 @@ func DescriptorByFamily(table *Table[DriverDescriptor], family string) (DriverDe
 		return DriverDescriptor{}, false
 	}
 	want := normalizeFamilyID(family)
+	// Scan in the table's deterministic key order. Lookup takes the table
+	// lock and returns a deep copy, so the dynamic table is safe to read while
+	// another connection registers or revokes.
 	for _, key := range table.Keys() {
 		d, ok := table.Lookup(key)
 		if !ok {

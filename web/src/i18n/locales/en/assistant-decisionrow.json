@@ -1,6 +1,6 @@
 {
   "default_at": "Taken by default at {time}",
-  "default_never": "Never taken by default",
+  "default_never": "The assistant waits for your answer.",
   "cost": "If it waits: {cost}",
   "separator": " · ",
   "leads_to": ": {leads}",

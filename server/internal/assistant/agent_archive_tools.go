@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -65,7 +66,7 @@ func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, ar
 		}
 		s.logf("agent_unarchive %s on %s (from %s)", short(c.SessionID), am.ID, short(self))
 		return fmt.Sprintf("Restored %s to the Agents list. Nothing was reopened on the computer; a message to it (agent_send) resumes it.%s",
-			who, nativeArchiveWords(s.nativeArchiveAwaited(ctx, am.ID, archiveSessionOf(c)))), nil
+			who, nativeArchiveWords(s.nativeArchiveAwaited(ctx, am.ID, archiveread.SessionIDOf(c)))), nil
 	case a.Force:
 		rel, err := s.custodyRelease(ctx, custodyReleaseRequest{
 			CallerMachine: machine,
@@ -89,7 +90,7 @@ func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, ar
 		if self != "" {
 			s.dismissAgentSendReplyTarget(self, SessionRef{MachineID: am.ID, SessionID: c.SessionID}, time.Now())
 		}
-		return fmt.Sprintf("%s was archived already. Nothing changed.%s", who, nativeArchiveWords(s.nativeArchiveView(am.ID, archiveSessionOf(c)))), nil
+		return fmt.Sprintf("%s was archived already. Nothing changed.%s", who, nativeArchiveWords(s.nativeArchiveView(am.ID, archiveread.SessionIDOf(c)))), nil
 	}
 	actx := withArchiveSource(ctx, &proto.ArchiveSource{
 		Kind:      proto.ArchiveSourceAssistant,
@@ -110,7 +111,7 @@ func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, ar
 	}
 	return fmt.Sprintf("Archived %s: it left the Agents list and is under Archived in the app; nothing was deleted, and agent_unarchive "+
 		"brings it back. New activity in it brings it back by itself.%s%s", who, still,
-		nativeArchiveWords(s.nativeArchiveAwaited(ctx, am.ID, archiveSessionOf(c)))), nil
+		nativeArchiveWords(s.nativeArchiveAwaited(ctx, am.ID, archiveread.SessionIDOf(c)))), nil
 }
 
 // archiveAndCloseTool translates agent_archive with close into custody.Release(close): custody ancestors, the space
@@ -133,7 +134,7 @@ func (s *Service) archiveAndCloseTool(ctx context.Context, machine, self string,
 	}
 	res := rel.CloseResult
 	l := s.lang(ctx)
-	native := nativeArchiveWords(s.nativeArchiveAwaited(ctx, am.ID, archiveSessionOf(c)))
+	native := nativeArchiveWords(s.nativeArchiveAwaited(ctx, am.ID, archiveread.SessionIDOf(c)))
 	switch res.Outcome {
 	case archiveCloseClosed:
 		return fmt.Sprintf("Archived %s and closed its agent on the computer (close: closed): its tab and process are gone, its transcript "+

@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -502,5 +503,40 @@ func TestStoppedTaskExitWaitsForTheStartingAgent(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTaskSuccessorRuntimeFromOwnerCard(t *testing.T) {
+	s, f, todo, _, _ := conclusionServiceOn(t, todoTestDB(t), false)
+	waitsForReview(t, s, f, todo.ID, "Choose a worker")
+	reviewTask(t, s, todo.ID, rolloutDecision())
+	seedModelRoles(t, s, map[string]assistantwire.ModelTier{"builder": {DisplayName: "Builder", CandidatePolicy: assistantwire.CandidatePolicyOrdered, Candidates: []assistantwire.TierCandidate{{Launcher: "codex"}, {Launcher: "claude", Model: "current"}}}})
+	enablePipelineOffline(t, s)
+	c := stoppedBoxAgent(todo.Agents[0].SessionID)
+	c.Agent, c.Launcher = "codex", "codex"
+	f.answerNode(DeviceLaunchersList, func(_ string, _ json.RawMessage) (any, error) {
+		return map[string]any{"launchers": []proto.Launcher{{Name: "claude", Agent: "claude", Source: "zshrc"}, {Name: "codex", Agent: "codex", Source: "zshrc"}}}, nil
+	})
+	f.setSessions("box", c)
+	s.recordCustodyResolvedLaunch(t.Context(), "box", c.SessionID, assistantwire.ResolvedLaunchWire{Machine: "box", Todo: todo.ID, Preset: "builder", Runtime: "codex", LegacyLauncher: "codex", Model: "old"}, launchCustodyMeta{TodoID: todo.ID, ParentSession: todo.Origin})
+	f.answerNode(DeviceSessionStart, func(_ string, raw json.RawMessage) (any, error) {
+		var params map[string]any
+		_ = json.Unmarshal(raw, &params)
+		if params["resume_session_id"] != nil {
+			return nil, errors.New("launcher is unavailable")
+		}
+		return map[string]any{"session": proto.Session{SessionID: "next", Agent: "claude"}}, nil
+	})
+	before := len(startCalls(f))
+	ask := decisionReceiptKey(askOf(s, todo.ID).AskedAt)
+	rec := answerTodoAsk(s, todo.ID, ask, `{"text":"Continue with my selection.","successor_runtime":"claude"}`)
+	if rec.Code != 200 {
+		t.Fatalf("answer returned %d: %s", rec.Code, rec.Body.String())
+	}
+	starts := startCalls(f)[before:]
+	if len(starts) == 0 || starts[len(starts)-1]["launcher"] != "claude" || starts[len(starts)-1]["model"] != "current" {
+		prev, _ := s.resolvedLaunchFor(t.Context(), "box", c.SessionID)
+		got, _ := s.resolvedLaunchFor(t.Context(), "box", "next")
+		t.Fatalf("prior=%+v next=%+v starts=%v", prev, got, starts)
 	}
 }

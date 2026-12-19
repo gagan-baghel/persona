@@ -1,9 +1,13 @@
 package writers
 
 import (
+	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // Coverage is mended, never refused for order or overlap.
@@ -81,5 +85,46 @@ func TestDayCoverageMended(t *testing.T) {
 	c, _ = mendCoverage(&RecordingCoverage{To: 1e6, Gaps: gaps})
 	if len(c.Gaps) != maxCoverageGaps || c.Gaps[1] != (CoverageGap{From: 20, To: 30, Reason: GapErased}) {
 		t.Errorf("alternating: %d gaps, %+v", len(c.Gaps), c.Gaps[:3])
+	}
+}
+
+// checkAppend delegates to materialalgo.CheckAppend and bridges the sentinel to
+// ErrBadRecording with the identical message the HTTP contract asserts.
+func TestCheckAppendBridgesToBadRecording(t *testing.T) {
+	from := 0
+	nan := math.NaN()
+	cases := []struct {
+		name string
+		a    RecordingAppend
+		want string
+	}{
+		{"base", RecordingAppend{Base: 0, Revision: 1, From: &from}, "invalid recording: base is required"},
+		{"revision", RecordingAppend{Base: 1, Revision: 1, From: &from}, "invalid recording: revision must be above base"},
+		{"from", RecordingAppend{Base: 1, Revision: 2}, "invalid recording: from must be 0 or more"},
+		{"segments", RecordingAppend{Base: 1, Revision: 2, From: &from, Segments: make([]kbwire.RecordingSegment, MaxAppendSegments+1)}, "invalid recording: at most 500 segments a request"},
+		{"duration", RecordingAppend{Base: 1, Revision: 2, From: &from, Duration: &nan}, "invalid recording: duration must be a number"},
+		{"segment time", RecordingAppend{Base: 1, Revision: 2, From: &from, Segments: []kbwire.RecordingSegment{{Start: nan}}}, "invalid recording: segment times must be numbers"},
+		{"bookmark time", RecordingAppend{Base: 1, Revision: 2, From: &from, Bookmarks: &[]RecordingBookmark{{At: nan}}}, "invalid recording: bookmark times must be numbers"},
+		{"coverage", RecordingAppend{Base: 1, Revision: 2, From: &from, Coverage: &RecordingCoverage{To: nan}}, "invalid recording: coverage.to must be a number"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkAppend(&tc.a)
+			if !errors.Is(err, ErrBadRecording) {
+				t.Fatalf("error %v does not wrap ErrBadRecording", err)
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("error = %q, want %q", err.Error(), tc.want)
+			}
+		})
+	}
+
+	// A valid append has its coverage mended in place through the delegate.
+	a := RecordingAppend{Base: 1, Revision: 2, From: &from, Coverage: &RecordingCoverage{To: -3}}
+	if err := checkAppend(&a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Coverage == nil || a.Coverage.To != 0 {
+		t.Fatalf("coverage not mended back: %+v", a.Coverage)
 	}
 }

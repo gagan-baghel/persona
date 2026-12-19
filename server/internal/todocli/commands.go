@@ -93,21 +93,14 @@ func resolve(rows []todo, id string) (todo, error) {
 func (o options) execute(ctx context.Context, c *hubclient.Client, out io.Writer) error {
 	var target todo
 	if o.command == "ls" || o.id != "" {
-		var list struct{ Todos []todo }
-		q := url.Values{}
-		if o.command == "ls" && !o.all {
-			q.Set("closed_limit", "1")
-		}
-		if _, err := c.JSON(ctx, http.MethodGet, todosPath, q, maxBytes, &list); err != nil {
+		listTodos, err := o.ownerLedger(ctx, c)
+		if err != nil {
 			return err
-		}
-		if list.Todos == nil {
-			return hubclient.ErrResponse
 		}
 		if o.command == "ls" {
 			rows := []todo{}
 			var lines []string
-			for _, t := range list.Todos {
+			for _, t := range listTodos {
 				if o.matches(t) {
 					rows = append(rows, t)
 					lines = append(lines, t.line())
@@ -115,8 +108,7 @@ func (o options) execute(ctx context.Context, c *hubclient.Client, out io.Writer
 			}
 			return o.print(out, rows, lines...)
 		}
-		var err error
-		target, err = resolve(list.Todos, o.id)
+		target, err = resolve(listTodos, o.id)
 		if err != nil {
 			return err
 		}
@@ -246,8 +238,8 @@ func (o options) show(ctx context.Context, c *hubclient.Client, out io.Writer, p
 		d.Rounds = nil
 		for len(d.Rounds) < o.rounds {
 			q.Set("limit", strconv.Itoa(min(100, o.rounds-len(d.Rounds))))
-			var page assistantwire.TodoTimeline
-			if _, err := c.JSON(ctx, http.MethodGet, path+"/timeline", q, maxBytes, &page); err != nil {
+			page, err := roundsPage(ctx, c, d.Todo.ID, q)
+			if err != nil {
 				return err
 			}
 			d.Rounds = append(page.Rounds, d.Rounds...)

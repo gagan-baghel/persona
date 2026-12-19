@@ -59,6 +59,12 @@ internal data class HubUpdateState(
     val savingChangelogAutoPopup: Boolean = false,
 )
 
+internal data class HubUpdatePushEffect(
+    val reloadHistory: Boolean = false,
+    val refreshAuthorized: Boolean = false,
+    val revision: Int = 0,
+)
+
 /**
  * Settings › Hub version (iOS `HubUpdateModel`, the web's `HubSettings`): reads the status and the history, applies every newer
  * status (an answer here or a `hub_update` push), and reads the history again when an update ends.
@@ -66,6 +72,7 @@ internal data class HubUpdateState(
 internal class HubUpdateModel(private val api: HubUpdates) {
     private val mutable = MutableStateFlow(HubUpdateState())
     val state = mutable.asStateFlow()
+    private var statusRevision = 0
     private var checkSeq = 0
     private var changelogPrefRevision = 0
     private var changelogPrefAccepted = 0
@@ -81,10 +88,10 @@ internal class HubUpdateModel(private val api: HubUpdates) {
 
     private suspend fun read() {
         try {
-            val before = state.value.status
+            val beforeRevision = statusRevision
             val read = api.status()
             // A push that came while asking is newer than the answer: keep it.
-            if (state.value.status === before) apply(read)
+            if (statusRevision == beforeRevision) apply(read)
             val history = try { api.history() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { state.value.history }
             mutable.update { it.copy(history = history, error = null, unsupported = false) }
         } catch (cancelled: CancellationException) {
@@ -97,20 +104,60 @@ internal class HubUpdateModel(private val api: HubUpdates) {
     }
 
     /** A newer status; true when it ends an update (the history has a new line). */
-    fun apply(status: HubUpdateStatus): Boolean {
-        val finished = HubUpdateText.finished(state.value.status?.state, status.state)
-        mutable.update { it.copy(status = status, unsupported = false, error = null) }
-        return finished
+    fun apply(status: HubUpdateStatus): Boolean = applyPush(status, redacted = false).reloadHistory
+
+    /**
+     * Applies a full or redacted `hub_update` status immediately so release notes, affected devices, and
+     * confirmation state do not flicker away on redacted WS broadcasts. Returns whether history or an
+     * authorized HTTP `status()` refresh should follow.
+     */
+    internal fun applyPush(status: HubUpdateStatus, redacted: Boolean = false): HubUpdatePushEffect {
+        val previous = state.value.status
+        if (redacted && previous != null && previous.isNewerEpochRevisionThan(status)) {
+            return HubUpdatePushEffect(revision = statusRevision)
+        }
+        val next = if (redacted && previous != null) previous.mergingRedactedEvent(status) else status
+        val finished = HubUpdateText.finished(previous?.state, next.state)
+        val revision = ++statusRevision
+        mutable.update { current ->
+            val keepConfirm = current.compatConfirm?.takeIf { !next.isHardBlocked && !next.working && next.isClientCompatWarning }
+            current.copy(
+                status = next,
+                unsupported = false,
+                error = null,
+                compatConfirm = keepConfirm,
+            )
+        }
+        return HubUpdatePushEffect(
+            reloadHistory = finished,
+            refreshAuthorized = redacted,
+            revision = revision,
+        )
     }
 
-    /** [apply], then the history again when it ended an update. */
-    suspend fun receive(status: HubUpdateStatus) {
-        if (apply(status)) reloadHistory()
+    /** [applyPush], then reloads history on completion and refreshes authorized HTTP details on redacted pushes. */
+    suspend fun receive(status: HubUpdateStatus, redacted: Boolean = false) {
+        val effect = applyPush(status, redacted = redacted)
+        if (effect.reloadHistory) reloadHistory()
+        if (effect.refreshAuthorized) refreshAuthorized(effect.revision)
     }
 
-    private suspend fun reloadHistory() {
+    internal suspend fun reloadHistory() {
         try { mutable.update { it.copy(history = api.history()) } }
         catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+    }
+
+    internal suspend fun refreshAuthorized(expectedRevision: Int) {
+        try {
+            val refreshed = api.status()
+            if (statusRevision == expectedRevision && apply(refreshed)) {
+                reloadHistory()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the already-merged redacted status if the authorized refresh fails.
+        }
     }
 
     suspend fun check() {

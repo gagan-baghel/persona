@@ -394,7 +394,7 @@ func TestOutboundFailureNeverRetriesOrChangesIdentity(t *testing.T) {
 	if len(c.identities) != 1 || c.identities[0] != "bot" {
 		t.Fatalf("retried or changed sender: %v", c.identities)
 	}
-	if len(st.audit) != 1 || !strings.Contains(string(st.audit[0].LetThrough), "failed_or_unknown") {
+	if len(st.audit) != 1 || !strings.Contains(string(st.audit[0].LetThrough), "outcome_unknown") {
 		t.Fatalf("failed attempt missing: %+v", st.audit)
 	}
 }
@@ -632,8 +632,8 @@ func TestOutboundPendingCardRejectsChangedIdentity(t *testing.T) {
 			}
 			yes := true
 			if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: card.ID,
-				Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); err != nil {
-				t.Fatal(err)
+				Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); !errors.Is(err, errNotPending) {
+				t.Fatalf("stale sender answer err = %v, want errNotPending", err)
 			}
 			select {
 			case err := <-done:

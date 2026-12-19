@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/host"
@@ -23,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/launchhook"
+	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -116,7 +118,7 @@ func (n *Node) codexFunctionLauncher(ctx context.Context, launcher string, probe
 	}
 	var d proto.LauncherDetail
 	if probe {
-		d = n.launcherProbeCached(ctx, launcher)
+		d, _ = n.launcherProbeCached(ctx, launcher)
 	} else {
 		probeCache.Lock()
 		if at, ok := probeCache.at[launcher]; ok && time.Since(at) < 10*time.Minute {
@@ -198,7 +200,7 @@ func (n *Node) codexConfigHomeForArgv(argv []string) (codexHome string, plainCod
 // codexExecutionArgs is a Codex launcher's words argv running model execution e: its model in place of any the words
 // name, and its effort, which as the purpose's explicit choice takes precedence over the launcher's defaults.
 func codexExecutionArgs(argv []string, e modelExecution) []string {
-	return codexstart.ExecutionArgs(argv, e.Model, e.Effort, e.ServiceTier, withoutModelArgs)
+	return codexstart.ExecutionArgs(argv, e.Model, e.Effort, e.ServiceTier, agentexec.WithoutModelArgs)
 }
 
 // startCodex starts a Codex launcher in a new tab with the first message and returns its session once the thread is
@@ -278,7 +280,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			prompt, err = deliverCompactHandoff(ctx, prompt, execution.CompactHandoffID, prepared.injectHandoff)
 			if err != nil {
 				n.logf("could not confirm compact handoff import: %v", err)
-				return nil, unknownStartOutcome()
+				return nil, startreceipt.UnknownOutcome()
 			}
 		}
 		argv = prepared.attachArgs(argv)
@@ -478,7 +480,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	}
 	n.bindPane(pane, id)
 	n.namePersonaTab(ctx, pane, id) // the tab was marked before the thread was known (personatab.go)
-	st := sessionState{ModelSource: execution.Source, Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier, TaskInstructions: execution.TaskInstructions}
+	st := sessionState{ModelSource: execution.Source, Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier, DispatchReadonly: execution.EnforceReadonly, TaskInstructions: execution.TaskInstructions}
 	if dedicatedInstructions {
 		st.TaskInstructionChannel = "codex"
 	}

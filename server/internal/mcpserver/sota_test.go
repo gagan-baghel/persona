@@ -242,10 +242,10 @@ func testSOTAThroughAntigravityProxy(t *testing.T, scene toolfold.Scene, lang st
 			_ = json.Unmarshal(toolschema.Portable(prompts.RoleDispatchTool("task_plan", lang).InputSchema), &expected)
 			taskFields := typed["properties"].(map[string]any)["tasks"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
 			fields := len(taskFields) + len(typed["properties"].(map[string]any))
-			// Count both agent_notes in each task and preview_parents at the top level, and role_pipeline in each task (the
-			// role-dispatch schema renders with collaboration roles on and execution pools off).
-			if !reflect.DeepEqual(typed, expected) || fields != 51 {
-				t.Fatalf("the proxy did not preserve the 51-field typed schema (got %d fields)", fields)
+			// Count both agent_notes in each task and preview_parents at the top level, plus role_pipeline, read_scopes
+			// and runtime (#35061) in each task (the role-dispatch schema renders with collaboration roles on and execution pools off).
+			if !reflect.DeepEqual(typed, expected) || fields != 53 {
+				t.Fatalf("the proxy did not preserve the 53-field typed schema (got %d fields)", fields)
 			}
 		}
 	}

@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/node/modelrunreg"
+	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -83,7 +85,14 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 	case <-ctx.Done():
 		return nil, timedOut
 	}
-	agent := n.launcherAgent(ctx, p.Launcher)
+	// Resolve the read-only agent decision through the unified Rules engine at
+	// the model-invocation purpose; the resulting family drives the strict
+	// closed-set parse and the registered headless invoker.
+	plan, err := n.resolveLauncherPlan(ctx, p.Launcher, agentexec.ModelInvocation)
+	if err != nil {
+		return nil, fmt.Errorf("model.run: %s: %w", p.Launcher, err)
+	}
+	agent := string(plan.Adapter.Family)
 	if err := p.Orchestrator.Validate(); err != nil {
 		return nil, err
 	}
@@ -109,7 +118,14 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 		}
 		builtinAgyBacked = true
 	}
-	key := modelrunreg.KeyForFamily(agentexec.Family(agent))
+	// An explicitly unknown family fails with a typed miss instead of a
+	// silent default driver; known families without a headless invoker on
+	// this build (omp, cursor, pi, traex) fail at the registry lookup below.
+	family, err := agentexec.ParseFamily(agent)
+	if err != nil {
+		return nil, fmt.Errorf("model.run: %s runs %s, which can't answer these requests: choose a Claude Code, Codex, or Antigravity launcher: %w", p.Launcher, agent, err)
+	}
+	key := modelrunreg.KeyForFamily(family)
 	invoker, err := agentexec.LookupModelInvoker(n.modelRunRegistry(), key)
 	if err != nil {
 		return nil, fmt.Errorf("model.run: %s runs %s, which can't answer these requests: choose a Claude Code, Codex, or Antigravity launcher: %w", p.Launcher, agent, err)
@@ -264,26 +280,6 @@ func tomlString(s string) string {
 	return string(b)
 }
 
-// codexModelRunArgs is shared with the stricter Web bundle review runner.
-func codexModelRunArgs(p proto.ModelRunParams) []string {
-	args := []string{
-		"exec", "--ephemeral", "--ignore-rules", "--skip-git-repo-check",
-		"-s", "read-only", "--color", "never", "--json",
-	}
-	// Clear local execution, file access, connectors, lifecycle hooks, and persistence features.
-	for _, feature := range []string{
-		"shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent_v2", "multi_agent",
-		"sleep_tool", "view_image", "goals", "code_mode_host", "browser_use", "computer_use", "image_generation", "memories",
-		"current_time_reminder",
-	} {
-		args = append(args, "--disable", feature)
-	}
-	if p.Model != "" {
-		args = append(args, "-m", p.Model)
-	}
-	return append(args, "-") // Read the prompt from stdin.
-}
-
 // modelRunCodexCommand uses native execution when possible and preserves shell launchers otherwise.
 func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, error) {
 	if provider, ok := n.managedLauncher(launcher); ok && provider.AgentType() == "codex" {
@@ -336,7 +332,7 @@ func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args [
 		if runtime.GOOS == "windows" {
 			bin = agentExecutableOnDisk("codex")
 		} else {
-			bin = resolveBareExecViaPath("codex", env["PATH"], dir, nil)
+			bin = cmdrules.ResolveBareExec("codex", env["PATH"], dir)
 		}
 	}
 	argv := append([]string{bin}, launch.Args...)
@@ -400,7 +396,7 @@ func (n *Node) RunCodexModel(ctx context.Context, p proto.ModelRunParams, dir st
 		return proto.ModelRunAnswer{}, err
 	}
 	defer input.Close()
-	cmd, err := n.modelRunCodexCommand(ctx, p.Launcher, codexModelRunArgs(p), dir, input)
+	cmd, err := n.modelRunCodexCommand(ctx, p.Launcher, agentexec.CodexModelRunArgs(p), dir, input)
 	if err == nil {
 		err = prepareCodexExec(ctx, cmd, home, p)
 	}
@@ -858,23 +854,6 @@ func (n *Node) writeAgyModelRunFilesFrom(dir, dataRoot, system, provider string,
 	return writeTempFile(dir, "settings.json", string(settingsJSON))
 }
 
-func agyModelRunArgs(p proto.ModelRunParams, settingsPath string) []string {
-	args := []string{"--agent", agyModelRunAgentName, "--input-format", "stream-json", "--output-format", "stream-json",
-		"--disable-slash-commands", "--settings", settingsPath}
-	if p.Model != "" {
-		args = append(args, "--model", p.Model)
-	}
-	if p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) {
-		args = append(args, "--effort", p.Effort)
-	}
-	return args
-}
-
-func agyModelRunInput(prompt string) []byte {
-	line, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]any{"content": prompt}})
-	return append(line, '\n')
-}
-
 // modelRunAgyCold executes a single isolated turn via `agy --input-format stream-json --output-format stream-json`.
 func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, builtinAgyBacked bool, timedOut error) (proto.ModelRunAnswer, error) {
 	dir, err := mkModelRunTempDir()
@@ -913,7 +892,7 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 	if profile {
 		return n.modelRunAgyProfileCold(ctx, p, profileID, dir, realDataRoot, settingsPath, timedOut)
 	}
-	inPath, err := writeTempFile(dir, "input.ndjson", string(agyModelRunInput(p.Prompt)))
+	inPath, err := writeTempFile(dir, "input.ndjson", string(agentexec.AgyModelRunInput(p.Prompt)))
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
 	}
@@ -937,7 +916,7 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 		if !includeEffort {
 			params.Effort = ""
 		}
-		args := append(iso.TopArgs(), agyModelRunArgs(params, settingsPath)...)
+		args := append(iso.TopArgs(), agentexec.AgyModelRunArgs(params, settingsPath, agyModelRunAgentName)...)
 		for i, arg := range args {
 			if arg == settingsPath || arg == iso.GeminiDir() {
 				args[i] = scriptPath(arg)
@@ -950,7 +929,7 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 		// the real ~/.gemini/antigravity-cli. The updater stays off (matching modelRunAgyWarm), so cold runs never spawn
 		// `agy --bg-updater` and `agy --version` child processes.
 		script := "cd " + scriptPath(dir) + " && export AGY_CLI_DISABLE_AUTO_UPDATE=true"
-		if a := agyFileSignInAssignment(iso.DataDir()); a != "" {
+		if a := agy.FileSignInAssignment(iso.DataDir()); a != "" {
 			script += " " + a
 		}
 		script += " && "
@@ -974,7 +953,7 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 			if !iso.ByFlag() {
 				env = append(withoutEnv(env, []string{"HOME", "USERPROFILE"}), "HOME="+iso.Home(), "USERPROFILE="+iso.Home())
 			}
-			cmd.Env = withAgyFileSignIn(env, iso.DataDir())
+			cmd.Env = agy.WithFileSignIn(env, iso.DataDir())
 		}
 		killGroupOnCancel(cmd)
 		return runAgyModelCommandInDetailed(runCtx, cancelRun, cmd, p, iso.Home(), timedOut)
@@ -989,7 +968,7 @@ func runAgyColdIsolated(ctx context.Context, p proto.ModelRunParams, dir, realDa
 	run func(iso agygeminidir.Isolation, includeEffort bool) (proto.ModelRunAnswer, bool, error)) (proto.ModelRunAnswer, error) {
 	byFlag := agygeminidir.Takes(ctx, target, runAgyGeminiDirProbe)
 	for {
-		iso, err := agygeminidir.Prepare(dir, realDataRoot, sourceHome, agySignInFiles, byFlag)
+		iso, err := agygeminidir.Prepare(dir, realDataRoot, sourceHome, agy.SignInFiles, byFlag)
 		if err != nil {
 			return proto.ModelRunAnswer{}, err
 		}
@@ -1034,9 +1013,9 @@ func (n *Node) modelRunAgyProfileCold(ctx context.Context, p proto.ModelRunParam
 		}
 		runCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		cmd := exec.CommandContext(runCtx, bin, append(iso.TopArgs(), agyModelRunArgs(params, settingsPath)...)...)
+		cmd := exec.CommandContext(runCtx, bin, append(iso.TopArgs(), agentexec.AgyModelRunArgs(params, settingsPath, agyModelRunAgentName)...)...)
 		cmd.Dir = dir
-		cmd.Stdin = bytes.NewReader(agyModelRunInput(p.Prompt))
+		cmd.Stdin = bytes.NewReader(agentexec.AgyModelRunInput(p.Prompt))
 		cmd.Env = agyProfileIsolatedEnv(cmd.Environ(), iso, id)
 		killGroupOnCancel(cmd)
 		return runAgyModelCommandInDetailed(runCtx, cancel, cmd, p, iso.Home(), timedOut)

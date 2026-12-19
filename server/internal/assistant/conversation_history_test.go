@@ -1037,16 +1037,19 @@ func TestDurableHistoryOnlineSourceFailureRejectsStaleOrDirtyFallback(t *testing
 // it answers only when its context ends, as Postgres cancels the statement then.
 type stalledItemsStore struct {
 	DB      *db.DB
-	mu      sync.Mutex
-	stalled int
+	stalled atomic.Int32
 }
 
-func (st *stalledItemsStore) ConversationItems(ctx context.Context, _, _, _ string, _, _, _ int, _ bool) ([]logwire.Item, error) {
-	st.mu.Lock()
-	st.stalled++
-	st.mu.Unlock()
+func (st *stalledItemsStore) stall(ctx context.Context) error {
+	st.stalled.Add(1)
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return ctx.Err()
+}
+func (st *stalledItemsStore) ConversationItems(ctx context.Context, _, _, _ string, _, _, _ int, _ bool) ([]logwire.Item, error) {
+	return nil, st.stall(ctx)
+}
+func (st *stalledItemsStore) ConversationNavigationIndex(ctx context.Context, _, _, _ string, _ int, _, _ bool, _, _ []string) (db.NavigationIndexResult, error) {
+	return db.NavigationIndexResult{}, st.stall(ctx)
 }
 
 // A slow durable read must not spend the reader's whole deadline: it gives up at its own bound and the source
@@ -1102,10 +1105,7 @@ func TestDurableHistorySlowDatabaseReadFallsBackToSourceInTime(t *testing.T) {
 			t.Fatalf("%s: answered without reading the source", read.name)
 		}
 	}
-	st.mu.Lock()
-	stalled := st.stalled
-	st.mu.Unlock()
-	if stalled < 2 {
+	if stalled := st.stalled.Load(); stalled < 2 {
 		t.Fatalf("the durable path was not tried: %d stalled reads", stalled)
 	}
 }

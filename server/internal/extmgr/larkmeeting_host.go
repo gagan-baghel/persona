@@ -324,12 +324,16 @@ func (h *Manager) meetingProviders() []meetingwire.Provider {
 }
 
 // revokeMeetings drops the bookings of the bot's meeting provider at once and for good: joining meetings was turned
-// off there, or its owner left or changed (the meetings layer keeps a revocation it cannot write now pending).
+// off there, or its owner left or changed (the meetings layer keeps a revocation it cannot write now pending). The
+// assistant's meeting tools come and go with that owner (meetings_tools.go): running conversations list them again.
 func (h *Manager) revokeMeetings(ctx context.Context) {
 	for _, p := range h.meetingProviders() {
 		if err := h.meetings().Revoke(ctx, p.ID()); err != nil {
 			h.logf("meetings: revoking the bookings of %s: %v", p.ID(), err)
 		}
+	}
+	if h.opts.MCPToolsChanged != nil {
+		h.opts.MCPToolsChanged()
 	}
 }
 

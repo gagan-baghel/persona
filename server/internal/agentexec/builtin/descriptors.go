@@ -32,8 +32,50 @@ const (
 	FamilyTraex  = agentexec.FamilyTraex
 )
 
-// cloneModes returns a fresh copy so callers cannot mutate the shared table.
-func cloneModes(in []string) []string { return slices.Clone(in) }
+// typedModes copies the canonical proto mode word list into the contract's
+// closed PermissionMode type, giving each package global its own backing array.
+func typedModes(in []string) []agentexec.PermissionMode {
+	out := make([]agentexec.PermissionMode, len(in))
+	for i, id := range in {
+		out[i] = agentexec.ParsePermissionMode(id)
+	}
+	return out
+}
+
+// typedEfforts is typedModes for the closed EffortLevel vocabulary. Its input
+// is proto's closed DriverEffortLevel enum (the model-run vocabulary carries
+// the typed set), so the bridge is an enum-to-enum projection rather than a
+// cast back from arbitrary strings.
+func typedEfforts(in []proto.DriverEffortLevel) []agentexec.EffortLevel {
+	out := make([]agentexec.EffortLevel, len(in))
+	for i, id := range in {
+		out[i] = agentexec.EffortLevelFromWire(id)
+	}
+	return out
+}
+
+// effortLevels projects the canonical per-family effort word list from the
+// proto model.run vocabulary table into the descriptor's closed EffortLevel
+// type. proto is the dependency-free vocabulary layer; the descriptor aligns
+// to it one-way rather than keeping a second word list.
+func effortLevels(family agentexec.Family) []agentexec.EffortLevel {
+	return typedEfforts(proto.ModelRunEffortVocabulary(string(family)).Levels)
+}
+
+// effortAllowAuto projects the per-family "auto" selection bit.
+func effortAllowAuto(family agentexec.Family) bool {
+	return proto.ModelRunEffortVocabulary(string(family)).AllowAuto
+}
+
+// inboxModesAgent is the effective inbox.agent set shared by Claude, Codex and
+// TRAE: the full start vocabulary minus the universally rejected plan mode
+// (dispatchcap matrix PurposeAgent rule). Order follows proto.PermissionModes.
+var inboxModesAgent = []agentexec.PermissionMode{
+	agentexec.PermissionModeDefault,
+	agentexec.PermissionModeAccept,
+	agentexec.PermissionModeAuto,
+	agentexec.PermissionModeBypass,
+}
 
 // Claude is the Claude Code descriptor. Facts: proto.PermissionModes and
 // proto.EffortLevels, ValidModelRunEffort's default branch (auto accepted),
@@ -50,9 +92,10 @@ var Claude = agentexec.DriverDescriptor{
 		Icon:        agentexec.IconRef{Kind: agentexec.IconKindBuiltin, Key: "claude"},
 	},
 	Vocabulary: agentexec.Vocabulary{
-		PermissionModes: cloneModes(proto.PermissionModes),
-		EffortLevels:    cloneModes(proto.EffortLevels),
-		AllowAutoEffort: true,
+		PermissionModes:      typedModes(proto.PermissionModes),
+		InboxPermissionModes: slices.Clone(inboxModesAgent),
+		EffortLevels:         effortLevels(FamilyClaude),
+		AllowAutoEffort:      effortAllowAuto(FamilyClaude),
 	},
 	Uses: agentexec.Uses{
 		InteractiveSession: true,
@@ -102,9 +145,10 @@ var Codex = agentexec.DriverDescriptor{
 		Icon:        agentexec.IconRef{Kind: agentexec.IconKindBuiltin, Key: "codex"},
 	},
 	Vocabulary: agentexec.Vocabulary{
-		PermissionModes: cloneModes(proto.PermissionModes),
-		EffortLevels:    cloneModes(proto.CodexEffortLevels),
-		AllowAutoEffort: true,
+		PermissionModes:      typedModes(proto.PermissionModes),
+		InboxPermissionModes: slices.Clone(inboxModesAgent),
+		EffortLevels:         effortLevels(FamilyCodex),
+		AllowAutoEffort:      effortAllowAuto(FamilyCodex),
 	},
 	Uses: agentexec.Uses{
 		InteractiveSession: true,
@@ -159,11 +203,16 @@ var AGY = agentexec.DriverDescriptor{
 		Icon:        agentexec.IconRef{Kind: agentexec.IconKindBuiltin, Key: "agy"},
 	},
 	Vocabulary: agentexec.Vocabulary{
-		PermissionModes: cloneModes(proto.PermissionModes),
-		EffortLevels:    cloneModes(proto.EffortLevels),
-		AllowAutoEffort: false,
-		// dispatchcap agy inboxModes: default, acceptEdits, bypassPermissions.
-		InboxPermissionModes: []string{proto.ModeDefault, "acceptEdits", proto.ModeBypass},
+		PermissionModes: typedModes(proto.PermissionModes),
+		EffortLevels:    effortLevels(FamilyAGY),
+		AllowAutoEffort: effortAllowAuto(FamilyAGY),
+		// dispatchcap agy inboxModes mask: default, acceptEdits,
+		// bypassPermissions; plan is universally rejected and auto is masked out.
+		InboxPermissionModes: []agentexec.PermissionMode{
+			agentexec.PermissionModeDefault,
+			agentexec.PermissionModeAccept,
+			agentexec.PermissionModeBypass,
+		},
 	},
 	Uses: agentexec.Uses{
 		InteractiveSession: true,
@@ -219,18 +268,24 @@ var TraeX = agentexec.DriverDescriptor{
 		// The terminal start takes no permission mode (dispatchcap refuseMode).
 		PermissionModes:             nil,
 		RefusesStartPermissionModes: true,
-		ChatPermissionModes:         cloneModes(proto.PermissionModes),
-		EffortLevels:                cloneModes(proto.CodexEffortLevels),
-		AllowAutoEffort:             false,
+		ChatPermissionModes:         typedModes(proto.PermissionModes),
+		// inbox.agent reaches traex through the chat-mode branch, which accepts
+		// every canonical mode except the universal plan rejection.
+		InboxPermissionModes: slices.Clone(inboxModesAgent),
+		EffortLevels:         effortLevels(FamilyTraex),
+		AllowAutoEffort:      effortAllowAuto(FamilyTraex),
 	},
 	Uses: agentexec.Uses{
 		InteractiveSession: true,
 		HostedAssistant:    true,
-		ModelInvocation:    true,
-		ModelDiscovery:     true,
-		HealthProbe:        true,
-		TerminalPane:       true,
-		ResumeSession:      true,
+		// model.run is not wired for traex: modelRunAgentSupported excludes it
+		// and node modelrunreg registers only claude/codex/agy. Keep both the
+		// invocation and behavior flags false until that path exists.
+		ModelInvocation: false,
+		ModelDiscovery:  true,
+		HealthProbe:     true,
+		TerminalPane:    true,
+		ResumeSession:   true,
 	},
 	Dispatch: agentexec.DispatchCapabilities{
 		NativeInbox: true,
@@ -239,21 +294,22 @@ var TraeX = agentexec.DriverDescriptor{
 	Behaviors: agentexec.SessionBehaviors{
 		History:         true,
 		Assistant:       true,
-		ModelRun:        true,
+		ModelRun:        false,
 		ModelCatalog:    true,
 		TranscriptKinds: []agentexec.TranscriptKind{agentexec.TranscriptCodexRollout},
 	},
 }
 
 // Descriptors returns the four built-in descriptors in canonical family
-// order. The returned slice and its backing arrays are fresh per call; the
-// package-level vars remain the read-only definitions.
+// order. Every nested slice/map/pointer is deep-copied per call, so callers
+// can mutate a returned descriptor without reaching the package globals or a
+// registry that registered these values.
 func Descriptors() []agentexec.DriverDescriptor {
 	return []agentexec.DriverDescriptor{
-		Claude,
-		Codex,
-		AGY,
-		TraeX,
+		Claude.Clone(),
+		Codex.Clone(),
+		AGY.Clone(),
+		TraeX.Clone(),
 	}
 }
 

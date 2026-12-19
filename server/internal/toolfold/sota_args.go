@@ -26,7 +26,7 @@ type dispatchInput struct {
 
 var compactFields = map[string][]string{
 	DispatchTool:        {"title", "prompt", "todo_id", "machine", "cwd", "tier", "readonly", "workspace", "done_when", "goal", "user_requested"},
-	"agent_send":        {"machine", "session_id", "text", "resume", "resume_why", "attachments"},
+	"agent_send":        {"machine", "session_id", "text", "effort", "resume", "resume_why", "attachments"},
 	"schedule_followup": {"at", "prompt", "title", "wake_on", "push", "user_requested"},
 }
 

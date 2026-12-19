@@ -104,9 +104,7 @@ func (c *Component) quotaSnapshots(now time.Time) []quotaSnapshot {
 	// The optional read is asked of the physical devices: a wrapper around them promotes only the base methods.
 	reader, ok := c.host.PhysicalDeviceLayer().(quotaDocumentReader)
 	if !ok {
-		if reader, ok = c.host.DeviceLayer().(quotaDocumentReader); !ok {
-			return nil
-		}
+		return nil
 	}
 	var out []quotaSnapshot
 	for _, doc := range reader.UsageQuotaDocuments() {

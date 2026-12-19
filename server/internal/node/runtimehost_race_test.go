@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/nwverse/persona/server/internal/node/bridgehub"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -329,7 +330,7 @@ func TestRuntimeHostHelloReplyPrecedesConcurrentHubEventsOnWire(t *testing.T) {
 				serveDone := make(chan struct{})
 				go func() {
 					defer close(serveDone)
-					rh.serveConn(ctx, srvConn, "")
+					rh.serveConn(ctx, srvConn, "", "")
 				}()
 
 				type wireMsg struct {
@@ -564,4 +565,39 @@ func TestRuntimeHostListenFailureAndHubHoldCoalescing(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestRuntimeHostBridgeRegistryConcurrentCalls hammers the AdapterKey table:
+// Resolve plus the real Enable/Stop hooks (each takes its bridge locks) and
+// concurrent Register/Range. The hello/attach/detach tests exercise the same
+// accessors on the wire paths; must stay race-free under -race.
+func TestRuntimeHostBridgeRegistryConcurrentCalls(t *testing.T) {
+	rh := testRuntimeHost(t, "test", "runtime.sock")
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 300; i++ {
+				e, err := rh.bridges.Resolve(bridgehub.LocalKey(bridgeDrivers[i%len(bridgeDrivers)].family))
+				if err != nil {
+					t.Errorf("resolve: %v", err)
+					return
+				}
+				e.Enable(false)
+				e.Stop("race")
+			}
+		}()
+	}
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				_ = rh.bridges.Register(bridgehub.NewEntry(bridgehub.LocalKey(fmt.Sprintf("race-%d-%d", w, i)), "race", &paseoBridge{}, nil, nil))
+				rh.bridges.Range(func(*bridgehub.Entry) bool { return true })
+			}
+		}(w)
+	}
+	wg.Wait()
 }

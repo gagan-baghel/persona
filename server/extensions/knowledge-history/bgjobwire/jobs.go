@@ -28,7 +28,9 @@ type JobSnapshot struct {
 	Processed  *int64     `json:"processed,omitempty"`
 	Total      *int64     `json:"total,omitempty"`
 	ResumeAt   *time.Time `json:"resume_at,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
 	ReasonCode string     `json:"reason_code,omitempty"`
 	Summary    string     `json:"summary,omitempty"`
 	ActionHint string     `json:"action_hint,omitempty"`
+	Expected   bool       `json:"expected,omitempty"`
 }

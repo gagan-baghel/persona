@@ -19,7 +19,7 @@ func (e *Engine) commitDedupe(key string, verdict dedupeVerdict, keepSlug, dropS
 	if !verdict.Same {
 		return false, nil
 	}
-	if err := e.mergeProjects(keepSlug, dropSlug, "去重 · "+verdict.Reason, false); err != nil {
+	if err := e.mergeProjects(keepSlug, dropSlug, "去重 · "+verdict.Reason, false, false); err != nil {
 		return false, err
 	}
 	return true, nil

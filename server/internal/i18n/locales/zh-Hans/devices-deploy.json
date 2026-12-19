@@ -55,6 +55,7 @@
   "node_ps_no_start": "ps 读不出进程的启动时间，无法核对回滚进程身份",
   "node_windows_unsupervised": "这台电脑的 Persona Link 后台服务不会替 Persona 接收更新：在这台电脑上重跑一次 persona-link install",
   "node_no_systemd_run": "缺少 systemd-run，无法启动独立回滚守护",
+  "node_systemd_system_unsupported": "节点由系统级 systemd 单元管理，但用户级 systemd 总线不可达，且当前账户无权创建独立的系统级回滚单元；请改用 systemd 用户服务运行、授予 systemd-run --system 权限，或在确有外部守护进程重启本节点时以 --supervised 启动",
   "node_no_executable": "无法定位 Persona 后台服务的实际执行文件",
   "node_bad_executable": "Persona 后台服务的执行文件不可用",
   "node_no_restart": "Persona 后台服务未提供进程重启入口",

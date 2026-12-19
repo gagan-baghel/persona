@@ -83,7 +83,10 @@ type AdmissionSettings struct {
 	// Generic machine lines. MaxClaudeProcs bounds sessions working a turn at once on one computer (the fleet's working
 	// count); only a computer without a fleet snapshot falls back to its OS claude process count.
 	MinMemoryBytes *int64 `json:"min_memory_bytes,omitempty"`
-	MaxClaudeProcs *int   `json:"max_claude_procs,omitempty"`
+	// SessionMemoryBytes is the estimated memory reserved for one admitted coding session. Nil keeps the legacy
+	// workload budgets and disables startup reservations for the hard memory line. A machine override wins globally.
+	SessionMemoryBytes *int64 `json:"session_memory_bytes,omitempty"`
+	MaxClaudeProcs     *int   `json:"max_claude_procs,omitempty"`
 	// HubMachine* override the generic lines for the hub's own computer.
 	HubMinMemoryBytes *int64 `json:"hub_min_memory_bytes,omitempty"`
 	HubMaxClaudeProcs *int   `json:"hub_max_claude_procs,omitempty"`
@@ -115,15 +118,34 @@ type AdmissionSettings struct {
 	// RepoPaths maps a repository remote to each machine's checkout path: remote -> machine id -> absolute path.
 	// It is the fallback when the source workspace's Git remote cannot be read or has no automatic mapping.
 	RepoPaths map[string]map[string]string `json:"repo_paths,omitempty"`
+	// ExternalSignals configures optional node-reported memory signals per computer id. A computer absent from the map
+	// has both signals disabled. The node-local file paths are configured on each node; the Hub only resolves freshness
+	// and the host freeze threshold from this setting.
+	ExternalSignals map[string]ExternalSignalConfig `json:"external_signals,omitempty"`
+}
+
+// ExternalSignalConfig is the Hub-side policy for the node-reported external signals. Zero durations select the
+// documented defaults. Missing, stale, invalid and older-node samples fail open.
+type ExternalSignalConfig struct {
+	// Enabled turns on consumption of this machine's node-reported summaries. False (the default) ignores them.
+	Enabled bool `json:"enabled,omitempty"`
+	// HeavyJobsMaxAgeSeconds ignores a heavy-task summary whose declaration is older than this; zero defaults to 180.
+	HeavyJobsMaxAgeSeconds int `json:"heavy_jobs_max_age_seconds,omitempty"`
+	// HostMemoryMinAvailableBytes freezes new starts while a fresh host sample is strictly below this value.
+	// It must be positive when host freshness is configured; zero disables the host freeze.
+	HostMemoryMinAvailableBytes int64 `json:"host_memory_min_available_bytes,omitempty"`
+	// HostMemoryMaxAgeSeconds ignores older host samples instead of freezing on stale data; zero defaults to 30.
+	HostMemoryMaxAgeSeconds int `json:"host_memory_max_age_seconds,omitempty"`
 }
 
 // MachineAdmission is one machine's line overrides.
 type MachineAdmission struct {
-	MinMemoryBytes   *int64   `json:"min_memory_bytes,omitempty"`
-	MaxClaudeProcs   *int     `json:"max_claude_procs,omitempty"`
-	LoadPerCore      *float64 `json:"load_per_core,omitempty"`
-	MaxSwapPercent   *float64 `json:"max_swap_percent,omitempty"`
-	MinFreeDiskBytes *int64   `json:"min_free_disk_bytes,omitempty"`
+	MinMemoryBytes     *int64   `json:"min_memory_bytes,omitempty"`
+	SessionMemoryBytes *int64   `json:"session_memory_bytes,omitempty"`
+	MaxClaudeProcs     *int     `json:"max_claude_procs,omitempty"`
+	LoadPerCore        *float64 `json:"load_per_core,omitempty"`
+	MaxSwapPercent     *float64 `json:"max_swap_percent,omitempty"`
+	MinFreeDiskBytes   *int64   `json:"min_free_disk_bytes,omitempty"`
 	// DedicatedCapabilities marks this computer as dedicated to the listed capability tags (empty by default).
 	// Dedicated computers are skipped by automatic placement, scheduler assignments, reroutes, health detours,
 	// recommendations, and channel auto-selection unless a task requests a matching capability or explicitly
@@ -149,11 +171,12 @@ type AdmissionDefaults struct {
 
 // AdmissionEffective is one computer's resolved lines at an instant.
 type AdmissionEffective struct {
-	MinMemoryBytes   int64   `json:"min_memory_bytes"`
-	MaxClaudeProcs   int     `json:"max_claude_procs"`
-	LoadPerCore      float64 `json:"load_per_core"`
-	MaxSwapPercent   float64 `json:"max_swap_percent"`
-	MinFreeDiskBytes int64   `json:"min_free_disk_bytes"`
+	MinMemoryBytes     int64   `json:"min_memory_bytes"`
+	SessionMemoryBytes *int64  `json:"session_memory_bytes,omitempty"`
+	MaxClaudeProcs     int     `json:"max_claude_procs"`
+	LoadPerCore        float64 `json:"load_per_core"`
+	MaxSwapPercent     float64 `json:"max_swap_percent"`
+	MinFreeDiskBytes   int64   `json:"min_free_disk_bytes"`
 }
 
 // AdmissionMachineID names one computer in the settings API.

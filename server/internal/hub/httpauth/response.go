@@ -8,6 +8,30 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
+// HeaderHubAuth marks a 401 written by the Hub's own credential-auth layer. An upstream proxy, WAF or SSO layer can
+// answer with the same status and a similar body; only this header tells web clients to forget a paired credential.
+const HeaderHubAuth = "X-Persona-Auth"
+const HubAuthRejected = "rejected"
+
+// NoteHubAuthStatus adds the marker to a securityError 401 and removes it from every other response, so a manager's
+// relayed response or an intermediary cannot forge it. The request logger calls this before writing the final status.
+func NoteHubAuthStatus(h http.Header, status int, securityFailure bool) {
+	if status == http.StatusUnauthorized && securityFailure {
+		h.Set(HeaderHubAuth, HubAuthRejected)
+		return
+	}
+	h.Del(HeaderHubAuth)
+}
+
+// SecurityLogPath keeps auth-failure logs to fixed protocol paths: arbitrary request paths can contain secrets supplied
+// by the caller. The WebSocket handshake path is useful operationally and contains no caller-supplied segment.
+func SecurityLogPath(requestPath string) string {
+	if requestPath == "/api/v1/ws" {
+		return requestPath
+	}
+	return "/api/"
+}
+
 // AuthMarks removes forged auth-refusal headers when the final headers actually leave gzip.
 func AuthMarks(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

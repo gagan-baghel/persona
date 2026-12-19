@@ -36,9 +36,7 @@ func TestHTTPPlanStartOverlapReturnsLocalizedUserMessageAndLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.linkTodoAgent(t.Context(), existing.ID, "box", "previous", "login", "/code/other-worktree", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.linkTodoAgent(t.Context(), existing.ID, "box", "previous", "login", "/code/other-worktree", "claude"))
 	f.mu.Lock()
 	f.dispatchMatch = similarityReply
 	f.mu.Unlock()
@@ -322,9 +320,7 @@ func TestSnapshotParentTodoRollsUpRunningAndWaitingSubtask(t *testing.T) {
 	s.todos.mu.Lock()
 	s.todos.todos[child.ID].PartOf = parent.ID
 	s.todos.mu.Unlock()
-	if err := s.linkTodoAgent(t.Context(), child.ID, "box", "worker-1", "subtask agent", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.linkTodoAgent(t.Context(), child.ID, "box", "worker-1", "subtask agent", "/code/app", "claude"))
 	f.setSessions("box", proto.Session{
 		SessionID: "worker-1",
 		MachineID: "box",
@@ -405,9 +401,7 @@ func TestParentTodoWithRunningSubtaskRollsUpInBoardAndDetailInMemory(t *testing.
 	if !ok {
 		t.Fatal("missing child")
 	}
-	if err := s.linkTodoAgent(t.Context(), child.ID, "box", "worker-1", "subtask agent", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.linkTodoAgent(t.Context(), child.ID, "box", "worker-1", "subtask agent", "/code/app", "claude"))
 	f.setSessions("box", proto.Session{
 		SessionID: "worker-1",
 		MachineID: "box",
@@ -522,18 +516,14 @@ func TestPlanOverlapConfirmedActiveWorkingAndCrossRepoSuspected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.linkTodoAgent(ctx, existing.ID, "box", "sess-working", "Fix 7 SSTD bugs", "/code/app", "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, existing.ID, "box", "sess-working", "Fix 7 SSTD bugs", "/code/app", "claude"))
 		f.setSessions("box", proto.Session{SessionID: "sess-working", MachineID: "box", Status: proto.StatusWorking, State: proto.StateWorking})
 		planFor := func(id, title, prompt, cwd string) *TaskPlan {
 			t.Helper()
 			plan := &TaskPlan{ID: id, Conversation: "conv1", State: planOpen, Tasks: []PlanTask{{
 				Title: title, Prompt: prompt, Machine: "box", Cwd: cwd, ConfirmOutbound: &confirmOutbound,
 			}}}
-			if err := s.savePlan(ctx, plan); err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, s.savePlan(ctx, plan))
 			return s.planWithSpace(ctx, plan)
 		}
 		gotSame := planFor("plan_same_scope", "  fix  7 SSTD bugs ", "Fix the 7 bugs", "/code/app")
@@ -560,9 +550,7 @@ func TestPlanOverlapConfirmedActiveWorkingAndCrossRepoSuspected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.linkTodoAgent(ctx, doneTodo.ID, "box", "sess-done", "Audit parser errors", "/code/app", "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, doneTodo.ID, "box", "sess-done", "Audit parser errors", "/code/app", "claude"))
 		doneAt := time.Now().Add(-2 * time.Minute)
 		s.todos.mu.Lock()
 		s.todos.todos[doneTodo.ID].DoneAt = &doneAt
@@ -589,9 +577,7 @@ func TestPlanOverlapConfirmedActiveWorkingAndCrossRepoSuspected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.linkTodoAgent(ctx, cancelledTodo.ID, "box", "sess-cancel", "Cancelled task", "/code/app", "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, cancelledTodo.ID, "box", "sess-cancel", "Cancelled task", "/code/app", "claude"))
 		cancelledAt := time.Now()
 		s.todos.mu.Lock()
 		s.todos.todos[cancelledTodo.ID].DoneAt = &cancelledAt
@@ -675,9 +661,7 @@ func TestReconcileOpenPlansOnLinkTodoAgentAutoDismissAndPartialCollapse(t *testi
 				ConfirmOutbound: &confirmOutbound,
 			}},
 		}
-		if err := s.savePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.savePlan(ctx, p))
 
 		covering, err := s.createTodo(ctx, "Fix 7 SSTD bugs", "", "conv1", "")
 		if err != nil {
@@ -689,9 +673,7 @@ func TestReconcileOpenPlansOnLinkTodoAgentAutoDismissAndPartialCollapse(t *testi
 			Status:    proto.StatusWorking,
 			State:     proto.StateWorking,
 		})
-		if err := s.linkTodoAgent(ctx, covering.ID, "box", "sess-sstd-live", "Fix 7 SSTD bugs", "/home/me/.persona/scratch/"+covering.ID, "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, covering.ID, "box", "sess-sstd-live", "Fix 7 SSTD bugs", "/home/me/.persona/scratch/"+covering.ID, "claude"))
 
 		updated, err := s.loadPlan(ctx, p.ID)
 		if err != nil {
@@ -733,9 +715,7 @@ func TestReconcileOpenPlansOnLinkTodoAgentAutoDismissAndPartialCollapse(t *testi
 				{Title: "RFC+impl Err & Str", Prompt: "Implement Err & Str", Machine: "box", Workspace: &TaskWorkspace{Mode: workspaceScratch}, ConfirmOutbound: &confirmOutbound},
 			},
 		}
-		if err := s.savePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.savePlan(ctx, p))
 
 		covering, err := s.createTodo(ctx, "Fix 7 SSTD bugs", "", "conv1", "")
 		if err != nil {
@@ -747,9 +727,7 @@ func TestReconcileOpenPlansOnLinkTodoAgentAutoDismissAndPartialCollapse(t *testi
 			Status:    proto.StatusWorking,
 			State:     proto.StateWorking,
 		})
-		if err := s.linkTodoAgent(ctx, covering.ID, "box", "sess-sstd-1", "Fix 7 SSTD bugs", "/home/me/.persona/scratch/"+covering.ID, "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, covering.ID, "box", "sess-sstd-1", "Fix 7 SSTD bugs", "/home/me/.persona/scratch/"+covering.ID, "claude"))
 
 		updated, err := s.loadPlan(ctx, p.ID)
 		if err != nil {
@@ -782,9 +760,7 @@ func TestHTTPPlanStartSkipAndAllowOverlapIndices(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Put existing in a different folder so title overlap is suspected rather than auto-dismissed.
-		if err := s.linkTodoAgent(ctx, existing.ID, "box", "sess-other", "Fix 7 SSTD bugs", "/code/different-repo", "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, existing.ID, "box", "sess-other", "Fix 7 SSTD bugs", "/code/different-repo", "claude"))
 		f.setSessions("box", proto.Session{
 			SessionID: "sess-other",
 			MachineID: "box",
@@ -804,9 +780,7 @@ func TestHTTPPlanStartSkipAndAllowOverlapIndices(t *testing.T) {
 				{Title: "RFC+impl Err & Str", Prompt: "Run Err", Machine: "box", Workspace: &TaskWorkspace{Mode: workspaceScratch}, ConfirmOutbound: &confirmOutbound},
 			},
 		}
-		if err := s.savePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.savePlan(ctx, p))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-plans/"+p.ID+"/start", strings.NewReader(`{"skip_indices":[0]}`))
 		rec := httptest.NewRecorder()
@@ -859,9 +833,7 @@ func TestHTTPPlanStartSkipAndAllowOverlapIndices(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.linkTodoAgent(ctx, existing.ID, "box", "sess-old", "Independent work", "/code/other", "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, existing.ID, "box", "sess-old", "Independent work", "/code/other", "claude"))
 
 		p := &TaskPlan{
 			ID:           "plan_allow_suspected",
@@ -877,9 +849,7 @@ func TestHTTPPlanStartSkipAndAllowOverlapIndices(t *testing.T) {
 				ConfirmOutbound: &confirmOutbound,
 			}},
 		}
-		if err := s.savePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.savePlan(ctx, p))
 
 		// Non-owner caller passing allow_overlap_indices is still refused.
 		if _, err := s.startPlanWithOptions(ctx, p.ID, nil, false, planStartOptions{allowOverlapIndices: []int{0}}); err == nil {
@@ -955,9 +925,7 @@ func TestHTTPPlanStartSkipAndAllowOverlapIndices(t *testing.T) {
 				ConfirmOutbound: &confirmOutbound,
 			}},
 		}
-		if err := s.savePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.savePlan(ctx, p))
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-plans/"+p.ID+"/start", strings.NewReader(`{"allow_overlap_indices":[0]}`))
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, req)
@@ -1048,9 +1016,7 @@ func TestHTTPPlanStartAutoCoveredRaceReturns200(t *testing.T) {
 			ConfirmOutbound: &confirmOutbound,
 		}},
 	}
-	if err := s.savePlan(ctx, p); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.savePlan(ctx, p))
 	// Simulate covering to-do + live agent inserted directly without waiting for async reconcile.
 	covering, err := s.createTodo(ctx, "Fix race condition", "", "conv1", "")
 	if err != nil {
@@ -1103,12 +1069,8 @@ func TestPlanStartRewritesIntraPlanAfterAndPartOfForSkippedTasks(t *testing.T) {
 			proto.Session{SessionID: "sess-cov-after", MachineID: "box", Status: proto.StatusWorking, State: proto.StateWorking},
 			proto.Session{SessionID: "sess-cov-part", MachineID: "box", Status: proto.StatusWorking, State: proto.StateWorking},
 		)
-		if err := s.linkTodoAgent(ctx, covAfter.ID, "box", "sess-cov-after", "Step 0 after title", "/home/me/.persona/scratch/"+covAfter.ID, "claude"); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.linkTodoAgent(ctx, covPart.ID, "box", "sess-cov-part", "Step 0 parent title", "/home/me/.persona/scratch/"+covPart.ID, "claude"); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.linkTodoAgent(ctx, covAfter.ID, "box", "sess-cov-after", "Step 0 after title", "/home/me/.persona/scratch/"+covAfter.ID, "claude"))
+		mustDo(t, s.linkTodoAgent(ctx, covPart.ID, "box", "sess-cov-part", "Step 0 parent title", "/home/me/.persona/scratch/"+covPart.ID, "claude"))
 		p := &TaskPlan{
 			ID:           "plan_rebind_deps",
 			Conversation: "conv1",
@@ -1121,9 +1083,7 @@ func TestPlanStartRewritesIntraPlanAfterAndPartOfForSkippedTasks(t *testing.T) {
 				{Title: "Step 1", Prompt: "run 1", After: []string{"todo_reserved_after"}, PartOf: "todo_reserved_part", Machine: "box", Workspace: &TaskWorkspace{Mode: workspaceScratch}, ConfirmOutbound: &confirmOutbound},
 			},
 		}
-		if err := s.savePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.savePlan(ctx, p))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-plans/"+p.ID+"/start", strings.NewReader(`{}`))
 		rec := httptest.NewRecorder()
@@ -1159,9 +1119,7 @@ func TestPlanStartRewritesIntraPlanAfterAndPartOfForSkippedTasks(t *testing.T) {
 				{Title: "Downstream step", Prompt: "run 1", After: []string{"todo_reserved_skip"}, PartOf: "todo_reserved_skip", Machine: "box", Workspace: &TaskWorkspace{Mode: workspaceScratch}, ConfirmOutbound: &confirmOutbound},
 			},
 		}
-		if err := s.savePlan(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.savePlan(ctx, p))
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-plans/"+p.ID+"/start", strings.NewReader(`{"skip_indices":[0]}`))
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, req)
@@ -1182,4 +1140,31 @@ func TestPlanStartRewritesIntraPlanAfterAndPartOfForSkippedTasks(t *testing.T) {
 			t.Fatalf("dropped dependency leaked: After=%v PartOf=%q", created.After, created.PartOf)
 		}
 	})
+}
+
+func TestStaleContinuationAllowOverlapRequiresOwner(t *testing.T) {
+	e := newThreadEnv(t, nil)
+	done := time.Now().UTC().Add(-time.Minute)
+	putTodo(e.s, Todo{ID: "todo_stale_owner", Title: "Closed continuation target", Origin: "m1", DoneAt: &done})
+	p := &TaskPlan{ID: "plan_stale_owner", Conversation: "m1", State: planOpen,
+		CreatedAt: done.Add(-time.Hour), UpdatedAt: time.Now().UTC(),
+		Tasks: []PlanTask{{Title: "Continue", Continues: "todo_stale_owner", ReuseTodo: "todo_stale_owner"}}}
+	if err := e.s.savePlan(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	for _, automatic := range []bool{false, true} {
+		opts := planStartOptions{allowOverlapIndices: []int{0}}
+		var err error
+		if automatic {
+			_, err = e.s.startPlanWithReleaseOptions(context.Background(), p.ID, nil, false, &automaticPlanRelease{}, opts)
+		} else {
+			_, err = e.s.startPlanWithOptions(context.Background(), p.ID, nil, false, opts)
+		}
+		if err == nil || !strings.Contains(err.Error(), "Closed continuation target") {
+			t.Fatalf("automatic=%v Start error = %v, want the stale overlap", automatic, err)
+		}
+	}
+	if got := todoNow(e.s, "todo_stale_owner"); got.DoneAt == nil || !got.DoneAt.Equal(done) || got.ReopenedAt != nil {
+		t.Fatalf("non-owner Start changed the closed todo: %+v", got)
+	}
 }

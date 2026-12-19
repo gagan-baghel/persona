@@ -53,23 +53,23 @@
       "required": ["state"]
     },
     "AuthPromptKind": {
-      "description": "What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.",
+      "description": "What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go) means fields to fill.",
       "type": "string",
-      "enum": ["device_code", "qr", "loopback_oauth"],
+      "enum": ["device_code", "qr", "loopback_oauth", "oauth2"],
       "x-enum": "closed"
     },
     "AuthPromptState": {
-      "description": "Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback.",
+      "description": "Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback.",
       "type": "string",
       "x-text": "AuthPromptState"
     },
     "AuthStepParams": {
-      "description": "auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP callback URL offered by a client that supports loopback_oauth.",
+      "description": "auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional host-provided fixed OAuth redirect URI or an explicit client loopback callback.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
-        "callback_url": {"type": "string", "maxLength": 2048, "description": "Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/...) for loopback_oauth."}
+        "callback_url": {"type": "string", "maxLength": 2048, "description": "Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback for loopback_oauth."}
       },
       "required": ["step"]
     },
@@ -84,14 +84,14 @@
       "required": ["name", "label"]
     },
     "AuthPrompt": {
-      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.",
+      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval seconds.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
         "fields": {"type": "array", "items": {"$ref": "#/$defs/AuthField"}},
-        "kind": {"$ref": "#/$defs/AuthPromptKind", "description": "Absent or empty: fields to fill; device_code; qr; loopback_oauth."},
+        "kind": {"$ref": "#/$defs/AuthPromptKind", "description": "Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2."},
         "url": {"type": "string"},
-        "state": {"type": "string", "x-text": "AuthPromptState", "maxLength": 512, "description": "Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization code."},
+        "state": {"type": "string", "x-text": "AuthPromptState", "maxLength": 512, "description": "Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the authorization code."},
         "user_code": {"type": "string"},
         "interval": {"type": "integer"},
         "hint": {"type": "string"},
@@ -549,7 +549,7 @@
       "properties": {"placeholder": {"type": "string", "maxLength": 80}}
     },
     "ErrorSource": {"description": "Which part of Persona an error report comes from.", "type": "string",
-      "enum": ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision"]},
+      "enum": ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node"]},
     "ErrorKind": {"description": "What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of a log.", "type": "string",
       "enum": ["exception", "crash", "anr", "panic", "log"]},
     "ErrorLevel": {"type": "string", "enum": ["fatal", "error", "warning"]},
@@ -562,9 +562,22 @@
         "file": {"type": "string", "maxLength": 256},
         "line": {"type": "integer", "minimum": 0},
         "column": {"type": "integer", "minimum": 0},
-        "in_app": {"type": "boolean", "description": "Persona's own code, not a library's or the system's."}
+        "in_app": {"type": "boolean", "description": "Persona's own code, not a library's or the system's."},
+        "address": {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the debug symbols symbolicates it."}
       },
       "required": []
+    },
+    "ErrorImage": {
+      "description": "A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are found) and where it was loaded.",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "maxLength": 256, "description": "The image's file name, never a path."},
+        "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "description": "The image's build UUID (Mach-O LC_UUID), lowercase."},
+        "address": {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "Where the image was loaded, lowercase hexadecimal."},
+        "size": {"type": "integer", "minimum": 0, "description": "The image's size in bytes, when known."},
+        "arch": {"type": "string", "maxLength": 16, "description": "The CPU architecture, such as arm64e."}
+      },
+      "required": ["uuid", "address"]
     },
     "ErrorException": {
       "description": "One exception of a report; frames innermost last (the order Sentry uses).",
@@ -607,6 +620,7 @@
         "breadcrumbs": {"type": "array", "maxItems": 30, "items": {"$ref": "#/$defs/ErrorBreadcrumb"}},
         "tags": {"type": "object", "maxProperties": 16, "additionalProperties": {"type": "string", "maxLength": 64}},
         "previous_launch": {"type": "boolean", "description": "It happened in an earlier run of the app and is sent now."},
+        "images": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/ErrorImage"}, "description": "The binary images the frames' addresses fall in, for symbolication."},
         "fingerprint": {"type": "string", "description": "Set by the manager: reports with the same one are the same problem."},
         "count": {"type": "integer", "minimum": 1, "description": "Set by the manager: how many of this fingerprint it folded into this one (1 or more)."},
         "received_at": {"type": "string", "description": "Set by the manager, RFC 3339."}

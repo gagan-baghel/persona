@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -17,6 +19,18 @@ import (
 type browserCallSeen struct {
 	Method string
 	Params map[string]any
+}
+
+// browserMethodCalls filters the fake node's recorded calls to the browser.* family; the machine connection also
+// carries unrelated background calls (agent.skills.apply).
+func browserMethodCalls(seen []browserCallSeen) []string {
+	var out []string
+	for _, c := range seen {
+		if strings.HasPrefix(c.Method, "browser.") {
+			out = append(out, c.Method)
+		}
+	}
+	return out
 }
 
 // egoMac is a Mac whose node answers browser.* as a node with ego lite set up does, and says which it was asked.
@@ -201,5 +215,88 @@ func TestEgoExtension(t *testing.T) {
 	}
 	if shownBrowser(t, h, mac) != nil || h.browserTools() != nil || h.portAllowed(mac, screenPort) {
 		t.Fatal("off again: nothing of it")
+	}
+}
+
+// TestEgoBrowserFollowsComputerUseSwitch pins the W8-2a registration: even with the ego extension on and a Mac
+// opted in, the browser entry, tools and node calls disappear while the computer-use module is switched off (or
+// trimmed from the build), because the node then has no BrowserBridge and answers errBrowserUnavailable. Both switch
+// states are covered deterministically and the reads are hammered concurrently so `go test -race` exercises the
+// atomic switch and machine locks.
+func TestEgoBrowserFollowsComputerUseSwitch(t *testing.T) {
+	setup := func(t *testing.T, mods moduleswitch.Set) (*Manager, *Machine, func() []browserCallSeen) {
+		t.Helper()
+		h := newTestManagerWithModules(t, mods)
+		h.store = newExtensionStore()
+		startTestExtensions(t, h)
+		ctx := context.Background()
+		mac, seen := egoMac(t, h, "mac")
+		if err := h.extensions.reg.SetEnabled(ctx, egoExtensionID, true, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.extensions.reg.SetConfig(ctx, egoExtensionID, json.RawMessage(`{"machines":["mac"]}`), "test"); err != nil {
+			t.Fatal(err)
+		}
+		return h, mac, seen
+	}
+
+	// Module on (the zero Set has every module on): the entry and tools are present and the node is asked.
+	h, mac, seen := setup(t, moduleswitch.Set{})
+	if h.browserOf(mac) == nil {
+		t.Fatal("computer-use on: browser entry missing")
+	}
+	if tools := h.browserTools(); len(tools) != 3 {
+		t.Fatalf("computer-use on: want the three browser tools, got %v", tools)
+	}
+	h.refreshBrowser(context.Background(), mac)
+	if calls := browserMethodCalls(seen()); len(calls) == 0 {
+		t.Fatal("computer-use on: the node should be asked for status")
+	}
+
+	// Concurrent readers must be race-free against the switch and machine locks.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				_ = h.browserOf(mac)
+				_ = h.browserTools()
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Module off from construction: no entry, no tools, no node call, and the node's ego program is filtered from info.
+	off, offMac, offSeen := setup(t, moduleswitch.Off(testComputerUseModule))
+	if b := off.browserOf(offMac); b != nil {
+		t.Fatalf("computer-use off: browser entry must be nil, got %+v", b)
+	}
+	if tools := off.browserTools(); tools != nil {
+		t.Fatalf("computer-use off: browser tools must be hidden, got %v", tools)
+	}
+	off.refreshBrowser(context.Background(), offMac)
+	if calls := browserMethodCalls(offSeen()); len(calls) != 0 {
+		t.Fatalf("computer-use off: the node must not be asked about the browser, saw %v", calls)
+	}
+	info := off.switchedInfo(proto.NodeInfo{BuiltinPrograms: []string{"cua", egoExtensionID, "iphone"}})
+	if slices.Contains(info.BuiltinPrograms, egoExtensionID) {
+		t.Fatalf("computer-use off: ego must be filtered from node info: %v", info.BuiltinPrograms)
+	}
+	if slices.Contains(info.BuiltinPrograms, "cua") {
+		t.Fatalf("computer-use off: cua must be filtered from node info too (it moved with the module): %v", info.BuiltinPrograms)
+	}
+	if !slices.Contains(info.BuiltinPrograms, "iphone") {
+		t.Fatalf("the phone-extra program must survive: %v", info.BuiltinPrograms)
+	}
+
+	// The live switch flips the surfaces without rebuilding the manager.
+	off.SyncModules(moduleswitch.Set{})
+	if off.browserOf(offMac) == nil || len(off.browserTools()) != 3 {
+		t.Fatal("re-enabling computer-use must restore the entry and tools")
+	}
+	off.SyncModules(moduleswitch.Off(testComputerUseModule))
+	if off.browserOf(offMac) != nil || off.browserTools() != nil {
+		t.Fatal("switching computer-use off again must hide the entry and tools")
 	}
 }

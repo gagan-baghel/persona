@@ -115,6 +115,11 @@ func classifyLauncherError(text string) string {
 
 var fallbackModelMissing = lazyre.New(`(?i)\b404\b|\bmodel_not_found\b`)
 
+// AccountPoolRetryAllowed applies the opt-in account-pool retry budget across all conversations.
+func AccountPoolRetryAllowed(c proto.Session, retries, limit int) bool {
+	return !modelretry.AccountExhausted(c.TurnError) || retries < max(limit, 0)
+}
+
 // SessionTurnErrorCode uses the active refusal fallback only for a model-route failure. A notice in another
 // session, or a fallback the runtime has since cleared, cannot change the meaning of an ordinary model error.
 func SessionTurnErrorCode(c proto.Session) string {

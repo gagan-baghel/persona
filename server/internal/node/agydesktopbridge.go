@@ -2,10 +2,8 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -17,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 )
@@ -76,31 +75,31 @@ type agyDesktopHub struct {
 }
 
 func (rh *RuntimeHost) builtinAgyDesktopInstance() string {
-	rh.agyDesktop.mu.Lock()
-	defer rh.agyDesktop.mu.Unlock()
-	return rh.agyDesktop.instance
+	rh.agyDesktop().mu.Lock()
+	defer rh.agyDesktop().mu.Unlock()
+	return rh.agyDesktop().instance
 }
 
 func (rh *RuntimeHost) builtinAgyDesktopPID() int {
-	rh.agyDesktop.mu.Lock()
-	defer rh.agyDesktop.mu.Unlock()
-	return rh.agyDesktop.pid
+	rh.agyDesktop().mu.Lock()
+	defer rh.agyDesktop().mu.Unlock()
+	return rh.agyDesktop().pid
 }
 
 // noteAgyDesktopHello records that the built-in desktop companion's current instance reached runtime.sock,
 // so its exit is not mistaken for one that never started up.
 func (rh *RuntimeHost) noteAgyDesktopHello(instance string) {
-	rh.agyDesktop.mu.Lock()
-	if rh.agyDesktop.instance == instance {
-		rh.agyDesktop.hello.receive()
+	rh.agyDesktop().mu.Lock()
+	if rh.agyDesktop().instance == instance {
+		rh.agyDesktop().hello.receive()
 	}
-	rh.agyDesktop.mu.Unlock()
+	rh.agyDesktop().mu.Unlock()
 }
 
 func (rh *RuntimeHost) wakeAgyDesktopBridge() {
-	rh.agyDesktop.mu.Lock()
-	wake := rh.agyDesktop.wakeCh
-	rh.agyDesktop.mu.Unlock()
+	rh.agyDesktop().mu.Lock()
+	wake := rh.agyDesktop().wakeCh
+	rh.agyDesktop().mu.Unlock()
 	if wake == nil {
 		return
 	}
@@ -111,7 +110,7 @@ func (rh *RuntimeHost) wakeAgyDesktopBridge() {
 }
 
 func (rh *RuntimeHost) setAgyDesktopBridge(on bool) {
-	b := &rh.agyDesktop
+	b := rh.agyDesktop()
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
 	b.mu.Lock()
@@ -132,11 +131,7 @@ func (rh *RuntimeHost) setAgyDesktopBridge(on bool) {
 		b.mu.Lock()
 		return
 	}
-	base := rh.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := rh.bridgeContext()
 	done := make(chan struct{})
 	wakeCh := make(chan struct{}, 1)
 	b.cancel, b.done = cancel, done
@@ -145,17 +140,7 @@ func (rh *RuntimeHost) setAgyDesktopBridge(on bool) {
 }
 
 func agyDesktopDataDirs() []string {
-	if dir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); dir != "" {
-		return []string{dir}
-	}
-	home := userHome()
-	if home == "" {
-		return nil
-	}
-	return []string{
-		filepath.Join(home, ".gemini", "antigravity"),
-		filepath.Join(home, ".gemini", "antigravity-ide"),
-	}
+	return panebind.DesktopDataDirs(os.Getenv("ANTIGRAVITY_APP_DATA_DIR"), userHome())
 }
 
 // agyDesktopHubAlive verifies that the PID recorded in hub_<port>.json is a live process owned by the current user
@@ -186,23 +171,7 @@ var findAgyDesktopHub = func() (agyDesktopHub, bool) {
 }
 
 func readAgyDesktopHubFile(path string, linfo os.FileInfo) ([]byte, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	finfo, err := f.Stat()
-	if err != nil || !os.SameFile(linfo, finfo) || !finfo.Mode().IsRegular() || finfo.Size() <= 0 || finfo.Size() > 16384 {
-		return nil, false
-	}
-	if !agyDesktopFileOwnedByCurrentUser(finfo) {
-		return nil, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 16385))
-	if err != nil || len(raw) == 0 || len(raw) > 16384 {
-		return nil, false
-	}
-	return raw, true
+	return panebind.ReadHubFileBytes(path, linfo, os.SameFile, agyDesktopFileOwnedByCurrentUser)
 }
 
 // readLiveAgyDesktopHub reads <dir>/daemon/hub_<port>.json using the same ownership, permission, size, and filename
@@ -220,7 +189,7 @@ func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
 	var modified time.Time
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, "hub_") || !strings.HasSuffix(name, ".json") {
+		if !panebind.HubFileName(name) {
 			continue
 		}
 		path := filepath.Join(daemonDir, name)
@@ -235,28 +204,15 @@ func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
 		if !ok {
 			continue
 		}
-		var hub struct {
-			PID       int    `json:"pid"`
-			HTTPPort  int    `json:"httpPort"`
-			CSRFToken string `json:"csrfToken"`
-		}
-		if json.Unmarshal(raw, &hub) != nil {
-			continue
-		}
-		if hub.PID <= 1 || hub.HTTPPort < 1 || hub.HTTPPort > 65535 || strings.TrimSpace(hub.CSRFToken) == "" {
-			continue
-		}
-		if name != fmt.Sprintf("hub_%d.json", hub.HTTPPort) {
-			continue
-		}
-		if !agyDesktopHubAlive(hub.PID, hub.HTTPPort) {
+		live, ok := panebind.ParseHubDescriptor(raw, name, agyDesktopHubAlive)
+		if !ok {
 			continue
 		}
 		mtime := linfo.ModTime()
-		if selected.HTTPPort == 0 || mtime.After(modified) || (mtime.Equal(modified) && hub.HTTPPort > selected.HTTPPort) {
-			selected = agyDesktopHub{Dir: dir, PID: hub.PID, HTTPPort: hub.HTTPPort}
-			modified = mtime
-		}
+		chosen, at := panebind.SelectHub(
+			panebind.DesktopHub{PID: selected.PID, HTTPPort: selected.HTTPPort}, modified,
+			panebind.DesktopHub{PID: live.PID, HTTPPort: live.HTTPPort}, mtime)
+		selected, modified = agyDesktopHub{Dir: dir, PID: chosen.PID, HTTPPort: chosen.HTTPPort}, at
 	}
 	return selected, selected.HTTPPort != 0
 }
@@ -424,24 +380,24 @@ func evictRuntimeConn(conn *runtimeConn, reason string) {
 
 func (rh *RuntimeHost) runAgyDesktopBridge(ctx context.Context, hub agyDesktopHub, wake <-chan struct{}) (agyDesktopRun, error) {
 	instance := fmt.Sprintf("builtin-agydesktop-%d-%d-%s", os.Getpid(), agyDesktopInstanceSeq.Add(1), randHex(8))
-	rh.agyDesktop.mu.Lock()
-	rh.agyDesktop.instance = instance
-	rh.agyDesktop.pid = 0
-	rh.agyDesktop.hello = companionHello{}
-	rh.agyDesktop.mu.Unlock()
+	rh.agyDesktop().mu.Lock()
+	rh.agyDesktop().instance = instance
+	rh.agyDesktop().pid = 0
+	rh.agyDesktop().hello = companionHello{}
+	rh.agyDesktop().mu.Unlock()
 	defer func() {
-		rh.agyDesktop.mu.Lock()
-		if rh.agyDesktop.instance == instance {
-			rh.agyDesktop.instance = ""
-			rh.agyDesktop.pid = 0
-			rh.agyDesktop.hello = companionHello{}
+		rh.agyDesktop().mu.Lock()
+		if rh.agyDesktop().instance == instance {
+			rh.agyDesktop().instance = ""
+			rh.agyDesktop().pid = 0
+			rh.agyDesktop().hello = companionHello{}
 		}
-		rh.agyDesktop.mu.Unlock()
+		rh.agyDesktop().mu.Unlock()
 	}()
 	connected := func() bool {
-		rh.agyDesktop.mu.Lock()
-		defer rh.agyDesktop.mu.Unlock()
-		return rh.agyDesktop.instance == instance && rh.agyDesktop.hello.received
+		rh.agyDesktop().mu.Lock()
+		defer rh.agyDesktop().mu.Unlock()
+		return rh.agyDesktop().instance == instance && rh.agyDesktop().hello.received
 	}
 
 	cmd, err := agyDesktopBridgeCommand(ctx, rh, hub, instance)
@@ -462,12 +418,12 @@ func (rh *RuntimeHost) runAgyDesktopBridge(ctx context.Context, hub agyDesktopHu
 	if err := cmd.Start(); err != nil {
 		return agyDesktopRun{}, fmt.Errorf("start: %w", err)
 	}
-	rh.agyDesktop.mu.Lock()
-	if rh.agyDesktop.instance == instance {
-		rh.agyDesktop.pid = cmd.Process.Pid
+	rh.agyDesktop().mu.Lock()
+	if rh.agyDesktop().instance == instance {
+		rh.agyDesktop().pid = cmd.Process.Pid
 	}
-	stopHelloWait := rh.agyDesktop.hello.watch(ctx, rh, nil)
-	rh.agyDesktop.mu.Unlock()
+	stopHelloWait := rh.agyDesktop().hello.watch(ctx, rh, nil)
+	rh.agyDesktop().mu.Unlock()
 	defer stopHelloWait()
 	rh.logger.Printf("antigravity-desktop runtime: running (pid %d)", cmd.Process.Pid)
 	logged := make(chan struct{})

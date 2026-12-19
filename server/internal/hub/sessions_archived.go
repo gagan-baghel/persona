@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
@@ -29,15 +29,7 @@ func (h *Hub) decoratedArchivedSession(m *Machine, sid string) (proto.Session, b
 
 // archivedListItem builds a sessionlist.Item for an archived Agent row using the same wire encoding as active rows.
 func (h *Hub) archivedListItem(mid, owner string, row proto.Session) (sessionlist.Item, bool) {
-	row.MachineID = mid
-	row.Manager = owner
-	raw, err := json.Marshal(&row)
-	if err != nil {
-		return sessionlist.Item{}, false
-	}
-	item := indexedRow(mid, runtimeListID(mid, row.SessionID), &row, true, owner, "", "", proto.SessionChildren{}, raw, sessionlist.Item{})
-	item.Archived = true
-	return item, true
+	return sessioncache.ArchivedListItem(mid, owner, row)
 }
 
 // archivedExactRow resolves an exact machine_id + session_id lookup against the hub's archived session cache when
@@ -71,37 +63,24 @@ func (h *Hub) archivedExactRow(opts sessionlist.Options, sid string) (any, bool)
 // archivedSearchItems collects archived Agent sessions visible to the caller for ranked runtime search when
 // include_archived=1 is requested. Authorization and deletion filters run before any search document is decoded.
 func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []sessionlist.ArchivedItem {
-	var out []sessionlist.ArchivedItem
+	sources := make([]sessioncache.ArchiveSource, 0)
 	for _, m := range h.machinesNow() {
-		mid := m.cfg.ID
-		if allowedMachines != nil && !slices.Contains(allowedMachines, mid) {
-			continue
-		}
-		owner := h.machineOwner(mid)
-		if manager != "" && owner != manager {
-			continue
-		}
 		list, archived := m.keptWhole()
+		mid := m.cfg.ID
 		del := h.deletedAt(mid)
-		seen := map[string]bool{}
-		appendArchived := func(rows []proto.Session) {
-			for i := range rows {
-				row := rows[i]
-				if row.SessionID == "" || seen[row.SessionID] || row.Assistant || !row.Archived || row.IsDeleted() {
-					continue
-				}
-				if sessionHiddenByDeletion(row, del) {
-					continue
-				}
-				seen[row.SessionID] = true
-				if item, ok := h.archivedListItem(mid, owner, row); ok {
-					out = append(out, sessionlist.NewArchivedItem(item, owner))
-				}
-			}
+		sources = append(sources, sessioncache.ArchiveSource{
+			MachineID: mid, Owner: h.machineOwner(mid), Archived: archived, Kept: list,
+			Hidden: func(row proto.Session) bool { return sessionHiddenByDeletion(row, del) },
+		})
+	}
+	rows := sessioncache.CollectArchiveRows(sources, manager, allowedMachines)
+	out := make([]sessionlist.ArchivedItem, 0, len(rows))
+	for _, row := range rows {
+		item, ok := h.archivedListItem(row.MachineID, row.Manager, row)
+		if !ok {
+			continue
 		}
-		appendArchived(archived)
-		// Older managers without ArchivedApart keep archived rows inside m.sessions.
-		appendArchived(list)
+		out = append(out, sessionlist.NewArchivedItem(item, row.Manager))
 	}
 	return out
 }

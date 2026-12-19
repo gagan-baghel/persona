@@ -64,7 +64,7 @@ describe("task wait information", () => {
     expect(text('[role="status"]')).toBe(reason);
     const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label);
     await act(async () => button(t("assistant-tasks.retry"))!.click());
-    expect(fetchMock.mock.calls.some(([url, request]) => String(url).endsWith("/todos/wait-1/retry") && request.method === "POST")).toBe(true);
+    expect(fetchMock.mock.calls.some(([url, request]) => (String(url).endsWith("/tasks/wait-1/retry") || String(url).endsWith("/todos/wait-1/retry")) && request.method === "POST")).toBe(true);
     await act(async () => button(t("assistant-tasks.cancel_start"))!.click());
     expect(fetchMock.mock.calls.some(([url, request]) => String(url).endsWith("/todos/wait-1") &&
       request.method === "PATCH" && request.body === JSON.stringify({ done: true }))).toBe(true);

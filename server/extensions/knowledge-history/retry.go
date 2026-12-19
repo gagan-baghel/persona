@@ -70,6 +70,8 @@ func clearRetry(st *history.HistoryState) {
 // to another chat after its switch_pages pages as before.
 // A chat last says runs last (kb.history run_last) is picked only when no other chat is ready, so the
 // rest are read first; while other chats only wait out a retry, a ready last chat runs rather than idling.
+// Ranking has no aging within a run: a low-yield chat can be postponed while better-ranked work keeps arriving. It
+// still runs when that work finishes or waits, and each new run starts again from the checkpoint seed.
 func nextHistoryWork(work []historyWork, start int, now time.Time, last func(historyWork) bool, rank func(historyWork) historyRank, avoid string) (int, time.Duration) {
 	var earliest time.Time
 	best, again, lateReady := -1, -1, -1
@@ -144,14 +146,17 @@ func historyInterrupted(st history.HistoryState) bool {
 }
 
 // queued is w with the scheduling hints its checkpoint gives before the run has read a page of it: whether it goes
-// first, and the yield it is expected to have. That is what is left of its estimate (one page at most), or nothing
-// while it waits out deferred answers. A chat without an estimate counts as one message per page, so it ranks below
-// every chat known to have a page to give and above the ones that answered nothing.
+// first, and the yield it is expected to have. A whole read uses what is left of its estimate (one page at most), or
+// nothing while it waits out deferred answers. A personal read only visits windows around anchors, so the chat's
+// whole-history estimate says little about its next page: seed it at one message per page instead. A chat without an
+// estimate also counts as one, below every whole chat known to have a page to give and above one that answered nothing.
 func queued(w historyWork, st history.HistoryState, interrupted bool) historyWork {
 	w.interrupted = interrupted
 	switch left := w.chat.Estimate - st.Read; {
 	case st.Retries > 0:
 		w.seed = 0
+	case !w.need.Whole:
+		w.seed = 1
 	case w.chat.Estimate <= 0:
 		w.seed = 1
 	default:

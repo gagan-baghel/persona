@@ -734,7 +734,7 @@ func quickLine(line []byte, tm *transcript.Meta, tail *transcript.Tail) {
 			tm.LastTool = nil // a long prompt: a new turn
 			if !tm.Codex {
 				tm.TurnOpen, tm.TurnClosed = true, false
-				tm.ClaudeTurnStarted(bytes.Contains(line, []byte(`<task-notification>`))) // the last turn's error is over
+				tm.ClaudeTurnStartedFromLine(bytes.Contains(line, []byte(`<task-notification>`)), line) // the last turn's error is over
 			}
 			if !bytes.Contains(line, []byte(`"isMeta":true`)) && ts.After(tm.LastPromptAt) {
 				tm.LastPromptAt = ts

@@ -241,7 +241,7 @@ func TestTerminalOutputFrameParity(t *testing.T) {
 				n := &Node{machineID: "canonical", agents: map[string]host.Agent{outputTestSession: {PaneID: "w:p"}},
 					hosts: host.NewRegistry(engine), secrets: newSecretStage()}
 				const sensitive = "fictional-test-value"
-				n.handoffs().scrub.add([]byte(sensitive))
+				n.handoffs().scrub.Add([]byte(sensitive))
 				managerWire, nodeWire := net.Pipe()
 				defer managerWire.Close()
 				defer nodeWire.Close()

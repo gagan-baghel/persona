@@ -146,6 +146,42 @@ func TestAssessTurnResumePreDispatchSeesContinuationPromptAsNewInput(t *testing.
 	}
 }
 
+// The ordinary restart continuation carries the turn-resume: client id and keeps
+// every tool: a tool call after it must not be treated as a fence bypass, and a
+// final answer settles the turn.
+func TestAssessTurnResumeTooledContinuationSettles(t *testing.T) {
+	items := resumeToolBatch(resumeOwnerItems(), "mcp__persona__kb_search")
+	checkpoint := items[len(items)-1].Seq
+	prompt := prompts.RenderAssistantAnswerAgain(prompts.AssistantAnswerAgain{Language: "English", Interrupted: true})
+	contID := AutoResumeClientIDPrefix + "tok"
+	items = append(items,
+		proto.Item{ID: "prompt#0", Seq: checkpoint + 1, Role: "user", Kind: proto.KindText, Text: prompt, ClientMsgID: contID},
+		proto.Item{ID: "tool-bash#0", Seq: checkpoint + 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "bash-1", ToolName: "Bash"},
+		proto.Item{ID: "tool-bash-r#0", Seq: checkpoint + 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "bash-1", Text: "fresh data"},
+		proto.Item{ID: "answer#0", Seq: checkpoint + 4, Role: "assistant", Kind: proto.KindText, Text: "Here is the answer."},
+	)
+	boundary, reason := AssessTurnResumeSettled(items, "owner-1", checkpoint, nil)
+	if reason != TurnResumeAlreadyAnswered || !boundary.HasFinalAnswer() {
+		t.Fatalf("tooled continuation: reason=%q boundary=%+v", reason, boundary)
+	}
+	if !IsAutoResumeContinuationID(contID) || IsAutoResumeContinuationID("larkx-123") {
+		t.Fatal("continuation id predicate mismatch")
+	}
+}
+
+// Before the continuation is claimed, its turn-resume id must still read as an
+// existing continuation so the one-shot budget is never spent twice.
+func TestAssessTurnResumeTooledContinuationPreDispatchIsNewInput(t *testing.T) {
+	items := resumeToolBatch(resumeOwnerItems(), "mcp__persona__kb_search")
+	checkpoint := items[len(items)-1].Seq
+	prompt := prompts.RenderAssistantAnswerAgain(prompts.AssistantAnswerAgain{Language: "English", Interrupted: true})
+	items = append(items, proto.Item{ID: "prompt#0", Seq: checkpoint + 1, Role: "user", Kind: proto.KindText,
+		Text: prompt, ClientMsgID: AutoResumeClientIDPrefix + "tok"})
+	if _, reason := AssessTurnResume(items, false, "owner-1"); reason != TurnResumeNewInput {
+		t.Fatalf("tooled continuation pre-dispatch reason=%q, want NewInput", reason)
+	}
+}
+
 func TestAssessTurnResumeClippedFinalAnswer(t *testing.T) {
 	t.Run("clipped owner reply counts as already answered", func(t *testing.T) {
 		items := append(resumeOwnerItems(), proto.Item{
@@ -312,6 +348,80 @@ func TestAssessTurnResumeIgnoresErrorCutoffRefusalAndQuietHeartbeatAnswers(t *te
 		boundary, reason := AssessTurnResume(items, false, "owner-1")
 		if reason != TurnResumeAlreadyAnswered || !boundary.HasFinalAnswer() {
 			t.Fatalf("prose quoting API error: reason=%q hasFinal=%v, want AlreadyAnswered/true", reason, boundary.HasFinalAnswer())
+		}
+	})
+}
+
+func TestAssessTurnResumeSystemTurnsAndExclusions(t *testing.T) {
+	t.Run("supervision relay matched by relay_id is eligible when killed", func(t *testing.T) {
+		relayText := prompts.RelayMessageText("📋 督办：检查任务状态\n这是 Persona 的督办消息", &proto.MessageSource{Kind: proto.SourceSupervision}, "sup-once-1")
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: relayText},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "t1", ToolName: "mcp__persona__todo_list"},
+			{ID: "u2#0", Seq: 12, Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: `{"todos":[]}`},
+		}
+		boundary, reason := AssessTurnResume(items, false, SystemTurnClientIDPrefix+"sup-once-1")
+		if reason != TurnResumeEligible || boundary.ToolCalls() != 1 || boundary.LastSeq() != 12 {
+			t.Fatalf("killed supervision turn: reason=%q boundary=%+v", reason, boundary)
+		}
+	})
+
+	t.Run("completed silent supervision_finish is not resumed", func(t *testing.T) {
+		relayText := prompts.RelayMessageText("📋 督办：检查任务状态\n这是 Persona 的督办消息", &proto.MessageSource{Kind: proto.SourceSupervision}, "sup-once-2")
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: relayText},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "fin-1", ToolName: "mcp__persona__supervision_finish"},
+			{ID: "u2#0", Seq: 12, Role: "user", Kind: proto.KindToolResult, ToolUseID: "fin-1", Text: `{"visibility":"silent"}`},
+		}
+		boundary, reason := AssessTurnResume(items, false, SystemTurnClientIDPrefix+"sup-once-2")
+		if reason != TurnResumeAlreadyAnswered || !boundary.HasFinalAnswer() {
+			t.Fatalf("silent supervision turn must settle as answered: reason=%q boundary=%+v", reason, boundary)
+		}
+	})
+
+	t.Run("dangling supervision_finish killed before result is still eligible", func(t *testing.T) {
+		relayText := prompts.RelayMessageText("📋 督办：检查任务状态\n这是 Persona 的督办消息", &proto.MessageSource{Kind: proto.SourceSupervision}, "sup-once-3")
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: relayText},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "fin-1", ToolName: "mcp__persona__supervision_finish"},
+		}
+		boundary, reason := AssessTurnResume(items, false, SystemTurnClientIDPrefix+"sup-once-3")
+		if reason != TurnResumeEligible || len(boundary.DanglingCalls()) != 1 {
+			t.Fatalf("dangling supervision_finish should remain eligible: reason=%q boundary=%+v", reason, boundary)
+		}
+	})
+
+	t.Run("conversation_send relay matched by relay_id and preempted by human message", func(t *testing.T) {
+		relayText := prompts.RelayMessageText("Please summarize status", &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "peer-1"}, "conv-once-1")
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: relayText, From: "peer-1"},
+		}
+		if _, reason := AssessTurnResume(items, false, SystemTurnClientIDPrefix+"conv-once-1"); reason != TurnResumeEligible {
+			t.Fatalf("conversation_send relay reason=%q, want Eligible", reason)
+		}
+		withHuman := append(items, proto.Item{ID: "u2#0", Seq: 11, Role: "user", Kind: proto.KindText, Text: "actually do this instead"})
+		if _, reason := AssessTurnResume(withHuman, false, SystemTurnClientIDPrefix+"conv-once-1"); reason != TurnResumeNewInput {
+			t.Fatalf("human follow-up after system turn reason=%q, want NewInput", reason)
+		}
+	})
+
+	t.Run("compact command is never resumed", func(t *testing.T) {
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: "/compact keep key context", ClientMsgID: "cmp-1"},
+		}
+		if _, reason := AssessTurnResume(items, false, "cmp-1"); reason != TurnResumeAlreadyAnswered {
+			t.Fatalf("/compact reason=%q, want AlreadyAnswered", reason)
+		}
+	})
+
+	t.Run("scheduled turn hash matches trimmed AGY text", func(t *testing.T) {
+		rawPrompt := "⏰ 定时巡检（定时任务）\n检查服务健康\n"
+		digest := sha256.Sum256([]byte("⏰ 定时巡检（定时任务）\n检查服务健康"))
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: rawPrompt},
+		}
+		if _, reason := AssessTurnResume(items, false, SystemTurnClientIDPrefix+"sched-1", digest[:]); reason != TurnResumeEligible {
+			t.Fatalf("trimmed hash match reason=%q, want Eligible", reason)
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/routes"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -16,7 +17,6 @@ const (
 )
 
 type todoListQuery struct {
-	taskPage            string // prefixed with ? for flat task pages, including the default page
 	closedLimit, limit  int
 	paged               bool
 	fields              string
@@ -67,6 +67,7 @@ type todoListResponseCache struct {
 	sessions *todolist.SessionSnapshots
 	board    todolist.Projection[*modapi.WorkspaceBoard]
 	history  todolist.Projection[[]workspaceHistoryRow]
+	tasks    todolist.Projection[routes.ListSnapshot]
 }
 
 func (cache *todoListResponseCache) begin(ctx context.Context, key todoListQuery) (*todolist.Reply, func(*todolist.Reply)) {
@@ -143,6 +144,6 @@ func (s *Service) serveCachedTodoList(w http.ResponseWriter, r *http.Request, ke
 	key.language = i18n.From(r.Context())
 	cache := &s.todoListResponses
 	source := s.todoListSource(r.Context())
-	source.Serve(w, r, r.Header.Get(RoleHeader), !key.paged && key.taskPage == "", &cache.stats, s.logf,
+	source.Serve(w, r, r.Header.Get(RoleHeader), !key.paged, &cache.stats, s.logf,
 		func(ctx context.Context) (*todolist.Reply, func(*todolist.Reply)) { return cache.begin(ctx, key) }, build)
 }

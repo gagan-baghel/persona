@@ -14,7 +14,7 @@ import startup from "../i18n/startup-namespaces.json";
 import { startupMatcher } from "../i18n/startup-keys";
 import { openFirstScreenGate } from "../lib/first-screen-gate";
 import { refresh, reset } from "../lib/store";
-import { HerdrNotices } from "./Sidebar";
+import { HerdrNotices } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,10 +51,10 @@ afterEach(() => {
 
 describe("the sidebar's herdr notice slot", () => {
   it("loads the notices from their own chunk, with their words", () => {
-    const sidebar = read("./Sidebar.tsx");
-    expect(sidebar).not.toMatch(/^import[^;]*from\s+["']\.\/agents\/HerdrNotices["']/m);
+    const sidebar = read("./shell/navigation/Sidebar.tsx");
+    expect(sidebar).not.toMatch(/^import[^;]*from\s+["'](?:\.\.?\/)+agents\/HerdrNotices["']/m);
     expect(sidebar).not.toMatch(/^import[^;]*from\s+["'][./]*lib\/herdr-notice["']/m);
-    expect(sidebar).toMatch(/lazyPage\(\(\) => import\("\.\/agents\/HerdrNotices"\)\.then\(\(m\) => m\.HerdrNotices\)\)/);
+    expect(sidebar).toMatch(/lazyPage\(\(\) => import\("(?:\.\.\/)+agents\/HerdrNotices"\)\.then\(\(m\) => m\.HerdrNotices\)\)/);
     const inStartup = startupMatcher(startup);
     const words = [...new Set([...read("./agents/HerdrNotices.tsx"), ...read("../lib/herdr-notice.ts")].join("").match(/herdr-notice\.[a-z_]+/g) ?? [])];
     expect(words.length).toBeGreaterThan(10);

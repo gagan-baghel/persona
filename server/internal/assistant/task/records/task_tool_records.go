@@ -21,7 +21,7 @@ func (c *Component) GatesTool(ctx context.Context, machine, self string, args js
 		GateID assistantwire.TodoBlockerID `json:"gate_id"`
 		assistantwire.TaskGateInput
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := decodeTaskToolArgs(args, &in, "id*, action*, gate_id, kind, target, condition"); err != nil {
 		return "", err
 	}
 	id, title, closed, err := c.host.ToolTask(ctx, in.ID)
@@ -65,7 +65,7 @@ func (c *Component) LinksTool(ctx context.Context, machine, self string, args js
 		Action string                      `json:"action"`
 		Link   assistantwire.TaskLinkInput `json:"link"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := decodeTaskToolArgs(args, &in, "id*, action*, link"); err != nil {
 		return "", err
 	}
 	id, title, _, err := c.host.ToolTask(ctx, in.ID)
@@ -105,7 +105,7 @@ func (c *Component) DecisionsTool(ctx context.Context, machine, self string, arg
 		Choice   string `json:"choice"`
 		Reason   string `json:"reason"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := decodeTaskToolArgs(args, &in, "id*, action*, all, question, choice, reason"); err != nil {
 		return "", err
 	}
 	id, title, _, err := c.host.ToolTask(ctx, in.ID)
@@ -142,7 +142,7 @@ func (c *Component) ExternalRunTool(ctx context.Context, machine, self string, a
 		Action string                        `json:"action"`
 		Run    assistantwire.TaskExternalRun `json:"run"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := decodeTaskToolArgs(args, &in, "id*, action*, run"); err != nil {
 		return "", err
 	}
 	switch in.Action {

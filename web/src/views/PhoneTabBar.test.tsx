@@ -1,4 +1,4 @@
-// The phone's tab bar (views/PhoneTabBar.tsx), rendered statically (tests run in zh-Hans).
+// The phone's tab bar (views/shell/navigation/PhoneTabBar.tsx), rendered statically (tests run in zh-Hans).
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import en from "../i18n/locales/en/shellswitch.json";
@@ -15,7 +15,7 @@ vi.hoisted(() => {
   g.localStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
 });
 
-import { PhoneTabBarView, phoneTabOf } from "./PhoneTabBar";
+import { PhoneTabBarView, phoneTabOf } from "./shell/navigation/PhoneTabBar";
 
 describe("the phone's tab bar", () => {
   it("is on the four main places only", () => {

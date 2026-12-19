@@ -9,21 +9,22 @@ import (
 
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func (rh *RuntimeHost) setCursorACPDefaultMode(mode string) {
 	mode = strings.TrimSpace(mode)
 	if mode != "" {
-		mode = normalizeCursorACPMode(mode)
+		mode = cursor.ENormalizeCursorACPMode(mode)
 	}
-	if !cursorACPPermissionModes.Has(mode) {
+	if !cursor.ECursorACPPermissionModes.Has(mode) {
 		mode = proto.ModeBypass
 	}
-	rh.cursorACP.mu.Lock()
-	rh.cursorACP.defaultMode = mode
-	active := rh.cursorACP.active
-	rh.cursorACP.mu.Unlock()
+	rh.cursorACP().mu.Lock()
+	rh.cursorACP().defaultMode = mode
+	active := rh.cursorACP().active
+	rh.cursorACP().mu.Unlock()
 	if active != nil {
 		active.SetDefaultMode(mode)
 	}
@@ -34,23 +35,19 @@ func (rh *RuntimeHost) setCursorACPBridge(on bool) {
 		rh.stopCursorACPBridge("cursor ACP bridge disabled")
 		return
 	}
-	b := &rh.cursorACP
+	b := rh.cursorACP()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.cancel != nil {
 		return
 	}
-	base := rh.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := rh.bridgeContext()
 	b.cancel, b.done = cancel, make(chan struct{})
 	go rh.cursorACPBridgeLoop(ctx, b.done)
 }
 
 func (rh *RuntimeHost) stopCursorACPBridge(reason string) {
-	b := &rh.cursorACP
+	b := rh.cursorACP()
 	b.mu.Lock()
 	if b.cancel == nil {
 		b.mu.Unlock()
@@ -74,12 +71,12 @@ func (rh *RuntimeHost) cursorACPBridgeLoop(ctx context.Context, done chan struct
 			return
 		}
 		if rh.logger != nil {
-			rh.logger.Printf("cursor-acp bridge: %v (restarting in %s)", err, cursorACPBridgeRestart)
+			rh.logger.Printf("cursor-acp bridge: %v (restarting in %s)", err, cursor.ECursorACPBridgeRestart)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(cursorACPBridgeRestart):
+		case <-time.After(cursor.ECursorACPBridgeRestart):
 		}
 	}
 }
@@ -89,7 +86,7 @@ func (rh *RuntimeHost) runCursorACPBridge(ctx context.Context) error {
 	defer cancel()
 	hostEnd, bridgeEnd := net.Pipe()
 	go func() {
-		rh.serveConn(ctx, hostEnd, "")
+		rh.serveConn(ctx, hostEnd, "", "")
 		cancel()
 	}()
 	home := userHome()
@@ -102,7 +99,7 @@ func (rh *RuntimeHost) runCursorACPBridge(ctx context.Context) error {
 	if rh.logger != nil {
 		logf = rh.logger.Printf
 	}
-	b := newCursorACPBridge(home, bridgeEnd, logf)
+	b := cursor.ENewCursorACPBridge(home, bridgeEnd, logf)
 	b.SetNodeInfo(func() (bin, dir string) {
 		if n := rh.current(); n != nil {
 			_, bin, dir := n.runtimePaths()
@@ -110,8 +107,8 @@ func (rh *RuntimeHost) runCursorACPBridge(ctx context.Context) error {
 		}
 		return "", ""
 	})
-	rh.cursorACP.mu.Lock()
-	defMode := rh.cursorACP.defaultMode
+	rh.cursorACP().mu.Lock()
+	defMode := rh.cursorACP().defaultMode
 	if defMode == "" {
 		if n := rh.current(); n != nil {
 			defMode = n.cursorDefaultPermissionMode()
@@ -120,16 +117,16 @@ func (rh *RuntimeHost) runCursorACPBridge(ctx context.Context) error {
 	if defMode != "" {
 		b.SetDefaultMode(defMode)
 	}
-	rh.cursorACP.instance = b.InstanceID()
-	rh.cursorACP.active = b
-	rh.cursorACP.mu.Unlock()
+	rh.cursorACP().instance = b.InstanceID()
+	rh.cursorACP().active = b
+	rh.cursorACP().mu.Unlock()
 	defer func() {
-		rh.cursorACP.mu.Lock()
-		if rh.cursorACP.instance == b.InstanceID() {
-			rh.cursorACP.instance = ""
-			rh.cursorACP.active = nil
+		rh.cursorACP().mu.Lock()
+		if rh.cursorACP().instance == b.InstanceID() {
+			rh.cursorACP().instance = ""
+			rh.cursorACP().active = nil
 		}
-		rh.cursorACP.mu.Unlock()
+		rh.cursorACP().mu.Unlock()
 	}()
 	return b.RunContext(ctx, rh.version)
 }

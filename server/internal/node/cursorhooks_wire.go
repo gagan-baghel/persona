@@ -4,12 +4,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 )
 
-func (n *Node) cursorHooksFile() string { return filepath.Join(cursorRoot(n.home), "hooks.json") }
+func (n *Node) cursorHooksFile() string {
+	return filepath.Join(cursor.ECursorRoot(n.home), "hooks.json")
+}
 
 func (n *Node) cursorInstalled() bool {
-	if st, err := os.Stat(cursorRoot(n.home)); err == nil && st.IsDir() {
+	if st, err := os.Stat(cursor.ECursorRoot(n.home)); err == nil && st.IsDir() {
 		return true
 	}
 	_, err := exec.LookPath("cursor-agent")
@@ -17,7 +21,7 @@ func (n *Node) cursorInstalled() bool {
 }
 
 func (n *Node) cursorHooksOptedOut() bool {
-	_, err := os.Stat(filepath.Join(n.dir, cursorHooksOffFile))
+	_, err := os.Stat(filepath.Join(n.dir, cursor.ECursorHooksOffFile))
 	return err == nil
 }
 
@@ -67,7 +71,7 @@ func (n *Node) ensureCursorHooksForLaunch() {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
-	switch changed, err := editCursorHooks(path, cursorHooksWanted(n.bin, n.dir, n.home)); {
+	switch changed, err := cursor.EEditCursorHooks(path, cursor.ECursorHooksWanted(n.bin, n.dir, n.home)); {
 	case err != nil:
 		n.logf("cursor hooks (%s): %v", path, err)
 	case changed:

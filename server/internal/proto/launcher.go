@@ -67,6 +67,8 @@ type Launcher struct {
 	PromptOptional bool `json:"prompt_optional,omitempty"`
 	// ReadonlyUnsupported reports a Codex launcher whose arguments conflict with a read-only start.
 	ReadonlyUnsupported bool `json:"readonly_unsupported,omitempty"`
+	// EnforceReadonly reports that starting this Antigravity launcher with readonly runs inside an enforced sandbox + runtime gate.
+	EnforceReadonly bool `json:"enforce_readonly,omitempty"`
 	// RunHere: a Codex launcher this node starts in a shell pane the user picked (Run Agent Here) and never closes or
 	// queues that pane for cleanup when the start fails (#5504; docs/integrations/terminal.md, section 21). Older
 	// nodes leave it out: Run Agent Here offers them Claude Code only.
@@ -307,6 +309,8 @@ type ModelPrice struct {
 
 // AgentModel is one model of the list: Claude Code's initialize, Codex's model/list.
 type AgentModel struct {
+	// OwnedBy is the upstream's reported model owner for display only.
+	OwnedBy       string `json:"owned_by,omitempty"`
 	ID            string `json:"id"` // what --model takes (Claude's aliases too: opus, sonnet…)
 	Name          string `json:"name"`
 	Description   string `json:"description,omitempty"`
@@ -356,14 +360,24 @@ type LauncherEnv struct {
 
 // ManagedLauncher is a launcher kept by the hub (Settings › Models): what `personad launch <name>` sets before it runs claude.
 // The key only goes to nodes (in memory), never to the app.
+const KindFallback = "fallback"
+
+// FallbackTarget names one ordered target in a composite fallback provider (kind: "fallback").
+type FallbackTarget struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+}
+
 type ManagedLauncher struct {
-	Kind       string `json:"kind,omitempty"`  // launcher (default) or api
-	Agent      string `json:"agent,omitempty"` // claude (default), codex, or agy
-	API        string `json:"api,omitempty"`   // messages, responses, or chat for direct API providers
-	Name       string `json:"name"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
-	SmallModel string `json:"small_model,omitempty"`
+	Kind       string           `json:"kind,omitempty"`  // launcher (default), api, or fallback
+	Agent      string           `json:"agent,omitempty"` // claude (default), codex, or agy
+	API        string           `json:"api,omitempty"`   // messages, responses, or chat for direct API providers
+	Name       string           `json:"name"`
+	Fallbacks  []FallbackTarget `json:"fallbacks,omitempty"` // ordered degradation targets for kind: "fallback"
+	BaseURL    string           `json:"base_url"`
+	Model      string           `json:"model"`
+	SmallModel string           `json:"small_model,omitempty"`
 	// SubagentModel is CLAUDE_CODE_SUBAGENT_MODEL; "" keeps the model (the old behaviour).
 	SubagentModel string `json:"subagent_model,omitempty"`
 	// CustomModel is the gateway's /model extra entry (ANTHROPIC_CUSTOM_MODEL_OPTION) and how it reads.
@@ -485,8 +499,10 @@ const (
 
 // ProviderModel is one model a provider's gateway serves (cindy's ProviderRuntimeModelConfig, the Anthropic part).
 type ProviderModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	// OwnedBy is the upstream's reported model owner for display only.
+	OwnedBy string `json:"owned_by,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
 	// ContextWindow in tokens; 0 is unknown (Claude Code then assumes 200K).
 	ContextWindow int `json:"context_window,omitempty"`
 	// MaxOutputTokens: the longest reply the gateway says the model writes; 0 is unknown.
@@ -532,6 +548,9 @@ func (l ManagedLauncher) AgentType() string {
 // header. A probe may send a header over HTTP even when the runtime cannot; those combinations must be refused instead
 // of presenting the probe as proof of a working launch.
 func (l ManagedLauncher) CustomHeadersSupported() bool {
+	if l.Kind == KindFallback {
+		return false
+	}
 	switch l.AgentType() {
 	case "claude", "codex":
 		return true
@@ -549,7 +568,7 @@ func (l ManagedLauncher) CustomHeadersSupported() bool {
 // that speaks Responses or Chat Completions, which the node is never sent), and for a provider with a proxy of its
 // own: pi sends straight to the gateway, and one reachable only through that proxy would fail every turn.
 func (l ManagedLauncher) PiAPI() string {
-	if l.Proxy != "" {
+	if l.Proxy != "" || l.Kind == KindFallback {
 		return ""
 	}
 	if l.Kind == "api" {
@@ -571,6 +590,9 @@ func (l ManagedLauncher) PiAPI() string {
 // /v1/messages added to it: a Messages provider whose agent is not Codex or agy (they take OPENAI_BASE_URL /
 // GOOGLE_GEMINI_BASE_URL). Responses and Chat Completions bases keep their /v1.
 func (l ManagedLauncher) MessagesBase() bool {
+	if l.Kind == KindFallback {
+		return false
+	}
 	if a := l.AgentType(); a == "codex" || a == "agy" {
 		return false
 	}
@@ -582,6 +604,9 @@ func (l ManagedLauncher) MessagesBase() bool {
 // and delivers it, and the node launches with it, so a provider saved before the hub dropped a trailing /v1 or pasted
 // endpoint path still reaches what Test connection called.
 func (l ManagedLauncher) LaunchBaseURL() string {
+	if l.Kind == KindFallback {
+		return ""
+	}
 	if l.MessagesBase() {
 		return MessagesBaseURL(l.BaseURL)
 	}

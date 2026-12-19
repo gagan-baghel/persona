@@ -34,6 +34,8 @@ type pagePatchStore struct {
 	readingsRead     func([]db.AssistantPageReadingRow) ([]db.AssistantPageReadingRow, error)
 	addPageMutate    func(*db.AssistantPageRow)
 	readingTransform func(json.RawMessage) json.RawMessage
+	// txClock is the clock a page-reading transaction stamps by (time.Now when nil), as the database's is.
+	txClock func() time.Time
 
 	updates                                                        []db.AssistantPageUpdate
 	adds                                                           []db.NewAssistantPageReading
@@ -57,7 +59,31 @@ func clonePatchReadings(rows []db.AssistantPageReadingRow) []db.AssistantPageRea
 	return out
 }
 
-func (s *pagePatchStore) UpdateAssistantPage(_ context.Context, update db.AssistantPageUpdate) (*db.AssistantPageRow, error) {
+// pagePatchReadingTx marks a context inside WithAssistantPageReading, as the database's page-reading transaction does.
+type pagePatchReadingTx struct{}
+
+// writeTimeLocked stamps a write as the database does (db.pageContentWriteTime): at the request's time at microsecond
+// precision, moved forward inside a page-reading transaction to no earlier than the transaction's clock (rounded up)
+// and the page's own times.
+func (s *pagePatchStore) writeTimeLocked(ctx context.Context, at time.Time) time.Time {
+	at = at.UTC().Truncate(time.Microsecond)
+	if ctx.Value(pagePatchReadingTx{}) == nil {
+		return at
+	}
+	clock := s.txClock
+	if clock == nil {
+		clock = time.Now
+	}
+	now := clock().UTC().Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
+	for _, floor := range []time.Time{now, s.page.ContentAt, s.page.UpdatedAt} {
+		if at.Before(floor) {
+			at = floor
+		}
+	}
+	return at
+}
+
+func (s *pagePatchStore) UpdateAssistantPage(ctx context.Context, update db.AssistantPageUpdate) (*db.AssistantPageRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.updates = append(s.updates, update)
@@ -66,15 +92,20 @@ func (s *pagePatchStore) UpdateAssistantPage(_ context.Context, update db.Assist
 		next.View = append(json.RawMessage(nil), update.View...)
 	}
 	next.Version++
-	next.UpdatedAt = update.At.UTC().Truncate(time.Microsecond)
+	next.UpdatedAt = s.writeTimeLocked(ctx, update.At)
 	next.ContentAt = next.UpdatedAt
 	s.page = next
 	return clonePatchPage(next), nil
 }
 
-func (s *pagePatchStore) AddAssistantPageReading(_ context.Context, reading db.NewAssistantPageReading) (*db.AssistantPageRow, *db.AssistantPageReadingRow, error) {
+func (s *pagePatchStore) AddAssistantPageReading(ctx context.Context, reading db.NewAssistantPageReading) (*db.AssistantPageRow, *db.AssistantPageReadingRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.addReadingLocked(reading, s.writeTimeLocked(ctx, reading.At))
+}
+
+// addReadingLocked stores reading at the write's one time, at.
+func (s *pagePatchStore) addReadingLocked(reading db.NewAssistantPageReading, at time.Time) (*db.AssistantPageRow, *db.AssistantPageReadingRow, error) {
 	s.adds = append(s.adds, reading)
 	if s.addErr != nil {
 		return nil, nil, s.addErr
@@ -82,7 +113,7 @@ func (s *pagePatchStore) AddAssistantPageReading(_ context.Context, reading db.N
 	next := s.page
 	next.ClearedRefresh = s.page.RefreshMark()
 	next.RefreshAskedAt, next.RefreshDevice, next.RefreshID = nil, "", ""
-	next.UpdatedAt = reading.At.UTC().Truncate(time.Microsecond)
+	next.UpdatedAt = at
 	next.ContentAt = next.UpdatedAt
 	if s.addPageMutate != nil {
 		s.addPageMutate(&next)
@@ -105,11 +136,23 @@ func (s *pagePatchStore) AddAssistantPageReading(_ context.Context, reading db.N
 	return clonePatchPage(next), previous, nil
 }
 
+// WithAssistantPageReading clears, inside the write, a refresh mark the written row still shows, as the database's does.
 func (s *pagePatchStore) WithAssistantPageReading(ctx context.Context, write func(context.Context) (*db.AssistantPageRow, error)) error {
-	_, err := write(ctx)
-	return err
+	locked := context.WithValue(ctx, pagePatchReadingTx{}, true)
+	row, err := write(locked)
+	if err != nil || row == nil || row.RefreshAskedAt == nil {
+		return err
+	}
+	if _, changed, err := s.ClearAssistantPageRefresh(locked, row.ID, row.ContentAt); err != nil || !changed {
+		return err
+	}
+	row.ClearedRefresh = row.RefreshMark()
+	row.RefreshAskedAt, row.RefreshDevice, row.RefreshID = nil, "", ""
+	return nil
 }
 
+// PatchAssistantPage writes the page and its reading at one time, as the database's transaction does: the reading is
+// stored at the page's new content time.
 func (s *pagePatchStore) PatchAssistantPage(ctx context.Context, update db.AssistantPageUpdate, apply db.ApplyPagePatch, alert string, _, _ []byte) (*db.AssistantPageRow, bool, error) {
 	view, reading, err := apply(s.page.View, s.page.Watch)
 	if err != nil {
@@ -120,10 +163,12 @@ func (s *pagePatchStore) PatchAssistantPage(ctx context.Context, update db.Assis
 	if err != nil || len(reading) == 0 {
 		return row, false, err
 	}
-	row, _, err = s.AddAssistantPageReading(ctx, db.NewAssistantPageReading{
-		PageID: update.ID, Reading: reading, AlertText: alert, Note: update.By.Note, At: update.At,
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, _, err = s.addReadingLocked(db.NewAssistantPageReading{
+		PageID: update.ID, Reading: reading, AlertText: alert, Note: update.By.Note, At: row.ContentAt,
 		ByKind: update.By.Kind, ByMachine: update.By.Machine, BySession: update.By.Session, ByRunID: update.By.RunID,
-	})
+	}, row.ContentAt)
 	return row, false, err
 }
 
@@ -153,6 +198,10 @@ func (s *pagePatchStore) ClearAssistantPageRefresh(_ context.Context, _ string, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clearRefreshCalls++
+	if s.page.RefreshAskedAt == nil && s.page.RefreshDevice == "" {
+		return clonePatchPage(s.page), false, nil
+	}
+	s.page.RefreshAskedAt, s.page.RefreshDevice, s.page.RefreshID = nil, "", ""
 	return clonePatchPage(s.page), true, nil
 }
 
@@ -277,8 +326,8 @@ func TestPagePatchReadingOnlyVerifiedWithoutVersionIncrement(t *testing.T) {
 	if err != nil || !equal {
 		t.Fatalf("stored reading is not semantically current: equal=%t err=%v", equal, err)
 	}
-	if f.store.clearRefreshCalls != 1 || f.store.evaluateAlertCalls != 1 {
-		t.Fatalf("verified side effects: clear_refresh=%d evaluate_alert=%d, want 1 each", f.store.clearRefreshCalls, f.store.evaluateAlertCalls)
+	if f.store.page.RefreshAskedAt != nil || f.store.evaluateAlertCalls != 1 {
+		t.Fatalf("verified side effects: refresh mark kept=%t evaluate_alert=%d, want cleared and 1", f.store.page.RefreshAskedAt != nil, f.store.evaluateAlertCalls)
 	}
 	if _, _, _, ok := f.component.PageRefreshOf(f.page.ID); ok {
 		t.Fatal("verified reading did not clear the pending manual refresh")
@@ -308,8 +357,56 @@ func TestPagePatchCombinedItemsAndReadingIncrementsVersionOnce(t *testing.T) {
 	if !out.UpdatedAt.Equal(f.store.page.UpdatedAt) || !out.UpdatedAt.Equal(f.store.page.ContentAt) || !out.UpdatedAt.Equal(latest.At) {
 		t.Fatalf("combined patch timestamps differ: response=%s updated=%s content=%s reading=%s", out.UpdatedAt, f.store.page.UpdatedAt, f.store.page.ContentAt, latest.At)
 	}
-	if f.store.pageCalls != 1 || f.store.readingCalls != 1 || f.store.clearRefreshCalls != 1 || f.store.evaluateAlertCalls != 1 {
-		t.Fatalf("combined verification/side effects: page=%d readings=%d clear=%d evaluate=%d", f.store.pageCalls, f.store.readingCalls, f.store.clearRefreshCalls, f.store.evaluateAlertCalls)
+	if f.store.pageCalls != 1 || f.store.readingCalls != 1 || f.store.page.RefreshAskedAt != nil || f.store.evaluateAlertCalls != 1 {
+		t.Fatalf("combined verification/side effects: page=%d readings=%d refresh mark kept=%t evaluate=%d", f.store.pageCalls, f.store.readingCalls, f.store.page.RefreshAskedAt != nil, f.store.evaluateAlertCalls)
+	}
+}
+
+// TestPagePatchVerifiesTheStoresWriteTime: the store stamps a page-reading write with the time it picks (moved forward
+// to its own clock, rounded up to microseconds, or to the page's own later times), not the request's (#34674). The
+// write verifies against that stored time.
+func TestPagePatchVerifiesTheStoresWriteTime(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		items bool
+		setup func(*pagePatchFixture)
+	}{
+		{name: "transaction clock later, nanoseconds", setup: func(f *pagePatchFixture) {
+			f.store.txClock = func() time.Time { return time.Now().Add(time.Second + 123*time.Nanosecond) }
+		}},
+		{name: "transaction clock later, combined", items: true, setup: func(f *pagePatchFixture) {
+			f.store.txClock = func() time.Time { return time.Now().Add(time.Second + 123*time.Nanosecond) }
+		}},
+		{name: "page's own time later", setup: func(f *pagePatchFixture) {
+			later := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+			f.store.page.UpdatedAt, f.store.page.ContentAt = later, later
+			f.page.UpdatedAt, f.page.ContentAt = later, later
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPagePatchFixture(t)
+			tc.setup(f)
+			in := f.input()
+			if tc.items {
+				in.Items = json.RawMessage(`[{"type":"text","key":"summary","text":"after"}]`)
+			}
+			requested := time.Now().UTC()
+			raw, err := f.component.pagePatch(context.Background(), f.store, f.page, f.writer, in)
+			if err != nil {
+				t.Fatalf("page patch at the store's write time refused: %v", err)
+			}
+			out := decodePagePatchResult(t, raw)
+			stored := f.store.page.ContentAt
+			if !stored.After(requested) || !stored.Equal(stored.Truncate(time.Microsecond)) {
+				t.Fatalf("fixture did not move the write time: stored=%s requested=%s", stored, requested)
+			}
+			if !out.UpdatedAt.Equal(stored) || !f.store.readings[0].At.Equal(stored) {
+				t.Fatalf("response=%s reading=%s, want the store's write time %s", out.UpdatedAt, f.store.readings[0].At, stored)
+			}
+			if logs := strings.Join(f.hub.base.Logs(), "\n"); !strings.Contains(logs, "write_status=current reason=verified") {
+				t.Fatalf("acceptance log: %s", logs)
+			}
+		})
 	}
 }
 
@@ -343,6 +440,13 @@ func TestPagePatchReadbackFailuresDoNotSucceedAlertOrRewrite(t *testing.T) {
 		{name: "page read error", pageRead: readError, wantLog: "write_status=unreadable reason=page_read_failed", wantPageReads: 1},
 		{name: "page not found", pageRead: func(*db.AssistantPageRow) (*db.AssistantPageRow, error) { return nil, db.ErrAssistantPageNotFound }, wantLog: "write_status=missing reason=page_missing", wantPageReads: 1},
 		{name: "page no row", pageRead: func(*db.AssistantPageRow) (*db.AssistantPageRow, error) { return nil, nil }, wantLog: "write_status=missing reason=page_missing", wantPageReads: 1},
+		{name: "write stamps differ", addPageMutate: func(p *db.AssistantPageRow) { p.ContentAt = p.ContentAt.Add(time.Microsecond) }, wantLog: "write_status=unreadable reason=write_timestamp_mismatch", wantPageReads: 1},
+		{name: "write stamped before the request", addPageMutate: func(p *db.AssistantPageRow) {
+			p.UpdatedAt, p.ContentAt = time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+		}, wantLog: "write_status=unreadable reason=write_timestamp_mismatch", wantPageReads: 1},
+		{name: "write stamp finer than the store keeps", addPageMutate: func(p *db.AssistantPageRow) {
+			p.UpdatedAt, p.ContentAt = p.UpdatedAt.Add(time.Nanosecond), p.ContentAt.Add(time.Nanosecond)
+		}, wantLog: "write_status=unreadable reason=write_timestamp_mismatch", wantPageReads: 1},
 		{name: "reading write returned incremented version", addPageMutate: func(p *db.AssistantPageRow) { p.Version++ }, wantLog: "write_status=unreadable reason=write_version_mismatch", wantPageReads: 1},
 		{name: "page version superseded", pageRead: mutatePage(func(p *db.AssistantPageRow) { p.Version++ }), wantLog: "write_status=superseded reason=page_version_superseded", wantPageReads: 1},
 		{name: "page updated at mismatch", pageRead: mutatePage(func(p *db.AssistantPageRow) { p.UpdatedAt = p.UpdatedAt.Add(-time.Microsecond) }), wantLog: "write_status=unreadable reason=page_updated_mismatch", wantPageReads: 1},

@@ -2,12 +2,31 @@
 // the destination comes first, in the same composer as the field for one's own words (⌘ / Ctrl ↵). The one-tap asks
 // sit below it, with Draft reply separate. A chip or a send queues a hand-off with Undo and View for five seconds;
 // the page stays. The asks and Agents come from the item's manager (#19151), with a fallback for older hubs.
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { errorText } from "../../lib/api";
+import {
+  cancelPreparingComposerImage,
+  composerImageOrder,
+  finishPreparingComposerImage,
+  getComposerImages,
+  getComposerPreparingImages,
+  preparingComposerImageKey,
+  setComposerImages,
+  startPreparingComposerImage,
+  takeComposerImages,
+  useComposerImages,
+  useComposerPreparingImages,
+} from "../../lib/composer-images";
+import type { DraftImage } from "../../lib/drafts";
+import { imageLimitsFor, MAX_PICTURE_SOURCE, pictureRoom } from "../../lib/image-limits";
 import { itemKey, type InboxItem } from "../../lib/inbox";
 import { handOffPresets, sessionTargetPath, setTypedAsk, storedHandOffTarget, useTypedAsk, type HandOffJob, type HandOffPreset, type HandOffTarget } from "../../lib/inbox-handoff";
 import { browserStartKeys } from "../../lib/new-agent";
+import type { OutboxImage } from "../../lib/outbox";
+import { useStore } from "../../lib/store";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { t } from "../../i18n";
+import { AttachmentTray } from "../../ui/AttachmentTray";
 import { cx, EASE, Menu, Spinner, toast, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { PHONE, useMedia } from "../../lib/viewport";
@@ -15,7 +34,11 @@ import { HandoffSheet, destinationField } from "./HandoffSheet";
 import { HandoffSearch } from "./HandoffSearch";
 import type { PickerAgent } from "./handoff-agents";
 import { useHandoffPicker, type PickerChat } from "./handoff-conversations";
-import { handOffs, handOffToNewAgent, queueHandOff, recallInboxHandOff, targetName } from "./handoff-send";
+import { HANDOFF_IMAGES_FEATURE, handOffs, handOffToNewAgent, queueHandOff, recallInboxHandOff, targetName } from "./handoff-send";
+import { INBOX_HANDOFF_IMAGES, projectInboxDetailToolbar } from "./inbox-detail-toolbar-placements";
+
+const loadComposerOverlays = () => import("../chat/ComposerOverlays");
+const loadImageScale = () => import("../../lib/image-scale");
 
 const PRESET_ICONS: Record<string, IconName> = { summarize: "list", background: "search", handle: "agent" };
 
@@ -64,12 +87,23 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
   control?: RefObject<BarControl | null>;
 }) {
   const key = itemKey(item);
+  // Prefix avoids colliding with `${mid}/${sid}` keys cleared on onConversationDeleted (itemKey may contain `/`).
+  const imageDraftKey = `inbox-handoff:${key}`;
   const box = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const [dragging, setDragging] = useState(false);
+  const canAttachImages = useStore((s) => s.features.includes(HANDOFF_IMAGES_FEATURE));
+  const atts = useComposerImages(handOff ? imageDraftKey : null);
+  const preparing = useComposerPreparingImages(handOff ? imageDraftKey : null);
+  const preparingImages = preparing.length > 0;
   const presets = useMemo(() => handOffPresets(page?.handoff), [page?.handoff]);
   // This source's last target is preselected once the item's manager has said where it can go.
   const [picked, setPicked] = useState<HandOffTarget>();
   const [remembered] = useState(() => recallInboxHandOff(item));
   const phone = useMedia(PHONE);
+  const publicPlacements = usePublicUIPlacements();
+  const detailPlacement = useMemo(() => projectInboxDetailToolbar(publicPlacements, phone ? "compact" : "regular"), [publicPlacements, phone]);
   const menu = useMenu();
   const picker = useHandoffPicker(item, page, Boolean(menu.anchor), handOff && !picked ? remembered : null);
   const target = picked ?? picker.start.target;
@@ -85,6 +119,12 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
   const pending = useSyncExternalStore(handOffs.subscribe, () => handOffs.pending(key)?.phase, () => handOffs.pending(key)?.phase);
   const blocked = pending === "sending" || picker.checking || Boolean(lookupError);
   const keys = useMemo(() => browserStartKeys(), []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  useEffect(() => { setDragging(false); }, [key]);
 
   // the toasts sit above the bar: its height, as it changes (the field grows, the gone line comes and goes)
   useLayoutEffect(() => {
@@ -107,15 +147,79 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [text, field]);
 
-  const send = (ask: { preset: HandOffPreset } | { text: string }) => {
+  const limits = () => imageLimitsFor();
+  const roomForImage = (size: number, excludePreparing = 0, dk = imageDraftKey) => {
+    const held = getComposerImages(dk).map((a) => a.data.length);
+    const pendingCount = Math.max(0, getComposerPreparingImages(dk).length - excludePreparing);
+    return pictureRoom([...held, ...Array<number>(pendingCount).fill(0)], size, limits());
+  };
+  const addFiles = async (picked: FileList | File[]) => {
+    if (!canAttachImages || pending === "sending" || !mountedRef.current) return;
+    const files = Array.from(picked);
+    if (!files.length) return;
+    const targetDraftKey = imageDraftKey;
+    const entries: { file: File; preparingId?: string }[] = [];
+    let hasPreparing = false;
+    for (const file of files) {
+      if (file.type.startsWith("image/") && file.size <= MAX_PICTURE_SOURCE && roomForImage(0, 0, targetDraftKey) !== "count") {
+        const entry = startPreparingComposerImage(targetDraftKey, file);
+        if (entry) {
+          hasPreparing = true;
+          entries.push({ file, preparingId: entry.id });
+          continue;
+        }
+      }
+      entries.push({ file });
+    }
+    const overlaysPromise = loadComposerOverlays();
+    const scalePromise = hasPreparing ? loadImageScale() : undefined;
+    if (scalePromise) void scalePromise.catch(() => {});
+    let overlays: typeof import("../chat/ComposerOverlays");
+    try {
+      overlays = await overlaysPromise;
+    } catch {
+      for (const entry of entries) if (entry.preparingId) cancelPreparingComposerImage(entry.preparingId);
+      return;
+    }
+    await overlays.addPickedFiles(entries, { draftKey: targetDraftKey, machineId: undefined, limits }, {
+      current: () => mountedRef.current,
+      roomForImage,
+      startPreparing: (file, dk = targetDraftKey) => startPreparingComposerImage(dk, file),
+      attachPreparing: (id, image, original) => Boolean(finishPreparingComposerImage(id, image, original)),
+      cancelPreparing: cancelPreparingComposerImage,
+      preparingKey: preparingComposerImageKey,
+      resolveKey: () => targetDraftKey,
+      imageScale: scalePromise,
+    });
+  };
+  const removeAttachment = (id: string) => {
+    if (cancelPreparingComposerImage(id)) return;
+    setComposerImages(imageDraftKey, getComposerImages(imageDraftKey).filter((a) => a.id !== id));
+  };
+  const trayItems = useMemo(() => {
+    const tiles: { id: string; name: string; url: string; preparing?: boolean; order: number }[] = [
+      ...atts.map((a) => ({ id: a.id, name: a.name, url: a.url, order: composerImageOrder(a.id) })),
+      ...preparing.map((p) => ({ id: p.id, name: p.name, url: p.url, preparing: true, order: composerImageOrder(p.id) })),
+    ];
+    return tiles.sort((a, b) => a.order - b.order);
+  }, [atts, preparing]);
+
+  const send = (ask: { preset: HandOffPreset } | { text: string; images?: OutboxImage[] }, settleImages?: (restore: boolean) => void) => {
     if (blocked) return;
-    queueHandOff(item, target, ask, { page });
+    queueHandOff(item, target, ask, { page, settleImages });
   };
   const sendTyped = () => {
+    if (preparingImages) {
+      toast(t("chat-comments.preparing_images"), "info");
+      return;
+    }
     const words = text.trim();
-    if (!words || blocked) return;
+    if ((!words && !atts.length) || blocked) return;
+    const snapshot = atts;
+    const images: OutboxImage[] = snapshot.map(({ mime, data }) => ({ mime, data }));
+    const settleImages = snapshot.length ? takeComposerImages(imageDraftKey, snapshot) : undefined;
     setTypedAsk(key, "");
-    send({ text: words });
+    send(images.length ? { text: words, images } : { text: words }, settleImages);
   };
   useLayoutEffect(() => {
     if (!control) return;
@@ -125,11 +229,18 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
     };
   });
   const newAgent = () => {
-    const ask = text.trim() || presets[0]?.ask || "";
+    if (preparingImages) {
+      toast(t("chat-comments.preparing_images"), "info");
+      return;
+    }
+    const snapshot = atts;
+    const draftImages: DraftImage[] = snapshot.map(({ name, mime, data }) => ({ name, mime, data }));
+    const ask = text.trim() || (draftImages.length ? "" : presets[0]?.ask || "");
     handOffToNewAgent(item, ask, (agent) => {
       setTypedAsk(key, "");
+      if (snapshot.length) setComposerImages(imageDraftKey, getComposerImages(imageDraftKey).filter((img) => !snapshot.includes(img)));
       setPicked(agent);
-    }).catch((e) => toast(errorText(e), "error"));
+    }, draftImages.length ? draftImages : undefined).catch((e) => toast(errorText(e), "error"));
   };
 
   const choose = (to: HandOffTarget) => setPicked(to);
@@ -176,7 +287,24 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
       <div className="mx-auto flex max-w-[760px] flex-col gap-2">
         {handOff && lookupError && <p role="alert" className="text-label text-orange">{lookupError}</p>}
         {handOff && (
-          <div data-handoff-composer className="min-w-0 rounded-control border border-line bg-surface focus-within:border-accent">
+          <div data-handoff-composer
+            onDragOver={(e) => {
+              if (canAttachImages && pending !== "sending" && Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
+                e.preventDefault();
+                setDragging(true);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+            }}
+            onDrop={(e) => {
+              if (!canAttachImages || pending === "sending" || !e.dataTransfer?.files?.length) return;
+              e.preventDefault();
+              e.stopPropagation();
+              setDragging(false);
+              void addFiles(e.dataTransfer.files);
+            }}
+            className={cx("min-w-0 rounded-control border border-line bg-surface focus-within:border-accent", dragging && "border-accent bg-accent-tint/30")}>
             <div className="flex p-1">
               {/* selects the destination conversation or Agent for the hand-off composer */}
               <button type="button" onClick={(e) => {
@@ -194,9 +322,44 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
                 <Icon name="chevron" size={11} className="shrink-0 text-ink-2" />
               </button>
             </div>
+            {trayItems.length > 0 && (
+              <div className="border-t border-line px-3 pt-2 pb-1">
+                <AttachmentTray attachments={trayItems} onRemove={pending === "sending" ? undefined : removeAttachment} keepFocus />
+              </div>
+            )}
             <div className="flex min-w-0 items-end border-t border-line" data-ui-protected="true" data-inbox-reply-delivery>
+              {canAttachImages && detailPlacement.showHandoffImages && (
+                <>
+                  <input ref={fileInput} type="file" accept="image/*" multiple hidden data-handoff-file-input
+                    onChange={(e) => {
+                      if (e.target.files) void addFiles(e.target.files);
+                      e.target.value = "";
+                    }} />
+                  {/* picks image attachments for the Inbox hand-off composer (core/inbox.handoff-images) */}
+                  <button type="button" data-ui-placement={INBOX_HANDOFF_IMAGES} onClick={() => fileInput.current?.click()} disabled={pending === "sending"}
+                    aria-label={t("inbox-quick.add_images")} title={t("inbox-quick.add_images")} data-handoff-attach
+                    className="flex size-11 shrink-0 items-center justify-center text-ink-3 transition-colors duration-150 enabled:hover:text-ink disabled:opacity-45">
+                    <Icon name="clip" size={16} />
+                  </button>
+                </>
+              )}
               <textarea ref={field} rows={1} value={text} data-handoff-field
                 onChange={(e) => setTypedAsk(key, e.target.value)}
+                onPaste={(e) => {
+                  if (!canAttachImages || pending === "sending") return;
+                  const files = Array.from(e.clipboardData?.files ?? []);
+                  if (!files.length) {
+                    for (const entry of Array.from(e.clipboardData?.items ?? [])) {
+                      if (entry.kind !== "file") continue;
+                      const file = entry.getAsFile();
+                      if (file) files.push(file);
+                    }
+                  }
+                  if (files.length) {
+                    e.preventDefault();
+                    void addFiles(files);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -213,7 +376,15 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
                 className="block max-h-[120px] min-h-11 min-w-0 flex-1 resize-none bg-transparent px-3 py-3 text-meta leading-5 text-ink outline-none placeholder:text-ink-3" />
               {text.trim() ? (
                 // host-protected Inbox hand-off composer send path (core/inbox.reply-delivery)
-                <button type="button" onClick={sendTyped} disabled={blocked} aria-label={t("inbox-inboxdialogs.send")} title={keys ? withKey(t("inbox-inboxdialogs.send"), keys) : t("inbox-inboxdialogs.send")}
+                <button type="button" onClick={sendTyped} disabled={blocked || preparingImages} aria-label={t("inbox-inboxdialogs.send")} title={keys ? withKey(t("inbox-inboxdialogs.send"), keys) : t("inbox-inboxdialogs.send")}
+                  className="flex size-11 shrink-0 items-center justify-center transition-[filter] duration-150 enabled:hover:brightness-105 disabled:opacity-45">
+                  <span className="flex size-7 items-center justify-center rounded-full bg-accent-ink text-surface">
+                    <Icon name="arrowUp" size={14} stroke={2.4} />
+                  </span>
+                </button>
+              ) : (atts.length > 0 || preparingImages) && detailPlacement.showHandoffImages ? (
+                // image-only send button when no text is typed (core/inbox.handoff-images)
+                <button type="button" data-ui-placement={INBOX_HANDOFF_IMAGES} data-handoff-image-send onClick={sendTyped} disabled={blocked || preparingImages} aria-label={t("inbox-inboxdialogs.send")} title={keys ? withKey(t("inbox-inboxdialogs.send"), keys) : t("inbox-inboxdialogs.send")}
                   className="flex size-11 shrink-0 items-center justify-center transition-[filter] duration-150 enabled:hover:brightness-105 disabled:opacity-45">
                   <span className="flex size-7 items-center justify-center rounded-full bg-accent-ink text-surface">
                     <Icon name="arrowUp" size={14} stroke={2.4} />

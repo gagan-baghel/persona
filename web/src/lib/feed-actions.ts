@@ -108,7 +108,15 @@ export async function retryTask(todo: Todo, on?: { launcher: string; model?: str
   if (getFeedState().busy[key]) return;
   setFeedActionBusy(key, true);
   try {
-    const res = await api<{ todo: Todo }>(`/todos/${enc(todo.id)}/retry`, on ? { method: "POST", json: on } : { method: "POST" });
+    const encodedId = enc(todo.id);
+    // The legacy call relied on buildHeaders' path note (/todos/<id>) for owner routing; the /tasks relay selects by
+    // request selector only, so carry the row manager (or the same noted owner) explicitly.
+    const owner = todo.manager ?? managerHeaderFor(`/todos/${encodedId}`);
+    const res = await apiTaskTwin<{ todo: Todo }>(`/tasks/${encodedId}/retry`, `/todos/${encodedId}/retry`, {
+      method: "POST",
+      headers: stampedHeaders(owner),
+      ...(on ? { json: on } : {}),
+    });
     if (res.todo) putTodo(res.todo);
     void refreshTodos();
   } finally {

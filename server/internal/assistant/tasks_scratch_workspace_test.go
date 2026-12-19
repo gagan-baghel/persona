@@ -18,34 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestTaskWorkspaceScratchJSONRoundTrip(t *testing.T) {
-	for _, raw := range []string{`"scratch"`, `"new"`, `"none"`, `{"existing":"/code/app"}`, `{"existing":"/code/app","queue":true}`, `{"new":{"branch":"task/demo"}}`} {
-		var cur TaskWorkspace
-		if err := json.Unmarshal([]byte(raw), &cur); err != nil {
-			t.Fatalf("unmarshal %s: %v", raw, err)
-		}
-		if raw == `"scratch"` && cur.Mode != workspaceScratch {
-			t.Fatalf("mode = %q, want %q", cur.Mode, workspaceScratch)
-		}
-		out, err := json.Marshal(cur)
-		if err != nil || string(out) != raw {
-			t.Fatalf("roundtrip %s -> %s, %v", raw, out, err)
-		}
-	}
-	var space TaskWorkspace
-	spaceRaw := `{"mode":"space","space":"example-space","target_subpath":"trips"}`
-	if err := json.Unmarshal([]byte(spaceRaw), &space); err != nil || space.Mode != workspaceSpace ||
-		space.Space != "example-space" || space.TargetSubpath != "trips" {
-		t.Fatalf("unmarshal space: %+v %v", space, err)
-	}
-	if out, err := json.Marshal(space); err != nil || string(out) != spaceRaw {
-		t.Fatalf("marshal space = %s, %v", out, err)
-	}
-	var bad TaskWorkspace
-	if err := json.Unmarshal([]byte(`"unknown"`), &bad); err == nil {
-		t.Fatal("accepted unknown string workspace mode")
-	}
-}
 func TestTaskWorkspaceScratchPlanPreviewAndDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f, calls := scratchTaskService(t)
@@ -370,11 +342,35 @@ func TestSpaceWorkspaceMachineSelection(t *testing.T) {
 		f.devices = append(f.devices, f.devices[0])
 		f.devices[0].ID, f.devices[0].Name = host, host
 		f.devices[1].ID, f.devices[1].Name = remote, remote
-		f.sessions[host] = []proto.Session{{SessionID: chat, Assistant: true, Space: "example-space"}}
+		for _, id := range []string{"offline-c", "work-d", "old-e"} {
+			d := f.devices[1]
+			d.ID, d.Name, d.Online = id, id, id != "offline-c"
+			f.devices = append(f.devices, d)
+		}
+		f.hello.Assistant.WorkMachines = []string{"work-d"}
+		devs := overDevs(newFleetDevs())
+		for _, id := range []string{host, remote, "offline-c", "work-d", "old-e"} {
+			devs.add(id, id)
+		}
+		devs.nodeAnnounced = func(id, capability string) bool {
+			return capability == nodeproto.TrackSpaceMD && id != "old-e"
+		}
+		s.devs = devs
+		f.sessions[host] = []proto.Session{
+			{SessionID: chat, Assistant: true, Space: "example-space", Cwd: "/home/me/.persona/assistant"},
+			{SessionID: "money-chat", Assistant: true, Space: "money-space", Cwd: "/home/me/.persona/assistant"},
+			{SessionID: "health-chat", Assistant: true, Space: SpaceHealth, Cwd: "/home/me/.persona/assistant"},
+		}
 		f.sessions[remote] = nil
+		devs.setSessions(host, f.sessions[host])
 		s.trackReg.mu.Lock()
-		s.trackReg.list, s.trackReg.at = []trackEntry{{Slug: "example-space", DirName: "tracks/example-space"}}, time.Now()
+		s.trackReg.list, s.trackReg.at = []trackEntry{
+			{Slug: "example-space", DirName: "tracks/example-space"},
+			{Slug: "money-space", DirName: "tracks/money-space", DefaultCategories: []string{categoryFinance}},
+			{Slug: SpaceHealth, DirName: "health", DefaultCategories: []string{categoryHealth}},
+		}, time.Now()
 		s.trackReg.mu.Unlock()
+		setSettings(t, s, func(v *Settings) { v.MachineID = host })
 		plan := func(fields string) error {
 			args := `{"tasks":[{"title":"Research","prompt":"Read docs","role":"worker","why":"Research","goal":"Summarize",` + fields + `}]}`
 			_, err := s.toolTaskPlanFrom(ctx, host, chat, json.RawMessage(args))
@@ -420,6 +416,14 @@ func TestSpaceWorkspaceMachineSelection(t *testing.T) {
 		_, err = s.startPlan(ctx, p.ID, []PlanTask{{Machine: remote}}, false)
 		wantError(err, "space_host_required")
 		s.trustSrc = nil
+		for _, tc := range []struct{ name, chat, machine string }{
+			{"sensitive", "money-chat", remote}, {"health", "health-chat", remote},
+			{"offline", chat, "offline-c"}, {"work machine", chat, "work-d"}, {"sync capability missing", chat, "old-e"},
+		} {
+			t.Log(tc.name)
+			task := PlanTask{Machine: tc.machine}
+			wantError(s.normalizeDispatchWorkspace(ctx, host, tc.chat, &task), "space_host_required")
+		}
 		ordinary := PlanTask{Machine: remote}
 		if err := s.normalizeDispatchWorkspace(ctx, host, chat, &ordinary); err != nil || !ordinary.spaceWorkspace() || !ordinary.prepareSpaceFirst {
 			t.Fatalf("ordinary online remote Space was rejected: %v %+v", err, ordinary)

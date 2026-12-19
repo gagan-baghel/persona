@@ -114,6 +114,9 @@ type Task struct {
 	WakeOn *TaskWakeOn `json:"wake_on,omitempty"`
 	// WakeText is the run's wake_on block (taskWakeText); set on the copy a run is made from, never stored.
 	WakeText string `json:"-"`
+	// Visitor: a conversation that is not the owner's scheduled it or changed it (requestrole.NotOwner), so the
+	// conversation a run starts is noted not the owner's either. Set by the tools only; an app's edit keeps it.
+	Visitor bool `json:"visitor,omitempty"`
 	// Push is what of a run reaches the phone (schedule_push.go): "" every run's answer, "asked" only what the run
 	// pushes itself (notify_user). Set where the request has it; a client that leaves it out keeps it (PUT, the old
 	// app's routines PUT, the tools without push).
@@ -1195,7 +1198,8 @@ func (c *Component) ToolScheduleFollowup(ctx context.Context, machine, sessionID
 	}
 	space, _ := c.host.SelfSpace(ctx, sessionID) // not listed: the assistant's own, as before the health space
 	t := Task{ID: "fu_" + randomHex(4), Title: strings.TrimSpace(a.Title), Tags: tags, Prompt: prompt, Repeat: RepeatOnce, At: at.UTC(), Enabled: true,
-		MachineID: machine, Space: space, Delivery: delivery, CreatedBy: "assistant", Internal: c.host.IsInternalScheduleCaller(ctx, machine, sessionID), CreatedAt: now.UTC(), WakeOn: wakeOn}
+		MachineID: machine, Space: space, Delivery: delivery, CreatedBy: "assistant", Internal: c.host.IsInternalScheduleCaller(ctx, machine, sessionID), CreatedAt: now.UTC(), WakeOn: wakeOn,
+		Visitor: requestrole.NotOwner(ctx)}
 	var end time.Time
 	var hasUntil, clearUntil bool
 	if every > 0 || !rule.IsZero() {
@@ -1292,10 +1296,9 @@ func (c *Component) ToolScheduleFollowup(ctx context.Context, machine, sessionID
 		}
 		if saveErr != nil {
 			if !errors.Is(saveErr, ErrTaskSelectionsOwner) {
-				_, _ = c.DeleteTask(context.WithoutCancel(applyCtx), task.ID) // a task that cannot run with what was asked is not left behind
-			}
-			if fromCard {
-				return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				if _, delErr := c.DeleteTask(context.WithoutCancel(applyCtx), task.ID); delErr == nil && fromCard {
+					return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				}
 			}
 			return "", saveErr
 		}
@@ -1433,6 +1436,7 @@ func (c *Component) scheduleOwn(ctx context.Context, machine, sessionID, title s
 	}
 	applyToTask := func(applyCtx context.Context, base Task, applyNow time.Time) (Task, string, error) {
 		t := base
+		t.markNotOwner(ctx) // who asked, not who approved a card
 		effectiveEvery := every
 		if tags != nil {
 			var err error
@@ -2041,6 +2045,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 	approveNotice := a.Push != nil && *a.Push == "every"
 	applyRoutineArgs := func(applyCtx context.Context, base Task, creating bool, applyNow time.Time, mayBeMain func(string) bool) (Task, error) {
 		t := base
+		t.markNotOwner(ctx) // who asked, not who approved a card
 		if a.Title != "" {
 			t.Title = title
 		}
@@ -2314,10 +2319,9 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 		}
 		if saveErr != nil {
 			if i < 0 && !errors.Is(saveErr, ErrTaskSelectionsOwner) {
-				_, _ = s.DeleteTask(context.WithoutCancel(applyCtx), t.ID) // a task that cannot run with what was asked is not left behind
-			}
-			if checkStale {
-				return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				if _, delErr := s.DeleteTask(context.WithoutCancel(applyCtx), t.ID); delErr == nil && checkStale {
+					return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				}
 			}
 			return "", saveErr
 		}
@@ -2638,7 +2642,9 @@ func (c *Component) ScheduleLoop(ctx context.Context) {
 				c.pages.CleanOrphans(cctx)
 				ccancel()
 			}
-			if !c.delayedRestoredDone.Load() && !c.RestoreDelayedWaits(ctx) {
+			if schedulesPaused(ctx, c.host) {
+				wait = scheduleIdle // do not restore or dispatch due work; WakeSchedule re-checks on resume
+			} else if !c.delayedRestoredDone.Load() && !c.RestoreDelayedWaits(ctx) {
 				wait = time.Second
 			} else {
 				c.RunDue(ctx, now)
@@ -2684,9 +2690,20 @@ func (c *Component) NextDue(ctx context.Context, now time.Time) time.Time {
 	return sc.nextDue(ctx, now, loc, c.nextAfterEmptyHoldOf)
 }
 
+// schedulesPauseHost is the root profile's global schedule switch. It is optional so the component's test hosts and
+// other embedders keep their existing scheduling behavior without implementing another Host method.
+type schedulesPauseHost interface {
+	SchedulesPaused(ctx context.Context) bool
+}
+
+func schedulesPaused(ctx context.Context, host any) bool {
+	gate, ok := host.(schedulesPauseHost)
+	return ok && gate.SchedulesPaused(ctx)
+}
+
 func (c *Component) RunDue(ctx context.Context, now time.Time) {
-	if ctx.Err() != nil || c.host.IsStopping() {
-		return
+	if ctx.Err() != nil || c.host.IsStopping() || schedulesPaused(ctx, c.host) {
+		return // before reading/planning due tasks: nothing is admitted, advanced, skipped or recorded
 	}
 	loc := c.host.Location(ctx)
 	ownerHold := c.host.OwnerHold(now) // read before schedule.mu
@@ -4216,11 +4233,24 @@ func (sc *Schedule) End(id string) {
 	sc.Mu.Unlock()
 }
 
+// markNotOwner notes t as changed by a conversation that is not the owner's (requestrole.NotOwner) when it was the
+// owner's: the conversations its runs went on in are the owner's, so it lets go of them and its next run starts one of
+// its own, noted not the owner's in turn (Visitor). A task already noted keeps its conversations.
+func (t *Task) markNotOwner(ctx context.Context) {
+	if t.Visitor || !requestrole.NotOwner(ctx) {
+		return
+	}
+	t.Visitor = true
+	t.SessionID, t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunExecution = "", "", "", "", nil
+}
+
 // AdoptConversation makes a new conversation task id's own, and keeps it listed on
 // its machine however quiet it gets (keepListed), so the app can open it and the next run can see it is busy.
-func (c *Component) AdoptConversation(id, machine, session, launcher string, execution ...TaskExecution) {
+func (c *Component) AdoptConversation(id string, visitor bool, machine, session, launcher string, execution ...TaskExecution) {
 	if sc, err := c.LockedSchedule(context.Background()); err == nil {
-		if i := sc.IndexLocked(id); i >= 0 {
+		// A conversation not the owner's changed the task while this run started the owner's (markNotOwner): the next
+		// run starts one of its own.
+		if i := sc.IndexLocked(id); i >= 0 && (visitor || !sc.Tasks[i].Visitor) {
 			t := &sc.Tasks[i]
 			t.RunMachineID, t.RunSessionID, t.RunLauncher = machine, session, launcher
 			if len(execution) > 0 {

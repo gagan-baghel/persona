@@ -64,6 +64,8 @@ func testSOTASurfaceBudgetAndSchemas(t *testing.T, scene toolfold.Scene) {
 					wantFields := 6
 					if tool.Name == toolfold.DispatchTool {
 						wantFields = 11
+					} else if tool.Name == "agent_send" {
+						wantFields = 7
 					}
 					if err := json.Unmarshal(tool.InputSchema, &schema); err != nil || len(schema.Properties) != wantFields || tool.DeferLoading {
 						t.Errorf("%s: want %d direct properties, got %d, defer=%v (%v)", tool.Name, wantFields, len(schema.Properties), tool.DeferLoading, err)

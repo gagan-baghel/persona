@@ -91,8 +91,11 @@ func inspectInstalledSignature(ctx context.Context, path string) (installedCodeS
 	return sig, nil
 }
 
-func verifyRequirement(ctx context.Context, path, requirement string) error {
-	out, err := releaseCodesignRun(ctx, "--verify", "--strict", "-R", "="+requirement, path)
+func (sig installedCodeSignature) verifyReplacement(ctx context.Context, path string) error {
+	if sig.requirement == "" {
+		return nil
+	}
+	out, err := releaseCodesignRun(ctx, "--verify", "--strict", "-R", "="+sig.requirement, path)
 	if err != nil {
 		detail := strings.Join(strings.Fields(string(out)), " ")
 		if detail != "" {
@@ -116,11 +119,10 @@ func parseDarwinPackageName(name string) (program, arch string, ok bool) {
 	return "", "", false
 }
 
-// SignReleaseDarwin keeps macOS TCC grants intact across release-channel Hub
-// self-updates when an official release ships ad-hoc Darwin binaries. Already
-// verified certificate-backed release signatures are left untouched. When a
-// certificate-signed installation receives an ad-hoc release with no local
-// node-signing.json configured, the update stops before swapping live files.
+// SignReleaseDarwin checks staged replacements against the installed Mac
+// programs' designated requirements before the Hub swaps any live files.
+// It preserves verified release signatures and signs ad-hoc builds locally
+// when configured. An incompatible replacement stops the update in staging.
 func SignReleaseDarwin(ctx context.Context, configPath, target, bin string, programs map[string]string, nodes string, m *update.Manifest) error {
 	if !macReleaseSignHost() {
 		return nil
@@ -135,7 +137,7 @@ func SignReleaseDarwin(ctx context.Context, configPath, target, bin string, prog
 	}
 	binDir := filepath.Dir(target)
 	signOne := func(stagedPath, installedPath, program string, recheck bool) (bool, error) {
-		if stagedPath == "" || releaseOfficialSigned(ctx, stagedPath) {
+		if stagedPath == "" {
 			return false, nil
 		}
 		var sig installedCodeSignature
@@ -146,6 +148,11 @@ func SignReleaseDarwin(ctx context.Context, configPath, target, bin string, prog
 			if err != nil {
 				return false, err
 			}
+		}
+		if releaseOfficialSigned(ctx, stagedPath) {
+			// A valid signature can belong to a different identity. Check the
+			// existing grant without replacing the publisher's signature.
+			return false, sig.verifyReplacement(ctx, stagedPath)
 		}
 		if cfg.Identity == "" {
 			if sig.requirement != "" || hubSig.requirement != "" {
@@ -167,10 +174,8 @@ func SignReleaseDarwin(ctx context.Context, configPath, target, bin string, prog
 		if err := signer.Sign(ctx, stagedPath); err != nil {
 			return false, fmt.Errorf("%s: %w", program, err)
 		}
-		if sig.requirement != "" {
-			if err := verifyRequirement(ctx, stagedPath, sig.requirement); err != nil {
-				return false, fmt.Errorf("%s: %w", program, err)
-			}
+		if err := sig.verifyReplacement(ctx, stagedPath); err != nil {
+			return false, fmt.Errorf("%s: %w", program, err)
 		}
 		if recheck {
 			if err := releaseCheckBinary(ctx, stagedPath, m); err != nil {

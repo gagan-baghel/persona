@@ -10,15 +10,13 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/botport"
 
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -29,8 +27,6 @@ const (
 	collabLarkKey = "collab.lark"
 	// collabLarkMaxBindings caps the remembered topics; the oldest binding goes first.
 	collabLarkMaxBindings = 500
-	// The preview and approved text share the same size limit.
-	collabLarkMaxRunes = 6000
 	// Keep the engine listener independent of the network.
 	collabLarkQueue = 256
 )
@@ -67,14 +63,15 @@ type collabLarkBinding struct {
 	CreatedAt    time.Time                 `json:"created_at"`
 }
 
-// The two kinds of group chat the liaison tells apart.
+// The two kinds of group chat the liaison tells apart. The persisted mode
+// literals are defined once in collabport.
 const (
-	collabLarkTopic = "topic"
-	collabLarkChat  = "chat"
+	collabLarkTopic = collabport.LarkModeTopic
+	collabLarkChat  = collabport.LarkModeChat
 )
 
 // inThread says the binding's replies go in its root's thread (a topic group chat).
-func (b collabLarkBinding) inThread() bool { return b.Mode != collabLarkChat }
+func (b collabLarkBinding) inThread() bool { return collabport.LarkInThread(b.Mode) }
 
 // How long a chat's kind is trusted once read, and once it could not be read.
 const (
@@ -159,8 +156,11 @@ type collabLarkOut struct {
 }
 
 var (
-	errCollabLarkValue    = i18n.Err("hub-collab.lark_value")
-	errCollabLarkTemplate = i18n.Err("hub-collab.lark_template")
+	errCollabLarkValue = i18n.Err("hub-collab.lark_value")
+	// The template/roster rule's localized sentinel now lives with the pure
+	// rule in collabport; this alias keeps the manager's call sites and the
+	// error identity (same i18n key) unchanged.
+	errCollabLarkTemplate = collabport.ErrLarkTemplate
 )
 
 // collabLarkLoad is the saved state, read once.
@@ -272,7 +272,7 @@ func (h *Manager) collabLarkHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErrCode(w, http.StatusServiceUnavailable, "collab_unavailable", errCollabUnavailable)
 			return
 		}
-		if _, err := collabLarkSeats(ctx, eng, next.TemplateGroupID); err != nil {
+		if _, err := collabport.LarkSeats(ctx, eng, next.TemplateGroupID); err != nil {
 			writeErr(w, http.StatusBadRequest, errCollabLarkTemplate)
 			return
 		}
@@ -300,159 +300,20 @@ func (h *Manager) collabLarkHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.collabLarkView(ctx, next))
 }
 
-// collabLarkSeats are the template's members that sit at a roundtable opened from Feishu (the owner is added by the
-// hub): an error unless one of them is the chair and another speaks.
-func collabLarkSeats(ctx context.Context, eng *collab.Engine, template collabwire.GroupID) ([]collabwire.GroupMember, error) {
-	if template == "" {
-		return nil, errCollabLarkTemplate
-	}
-	members, err := eng.ListMembers(ctx, template)
-	if err != nil {
-		return nil, err
-	}
-	var seats []collabwire.GroupMember
-	chair, speakers := false, 0
-	for _, m := range members {
-		if m.ParticipantID == collabOwnerID || m.Kind == collabwire.ParticipantKindHuman {
-			continue
-		}
-		if !collab.CanSpeakAtRoundtable(m) {
-			continue
-		}
-		seats = append(seats, m)
-		switch m.Role {
-		case collabwire.GroupMemberRoleChair:
-			if chair {
-				return nil, errCollabLarkTemplate
-			}
-			chair = true
-		case collabwire.GroupMemberRoleObserver:
-		default:
-			speakers++
-		}
-	}
-	if !chair || speakers == 0 {
-		return nil, errCollabLarkTemplate
-	}
-	return seats, nil
-}
-
-func collabLarkTrim(text string) string {
-	text = strings.TrimSpace(text)
-	if after, found := strings.CutPrefix(text, "／"); found { // i18n-ignore: the full-width slash
-		return "/" + after
-	}
-	return text
-}
-
-// collabLarkWords is the owner's words after the bot's own leading @, the full-width slash read as "/". ok is false
-// when the message does not @ the bot at all.
+// collabLarkWords keeps the botcard-specific mention extraction in the manager:
+// the neutral rule (mentioned by the bot's open id, then trim the leading @)
+// lives in collabport.
 func collabLarkWords(content botcard.Content, mentions []botcard.Mention, botID string) (string, bool) {
-	if botID == "" || !mentionsBot(mentions, botID) {
+	if botID == "" {
 		return "", false
 	}
-	return collabLarkTrim(content.StripLeadingMentions(mentions, func(m botcard.Mention) bool { return m.ID.OpenID == botID })), true
-}
-
-// collabLarkCommand reads the owner's words as "/roundtable <topic>" (or "/圆桌"), with an optional member list at
-// the end: "成员：Fable、Carbon" or "members: Fable, Carbon". ok is false for anything else; names is nil when no list
-// was given (the whole template sits).
-func collabLarkCommand(text string) (topic string, names []string, ok bool) {
-	rest, found := strings.CutPrefix(text, "/")
-	if !found {
-		return "", nil, false
-	}
-	for _, word := range []string{"roundtable", "圆桌"} { // i18n-ignore: the command's own names
-		if len(rest) < len(word) || !strings.EqualFold(rest[:len(word)], word) {
-			continue
-		}
-		tail := rest[len(word):]
-		if tail != "" && !unicode.IsSpace([]rune(tail)[0]) {
-			return "", nil, false // "/roundtables" is not the command
-		}
-		topic, names = splitCollabLarkMembers(strings.TrimSpace(tail))
-		topic = strings.TrimSpace(topic)
-		if topic == "" {
-			return "", nil, false
-		}
-		return cutUTF8(topic, 500), names, true
-	}
-	return "", nil, false
-}
-
-// collabLarkMemberLabels mark where a roundtable command's member list starts.
-var collabLarkMemberLabels = []string{"成员：", "成员:", "members:", "members："} // i18n-ignore: the command's own words
-
-// splitCollabLarkMembers cuts the member list off the end of a topic.
-func splitCollabLarkMembers(s string) (topic string, names []string) {
-	lower := strings.ToLower(s)
-	at, label := -1, ""
-	for _, l := range collabLarkMemberLabels {
-		if i := strings.LastIndex(lower, strings.ToLower(l)); i > at {
-			at, label = i, l
-		}
-	}
-	if at < 0 {
-		return s, nil
-	}
-	list := s[at+len(label):]
-	names = strings.FieldsFunc(list, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(",，、;；", r) // i18n-ignore: list separators
-	})
-	if names == nil {
-		names = []string{}
-	}
-	return s[:at], names
-}
-
-// Kinds of the owner's words in a bound topic.
-const (
-	collabLarkStop     = "stop"
-	collabLarkSummary  = "summary"
-	collabLarkAsk      = "ask"
-	collabLarkTakeover = "takeover"
-)
-
-var collabLarkAskRe = lazyre.New(`^让\s*(\S+?)\s*再看一下[\s,，。.:：]*(.*)$`) // i18n-ignore: the command's own words
-
-// collabLarkInterjection reads the owner's words in a bound topic: stop the run, have the chair sum up, hand the
-// next turn to a member (name, with what to add), or else take over with them as the owner's own message.
-func collabLarkInterjection(text string) (kind, name, extra string) {
-	t := strings.TrimSpace(text)
-	switch strings.ToLower(strings.TrimRight(t, "。.!！")) { // i18n-ignore: trailing punctuation the owner may type
-	case "/stop", "停", "停止", "/停": // i18n-ignore: the command's own words
-		return collabLarkStop, "", ""
-	case "/summary", "总结", "/总结": // i18n-ignore: the command's own words
-		return collabLarkSummary, "", ""
-	}
-	if rest, ok := strings.CutPrefix(t, "/ask"); ok && (rest == "" || unicode.IsSpace([]rune(rest)[0])) {
-		f := strings.Fields(rest)
-		if len(f) > 0 {
-			return collabLarkAsk, f[0], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), f[0]))
-		}
-	}
-	if m := collabLarkAskRe.FindStringSubmatch(t); m != nil {
-		return collabLarkAsk, m[1], strings.TrimSpace(m[2])
-	}
-	return collabLarkTakeover, "", t
-}
-
-// collabLarkFind is the member named name (its display name or id, any case), from list.
-func collabLarkFind(list []collabwire.GroupMember, name string) (collabwire.GroupMember, bool) {
-	name = strings.TrimPrefix(strings.TrimSpace(name), "@")
-	for _, m := range list {
-		if m.ParticipantID == collabOwnerID || m.Kind == collabwire.ParticipantKindHuman {
-			continue
-		}
-		if strings.EqualFold(m.DisplayName, name) || strings.EqualFold(string(m.ParticipantID), name) {
-			return m, true
-		}
-	}
-	return collabwire.GroupMember{}, false
+	mentioned := mentionsBot(mentions, botID)
+	stripped := content.StripLeadingMentions(mentions, func(m botcard.Mention) bool { return m.ID.OpenID == botID })
+	return collabport.LarkWords(stripped, mentioned)
 }
 
 func (b collabLarkBinding) matchesDestination(chatID, rootID, mode string) bool {
-	return b.ChatID == chatID && b.inThread() == (mode != collabLarkChat) && (mode == collabLarkChat || b.RootID == rootID)
+	return collabport.LarkMatchesDestination(b.ChatID, b.RootID, b.Mode, chatID, rootID, mode)
 }
 
 // collabLarkBindingFor is the binding of a topic (chatID, rootID) of a topic group chat, or of an ordinary group
@@ -502,7 +363,7 @@ func (h *Manager) botCollabRoundtable(api botport.Client, set FeishuBotSettings,
 	// Cheap first, from the text alone: when this chat has no bound table, anything that
 	// cannot open one is not asked about the bot at all.
 	if !h.collabLarkHasChat(msg.ChatID) {
-		if _, _, ok := collabLarkCommand(collabLarkTrim(content.StripLeadingMentions(msg.Mentions, nil))); !ok {
+		if _, _, ok := collabport.LarkCommand(collabport.LarkTrim(content.StripLeadingMentions(msg.Mentions, nil))); !ok {
 			return false
 		}
 	}
@@ -510,9 +371,9 @@ func (h *Manager) botCollabRoundtable(api botport.Client, set FeishuBotSettings,
 	if !ok {
 		return false
 	}
-	topic, names, opening := collabLarkCommand(words)
-	kind, _, _ := collabLarkInterjection(words)
-	if !opening && kind == collabLarkTakeover && strings.HasPrefix(words, "/") {
+	topic, names, opening := collabport.LarkCommand(words)
+	kind, _, _ := collabport.LarkInterjection(words)
+	if !opening && kind == collabport.LarkKindTakeover && strings.HasPrefix(words, "/") {
 		return false
 	}
 	l := &h.collabLark
@@ -565,7 +426,7 @@ func (h *Manager) botCollabRoundtable(api botport.Client, set FeishuBotSettings,
 		if len(st.Requests) > collabLarkMaxRequests {
 			st.Requests = st.Requests[1:]
 		}
-	} else if mode == collabLarkChat && kind == collabLarkTakeover {
+	} else if mode == collabLarkChat && kind == collabport.LarkKindTakeover {
 		if g, err := eng.GetGroup(ctx, binding.GroupID); err != nil || g.ActiveRunID == "" {
 			return false
 		}
@@ -590,7 +451,7 @@ func (h *Manager) botCollabRoundtable(api botport.Client, set FeishuBotSettings,
 }
 
 // collabLarkInterject acts on the owner's words in a bound topic (#24839): stop, summary, ask, or a takeover.
-func (h *Manager) collabLarkInterject(ctx context.Context, eng *collab.Engine, binding collabLarkBinding, messageID, words string,
+func (h *Manager) collabLarkInterject(ctx context.Context, eng collabport.Engine, binding collabLarkBinding, messageID, words string,
 	lang i18n.Lang, note func(string)) {
 	group := binding.GroupID
 	g, err := eng.GetGroup(ctx, group)
@@ -604,9 +465,9 @@ func (h *Manager) collabLarkInterject(ctx context.Context, eng *collab.Engine, b
 		return
 	}
 	reason := i18n.T(lang, "hub-collab.lark_from_feishu")
-	kind, name, extra := collabLarkInterjection(words)
+	kind, name, extra := collabport.LarkInterjection(words)
 	switch kind {
-	case collabLarkStop:
+	case collabport.LarkKindStop:
 		if g.ActiveRunID == "" {
 			note(i18n.T(lang, "hub-collab.lark_nothing_running"))
 			return
@@ -617,7 +478,7 @@ func (h *Manager) collabLarkInterject(ctx context.Context, eng *collab.Engine, b
 			return
 		}
 		// EndRun emits the terminal receipt.
-	case collabLarkSummary:
+	case collabport.LarkKindSummary:
 		// Only the approved run's feedback window can issue a chair turn.
 		// A request during another turn must not cancel it or bypass approval.
 		run, err := eng.GetRun(ctx, binding.RunID)
@@ -643,15 +504,15 @@ func (h *Manager) collabLarkInterject(ctx context.Context, eng *collab.Engine, b
 			}
 			h.collabLarkPost(binding, "summary-failed:"+messageID, i18n.T(lang, "hub-collab.lark_summary_failed"))
 		})
-	case collabLarkAsk:
+	case collabport.LarkKindAsk:
 		members, err := eng.ListMembers(ctx, group)
 		if err != nil {
 			note(i18n.T(lang, "hub-collab.unavailable"))
 			return
 		}
-		m, ok := collabLarkFind(members, name)
+		m, ok := collabport.LarkFind(members, name)
 		run, err := eng.GetRun(ctx, binding.RunID)
-		if !ok || err != nil || m.ParticipantID != run.Policy.ChairID && !slices.Contains(run.Policy.ParticipantOrder, m.ParticipantID) {
+		if !ok || err != nil || !collabport.LarkMemberCanBeAsked(run.Policy.ChairID, run.Policy.ParticipantOrder, m) {
 			note(i18n.T(lang, "hub-collab.lark_unknown_members"))
 			return
 		}
@@ -709,18 +570,18 @@ func (h *Manager) collabLarkInterject(ctx context.Context, eng *collab.Engine, b
 
 // Reuse the existing group's history only when its endpoints still match the
 // template approved by the owner. A replaced template or pairing starts fresh.
-func (h *Manager) collabLarkGroup(ctx context.Context, eng *collab.Engine, template collabwire.GroupID, req collabLarkRequest) (collabwire.GroupID, bool, error) {
+func (h *Manager) collabLarkGroup(ctx context.Context, eng collabport.Engine, template collabwire.GroupID, req collabLarkRequest) (collabwire.GroupID, bool, error) {
 	if b, ok := h.collabLarkBindingFor(req.ChatID, req.RootID, req.Mode); ok {
 		// A topic with an active table stays reserved even when the requested
 		// roster changes. Only ordinary chats can replace their own active run.
 		g, err := eng.GetGroup(ctx, b.GroupID)
-		if err != nil && !errors.Is(err, collab.ErrNotFound) {
+		if err != nil && !errors.Is(err, collabport.ErrNotFound) {
 			return "", false, err
 		}
 		if g.ActiveRunID != "" && (req.Mode != collabLarkChat || !b.owns(g.ActiveRunID)) {
-			return "", false, collab.ErrInvalidTransition
+			return "", false, collabport.ErrInvalidTransition
 		}
-		if members, err := collabLarkSeats(ctx, eng, b.GroupID); err == nil && b.Pair == req.Pair && collabLarkRoster(members) == req.Roster {
+		if members, err := collabport.LarkSeats(ctx, eng, b.GroupID); err == nil && b.Pair == req.Pair && collabport.LarkRoster(members) == req.Roster {
 			if g.ActiveRunID != "" {
 				if _, _, err := eng.EndRun(ctx, b.GroupID, g.ActiveRunID, collabOwnerID, i18n.T(h.userLang(), "hub-collab.lark_from_feishu")); err != nil {
 					return "", false, err
@@ -729,9 +590,9 @@ func (h *Manager) collabLarkGroup(ctx context.Context, eng *collab.Engine, templ
 			return b.GroupID, false, nil
 		}
 	}
-	seats, err := collabLarkSeats(ctx, eng, template)
+	seats, err := collabport.LarkSeats(ctx, eng, template)
 	if err != nil {
-		if errors.Is(err, collab.ErrNotFound) {
+		if errors.Is(err, collabport.ErrNotFound) {
 			err = errCollabLarkTemplate
 		}
 		return "", false, err
@@ -740,16 +601,9 @@ func (h *Manager) collabLarkGroup(ctx context.Context, eng *collab.Engine, templ
 	if err != nil {
 		return "", false, err
 	}
-	seats = req.selected(seats)
-	members := make([]collabwire.AddMemberRequest, 0, len(seats)+1)
-	members = append(members, collabwire.AddMemberRequest{ParticipantID: collabOwnerID, DisplayName: h.collabOwnerName(),
-		Kind: collabwire.ParticipantKindHuman, Role: collabwire.GroupMemberRoleOwner,
-		Binding: collabwire.ParticipantBinding{EndpointKind: collabwire.BindingEndpointKindHumanDevice}})
-	for _, m := range seats {
-		members = append(members, collabwire.AddMemberRequest{ParticipantID: m.ParticipantID, DisplayName: m.DisplayName,
-			Avatar: m.Avatar, Kind: m.Kind, Role: m.Role, Binding: m.Binding})
-	}
-	if collabLarkRoster(seats) != req.Roster {
+	seats = collabport.LarkSelectedSeats(req.Chair, req.Order, seats)
+	members := collabport.LarkAddMemberRequests(collabOwnerID, h.collabOwnerName(), seats)
+	if collabport.LarkRoster(seats) != req.Roster {
 		return "", false, errCollabLarkTemplate
 	}
 	name := cutUTF8("Feishu · "+req.Topic, 120)

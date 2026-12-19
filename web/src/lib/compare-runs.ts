@@ -222,7 +222,7 @@ export function groupOfSession(s: Session): CompareGroup | undefined {
   return groupsNow().find((g) => g.mid === s.machine_id && g.runs.some((r) => runSession(r, g.mid, one) === s));
 }
 
-/** The chat menu's item for a run (views/chat/ChatView.tsx loads this file after the first screen, so its words are here). */
+/** The chat menu's item for a run (views/shell/chat/ChatView.tsx loads this file after the first screen, so its words are here). */
 export function compareMenu(s: Session): { id: string; label: string } | undefined {
   const g = groupOfSession(s);
   return g && { id: g.id, label: t("compare-runs.title") };

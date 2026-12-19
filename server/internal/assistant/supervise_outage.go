@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -534,10 +535,7 @@ func absorbPendingOutageSiblingLocked(b *superviseBook, held superviseSignal) (s
 }
 
 func signalNotBeforePending(g superviseSignal, now time.Time) bool {
-	if g.Kind == sigOutageRecovery {
-		return g.NotBefore.After(now)
-	}
-	return g.NotBefore.After(now.Add(time.Second))
+	return g.hold.Pending(now) || supervisequeue.Holds(g.NotBefore, now, g.Kind == sigOutageRecovery)
 }
 
 // outageHoldStillValid verifies that a held sigOutageRecovery signal still describes an open,

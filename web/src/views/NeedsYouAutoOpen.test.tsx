@@ -9,8 +9,8 @@ import { requestDirectWaiting, takeDirectWaitingRequest } from "../lib/direct-wa
 import { needsYouAutoOpen, setNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { PersonaRow } from "./SidebarRows";
-import { SidebarRail } from "./SidebarRail";
+import { PersonaRow } from "./shell/navigation/SidebarRows";
+import { SidebarRail } from "./shell/navigation/SidebarRail";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;

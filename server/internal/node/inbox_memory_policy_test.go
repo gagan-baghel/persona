@@ -568,7 +568,6 @@ func TestInboxBuiltinAgyDeniesSharedMemoryWithoutApprovalCard(t *testing.T) {
 			t.Errorf("OriginInbox built-in agy context leaked %q:\n%s", forbidden, sendCtx)
 		}
 	}
-
 	// inbox_policy.deny_read_paths must include shared memory directory so companion denies writes before asking node.
 	policyMap, _ := startP["inbox_policy"].(map[string]any)
 	rawDeny, _ := policyMap["deny_read_paths"].([]any)
@@ -582,23 +581,17 @@ func TestInboxBuiltinAgyDeniesSharedMemoryWithoutApprovalCard(t *testing.T) {
 	if !slices.Contains(denyPaths, wantMemPat) {
 		t.Errorf("inbox_policy.deny_read_paths missing shared memory pattern %q; got %v", wantMemPat, denyPaths)
 	}
-
 	// Node-side runtimeAsk defense-in-depth: write_to_file / edit_file targeting shared memory must return Allow=false
 	// immediately with 0 approval cards popped to hub.
-	var asked int
+	hub.mu.Lock()
 	prevAnswer := hub.answer
 	hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
-		if method == "interaction.create" {
-			mu.Lock()
-			asked++
-			mu.Unlock()
-			return proto.Resolution{Allow: proto.Bool(false)}, nil, true
-		}
 		if prevAnswer != nil {
 			return prevAnswer(method, params)
 		}
 		return nil, nil, false
 	}
+	hub.mu.Unlock()
 	for _, tool := range []struct {
 		name  string
 		input map[string]any
@@ -629,9 +622,9 @@ func TestInboxBuiltinAgyDeniesSharedMemoryWithoutApprovalCard(t *testing.T) {
 			t.Errorf("runtimeAsk %s message = %q, want kb_update guidance", tool.name, res.Message)
 		}
 	}
-	mu.Lock()
-	askedCount := asked
-	mu.Unlock()
+	hub.mu.Lock()
+	askedCount := len(hub.asked)
+	hub.mu.Unlock()
 	if askedCount != 0 {
 		t.Fatalf("OriginInbox built-in agy memory write popped %d approval card(s), want 0", askedCount)
 	}

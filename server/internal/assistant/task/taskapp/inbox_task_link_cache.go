@@ -2,12 +2,14 @@ package taskapp
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
 type inboxTaskLinkFields struct {
 	source, title, preview, context, url, thread string
+	prs                                          string // the PRs the item is about, one per line
 }
 
 // InboxTaskLinkInputs holds the item fields that determine its parsed refs.
@@ -24,6 +26,13 @@ func NewInboxTaskLinkInputs(source, title, preview, context, url, thread string,
 	}
 }
 
+// About records the PRs the item is about (InboxItemPRs): an item about PRs matches a task by them alone, never by an
+// issue or number its text names.
+func (in InboxTaskLinkInputs) About(prs []string) InboxTaskLinkInputs {
+	in.fields.prs = strings.Join(prs, "\n")
+	return in
+}
+
 func (in InboxTaskLinkInputs) scope() (repo string, number uint64) {
 	number = InboxItemNumber(in.fields.source, in.fields.thread)
 	if number != 0 {
@@ -38,7 +47,16 @@ func (in InboxTaskLinkInputs) scope() (repo string, number uint64) {
 
 func (in InboxTaskLinkInputs) matchItem(repo string, number uint64) MatchItem {
 	f := in.fields
-	return NewMatchItem(f.title+" "+f.preview+" "+f.context+" "+f.url, repo, number, f.url)
+	if f.prs == "" {
+		return NewMatchItem(f.title+" "+f.preview+" "+f.context+" "+f.url, repo, number, f.url)
+	}
+	item := NewMatchItem("", repo, number, f.url)
+	item.prs = nil
+	for _, pr := range strings.Split(f.prs, "\n") {
+		ref, _ := InboxLinkRef(pr)
+		item.prs = append(item.prs, ref)
+	}
+	return item
 }
 
 // MatchItem parses a one-off item snapshot for matching.

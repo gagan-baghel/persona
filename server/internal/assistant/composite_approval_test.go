@@ -403,7 +403,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 		if len(audits) != 1 {
 			t.Fatalf("audit rows = %d, want 1", len(audits))
 		}
-		var letThrough map[string]string
+		var letThrough map[string]any
 		if err := json.Unmarshal(audits[0].LetThrough, &letThrough); err != nil {
 			t.Fatalf("unmarshal LetThrough: %v", err)
 		}
@@ -419,7 +419,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 		if letThrough["outcome"] != "sent" {
 			t.Errorf("LetThrough.outcome = %q, want sent", letThrough["outcome"])
 		}
-		if !strings.HasPrefix(letThrough["authorization_id"], "cos_") {
+		if authID, _ := letThrough["authorization_id"].(string); !strings.HasPrefix(authID, "cos_") {
 			t.Errorf("LetThrough.authorization_id = %q, want cos_ prefix", letThrough["authorization_id"])
 		}
 		var targetMeta map[string]string

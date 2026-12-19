@@ -1076,7 +1076,8 @@ private struct AttachNoAccess: View {
 /// with a warm `UIHostingController` so opening or closing + does not dim or re-layout the conversation underneath (#6235).
 struct AttachSheetHost: ViewModifier {
     let panel: AttachPanel
-    @Binding var caption: String
+    /// Deferred binding builder so closed sheets never evaluate `Binding(get:set:)` in outer `Composer.body` (#32101).
+    let makeCaption: () -> Binding<String>
     var photoRoom: Int
     var videoRoom: Int
     var camera: (() -> Void)?
@@ -1087,9 +1088,43 @@ struct AttachSheetHost: ViewModifier {
     var reference: (AttachContextAction) -> Void
     var finish: (AttachOutcome) -> Void
 
+    init(panel: AttachPanel, caption: Binding<String>, photoRoom: Int, videoRoom: Int,
+         camera: (() -> Void)? = nil, scan: (() -> Void)? = nil, files: @escaping () -> Void,
+         placement: UIPlacementProjection? = nil, allPhotos: @escaping () -> Void,
+         reference: @escaping (AttachContextAction) -> Void, finish: @escaping (AttachOutcome) -> Void) {
+        self.panel = panel
+        self.makeCaption = { caption }
+        self.photoRoom = photoRoom
+        self.videoRoom = videoRoom
+        self.camera = camera
+        self.scan = scan
+        self.files = files
+        self.placement = placement
+        self.allPhotos = allPhotos
+        self.reference = reference
+        self.finish = finish
+    }
+
+    init(panel: AttachPanel, makeCaption: @escaping () -> Binding<String>, photoRoom: Int, videoRoom: Int,
+         camera: (() -> Void)? = nil, scan: (() -> Void)? = nil, files: @escaping () -> Void,
+         placement: UIPlacementProjection? = nil, allPhotos: @escaping () -> Void,
+         reference: @escaping (AttachContextAction) -> Void, finish: @escaping (AttachOutcome) -> Void) {
+        self.panel = panel
+        self.makeCaption = makeCaption
+        self.photoRoom = photoRoom
+        self.videoRoom = videoRoom
+        self.camera = camera
+        self.scan = scan
+        self.files = files
+        self.placement = placement
+        self.allPhotos = allPhotos
+        self.reference = reference
+        self.finish = finish
+    }
+
     func body(content: Content) -> some View {
         content.background {
-            AttachSheetBridge(panel: panel, caption: $caption, photoRoom: photoRoom, videoRoom: videoRoom,
+            AttachSheetBridge(panel: panel, makeCaption: makeCaption, photoRoom: photoRoom, videoRoom: videoRoom,
                               camera: camera, scan: scan, files: files, placement: placement, allPhotos: allPhotos,
                               reference: reference, finish: finish)
         }
@@ -1099,7 +1134,7 @@ struct AttachSheetHost: ViewModifier {
 /// Reads `panel.shown` in a leaf view (`P5`) so opening or closing the sheet does not re-evaluate the chat page.
 private struct AttachSheetBridge: View {
     let panel: AttachPanel
-    @Binding var caption: String
+    let makeCaption: () -> Binding<String>
     var photoRoom: Int
     var videoRoom: Int
     var camera: (() -> Void)?
@@ -1111,7 +1146,8 @@ private struct AttachSheetBridge: View {
     var finish: (AttachOutcome) -> Void
 
     var body: some View {
-        AttachSheetPresenter(shown: panel.shown, panel: panel, caption: $caption, photoRoom: photoRoom,
+        let shown = panel.shown
+        AttachSheetPresenter(shown: shown, panel: panel, caption: shown ? makeCaption() : .constant(""), photoRoom: photoRoom,
                              videoRoom: videoRoom, camera: camera, scan: scan, files: files, placement: placement, allPhotos: allPhotos,
                              reference: reference, finish: finish)
             .frame(width: Theme.Space.flush, height: Theme.Space.flush)

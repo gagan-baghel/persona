@@ -2,7 +2,8 @@
 #
 # Stages: dev (still being built), beta (built, being tried), stable (shipped; the switch stays for at least one
 # stable release so people can turn it off), deprecated (going away), removed (the switch is gone; its id is never
-# reused). Nothing reads this file yet: registering a switch here changes no behavior.
+# reused). Nothing reads this file yet: registering a switch here changes no behavior. How channels turn stages on:
+# docs/architecture/feature-channels.md.
 #
 # Fields (scripts/ci/feature_registry.py checks them):
 #   id            stable id; existing switches keep their stored field name
@@ -11,15 +12,25 @@
 #   audience      assistant (everyday wording) | agents (for people working with coding Agents)
 #   scope         manager (one choice per manager, shared by its devices) | device (one choice per browser or phone)
 #   clients       where the feature shows: server (no app screen), web, ios
-#   stored        where an explicit choice is saved today: {field: <manager setting>} or {local: <browser or device key>}
+#   stored        where an explicit choice is saved today: {field: <manager setting>}, {setting: <manager settings key
+#                 outside the assistant settings, decided outside the channel for now>} or {local: <browser or device
+#                 key>}
 #   lock          a value that wins over every choice: {manager_json: <key>} or {env: <PERSONA_ variable>}
 #   file_default  a manager.json value used only while nobody has chosen: {manager_json: <key>}
 #   requires      {features: [ids], modules: [module ids]} that must be on
-#   kind          additive | replaces (changes a familiar screen or action)
+#   kind          replaces: changes a familiar workflow, gesture, navigation, page or default view (the list in
+#                 docs/design/PRINCIPLES.md, "Reversible rollout"); when it reaches stable, an existing manager that
+#                 never chose keeps the previous behavior and Labs offers the new one. additive: only adds something
+#                 whose entry points start hidden, so it turns on with the channel. Unset counts as replaces.
 #   cost          none | model (turning it on makes model calls)
 #   data_when_off keep_readonly | no_data
 #   beta_since    date the feature reached beta (trials still in beta when this file began: the day they were added)
 #   stable_since  {date, release}: when it reached stable and the first stable release that carried it
+#   labs_window   optional discovery display window for a Labs trial: {owner, labs_until, settings_target}. It only
+#                 decides where the entry is presented: in Labs before labs_until, then settled into the named advanced
+#                 settings target on and after labs_until. It is decoupled from the release stage and never changes
+#                 effective, source or an explicit on/off/unset choice. labs_until is a calendar date (YYYY-MM-DD) and
+#                 settings_target is a dotted named destination such as agents.highlights.
 #   refs          issues and pull requests about it
 #   removed       {graduated: whether it stayed on, ledger: [server/internal/upgrade retirement ids]}
 schema_version: 1
@@ -33,6 +44,10 @@ features:
     clients: [web]
     stored: {field: sidebar_keep_place}
     beta_since: 2026-12-17
+    labs_window:
+      owner: web
+      labs_until: 2026-12-31
+      settings_target: appearance.sidebar-keep-place
     refs: [21604, 24346]
   - id: verify_drawer
     summary: A redesigned To verify drawer with a summary and deliverables.
@@ -133,9 +148,21 @@ features:
     audience: assistant
     scope: manager
     clients: [web]
+    cost: model
     stored: {field: timeline_highlights}
     beta_since: 2026-12-17
     refs: [18813, 18858]
+  - id: hide_background_unread
+    summary: Fold finished background runs in Agents Unread while keeping handoffs visible.
+    stage: dev
+    audience: agents
+    scope: manager
+    clients: [server, web]
+    kind: replaces
+    cost: none
+    data_when_off: no_data
+    stored: {setting: agents.hide_background_unread}
+    refs: [34961]
   - id: agents_highlights
     summary: A Highlights tab in the Agents list ranked by what needs you.
     stage: beta
@@ -144,6 +171,10 @@ features:
     clients: [web, ios]
     stored: {field: agents_highlights}
     beta_since: 2026-12-17
+    labs_window:
+      owner: agents
+      labs_until: 2026-12-31
+      settings_target: agents.highlights
     refs: [18803, 18854]
   - id: collaboration_roles
     summary: Collaboration roles and compact handoffs between them.
@@ -151,6 +182,7 @@ features:
     audience: agents
     scope: manager
     clients: [web, ios]
+    cost: model
     stored: {field: collaboration_roles}
     beta_since: 2026-12-17
     refs: [26447, 26799]
@@ -197,6 +229,7 @@ features:
     scope: manager
     clients: [web]
     stored: {field: health_strength_atlas}
+    requires: {modules: [health]}
     beta_since: 2026-12-17
     refs: [31013]
   - id: sidebar_derived_nav
@@ -338,6 +371,7 @@ features:
     audience: assistant
     scope: manager
     clients: [web]
+    cost: model
     stored: {field: memory_dreaming}
     file_default: {manager_json: assistant.memory_dreaming}
     beta_since: 2026-12-17

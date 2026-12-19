@@ -150,9 +150,9 @@ func TestWriteLaunchPolicyKeptAcrossConnections(t *testing.T) {
 	}
 	between := &assistantProc{id: "between", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})}
 	k.mu.Lock()
-	k.procs["between"] = between
+	k.sessions.Set("between", between)
 	k.mu.Unlock()
-	k.forget(between) // exited between the two connections
+	k.forget(between, false) // exited between the two connections
 
 	if got := before.launchWritePolicy(context.Background(), "ended-before", modelExecution{IsMain: true}); !got.Equal(enforced) {
 		t.Fatalf("a start still under way on the old connection lost the kept boundary: %+v", got)

@@ -390,18 +390,20 @@ func (s *Component) RelayBackgroundModel(ctx context.Context, machine, sid strin
 	s.relayDefaultModel(ctx, machine, sid, PurposeSupervise, params)
 }
 
-// relayDefaultModel puts what purpose runs on (defaultBinding: its binding, its execution pool's candidate or a role
-// fallback) into params, a message the hub relays to conversation sid on machine, which has no pick. params are left as
-// they are, and the conversation goes on with what it ran last, when the hub has no row for it yet or can't resolve the
-// purpose, and when the default is an external adapter, another kind of agent, out of the managed private profile the
-// conversation runs in (defaultLeaves, as for a message the owner types: the node would refuse it) or, for the main
-// chat, a runtime adapter's. A runtime adapter's session only takes its own launcher's model and effort.
+// relayDefaultModel puts what purpose runs on (its Default: its binding, its execution pool's candidate or a role
+// fallback, resolved once for the checks and the apply) into params, a message the hub relays to conversation sid on
+// machine, which has no pick. params are left as they are, and the conversation goes on with what it ran last, when the
+// hub has no row for it yet or can't resolve the purpose, and when the default is an external adapter, another kind of
+// agent, out of the managed private profile the conversation runs in (defaultLeaves, as for a message the owner types:
+// the node would refuse it) or, for the main chat, a runtime adapter's. A runtime adapter's session only takes its own
+// launcher's model and effort.
 func (s *Component) relayDefaultModel(ctx context.Context, machine, sid, purpose string, params map[string]any) {
 	c, known := s.host.Session(ctx, machine, sid)
 	if !known {
 		return
 	}
-	b, err := s.defaultBinding(ctx, purpose)
+	def := s.DefaultOf(purpose)
+	b, err := def.resolve(ctx)
 	if err != nil {
 		s.host.Logf("[%s] %s: the relay model of %s: %v; it keeps what it ran last", machine, textfmt.Short(sid), purpose, err)
 		return
@@ -419,12 +421,9 @@ func (s *Component) relayDefaultModel(ctx context.Context, machine, sid, purpose
 		return // the adapter check reads the machine's launchers: the supervisor follows its model when they can't be read
 	}
 	p := maps.Clone(params)
-	if err := preservePermissionMode(p, func() error { return s.ApplyModel(ctx, purpose, p) }); err != nil {
+	if err := preservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
 		s.host.Logf("[%s] %s: the relay model of %s: %v; it keeps what it ran last", machine, textfmt.Short(sid), purpose, err)
 		return
-	}
-	if p["launcher"] != target {
-		return // the default moved between the check and ApplyModel (a health result, the pool's candidate): checked next time
 	}
 	maps.Copy(params, p)
 }

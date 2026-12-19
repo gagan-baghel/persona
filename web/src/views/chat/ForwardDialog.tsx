@@ -6,12 +6,12 @@
 // from and goes; nothing is sent until the user sends there. New agent opens New agent with the forward over its first
 // message. The lists are the sessions this page holds, read once as it opens: nothing is fetched for them.
 // Several at once (#3838): opened for one message of a chat that can pick, its first row is Select messages…, which closes
-// it and starts picking there with that message picked (lib/message-pick.ts, views/chat/Picking.tsx: they come with this
+// it and starts picking there with that message picked (lib/message-pick.ts, views/shell/chat/Picking.tsx: they come with this
 // dialog, so the chat draws them at once); opened for the picked ones, it shows them as
 // one card, and each goes as a block of its own, in the chat's order, each cut at its share (forward-block.ts forwardLimit).
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
-import { useCanPickMessages } from "./message-action-model";
+import { useCanPickMessages } from "../shell/chat/message-action-model";
 import { errorText, fullItem, imageURL } from "../../lib/api";
 import { fetchWithAuth } from "../../lib/url-sign";
 import { imagePayload, MAX_IMAGE } from "../../lib/attachments";
@@ -58,7 +58,7 @@ import { personaTargetGroups } from "./forward-persona-targets";
 import { projectSidebarConversations } from "../sidebar-placements";
 import { ForwardBar } from "./ForwardBar";
 import { ForwardGroupBar } from "./ForwardGroup";
-import { startPick } from "./Picking";
+import { startPick } from "../shell/chat/Picking";
 import { readPhoto } from "./queue-restore";
 
 type Target = { kind: "persona" } | { kind: "new" } | { kind: "session"; s: Session };
@@ -156,7 +156,7 @@ function deliver(target: Target, refs: ContextRef[], images: DraftImage[], lost:
   }
   if (target.kind === "persona") {
     const a = getState().assistant;
-    // no main conversation yet: the new one's box (views/PersonaAssistant.tsx Starter)
+    // no main conversation yet: the new one's box (views/shell/overlays/PersonaAssistant.tsx Starter)
     place(a?.main ? `${a.machine_id}/${a.main}` : "persona-new", routed(forwardRoute(from)), images, lost);
     navigate({ name: "persona" });
     return;

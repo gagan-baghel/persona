@@ -174,6 +174,49 @@ func TestChangedReadingStartsNewStretch(t *testing.T) {
 	}
 }
 
+// A watch that never produced an observation (the review carries no watch_observation at all)
+// still raises the parkAt-clock max_wait incident once the bound passes. This is the F1 regression:
+// the guard used to drop the watch at the nil observation gate and stay silent until until.
+func TestMaxWaitFiresWithoutAnyObservation(t *testing.T) {
+	now := time.Now().UTC()
+	parkAt := now.Add(-5 * time.Hour)
+	st := newStallStore()
+	seedSettings(t, st, map[string]any{
+		"watch_stall_escalate_minutes": 1,
+		"watch_stall_after_minutes":    0,
+	})
+	seedParkedWatch(t, st, "todo_noobs", parkSpec{
+		parkAt: parkAt, until: now.Add(12 * time.Hour),
+		maxWaitS: 4 * 3600, noObservation: true,
+	}, "conv_lead")
+
+	sweepUntil(t, st, func(l map[string]ledgerIncident) bool {
+		return l["todo_noobs"].Cause == "watch_max_wait"
+	})
+	inc := ledger(t, st)["todo_noobs"]
+	if !strings.Contains(inc.Detail, "maximum wait") {
+		t.Fatalf("detail lacks bound explanation: %q", inc.Detail)
+	}
+	if strings.Contains(inc.Detail, "Latest reading") {
+		t.Fatalf("detail must not invent a reading: %q", inc.Detail)
+	}
+
+	// Before the bound the same unobserved watch stays silent.
+	early := newStallStore()
+	seedSettings(t, early, map[string]any{
+		"watch_max_wait_minutes":    30,
+		"watch_stall_after_minutes": 0,
+	})
+	seedParkedWatch(t, early, "todo_early", parkSpec{
+		parkAt: now.Add(-29 * time.Minute), until: now.Add(12 * time.Hour),
+		noObservation: true,
+	}, "conv_lead")
+	sweepOnce(t, early)
+	if l := ledger(t, early); len(l) != 0 {
+		t.Fatalf("unobserved watch fired max_wait before the bound: %s", mustJSON(t, l))
+	}
+}
+
 // Setting default 30m drives detection when the watch omits its own bounds; 0 disables unchanged.
 func TestSettingDefaultDrivesDetection(t *testing.T) {
 	now := time.Now().UTC()

@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { relationalStore } from '@kit.ArkData';
 import { isHubStateKey } from '../core/StorageOwnership';
+import { feedMemoryCacheFor, purgeFeedMemoryCacheForHub } from '../core/FeedCacheSync';
 
 export interface UniqueLocalKey {
   prefix:string;
@@ -85,12 +86,38 @@ export class LocalStore {
     });
   }
   async remove(key: string, expectedEpoch: number = this.keyEpoch(key), expectedValue?: string): Promise<void> {
-    if (!this.store) return;
+    if (!this.store) {
+      if (key.startsWith('transcript:') && expectedValue === undefined) {
+        feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+      }
+      return;
+    }
     const store = this.store, epoch = expectedEpoch;
     await this.queue(async () => {
-      if (epoch !== this.keyEpoch(key)) return;
-      if (expectedValue === undefined) await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
-      else if (!this.retiredKey(key)) await store.executeSql('DELETE FROM client_state WHERE key = ? AND value = ?', [key, expectedValue]);
+      if (epoch !== this.keyEpoch(key)) {
+        if (key.startsWith('transcript:')) {
+          feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+        }
+        return;
+      }
+      if (expectedValue === undefined) {
+        await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
+        if (key.startsWith('transcript:')) {
+          feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+        }
+      } else if (!this.retiredKey(key)) {
+        await store.executeSql('DELETE FROM client_state WHERE key = ? AND value = ?', [key, expectedValue]);
+        if (key.startsWith('transcript:')) {
+          const check = await store.querySql('SELECT value FROM client_state WHERE key = ?', [key]);
+          try {
+            if (!check.goToFirstRow()) {
+              feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+            }
+          } finally {
+            check.close();
+          }
+        }
+      }
     });
   }
   async keys(prefix?:string, valueContains:string = ''): Promise<string[]> {
@@ -105,6 +132,7 @@ export class LocalStore {
   }
   async purgeHub(hub: string): Promise<void> {
     if (!hub) return;
+    purgeFeedMemoryCacheForHub(this as Object, hub);
     let hubs = LocalStore.retired.get(this.name);
     if (!hubs) { hubs = new Set(); LocalStore.retired.set(this.name, hubs); }
     hubs.add(hub);

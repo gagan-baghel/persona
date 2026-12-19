@@ -392,6 +392,11 @@ func (s *Service) extensionRows(ctx context.Context, list []listedTodo, p todoPr
 		default:
 			t.DecisionLater = nil
 			t.EffectiveDirectionID, t.EffectiveDirectionName = "", "" // extensions never receive the owner's direction topology
+			if t.Ask != nil {
+				ask := *t.Ask            // copy: Ask is a pointer into the shared read snapshot
+				ask.AskConversation = "" // web-only home hint; extensions keep the ask itself, not the owner's session id
+				t.Ask = &ask
+			}
 			out = append(out, t)
 		}
 	}
@@ -470,8 +475,7 @@ func (s *Service) todoScopedWith(fn http.HandlerFunc, allowed func(http.Response
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(RoleHeader) == roleExtension {
 			ctx, id := r.Context(), r.PathValue("id")
-			if err := s.ensureTodosLoaded(ctx); err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			if !s.todosReadable(ctx, w) {
 				return
 			}
 			s.todos.mu.RLock()

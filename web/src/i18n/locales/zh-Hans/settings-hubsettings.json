@@ -235,6 +235,8 @@
   "upgrade_confirm_clients_title": "升级后，以下设备需要更新 App",
   "upgrade_confirm_clients_lead": "新版 Persona 服务器将不再支持这些旧版 App，建议先更新 App，再升级服务器。",
   "upgrade_confirm_clients_consequence": "如果现在升级 Persona 服务器，这些设备需要更新 App 后才能继续使用。",
+  "upgrade_confirm_self_lockout_title": "当前正在操作的设备将在升级后断开",
+  "upgrade_confirm_self_lockout_body": "你当前使用的浏览器或设备在 Persona 服务器升级后将立即断开连接，且无法在此页面回滚。请先更新当前设备，或确认已备好其他恢复手段后再继续。",
   "upgrade_confirm_update_apps_first": "先更新 App",
   "upgrade_confirm_proceed": "仍要升级服务器",
   "upgrade_confirm_loading_details": "正在获取受影响设备详情…",

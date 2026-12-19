@@ -14,6 +14,7 @@ import { isInterruptNotice, type ChatLine, type OpenRecap, type UserMessage } fr
 import { quotaLimitLabel } from "../../lib/usage-limit";
 import { sourceLabel } from "../../lib/message-source";
 import type { Item } from "../../lib/types";
+import type { LatestPlan } from "./latest-plan";
 import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { Button, cx, Dialog } from "../../ui/atoms";
 import { ErrorDetailsText, ErrorNotice } from "../../ui/ErrorNotice";
@@ -71,6 +72,8 @@ export interface LineProps {
   dockTurnClock?: boolean;
   /** Semantic stage label for a live foreground turn summary. */
   liveLabel?: string;
+  /** Only the chat's last exchange: the chat's newest plan, the pill's (SegmentView `plan`). */
+  plan?: LatestPlan;
 }
 
 export const ChatLineView = memo(function ChatLineView(props: LineProps) {
@@ -83,10 +86,12 @@ export const ChatLineView = memo(function ChatLineView(props: LineProps) {
   return props.bare ? body : <div className="contents" data-line={props.line.id}>{body}</div>;
 });
 
-function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, renderTraceInput, busy, retryEmpty, dockTurnClock, liveLabel }: LineProps) {
+function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, renderTraceInput, busy, retryEmpty, dockTurnClock, liveLabel, plan }: LineProps) {
   switch (line.kind) {
     case "supervision":
       return <SupervisionLine line={line} mid={mid} sid={sid} launcher={launcher} streaming={streaming} expandFold={expandFold} assistant={assistant} trace={trace} dockTurnClock={dockTurnClock} liveLabel={liveLabel} />;
+    case "background_fold":
+      return null;
     case "segment":
       return (
         <SegmentView
@@ -107,6 +112,7 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
           )}
           dockTurnClock={dockTurnClock}
           liveLabel={line.live ? liveLabel : undefined}
+          plan={plan}
         />
       );
     case "notice":

@@ -49,7 +49,7 @@ func TestUsageBackfillScan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lim := &readLimiter{rate: 1 << 30, start: time.Now()}
+	lim := &readLimiter{Rate: 1 << 30, Start: time.Now()}
 	buckets, err := n.backfillScan(context.Background(), n.backfillFiles(context.Background(), since, lim), nil, since, before, lim)
 	if err != nil {
 		t.Fatal(err)
@@ -92,9 +92,9 @@ func TestBackfillChunks(t *testing.T) {
 
 // The limiter keeps the reads to its rate, and a connection that ends stops the wait.
 func TestBackfillReadLimiter(t *testing.T) {
-	l := &readLimiter{rate: 1 << 20, start: time.Now()}
+	l := &readLimiter{Rate: 1 << 20, Start: time.Now()}
 	started := time.Now()
-	if err := l.wait(context.Background(), 200<<10); err != nil { // 0.2 MB at 1 MB a second
+	if err := l.Wait(context.Background(), 200<<10); err != nil { // 0.2 MB at 1 MB a second
 		t.Fatal(err)
 	}
 	if took := time.Since(started); took < 150*time.Millisecond {
@@ -102,7 +102,7 @@ func TestBackfillReadLimiter(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := l.wait(ctx, 10<<20); err == nil {
+	if err := l.Wait(ctx, 10<<20); err == nil {
 		t.Fatal("waited past the connection's end")
 	}
 }
@@ -150,7 +150,7 @@ func TestUsageBackfillWeeks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lim := &readLimiter{rate: 1 << 30, start: time.Now()}
+	lim := &readLimiter{Rate: 1 << 30, Start: time.Now()}
 	listed := n.backfillFiles(context.Background(), w1.Add(-backfillSlice), lim)
 	if start := backfillStart(listed, nil, w1.Add(-backfillSlice)); !start.Equal(w1.Add(time.Hour)) {
 		t.Fatalf("the weeks start at %v, want the first line's hour %v", start, w1.Add(time.Hour))
@@ -170,10 +170,10 @@ func TestUsageBackfillWeeks(t *testing.T) {
 
 	// The first week's read of the long file stopped soon after the week's end.
 	f := testUsagePath(t, filepath.Join(project, "s1.jsonl"))
-	st := f.st
+	st := f.Stat
 	m := newUsageMeter()
-	m.step, m.until, m.seen = 3600, w2, map[uint64]struct{}{}
-	read, err := m.scanSlice(context.Background(), f, w1, w2, lim)
+	m.Step, m.Until, m.Seen = 3600, w2, map[uint64]struct{}{}
+	read, err := m.ScanSlice(context.Background(), f, w1, w2, lim)
 	if err != nil || read >= st.Size()/2 || read == 0 {
 		t.Fatalf("read %d of %d bytes for the first week (%v)", read, st.Size(), err)
 	}
@@ -193,7 +193,7 @@ func TestBackfillStartAndOverlap(t *testing.T) {
 			t.Fatal(err)
 		}
 		st, _ := os.Stat(p)
-		return backfillFile{usagePath: usagePath{p, st, usagemeterlocal.Claude{}}, first: firstTime([]byte(body))}
+		return backfillFile{Path: usagePath{Path: p, Stat: st, Source: usagemeterlocal.Claude{}}, First: firstTime([]byte(body))}
 	}
 	a := mk("a.jsonl", claudeReply(time.Date(2026, 10, 3, 9, 30, 0, 0, time.UTC), "a", "m", 0, 0, 1, 1), time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))
 	b := mk("b.jsonl", claudeReply(time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC), "b", "m", 0, 0, 1, 1), time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC))
@@ -211,16 +211,16 @@ func TestBackfillStartAndOverlap(t *testing.T) {
 		s := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 		return s, s.Add(backfillSlice)
 	}
-	if s, e := week(2026, 9, 1); a.overlaps(s, e) { // before its first line
+	if s, e := week(2026, 9, 1); a.Overlaps(s, e) { // before its first line
 		t.Fatal("a file read for a week before it began")
 	}
-	if s, e := week(2026, 10, 1); !a.overlaps(s, e) {
+	if s, e := week(2026, 10, 1); !a.Overlaps(s, e) {
 		t.Fatal("a file not read for the week it began in")
 	}
-	if s, e := week(2026, 10, 10); a.overlaps(s, e) { // after its last change
+	if s, e := week(2026, 10, 10); a.Overlaps(s, e) { // after its last change
 		t.Fatal("a file read for a week after it last changed")
 	}
-	if s, e := week(2026, 10, 10); !none.overlaps(s, e) {
+	if s, e := week(2026, 10, 10); !none.Overlaps(s, e) {
 		t.Fatal("a file of unknown start not read")
 	}
 }
@@ -229,18 +229,18 @@ func TestBackfillStartAndOverlap(t *testing.T) {
 // not answer for or one that is done left out; from the earliest start to the latest end.
 func TestBackfillPlan(t *testing.T) {
 	names := []string{"claude", "codex", "pi"}
-	old := backfillStatus{backfillRange: backfillRange{Since: 100, Before: 900}}
+	old := backfillStatus{Range: backfillRange{Since: 100, Before: 900}}
 	ranges, since, before, ok := backfillPlan(names, old)
-	if !ok || len(ranges) != 3 || ranges["pi"] != old.backfillRange || since.Unix() != 100 || before.Unix() != 900 {
+	if !ok || len(ranges) != 3 || ranges["pi"] != old.Range || since.Unix() != 100 || before.Unix() != 900 {
 		t.Fatalf("an older manager: %v %v %v %v", ranges, since, before, ok)
 	}
-	st := backfillStatus{backfillRange: backfillRange{Done: true}, Agents: map[string]backfillRange{
+	st := backfillStatus{Range: backfillRange{Done: true}, Agents: map[string]backfillRange{
 		"claude": {Done: true}, "codex": {Done: true}, "pi": {Since: 300, Before: 900}}}
 	ranges, since, _, ok = backfillPlan(append(names, "omp"), st)
 	if !ok || len(ranges) != 1 || ranges["pi"].Since != 300 || since.Unix() != 300 {
 		t.Fatalf("by agent: %v %v %v", ranges, since, ok)
 	}
-	if _, _, _, ok := backfillPlan(names, backfillStatus{backfillRange: backfillRange{Done: true}}); ok {
+	if _, _, _, ok := backfillPlan(names, backfillStatus{Range: backfillRange{Done: true}}); ok {
 		t.Fatal("nothing to read")
 	}
 	var decoded backfillStatus
@@ -280,12 +280,12 @@ func TestUsageZstPlaintextEquivalence(t *testing.T) {
 		n, home := testNode(t)
 		zsttest.WriteEquivalenceSet(t, home, day1, day2, recent, now, compressed)
 		n.usageDirs.p.Store(newUsageDirs(home))
-		lim := &readLimiter{rate: 1 << 40, start: time.Now()}
+		lim := &readLimiter{Rate: 1 << 40, Start: time.Now()}
 		since, before := now.Add(-20*24*time.Hour), now.Add(-26*time.Hour)
 		files := n.backfillFiles(context.Background(), since, lim)
 		var firsts []time.Time
 		for _, f := range files {
-			firsts = append(firsts, f.first)
+			firsts = append(firsts, f.First)
 		}
 		slices.SortFunc(firsts, time.Time.Compare)
 		var bf []proto.UsageBucket
@@ -304,13 +304,13 @@ func TestUsageZstPlaintextEquivalence(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := newUsageMeter()
-		m.fileDir = n.usageFileDirs(false)
+		m.FileDir = n.usageFileDirs(false)
 		cutoff := now.Add(-usageWindow)
 		for _, f := range n.usageFiles(cutoff) {
-			m.scan(f, cutoff)
+			m.Scan(f, cutoff)
 		}
 		var live []proto.UsageBucket
-		for _, b := range m.buckets {
+		for _, b := range m.Buckets {
 			live = append(live, b.UsageBucket)
 		}
 		zsttest.SortBuckets(live)
@@ -344,17 +344,17 @@ func TestUsageZstLiveMeterCachingAndCompressionSwitch(t *testing.T) {
 	t.Cleanup(func() { usageOpen = orig })
 
 	m := newUsageMeter()
-	key := usageKey{now.Unix() / 60 * 60, "gpt-6-codex", "", tokenuse.Codex, ""}
+	key := usageKey{Minute: now.Unix() / 60 * 60, Model: "gpt-6-codex", Launcher: "", Agent: tokenuse.Codex, Dir: ""}
 	scanFile(t, m, plainPath, cutoff)
-	if b := m.buckets[key]; b == nil || b.Requests != 2 {
+	if b := m.Buckets[key]; b == nil || b.Requests != 2 {
 		t.Fatalf("after plain scan = %+v", b)
 	}
 	zsttest.WriteRollout(t, zstPath, zsttest.SyntheticCodexRollout(id, "/work/app", now, "gpt-6-codex", 3, time.Second), true, time.Time{})
 	_ = os.Remove(plainPath)
 	opens.Reset()
 	scanFile(t, m, zstPath, cutoff)
-	if opens.Count(zstPath) != 1 || m.buckets[key].Requests != 3 {
-		t.Fatalf("after .jsonl->.zst: opens=%d reqs=%d", opens.Count(zstPath), m.buckets[key].Requests)
+	if opens.Count(zstPath) != 1 || m.Buckets[key].Requests != 3 {
+		t.Fatalf("after .jsonl->.zst: opens=%d reqs=%d", opens.Count(zstPath), m.Buckets[key].Requests)
 	}
 	opens.Reset()
 	for range 5 {
@@ -366,14 +366,14 @@ func TestUsageZstLiveMeterCachingAndCompressionSwitch(t *testing.T) {
 	zsttest.WriteRollout(t, zstPath, zsttest.SyntheticCodexRollout(id, "/work/app", now, "gpt-6-codex", 4, time.Second), true, time.Time{})
 	opens.Reset()
 	scanFile(t, m, zstPath, cutoff)
-	if opens.Count(zstPath) != 1 || m.buckets[key].Requests != 4 {
-		t.Fatalf("after updated .zst: opens=%d reqs=%d", opens.Count(zstPath), m.buckets[key].Requests)
+	if opens.Count(zstPath) != 1 || m.Buckets[key].Requests != 4 {
+		t.Fatalf("after updated .zst: opens=%d reqs=%d", opens.Count(zstPath), m.Buckets[key].Requests)
 	}
 	zsttest.WriteRollout(t, plainPath, zsttest.SyntheticCodexRollout(id, "/work/app", now, "gpt-6-codex", 5, time.Second), false, time.Time{})
 	_ = os.Remove(zstPath)
 	scanFile(t, m, plainPath, cutoff)
-	if m.buckets[key].Requests != 5 {
-		t.Fatalf("after .zst->.jsonl: reqs=%d, want 5", m.buckets[key].Requests)
+	if m.Buckets[key].Requests != 5 {
+		t.Fatalf("after .zst->.jsonl: reqs=%d, want 5", m.Buckets[key].Requests)
 	}
 }
 
@@ -395,7 +395,7 @@ func TestUsageBackfillZstSinglePassNoCrossWeekRedecoding(t *testing.T) {
 	usageOpen = opens.Wrap(orig)
 	t.Cleanup(func() { usageOpen = orig })
 
-	lim := &readLimiter{rate: 1 << 40, start: time.Now()}
+	lim := &readLimiter{Rate: 1 << 40, Start: time.Now()}
 	ranges := map[string]backfillRange{tokenuse.Codex: {Since: w1.Unix(), Before: horizon.Unix()}}
 	files := n.backfillFilesFor(context.Background(), w1.Add(-backfillSlice), lim, ranges)
 	if opens.Count(claudePath) != 0 {

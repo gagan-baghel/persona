@@ -42,19 +42,28 @@ type mergeDigest struct {
 
 // RefreshTopics merges the candidates of at most max topics, those waiting longest first, topicWorkers at a time; how
 // many merges it tried, failed ones included. A topic whose merge failed (or panicked) waits (retryWait) like a project
-// whose rewrite failed; a paused connection or no model starts no more. Only the knowledge base loop calls it.
+// whose rewrite failed; a paused connection or no model starts no more. A topic's candidates wait for a batch, or for
+// their oldest's wait to end (the pacing's merge_batch and merge_wait, pacing.go). Only the knowledge base loop calls it.
 func (e *Engine) RefreshTopics(ctx context.Context, max int) int {
 	if e.Model == nil || !e.topicsOn() || e.Store.ReadOnly() {
 		return 0
 	}
-	now := time.Now()
+	now := e.now()
+	pace := e.pacing()
 	var dirty []*Topic
 	for _, t := range e.Store.Topics() {
-		if t.Dirty && !e.retries().topics.waits(KindTopic+"/"+t.Slug, "", now) {
+		if t.Dirty && pace.mergeDue(t, now) && !e.retries().topics.waits(KindTopic+"/"+t.Slug, "", now) {
 			dirty = append(dirty, t)
 		}
 	}
-	sort.SliceStable(dirty, func(i, j int) bool { return dirty[i].Updated.Before(dirty[j].Updated) })
+	// Waiting longest: since its oldest candidate came (Updated for a topic written before pacing said when).
+	since := func(t *Topic) time.Time {
+		if !t.WaitingSince.IsZero() {
+			return t.WaitingSince
+		}
+		return t.Updated
+	}
+	sort.SliceStable(dirty, func(i, j int) bool { return since(dirty[i]).Before(since(dirty[j])) })
 	dirty = dirty[:min(len(dirty), max)]
 	var tried atomic.Int32
 	e.bounded(ctx, len(dirty), topicWorkers, func(i int) bool {
@@ -99,7 +108,7 @@ func (e *Engine) settleDirtyTopic(slug string) error {
 	if err != nil {
 		return err
 	}
-	return s.writeTopic(t, f, time.Now().UTC())
+	return s.writeTopic(t, f, e.now().UTC())
 }
 
 func (e *Engine) mergeTopic(ctx context.Context, slug string) error {
@@ -148,7 +157,7 @@ func (e *Engine) mergeTopic(ctx context.Context, slug string) error {
 	if note := oneLine(d.Note); note != "" {
 		t.Note = note // putEntity keeps a note the user wrote
 	}
-	now := time.Now().UTC()
+	now := e.now().UTC()
 	if err := s.writeTopic(t, f, now); err != nil {
 		return err
 	}

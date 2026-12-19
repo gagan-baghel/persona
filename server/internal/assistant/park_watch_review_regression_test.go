@@ -325,10 +325,7 @@ func TestParkWatchUnapprovedAdmissionDoesNotClaimSuccess(t *testing.T) {
 func TestParkWatchAutoApproveSettingToolAndView(t *testing.T) {
 	ctx := t.Context()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "conv1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "conv1")
 	if got, isErr := tool(`{"action":"get","key":"assistant.park_watch_auto_approve"}`); isErr || got != "false" {
 		t.Fatalf("default readback: %q error=%v", got, isErr)
 	}

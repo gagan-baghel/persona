@@ -411,8 +411,14 @@ func TestAcknowledgeWatchMatchRepliesWithTheFixedText(t *testing.T) {
 			t.Fatalf("send deadline %v, want %v", calls.deadline, watchAckSendTimeout)
 		}
 		params, ok := calls.params[0].(map[string]any)
-		if !ok || len(params) != 3 {
+		if !ok || len(params) != 6 {
 			t.Fatalf("params %#v", calls.params[0])
+		}
+		if params["pre_recorded"] != true || params["inbox_item_id"] != "item_1" {
+			t.Fatalf("pre_recorded/inbox_item_id missing in params: %#v", params)
+		}
+		if evID, _ := params["outbound_event_id"].(string); !strings.HasPrefix(evID, "obe_") {
+			t.Fatalf("outbound_event_id = %q, want obe_*", evID)
 		}
 		if params["source"] != "lark" {
 			t.Fatalf("source %#v", params["source"])
@@ -711,10 +717,10 @@ func TestAcknowledgeWatchMatchFailsClosed(t *testing.T) {
 			store, h := ackHost(t, ackItem, calls)
 			New(h).AcknowledgeWatchMatch(t.Context(), ackWatch(), ackWork("ev-1"), time.Now())
 			synctest.Wait()
-			if len(calls.calls) != 1 || !slices.Equal(store.results, []string{"1 failed_or_unknown "}) {
+			if len(calls.calls) != 1 || !slices.Equal(store.results, []string{"1 outcome_unknown "}) {
 				t.Fatalf("app calls %v, results %v", calls.calls, store.results)
 			}
-			if logs := h.Logs(); len(logs) != 1 || logs[0] != "watch auto-reply watch_ack: sending to inbox item item_1 failed, audit 1 marked failed_or_unknown: inbox_cannot_reply" {
+			if logs := h.Logs(); len(logs) != 1 || logs[0] != "watch auto-reply watch_ack: sending to inbox item item_1 failed, audit 1 marked outcome_unknown: inbox_cannot_reply" {
 				t.Fatalf("logs %q", logs)
 			}
 		})
@@ -726,10 +732,10 @@ func TestAcknowledgeWatchMatchFailsClosed(t *testing.T) {
 			New(h).AcknowledgeWatchMatch(t.Context(), ackWatch(), ackWork("ev-1"), time.Now())
 			<-time.After(watchAckSendTimeout + time.Second)
 			synctest.Wait()
-			if len(calls.ctxErr) != 1 || !errors.Is(calls.ctxErr[0], context.DeadlineExceeded) || !slices.Equal(store.results, []string{"1 failed_or_unknown "}) {
+			if len(calls.ctxErr) != 1 || !errors.Is(calls.ctxErr[0], context.DeadlineExceeded) || !slices.Equal(store.results, []string{"1 outcome_unknown "}) {
 				t.Fatalf("send errors %v, results %v", calls.ctxErr, store.results)
 			}
-			if logs := h.Logs(); len(logs) != 1 || !strings.Contains(logs[0], "sending to inbox item item_1 failed, audit 1 marked failed_or_unknown: context deadline exceeded") {
+			if logs := h.Logs(); len(logs) != 1 || !strings.Contains(logs[0], "sending to inbox item item_1 failed, audit 1 marked outcome_unknown: context deadline exceeded") {
 				t.Fatalf("logs %q", logs)
 			}
 		})
@@ -755,7 +761,7 @@ func TestAcknowledgeWatchMatchFailsClosed(t *testing.T) {
 			New(h).AcknowledgeWatchMatch(t.Context(), ackWatch(), ackWork("ev-1"), time.Now())
 			synctest.Wait()
 			logs := h.Logs()
-			if len(logs) != 1 || logs[0] != "watch auto-reply watch_ack: sending to inbox item item_1 failed: inbox_cannot_reply; saving outcome failed_or_unknown of audit 1 also failed: ledger down" {
+			if len(logs) != 1 || logs[0] != "watch auto-reply watch_ack: sending to inbox item item_1 failed: inbox_cannot_reply; saving outcome outcome_unknown of audit 1 also failed: ledger down" {
 				t.Fatalf("logs %q", logs)
 			}
 		})
@@ -792,10 +798,10 @@ func TestAcknowledgeWatchMatchStopsWithTheService(t *testing.T) {
 				if time.Since(started) != 0 {
 					t.Fatalf("the send waited %v after the service stopped", time.Since(started))
 				}
-				if len(calls.ctxErr) != 1 || !errors.Is(calls.ctxErr[0], context.Canceled) || !slices.Equal(store.results, []string{"1 failed_or_unknown "}) {
+				if len(calls.ctxErr) != 1 || !errors.Is(calls.ctxErr[0], context.Canceled) || !slices.Equal(store.results, []string{"1 outcome_unknown "}) {
 					t.Fatalf("send errors %v, results %v", calls.ctxErr, store.results)
 				}
-				if logs := h.Logs(); len(logs) != 1 || !strings.Contains(logs[0], "sending to inbox item item_1 failed, audit 1 marked failed_or_unknown: context canceled") {
+				if logs := h.Logs(); len(logs) != 1 || !strings.Contains(logs[0], "sending to inbox item item_1 failed, audit 1 marked outcome_unknown: context canceled") {
 					t.Fatalf("logs %q", logs)
 				}
 			})

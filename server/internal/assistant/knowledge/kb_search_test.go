@@ -3,10 +3,13 @@ package knowledge
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -73,5 +76,75 @@ func TestKBSearchKind(t *testing.T) {
 	}
 	if body := get("/api/v1/kb-search?q=orchard&kind=nope", 400); !strings.Contains(body, "recordings") {
 		t.Fatalf("an unknown kind: %s", body)
+	}
+}
+
+// Server-side meeting_no filtering on GET /api/v1/kb-search matches and rejects capture meeting numbers without
+// exposing capture.meeting_no in recording detail or search responses.
+func TestKBSearchRecordingMeetingNoFilterDoesNotExposeMeetingNo(t *testing.T) {
+	dir := t.TempDir()
+	s := kbServiceOn(t, newFakeHub(), newKBStore(), dir, nil)
+	e := kbEng(t, s)
+	const id = "44444444-4444-4444-8444-444444444444"
+	segments := []kb.RecordingSegment{{Text: "Standup agreed to tighten timeouts", End: 1}}
+	core := kb.RecordingCore(e)
+	r := &recordingwire.Recording{
+		ID: recordingwire.ID(id), Revision: 1, StartedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		Device: "phone", Kind: "meeting", Title: "Standup", Segments: len(segments),
+		Chars: recordingwire.RecordChars(segments), Updated: time.Now().UTC(),
+	}
+	r.Name = core.RecordingName(r)
+	core.Locks().Recordings.Lock()
+	err := core.CommitRecording(r, segments)
+	core.Locks().Recordings.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawMeeting, err := json.Marshal(recordingwire.Meeting{
+		Capture: &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark, MeetingNo: "123456789"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "recordings", id, "meeting.json"), rawMeeting, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, headers map[string]string) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		serveHTTP(s, rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	detail := get("/api/v1/kb/recordings/"+id, nil)
+	if strings.Contains(detail, "123456789") {
+		t.Fatalf("recording detail exposed capture meeting number: %s", detail)
+	}
+	var matched struct {
+		Results          []kb.Result `json:"results"`
+		MeetingNoMatched bool        `json:"meeting_no_matched"`
+	}
+	extHeaders := map[string]string{assistantwire.RoleHeader: roleExtension, assistantwire.ExtensionHeader: "work-context"}
+	matchRaw := get("/api/v1/kb-search?q=Standup&kind=recordings&results=1&tiered=1&meeting_no=123456789", extHeaders)
+	if strings.Contains(matchRaw, "123456789") {
+		t.Fatalf("kb-search response echoed meeting number: %s", matchRaw)
+	}
+	_ = json.Unmarshal([]byte(matchRaw), &matched)
+	if !matched.MeetingNoMatched || len(matched.Results) != 1 || matched.Results[0].Entry.ID != id {
+		t.Fatalf("matching meeting_no filter: %+v", matched)
+	}
+	var conflict struct {
+		Results          []kb.Result `json:"results"`
+		MeetingNoMatched bool        `json:"meeting_no_matched"`
+	}
+	_ = json.Unmarshal([]byte(get("/api/v1/kb-search?q=Standup&kind=recordings&results=1&tiered=1&meeting_no=999888777", extHeaders)), &conflict)
+	if conflict.MeetingNoMatched || len(conflict.Results) != 0 {
+		t.Fatalf("conflicting meeting_no must be filtered out: %+v", conflict)
 	}
 }

@@ -66,7 +66,7 @@ func (c effortChange) refusal() error {
 }
 
 // setTerminalEffort runs under the input locks also used by the queued worker.
-func (n *Node) setTerminalEffort(ctx context.Context, id, pane, effort string, pending *bool) error {
+func (n *Node) setTerminalEffort(ctx context.Context, id, pane, effort string, pending *bool, queuedModel bool) error {
 	a, live := n.agent(id)
 	if live && a.Agent == "claude" && pending != nil {
 		h, _, err := n.paneHost(pane)
@@ -102,6 +102,9 @@ func (n *Node) setTerminalEffort(ctx context.Context, id, pane, effort string, p
 			return nil
 		}
 	} else if live && a.AgentStatus == proto.StatusBlocked {
+		if queuedModel {
+			return errQueuedModelBusy() // a queued pick waits for the dialog to go (queued_model.go)
+		}
 		// Blocked is a dialog on the screen, not a turn: say so (a picker left open is closed, and the change goes on),
 		// rather than call the agent working while sends to it are refused for the dialog.
 		if closed, err := n.strayEffortPicker(ctx, pane); err != nil {
@@ -110,6 +113,9 @@ func (n *Node) setTerminalEffort(ctx context.Context, id, pane, effort string, p
 			return n.paneDialogRefusal(ctx, pane)
 		}
 	} else if live && a.AgentStatus == proto.StatusWorking {
+		if queuedModel {
+			return errQueuedModelBusy()
+		}
 		return fmt.Errorf("Agent 正在工作，这一轮结束后再改思考强度")
 	}
 

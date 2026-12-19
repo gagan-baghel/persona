@@ -8,7 +8,7 @@ import os from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { RpcError } from '../../runtime-sdk/index.js'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { createPaseoBridge, TIMELINES_MAX, uuidOf } from '../lib/bridge.js'
+import { createPaseoBridge, TIMELINE_PAGE, TIMELINES_MAX, uuidOf } from '../lib/bridge.js'
 import { PaseoClient } from '../lib/paseo.js'
 import { agentSnapshot, autoAcceptFeature, entry, mcpServersError, startFakePaseo, workspaceDescriptor } from './fake-paseo.js'
 
@@ -150,7 +150,7 @@ test('whole timelines are kept for the watched agents and the most recently read
     fake.setTimeline(x.id, [entry(1, { type: 'user_message', text: `question ${i}`, messageId: `u${i}` }), entry(2, { type: 'assistant_message', text: `answer ${i}` })])
   }
   const sid = (x) => `paseo-${x.id}`
-  const reads = (x) => fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id && r.limit === 0).length
+  const reads = (x) => fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id && r.direction === 'tail' && r.limit === TIMELINE_PAGE).length
   const kept = bridge.state.timelines
   const [watched, ...others] = many
   const first = await call(node, 'session.items', { session_id: sid(watched), turns: 3 })
@@ -3689,4 +3689,159 @@ test('stale onPaseo setup failure does not close a newer healthy Paseo WebSocket
   await new Promise((r) => setImmediate(r))
 
   assert.deepEqual(ws2Closes, [], 'stale connection failure must not close the active healthy socket')
+})
+
+// ---- long conversations (#35026): Paseo cannot send a message past its size limit (100 MiB; a small one here) ----
+
+const SMALL = 8 * 1024 // bytes: the fake's message limit, some 15 of these entries
+
+/** A conversation of n entries from seq from: questions and answers in turn, each some 200 bytes of text. */
+function talk(n, from = 1, big = new Set()) {
+  return Array.from({ length: n }, (_, i) => {
+    const seq = from + i
+    const pad = (c) => c.repeat(big.has(seq) ? 2 * SMALL : 200)
+    return seq % 2 ? entry(seq, { type: 'user_message', text: `question ${seq} ${pad('q')}`, messageId: `u${seq}` })
+      : entry(seq, { type: 'assistant_message', text: `answer ${seq} ${pad('a')}` })
+  })
+}
+const seqs = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+
+/** An idle agent whose content is Paseo's timeline, besides the usual ones; Paseo sends only small messages. */
+async function longSetup(t) {
+  const x = agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'Long', status: 'idle' })
+  const s = await setup(t, { agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: x, project: PROJECT }] })
+  s.fake.messageLimit = SMALL
+  const id = `paseo-${x.id}`
+  const reads = () => s.fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id)
+  const pushes = () => s.node.all('session.items').filter((p) => p.session_id === id)
+  // A turn ended: the watch reads what is new.
+  const poke = () => s.fake.stream(x.id, { type: 'turn_completed', provider: 'codex', turnId: 't1' })
+  const watch = async () => {
+    await call(s.node, 'session.watch', { session_id: id, since_seq: 0 })
+    await until('the timeline followed', () => [...s.fake.subs.values()].some((sub) => sub.kind === 'timeline' && sub.agentIds.includes(x.id)))
+  }
+  return { ...s, x, id, reads, pushes, poke, watch }
+}
+
+const bounded = (rs) => rs.every((r) => Number.isInteger(r.limit) && r.limit >= 1 && r.limit <= TIMELINE_PAGE)
+/** A page Paseo could not send was asked again from the same cursor with fewer entries. */
+const retriedSmaller = (rs) => rs.some((r, i) => i > 0 && r.direction === rs[i - 1].direction && r.limit < rs[i - 1].limit &&
+  JSON.stringify(r.cursor) === JSON.stringify(rs[i - 1].cursor))
+
+test('a long conversation with no read kept is read in pages Paseo can send, from its end back, each entry once (#35026)', async (t) => {
+  const { fake, node, x, id, reads } = await longSetup(t)
+  fake.setTimeline(x.id, talk(300))
+  const p = await call(node, 'session.items', { session_id: id, after_seq: 0 })
+  assert.deepEqual(p.items.map((i) => i.seq), seqs(1, 300), 'all of it, in order, each once')
+  assert.equal(p.history, `paseo:${x.id}:ep1`)
+  const recent = await call(node, 'session.items', { session_id: id, turns: 1 })
+  assert.deepEqual(recent.items.map((i) => i.seq), [299, 300])
+  const rs = reads()
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  const back = rs.findIndex((r) => r.direction === 'before')
+  assert.ok(back > 0 && rs.slice(0, back).every((r) => r.direction === 'tail'), 'its tail first')
+  assert.ok(rs.slice(back).every((r) => r.direction === 'before'), 'then pages before it')
+  assert.ok(retriedSmaller(rs), 'a page too large asked again smaller')
+})
+
+test('a watch catches up on a large backlog after its cursor in pages, in order, without repeats or gaps (#35026)', async (t) => {
+  const { fake, x, reads, pushes, poke, watch } = await longSetup(t)
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  const before = pushes().length
+  const asked = reads().length
+  // A tool call whose result came near the end: one projected entry in two places of the sequence, seen by several pages.
+  const tool = { ...entry(3, { type: 'tool_call', callId: 'c1', name: 'shell', status: 'completed', error: null,
+    detail: { type: 'shell', command: 'make', output: 'ok', exitCode: 0 } }, 300), sourceSeqRanges: [{ startSeq: 3, endSeq: 3 }, { startSeq: 300, endSeq: 300 }] }
+  fake.setTimeline(x.id, [...talk(2), tool, ...talk(296, 4)])
+  poke()
+  await until('caught up', () => pushes().at(-1)?.to_seq === 300, 10_000)
+  const pushed = pushes().slice(before)
+  assert.equal(pushed[0].from_seq, 2, 'from where the watch was')
+  const items = pushed.flatMap((p) => p.items)
+  assert.equal(new Set(items.map((i) => i.id)).size, items.length, 'each item once')
+  assert.deepEqual(items.map((i) => i.seq), [...items.map((i) => i.seq)].sort((a, b) => a - b), 'in order')
+  assert.deepEqual(items.filter((i) => i.kind === 'text').map((i) => i.seq), seqs(4, 299), 'every message')
+  assert.ok(items.some((i) => i.kind === 'tool_use') && items.some((i) => i.kind === 'tool_result'))
+  const rs = reads().slice(asked)
+  assert.ok(rs.every((r) => r.direction === 'after'), 'only pages after the cursor')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  assert.ok(retriedSmaller(rs), 'a page too large asked again smaller')
+  // The cursor moved only through the pages read: each next page starts where the one before ended.
+  const cursors = rs.map((r) => r.cursor.seq)
+  assert.equal(cursors[0], 2)
+  for (let i = 1; i < cursors.length; i++) assert.ok(cursors[i] >= cursors[i - 1], `cursor ${cursors[i]} after ${cursors[i - 1]}`)
+})
+
+test('a watch whose cursor Paseo no longer takes (another epoch, a gap) reads the conversation again in pages (#35026)', async (t) => {
+  const { fake, node, bridge, x, id, reads, pushes, poke, watch } = await longSetup(t)
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  let asked = reads().length
+  // Rewritten (another epoch): the phone takes the new history whole.
+  fake.setTimeline(x.id, talk(300), 'ep2')
+  fake.update(x.id, { title: 'Long, rewritten' })
+  await until('the agent moved', () => bridge.state.agents.get(x.id)?.agent.title === 'Long, rewritten')
+  poke()
+  await until('the new history', () => pushes().some((p) => p.history === `paseo:${x.id}:ep2`), 10_000)
+  let rs = reads().slice(asked)
+  assert.equal(rs[0].direction, 'after')
+  assert.equal(rs[0].cursor.epoch, 'ep1')
+  assert.ok(rs.some((r) => r.direction === 'tail') && rs.some((r) => r.direction === 'before'), 'read again from its end back')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  const whole = await call(node, 'session.items', { session_id: id, after_seq: 0 })
+  assert.deepEqual(whole.items.map((i) => i.seq), seqs(1, 300))
+
+  // Paseo dropped the rows after the cursor (a gap): read again in pages, and what is new is pushed.
+  asked = reads().length
+  const before = pushes().length
+  fake.setTimeline(x.id, talk(41, 320), 'ep2')
+  poke()
+  await until('the rows after the gap', () => pushes().at(-1)?.to_seq === 360, 10_000)
+  rs = reads().slice(asked)
+  assert.ok(rs.some((r) => r.direction === 'tail'), 'read again from its end')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  assert.deepEqual(pushes().slice(before).flatMap((p) => p.items).map((i) => i.seq), seqs(320, 360))
+})
+
+test('an entry Paseo cannot send even alone stops the read there with an error, never skipped (#35026)', async (t) => {
+  const { fake, node, x, id, reads, pushes, poke, watch, logs } = await longSetup(t)
+  // No read kept: the conversation does not open, and says why.
+  fake.setTimeline(x.id, talk(30, 1, new Set([10])))
+  await assert.rejects(call(node, 'session.items', { session_id: id, turns: 3 }),
+    (e) => /Logical message too large/.test(e.message) && /not skipped/.test(e.message), 'an explicit error')
+  assert.ok(reads().some((r) => r.limit === 1), 'asked down to one entry')
+  assert.ok(bounded(reads()))
+
+  // A watch catching up: what comes before the entry is pushed, the watch's cursor stays before it. A tool call
+  // started before it and done after it (its result at 25) shows its call, its result once read past the entry.
+  const tool = { ...entry(5, { type: 'tool_call', callId: 'c1', name: 'shell', status: 'completed', error: null,
+    detail: { type: 'shell', command: 'make', output: 'ok', exitCode: 0 } }, 25), sourceSeqRanges: [{ startSeq: 5, endSeq: 5 }, { startSeq: 25, endSeq: 25 }] }
+  const withTool = (big) => [...talk(30, 1, big).filter((e) => e.seqStart !== 5 && e.seqStart !== 25), tool]
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  const before = pushes().length
+  fake.setTimeline(x.id, withTool(new Set([21])))
+  poke()
+  await until('up to the entry', () => pushes().at(-1)?.to_seq === 20, 10_000)
+  await until('the error logged', () => logs.some((l) => l.includes(x.id) && /Logical message too large/.test(l)))
+  const upTo = pushes().slice(before).flatMap((p) => p.items)
+  assert.deepEqual(upTo.map((i) => i.seq), seqs(3, 20))
+  assert.equal(upTo.find((i) => i.seq === 5)?.kind, 'tool_use')
+  // Read again: it stops at the same entry, nothing after it is pushed.
+  const asked = reads().length
+  poke()
+  await until('read again', () => reads().slice(asked).some((r) => r.limit === 1))
+  await until('read again to the end', () => logs.filter((l) => l.includes(x.id) && /Logical message too large/.test(l)).length >= 2)
+  assert.equal(reads().slice(asked)[0].cursor.seq, 20, 'from the entry, not past it')
+  assert.ok(pushes().every((p) => !(p.to_seq > 20)), 'nothing after it')
+  // Once Paseo can send it, the rest follows from there, each item once.
+  fake.setTimeline(x.id, withTool(new Set()))
+  poke()
+  await until('the rest', () => pushes().at(-1)?.to_seq === 30, 10_000)
+  const rest = pushes().filter((p) => p.from_seq >= 20 && p.items.length).flatMap((p) => p.items)
+  assert.deepEqual(rest.map((i) => i.seq), seqs(21, 30))
+  assert.equal(rest.find((i) => i.seq === 25)?.kind, 'tool_result')
+  const all = pushes().slice(before).flatMap((p) => p.items)
+  assert.equal(new Set(all.map((i) => i.id)).size, all.length, 'each item once')
 })

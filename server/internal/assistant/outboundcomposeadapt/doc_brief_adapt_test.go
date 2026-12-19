@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
+	"github.com/nwverse/persona/server/internal/outboundhookwire"
 	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
@@ -26,14 +27,33 @@ func (h *docBriefStubHost) DocBriefMode(context.Context) outboundcompose.Mode {
 	return h.docBriefMode
 }
 
-type stubDocAdaptCompleter struct {
+// docBriefHookFixture is a deterministic proposal-brief hook provider: it
+// counts Prepare calls, captures the last neutral wire request, and returns a
+// fixed valid Core-ready brief candidate.
+type docBriefHookFixture struct {
 	calls atomic.Int32
+	mu    sync.Mutex
+	last  outboundhookwire.PrepareRequest
 	text  string
 }
 
-func (c *stubDocAdaptCompleter) Complete(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
-	c.calls.Add(1)
-	return outboundcompose.NewCompletionResponse(c.text, "doc-brief-model", 100, 200), nil
+func (f *docBriefHookFixture) provider() OutboundProvider {
+	return &hookFuncProvider{
+		id: "proposal-brief",
+		fn: func(_ context.Context, req outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
+			f.calls.Add(1)
+			f.mu.Lock()
+			f.last = req
+			f.mu.Unlock()
+			return hookTextResult(f.text), nil
+		},
+	}
+}
+
+func (f *docBriefHookFixture) lastRequest() outboundhookwire.PrepareRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.last
 }
 
 const adaptValidBrief = `## 决策摘要
@@ -179,7 +199,7 @@ func TestRecordNodeDocWriteAndCheckLocalDocLinksModesAndIsolation(t *testing.T) 
 		stubHost:     sh,
 		docBriefMode: outboundcompose.ModeEnforce,
 	}
-	comp := NewWithCompleter(host, nil, WithClock(func() time.Time { return now }))
+	comp := New(host, WithClock(func() time.Time { return now }))
 
 	// Record a node docx write (MethodLarkSent) and a legacy doc write.
 	docxParams := json.RawMessage(`{"command":"lark-cli","method":"POST","path":"/open-apis/docx/v1/documents/doxcnStale001/blocks/blk_1/children"}`)
@@ -202,7 +222,7 @@ func TestRecordNodeDocWriteAndCheckLocalDocLinksModesAndIsolation(t *testing.T) 
 
 	// At +3 days (fresh): no stale hint even in enforce mode.
 	now = t0.Add(3 * 24 * time.Hour)
-	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, msgText, "", visiblewrite.PrivacyExternalShared, i18n.En); cnt != 0 || hint != "" {
+	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, msgText, "", visiblewrite.PrivacyExternalShared, i18n.En, false); cnt != 0 || hint != "" {
 		t.Fatalf("fresh doc falsely flagged: cnt=%d hint=%q", cnt, hint)
 	}
 
@@ -210,18 +230,18 @@ func TestRecordNodeDocWriteAndCheckLocalDocLinksModesAndIsolation(t *testing.T) 
 	now = t0.Add(9 * 24 * time.Hour)
 
 	// ModeOff: returns (0, "").
-	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeOff, msgText, "", visiblewrite.PrivacyExternalShared, i18n.En); cnt != 0 || hint != "" {
+	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeOff, msgText, "", visiblewrite.PrivacyExternalShared, i18n.En, false); cnt != 0 || hint != "" {
 		t.Fatalf("ModeOff returned (%d, %q), want (0, \"\")", cnt, hint)
 	}
 
 	// ModeShadow: detects staleCount=1 and logs anonymous telemetry, returns empty hint (zero card change!).
-	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeShadow, msgText, "", visiblewrite.PrivacyExternalShared, i18n.En); cnt != 1 || hint != "" {
+	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeShadow, msgText, "", visiblewrite.PrivacyExternalShared, i18n.En, false); cnt != 1 || hint != "" {
 		t.Fatalf("ModeShadow returned (%d, %q), want (1, \"\")", cnt, hint)
 	}
 
 	// ModeEnforce: returns localized non-blocking hint in en / zh-Hans / ja.
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, msgText, "", visiblewrite.PrivacyExternalShared, lang)
+		cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, msgText, "", visiblewrite.PrivacyExternalShared, lang, false)
 		want := i18n.T(lang, "assistant-outbound.doc_stale_local_hint")
 		if cnt != 1 || hint != want {
 			t.Fatalf("ModeEnforce lang=%s got (%d, %q), want (1, %q)", lang, cnt, hint, want)
@@ -230,19 +250,19 @@ func TestRecordNodeDocWriteAndCheckLocalDocLinksModesAndIsolation(t *testing.T) 
 
 	// Account-scope isolation (I6): acct-work doc MUST match acct-work, NEVER acct-personal or "".
 	workMsg := "Review https://example.feishu.cn/docs/doccnOld002"
-	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, workMsg, "acct-work", visiblewrite.PrivacyExternalShared, i18n.En); cnt != 1 || hint == "" {
+	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, workMsg, "acct-work", visiblewrite.PrivacyExternalShared, i18n.En, false); cnt != 1 || hint == "" {
 		t.Fatalf("same account lookup failed: (%d, %q)", cnt, hint)
 	}
-	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, workMsg, "acct-personal", visiblewrite.PrivacyExternalShared, i18n.En); cnt != 0 || hint != "" {
+	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, workMsg, "acct-personal", visiblewrite.PrivacyExternalShared, i18n.En, false); cnt != 0 || hint != "" {
 		t.Fatalf("cross-account lookup leaked stale hint: (%d, %q)", cnt, hint)
 	}
-	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, workMsg, "", visiblewrite.PrivacyExternalShared, i18n.En); cnt != 0 || hint != "" {
+	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, workMsg, "", visiblewrite.PrivacyExternalShared, i18n.En, false); cnt != 0 || hint != "" {
 		t.Fatalf("empty account lookup leaked acct-work record: (%d, %q)", cnt, hint)
 	}
 
 	// Human-authored doc older than 30 days MUST NEVER trigger stale hint.
 	comp.DocWriteLedger().Record("https://example.feishu.cn/docx/doxcnHuman003", t0.Add(-30*24*time.Hour), "r1", visiblewrite.ProvenanceHuman, "human", "", visiblewrite.PrivacyExternalShared)
-	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, "See https://example.feishu.cn/docx/doxcnHuman003", "", visiblewrite.PrivacyExternalShared, i18n.En); cnt != 0 || hint != "" {
+	if cnt, hint := comp.CheckLocalDocLinks(context.Background(), outboundcompose.ModeEnforce, "See https://example.feishu.cn/docx/doxcnHuman003", "", visiblewrite.PrivacyExternalShared, i18n.En, false); cnt != 0 || hint != "" {
 		t.Fatalf("human doc falsely triggered stale hint: (%d, %q)", cnt, hint)
 	}
 }
@@ -257,8 +277,10 @@ func TestRunProposalDecisionBriefModesAndLedgerRecord(t *testing.T) {
 		stubHost:     sh,
 		docBriefMode: outboundcompose.ModeOff,
 	}
-	completer := &stubDocAdaptCompleter{text: adaptValidBrief}
-	comp := NewWithCompleter(host, completer, WithClock(func() time.Time { return now }))
+	hook := &docBriefHookFixture{text: adaptValidBrief}
+	src := &hookShadowSource{}
+	src.set(hook.provider())
+	comp := New(host, WithClock(func() time.Time { return now }), WithHookProviders(src))
 
 	docURL := "https://team.feishu.cn/docx/doxcnProposal99"
 	req := NewDocBriefRequest(
@@ -272,17 +294,20 @@ func TestRunProposalDecisionBriefModesAndLedgerRecord(t *testing.T) {
 		WithDocBriefAsk("请确认七天双写灰度方案"),
 	)
 
-	// 1. ModeOff: zero LLM calls, untouched rawBody.
+	// 1. ModeOff: zero provider calls, untouched rawBody.
 	resOff := comp.RunProposalDecisionBrief(context.Background(), req)
-	if resOff.Inserted() || resOff.FinalDoc() != adaptProposalBody || completer.calls.Load() != 0 {
-		t.Fatalf("ModeOff failed: inserted=%v calls=%d", resOff.Inserted(), completer.calls.Load())
+	if resOff.Inserted() || resOff.FinalDoc() != adaptProposalBody || hook.calls.Load() != 0 {
+		t.Fatalf("ModeOff failed: inserted=%v calls=%d", resOff.Inserted(), hook.calls.Load())
 	}
 
-	// 2. ModeShadow: calls LLM, returns untouched rawBody, does NOT record enforce write.
+	// 2. ModeShadow: provider runs, returns untouched rawBody with brief text, does NOT record enforce write.
 	host.docBriefMode = outboundcompose.ModeShadow
 	resShadow := comp.RunProposalDecisionBrief(context.Background(), req)
 	if resShadow.Inserted() || resShadow.FinalDoc() != adaptProposalBody || resShadow.BriefText() == "" {
 		t.Fatalf("ModeShadow failed: inserted=%v briefLen=%d", resShadow.Inserted(), len(resShadow.BriefText()))
+	}
+	if hook.calls.Load() != 1 {
+		t.Fatalf("ModeShadow provider calls = %d, want 1", hook.calls.Load())
 	}
 	if _, ok := comp.DocWriteLedger().Lookup(docURL, "acct-a", visiblewrite.PrivacyExternalShared); ok {
 		t.Fatal("ModeShadow should not record an enforce write into DocWriteLedger")
@@ -293,15 +318,16 @@ func TestRunProposalDecisionBriefModesAndLedgerRecord(t *testing.T) {
 	resEnf := comp.RunProposalDecisionBrief(context.Background(), req)
 	if !resEnf.Inserted() || !strings.HasPrefix(resEnf.FinalDoc(), outboundcompose.DocBriefMarker+"\n") ||
 		!strings.HasSuffix(resEnf.FinalDoc(), "\n\n---\n\n"+adaptProposalBody) {
-		t.Fatalf("ModeEnforce failed to insert brief cleanly: inserted=%v", resEnf.Inserted())
+		t.Fatalf("ModeEnforce failed to insert brief cleanly: inserted=%v kind=%s codes=%v",
+			resEnf.Inserted(), resEnf.Outcome().Kind(), resEnf.Outcome().GuardCodes())
 	}
 	rec, ok := comp.DocWriteLedger().Lookup(docURL, "acct-a", visiblewrite.PrivacyExternalShared)
 	if !ok || rec.Origin() != visiblewrite.ProvenanceAgent || rec.Tool() != "doc_brief" {
 		t.Fatalf("expected agent write recorded in DocWriteLedger, got ok=%v rec=%+v", ok, rec)
 	}
 
-	// 4. Partial edit is 100% bypassed even in enforce mode (zero extra LLM calls).
-	callsBefore := completer.calls.Load()
+	// 4. Partial edit is 100% bypassed even in enforce mode (zero extra provider calls).
+	callsBefore := hook.calls.Load()
 	partialReq := NewDocBriefRequest(
 		"mac", "s1",
 		visiblewrite.PurposeProposalReview,
@@ -310,8 +336,8 @@ func TestRunProposalDecisionBriefModesAndLedgerRecord(t *testing.T) {
 		WithDocBriefActionID("act_doc_partial"),
 	)
 	resPartial := comp.RunProposalDecisionBrief(context.Background(), partialReq)
-	if resPartial.Inserted() || resPartial.FinalDoc() != adaptProposalBody || completer.calls.Load() != callsBefore {
-		t.Fatalf("partial edit must be 100%% bypassed: inserted=%v calls=%d->%d", resPartial.Inserted(), callsBefore, completer.calls.Load())
+	if resPartial.Inserted() || resPartial.FinalDoc() != adaptProposalBody || hook.calls.Load() != callsBefore {
+		t.Fatalf("partial edit must be 100%% bypassed: inserted=%v calls=%d->%d", resPartial.Inserted(), callsBefore, hook.calls.Load())
 	}
 }
 
@@ -321,7 +347,7 @@ func TestPass1HardeningDocLedgerPollutionPrivacyAndConcurrency(t *testing.T) {
 		sh := newStubHost(t)
 		sh.telemetryDir = kbDir
 		host := &docBriefStubHost{stubHost: sh, docBriefMode: outboundcompose.ModeEnforce}
-		comp := NewWithCompleter(host, nil)
+		comp := New(host)
 
 		pollutingPayloads := []string{
 			`{"command":"lark-cli","method":"POST","path":"/open-apis/docx/v1/documents/blocks/convert"}`,
@@ -367,17 +393,15 @@ func TestPass1HardeningDocLedgerPollutionPrivacyAndConcurrency(t *testing.T) {
 		sh.todoCtx = NewTodoContext("todo1", "Internal Secret Todo", "INTERNAL_WORKSPACE_SECRET_991 and PRIVATE_NOTE_772", "", false)
 		host := &docBriefStubHost{stubHost: sh, docBriefMode: outboundcompose.ModeEnforce}
 
-		var capturedPrompt string
-		var calls atomic.Int32
-		comp := NewWithCompleter(host, funcCompleter{
-			fn: func(_ context.Context, req outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
-				calls.Add(1)
-				capturedPrompt = req.System() + "\n" + req.User()
-				return outboundcompose.NewCompletionResponse(adaptValidBrief, "doc-brief-model", 100, 200), nil
-			},
-		})
+		// The neutral wire request is the only data boundary to the provider:
+		// the assembled internal ContextPack (including todo notes) stays in
+		// Core and never reaches PrepareRequest.
+		hook := &docBriefHookFixture{text: adaptValidBrief}
+		src := &hookShadowSource{}
+		src.set(hook.provider())
+		comp := New(host, WithHookProviders(src))
 
-		// (a) Default PrivacyExternalShared MUST drop PrivacyInternalWorkspace Todo snippets before Completer.
+		// (a) Default PrivacyExternalShared MUST drop PrivacyInternalWorkspace Todo snippets before the provider.
 		reqExt := NewDocBriefRequest(
 			"mac", "s1",
 			visiblewrite.PurposeProposalReview,
@@ -388,14 +412,19 @@ func TestPass1HardeningDocLedgerPollutionPrivacyAndConcurrency(t *testing.T) {
 			WithDocBriefAccountScope("acct-a"),
 		)
 		resExt := comp.RunProposalDecisionBrief(context.Background(), reqExt)
-		if !resExt.Inserted() || calls.Load() != 1 {
-			t.Fatalf("expected external proposal brief to succeed: inserted=%v calls=%d", resExt.Inserted(), calls.Load())
+		if !resExt.Inserted() || hook.calls.Load() != 1 {
+			t.Fatalf("expected external proposal brief to succeed: inserted=%v calls=%d", resExt.Inserted(), hook.calls.Load())
 		}
-		if strings.Contains(capturedPrompt, "INTERNAL_WORKSPACE_SECRET_991") || strings.Contains(capturedPrompt, "PRIVATE_NOTE_772") {
-			t.Fatalf("internal/private todo notes leaked into external Decision Brief prompt:\n%s", capturedPrompt)
+		wire := hook.lastRequest()
+		wireBlob := wire.Text + "\n" + wire.Ask
+		for _, slot := range wire.Slots {
+			wireBlob += "\n" + string(slot.ID) + "=" + slot.Label
+		}
+		if strings.Contains(wireBlob, "INTERNAL_WORKSPACE_SECRET_991") || strings.Contains(wireBlob, "PRIVATE_NOTE_772") {
+			t.Fatalf("internal/private todo notes leaked into the provider wire request:\n%s", wireBlob)
 		}
 
-		// (b) Explicit PrivacyOwnerPrivate MUST fail closed with 0 LLM calls and untouched rawBody.
+		// (b) Explicit PrivacyOwnerPrivate MUST fail closed with 0 provider calls and untouched rawBody.
 		sh.todoCtx = NewTodoContext("todo2", "Restricted Private Todo", "OWNER_PRIVATE_SECRET_883", "", true)
 		reqPriv := NewDocBriefRequest(
 			"mac", "s1",
@@ -407,8 +436,8 @@ func TestPass1HardeningDocLedgerPollutionPrivacyAndConcurrency(t *testing.T) {
 			WithDocBriefPrivacyScope(visiblewrite.PrivacyOwnerPrivate),
 		)
 		resPriv := comp.RunProposalDecisionBrief(context.Background(), reqPriv)
-		if resPriv.Inserted() || resPriv.FinalDoc() != adaptProposalBody || calls.Load() != 1 {
-			t.Fatalf("PrivacyOwnerPrivate must fail closed with 0 extra LLM calls: inserted=%v calls=%d", resPriv.Inserted(), calls.Load())
+		if resPriv.Inserted() || resPriv.FinalDoc() != adaptProposalBody || hook.calls.Load() != 1 {
+			t.Fatalf("PrivacyOwnerPrivate must fail closed with 0 extra provider calls: inserted=%v calls=%d", resPriv.Inserted(), hook.calls.Load())
 		}
 		if resPriv.Outcome().Kind() != outboundcompose.OutcomeSkippedIneligible {
 			t.Fatalf("PrivacyOwnerPrivate outcome = %s, want skipped_ineligible", resPriv.Outcome().Kind())

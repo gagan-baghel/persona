@@ -505,6 +505,21 @@ func (h *Manager) authRoutes(api *http.ServeMux, full func(f func(w http.Respons
 			writeExtensionResponseError(w, r, http.StatusConflict, "not_running", i18n.Err("hub-extension_auth.not_running"))
 			return
 		}
+		sessionID := "extension:" + p.Record.ID
+		if in.Step == "" {
+			h.connectorOAuth.cancel(sessionID)
+		}
+		if in.Step != "" && len(in.Values) == 0 {
+			if pending, ok := h.connectorOAuth.poll(sessionID, actor(r), in.Step); ok {
+				writeExtensionJSON(w, r, pending)
+				return
+			}
+		}
+		if in.CallbackURL == "" {
+			if origin, ok := extwire.OAuthOrigin(r.Header.Get(extwire.HeaderOAuthOrigin)); ok {
+				in.CallbackURL = origin + extwire.OAuthCallbackPath
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), authStepWait)
 		defer cancel()
 		wp, err := buswire.Call(ctx, proc, extwire.AuthStepMethod, wire.AuthStepParams{
@@ -521,6 +536,48 @@ func (h *Manager) authRoutes(api *http.ServeMux, full func(f func(w http.Respons
 			writeExtensionResponseErr(w, r, http.StatusBadGateway, err)
 			return
 		}
+		if wp.Kind == wire.AuthPromptKindOauth2 {
+			if in.CallbackURL == "" || len(wp.State) < 43 || !extwire.ValidLoopbackToken(string(wp.State)) || (!strings.HasPrefix(strings.ToLower(wp.URL), "https://") || !extwire.IsSafeAuthWebURL(wp.URL)) {
+				writeExtensionResponseError(w, r, http.StatusBadGateway, "invalid_prompt", i18n.Err("hub-extension_auth.loopback_invalid_prompt"))
+				return
+			}
+			prompt := pr.Prompt
+			prompt.State = string(wp.State)
+			prompt.ExpiresAt = time.Now().Add(3 * time.Minute)
+			if !wp.ExpiresAt.IsZero() && wp.ExpiresAt.Before(prompt.ExpiresAt) {
+				prompt.ExpiresAt = wp.ExpiresAt
+			}
+			if prompt.Interval <= 0 {
+				prompt.Interval = 2
+			}
+			prompt.Link = in.CallbackURL
+			if err := withQR(&prompt); err != nil {
+				writeExtensionResponseErr(w, r, http.StatusBadGateway, err)
+				return
+			}
+			id, step, callback := p.Record.ID, wp.Step, in.CallbackURL
+			err := h.connectorOAuth.register(&connectorOAuthSession{lang: i18n.From(r.Context()), id: sessionID, actor: actor(r), state: string(wp.State), callback: callback, step: step, expires: prompt.ExpiresAt, prompt: prompt,
+				complete: func(ctx context.Context, values map[string]string) (connector.Prompt, error) {
+					result, err := buswire.Call(ctx, proc, extwire.AuthStepMethod, wire.AuthStepParams{Step: step, Values: values, CallbackURL: callback})
+					if err != nil {
+						return connector.Prompt{}, err
+					}
+					converted := authPromptFromWire(result)
+					out := converted.Prompt
+					out.State = string(result.State)
+					out.ExpiresAt = result.ExpiresAt
+					if out.Done {
+						_, _ = ps().askAuth(context.WithoutCancel(ctx), id)
+					}
+					return out, nil
+				}})
+			if err != nil {
+				writeExtensionResponseErr(w, r, http.StatusTooManyRequests, err)
+				return
+			}
+			writeExtensionJSON(w, r, prompt)
+			return
+		}
 		if in.Step == "" {
 			ps().reg.Audit(r.Context(), p.Record.ID, "auth_start", actor(r), nil)
 		}
@@ -533,6 +590,7 @@ func (h *Manager) authRoutes(api *http.ServeMux, full func(f func(w http.Respons
 		writeExtensionJSON(w, r, pr)
 	}))
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/auth/logout", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
+		h.connectorOAuth.cancel("extension:" + p.Record.ID)
 		proc := running(w, r, p)
 		if proc == nil {
 			return

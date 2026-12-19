@@ -1,5 +1,8 @@
 {
   "back_to_chat": "返回聊天",
+  "keep_in_unread": "拉回未看跟进",
+  "kept_in_unread": "已拉回未看跟进",
+  "keep_in_unread_failed": "无法拉回未看跟进：{error}",
   "mark_seen": "标为已看",
   "unpin": "取消置顶",
   "pin": "置顶",

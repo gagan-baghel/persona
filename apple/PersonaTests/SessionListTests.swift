@@ -618,8 +618,8 @@ import PersonaWire
         await eventually { model.latest(key) != nil }
         #expect(model.latest(key)?.canSend == true)
         #expect(model.missingSessionReason(key) == nil)
-        #expect(hub.sent("GET", "/api/v1/sessions").contains(where: {
-            $0.query["machine_id"] == "macbook" && $0.query["session_id"] == id
+        #expect(hub.sent("GET", "/api/v1/sessions").contains(where: { (request: LocalRequest) -> Bool in
+            request.query["machine_id"] == "macbook" && request.query["session_id"] == id
         }))
     }
 

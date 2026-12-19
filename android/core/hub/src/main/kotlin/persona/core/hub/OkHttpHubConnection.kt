@@ -1394,7 +1394,7 @@ class OkHttpHubConnection(
         val ws = state.ws ?: return null
         val helloCompat = HubCompat.of(event, config.appBuild ?: 0L, connected = true)
         val diagnosticRejection = event.hubId == null && event.clientId == null && event.features.isEmpty() &&
-            (helloCompat != HubCompat.Ok || (event.minClientProtocol ?: 0) > 0 || (event.minAppBuild ?: 0) > 0)
+            (helloCompat != HubCompat.Ok || (event.minClientProtocol ?: 0) > 0 || (event.minAppBuild ?: 0L) > 0L)
         val expectedHelloHubIds = buildSet {
             state.owner.hubId?.let(::add)
             if (!state.owner.home) {

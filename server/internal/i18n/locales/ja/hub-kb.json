@@ -1,3 +1,12 @@
 {
-  "off": "このアシスタントではナレッジがオフです"
+  "off": "このアシスタントではナレッジがオフです",
+  "memory_by_user": "ユーザーが記録",
+  "memory_by_agent": "Agent（{agent}）が報告",
+  "memory_by_agent_unknown": "Agent が報告",
+  "person_owner_fallback": "オーナー",
+  "person_relevance": "重要度 {importance} · {owner} との関連度 {relevance} · {tags}",
+  "person_private_chats": "## {owner} との個人チャット",
+  "person_confirmed_facts": "## 確認済みの事実",
+  "person_projects": "## プロジェクト",
+  "person_chats": "## チャット"
 }

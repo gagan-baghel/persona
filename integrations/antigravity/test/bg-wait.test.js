@@ -163,6 +163,40 @@ test('the hard limit accepts an authoritative reply after a stale live tool', ()
   assert.equal(completion(newerWork), undefined, 'the export predates attributable foreground work')
 })
 
+test('work.foreground uses foregroundWorkAt at the 16-minute limit and logs unconfirmed deadline reasons', () => {
+  const logs = []
+  const epoch = NOW - 1_000_000
+  const work = createWorkProgress('', () => false, {
+    grace: BG_WAIT_GRACE_MS, quiet: 0, probe: PROBE_MS, limit: FOREGROUND_LIMIT_MS, epoch,
+  }, line => logs.push(JSON.parse(line)))
+  const worker = { proc: {}, startedAt: NOW - 120_000, loadedSessions: new Map(), isSessionLoaded: id => id === RAW }
+  const liveSteps = [{ step_index: 10, type: 'PLANNER_RESPONSE', status: 'RUNNING', tool_calls: [{ name: 'run_command' }] }]
+  const fx = fixture({
+    turn: {
+      liveSteps,
+      baseMaxIndex: 9,
+      foregroundWorkAt: (NOW - 30_000) - epoch, // tool started before reply (NOW - 20_000)
+      foregroundAt: (NOW - 10_000) - epoch,     // message chunk finished after reply created_at
+    },
+  })
+  const expiredAt = fx.turn.foregroundAt + FOREGROUND_LIMIT_MS
+  const settled = work.foreground(worker, RAW, fx.turn, fx.exported, expiredAt, () => new Map(), () => ({ runningAll: [] }))
+  assert.equal(settled?.kind, 'done')
+  assert.equal(settled.reply.replyText, REPLY)
+  assert.equal(logs.length, 0)
+
+  // Genuine newer tool work after the exported reply must still fail closed as unknown with a reason log.
+  const newerToolTurn = { ...fx.turn, foregroundWorkAt: (NOW - 10_000) - epoch }
+  const unknown = work.foreground(worker, RAW, newerToolTurn, fx.exported, expiredAt, () => new Map(), () => ({ runningAll: [] }))
+  assert.equal(unknown?.kind, 'unknown')
+  const deadlineLog = logs.find(entry => entry.event === 'agy_foreground_deadline')
+  assert.ok(deadlineLog, 'expired unknown logs agy_foreground_deadline')
+  assert.equal(deadlineLog.outcome, 'unknown')
+  assert.equal(deadlineLog.reason, 'foreground_work_active')
+  assert.equal(deadlineLog.has_foreground_work, true)
+  assert.equal(deadlineLog.last_step_index, 11)
+})
+
 test('an unchanged observation cannot earn a second probe or extend the same deadline', () => {
   for (const probe of [PROBE_MS, 0]) {
     const work = createWorkProgress('', () => false, { probe, limit: FOREGROUND_LIMIT_MS }, () => {})

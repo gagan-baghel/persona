@@ -55,7 +55,7 @@ func TestMainEntityMemoryTriggersAndGuards(t *testing.T) {
 	if space := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-plain-1", Query: "acme-gateway"}).Text; !strings.Contains(space, "qa: acme-gateway runs on port 8443") {
 		t.Fatalf("space Context missing entity section:\n%s", space)
 	}
-	if err := s.guestPut(ctx, "qa-guest", &guestConv{MachineID: "qa-machine", Tools: []string{"qa-tool"}, At: time.Now()}); err != nil {
+	if err := s.guestSet(ctx, "qa-machine", "qa-guest", []string{"qa-tool"}); err != nil {
 		t.Fatal(err)
 	}
 	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-guest", "acme-gateway"); sec != "" {
@@ -197,8 +197,8 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 		t.Fatalf("legacy chat unexpectedly contains communication_style:\n%s", gotLegacy)
 	}
 
-	// kbWriteCheckOf enforces sensitivity check on communication_style writes.
-	checkedCtx := withKBWriteCheck(ctx, func(text string) error {
+	// knowledge.KBWriteCheckOf enforces the sensitivity check on communication_style writes.
+	checkedCtx := knowledge.WithKBWriteCheck(ctx, func(text string) error {
 		if strings.Contains(text, "blood-pressure-secret") {
 			return errors.New("sensitive health content blocked")
 		}

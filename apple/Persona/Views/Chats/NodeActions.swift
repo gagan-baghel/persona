@@ -455,12 +455,15 @@ nonisolated enum NodeMenu {
         return tab.isEmpty ? detail : "\(tab) · \(detail)"
     }
 
-    /// Claude Code, and a launcher the computer says it starts in a pane the user picked, keeping that pane when the
-    /// start fails (`runHere`: its Codex launchers, #5504), as the web's `launchableHere`. An older computer's failed
-    /// Codex start closes its pane, here the user's own shell (#5275): there Codex starts from New Session in a tab of its own.
-    /// Not the one that starts the session in Claude's desktop app (#5480): it never runs in this terminal.
+    /// Claude Code, a launcher whose node or driver descriptor declares `run_here`, keeping the shell pane when a start
+    /// fails (`runHere`: Codex launchers, #5504), as the web's `launchableHere`. An older computer's failed Codex start
+    /// closes its pane, here the user's own shell (#5275): there Codex starts from New Session in a tab of its own.
+    /// Not the one that starts the session in a desktop app (#5480): it never runs in this terminal.
     static func launchableHere(_ l: Launcher) -> Bool {
-        !l.startsInDesktopApp && (l.runHere == true || (l.agent ?? "").isEmpty || l.agent == "claude")
+        guard !l.startsInDesktopApp else { return false }
+        if let runHere = l.runHere { return runHere }
+        if let behaviors = l.driver?.behaviors { return behaviors.runHere }
+        return l.isClaude
     }
 
     /// Run Agent Here's footer: the agent starts in the picked shell; where the computer has a Codex launcher it doesn't

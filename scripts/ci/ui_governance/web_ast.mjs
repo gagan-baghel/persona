@@ -135,6 +135,33 @@ function resolveModuleFile(files, fromRepoPath, spec, missing) {
   return null;
 }
 
+// Follow an authoritative old->new move table (supplied via config) to a path's canonical
+// destination. This is pure path metadata: it never reads disk and never chooses a tree, so a
+// snapshot stays isolated even when the one Node process serves base and merged requests.
+function canonicalPathWithRenames(repoPath, renames) {
+  if (!repoPath) return repoPath;
+  let current = posix.normalize(repoPath);
+  if (!renames) return current;
+  const seen = new Set();
+  while (Object.prototype.hasOwnProperty.call(renames, current) && !seen.has(current)) {
+    seen.add(current);
+    current = posix.normalize(renames[current]);
+  }
+  return current;
+}
+
+// A seam alias resolved inside one snapshot and the catalog's container.path may spell the same
+// managed module on opposite sides of a move (old path in the base tree, new path in the merge).
+// Compare their canonical destinations so the supplied mounts are not dropped on either side.
+function sameConfiguredHost(aliasPath, containerPath, renames) {
+  if (!aliasPath || !containerPath) return false;
+  const alias = posix.normalize(aliasPath);
+  const container = posix.normalize(containerPath);
+  if (alias === container) return true;
+  if (!renames) return false;
+  return canonicalPathWithRenames(alias, renames) === canonicalPathWithRenames(container, renames);
+}
+
 function moduleBindings(files, cache, repoPath) {
   if (cache.has(repoPath)) return cache.get(repoPath);
   let parsed = null;
@@ -1107,7 +1134,9 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
         const knownHost = name === "ChatView" || name === container.component;
         // A component reached through a typed seam (`const { ChatView } = useChatSurface()`) resolves to the host
         // module via the snapshot map; treat that binding like the literal host import for supplied-prop tracing.
-        const seamHost = aliasFor(local) === container.path;
+        // The alias can spell the host's pre-move path while config carries the post-move path (or vice versa);
+        // the injected move table equates them without weakening recognition of any other module.
+        const seamHost = sameConfiguredHost(aliasFor(local), container.path, config.pathRenames);
         const suppliedProps = fields.headerActions || fields.actions || fields.panel;
         const embedded = fields.embedded;
         const hidden = (name === "ChatView" || fields.headerActions) && embedded &&

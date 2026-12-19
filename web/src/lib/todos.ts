@@ -359,6 +359,9 @@ export function orphanedLine(todo: Pick<Todo, "orphaned" | "done_at">): { lead: 
 export interface TodoAsk extends TodoDecisionAsk {
   /** An expired ask_user's original form. Answer it on the to-do, not its expired interaction. */
   questions?: Question[];
+  /** The conversation whose ask_user card expired into this todo (#1617); homes it in that conversation's Needs-you
+   *  tray without making it an origin task. Absent on every other ask. */
+  ask_conversation?: string;
   /** Sanitized visual evidence supplied with a needs_user decision. */
   visual_evidence?: {
     screenshots?: {
@@ -1313,11 +1316,21 @@ export async function deleteTodo(id: string, manager?: string): Promise<void> {
 }
 
 export async function linkAgentToTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "PUT" });
+  const id = enc(todoId);
+  // Dynamic import keeps the route-negotiation helper (and its protocol-match tables) out of the first-screen graph:
+  // this binding runs only from link/unlink dialogs and menus, never at startup.
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "PUT", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function unlinkAgentFromTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "DELETE", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function linkSpaceToTodo(
@@ -1325,13 +1338,21 @@ export async function linkSpaceToTodo(
   mid: string,
   space: string,
 ): Promise<{ ok: boolean; linked: number }> {
-  return await api<{ ok: boolean; linked: number }>(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, {
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  return await apiTaskTwin<{ ok: boolean; linked: number }>(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
     method: "PUT",
+    headers: taskOwnerHeaders(id),
   });
 }
 
 export async function unlinkSpaceFromTodo(todoId: string, mid: string, space: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
+    method: "DELETE",
+    headers: taskOwnerHeaders(id),
+  });
 }
 
 /**

@@ -447,7 +447,7 @@ func TestAcceptanceReopenRound(t *testing.T) {
 			}
 		}
 		if a, got := askOf(s, id), notes(); len(f.agentSent) != before || !a.AcceptedAt.IsZero() || onlyTodo(s).Stage == "verify" ||
-			len(got) != 2 || !strings.Contains(got[0], "已经处理过了") || !strings.Contains(got[1], "已经处理过了") {
+			len(got) != 1 || !strings.Contains(got[0], "已经处理过了") {
 			t.Fatalf("routed=%d notes=%q ask=%+v stage=%q", len(f.agentSent)-before, got, a, onlyTodo(s).Stage)
 		}
 		s.larkModule().Action(ctx, press("om_round2"), "")

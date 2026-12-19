@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -61,6 +63,7 @@ var RelaySetupCodes = append([]string{
 	proto.CodeClaudeMissing, proto.CodeLauncherMissing, assistantwire.CodeNoDevice,
 	proto.CodeNodeOutdated, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService,
 	assistantwire.CodeLauncherOtherKind, "assistant_launcher_profile_switch", "assistant_model_unresolved",
+	proto.CodeAgyNotLoggedIn, "agy_signin_timeout",
 }, RelayAdapterSetupCodes...)
 
 // RelayToolSetupCodes are refusals from a runtime that could not load Persona's tools for the conversation and so took
@@ -80,11 +83,63 @@ func SetupBackoffMaxFor(code string, maxCap time.Duration) time.Duration {
 	return maxCap
 }
 
+const codeAssistantAuthRequired = "assistant_auth_required"
+
+func isAuthSetupCode(code string) bool {
+	return proto.IsAgySignInRefusal(code) || code == codeAssistantAuthRequired
+}
+
 // SetupNoticeDue reports whether the owner is told of a setup failure with code at its fails-th consecutive failure:
-// at once for a launcher or computer the owner fixes, and from the ToolSetupNoticeAfter-th on for tools that did not
-// load, which usually load on a later try (#31628). Telling stays once per conversation and code (MarkSetupNotice).
+// suppressed for usage_limit (handled by usage-limit reporting rather than launcher-unavailable notices), immediate for
+// other launcher/auth setup failures, and from the ToolSetupNoticeAfter-th on for tools that did not load (#31628).
+// Telling stays once per conversation and code (MarkSetupNotice).
 func SetupNoticeDue(code string, fails int) bool {
+	if code == proto.TurnErrorUsageLimit {
+		return false
+	}
 	return !ToolSetupCode(code) || fails >= ToolSetupNoticeAfter
+}
+
+var unavailableSignInRe = lazyre.New(`(?i)\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b|flowName=GlifWebSignIn|/auth_success_gemini\b`)
+
+// UnavailableSetupCode classifies an uncoded or generic "internal" pre-execution runtime refusal
+// that will not recover by retrying every relayRetryGap (unknown model / model-route rejection,
+// expired sign-in / auth failure, or exhausted usage limit), returning a non-empty synthetic setup
+// code for exponential backoff and deduplicated SetupHeldNotice tracking.
+func UnavailableSetupCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	low := strings.ToLower(text)
+	if strings.Contains(low, "model_not_found") {
+		return "assistant_model_unresolved"
+	}
+	f := startfailure.Classify(startfailure.ObserveLauncher(text))
+	switch {
+	case f.Is(startfailure.KindModelRoute()):
+		return "assistant_model_unresolved"
+	case f.Is(startfailure.KindSignedOut()), f.Is(startfailure.KindAuth()):
+		return codeAssistantAuthRequired
+	case f.Is(startfailure.KindUsageLimit()):
+		return proto.TurnErrorUsageLimit
+	}
+	if unavailableSignInRe.MatchString(text) {
+		return codeAssistantAuthRequired
+	}
+	return ""
+}
+
+// SetupErrorCode returns err's explicit RPC/bus code, falling back to UnavailableSetupCode when the
+// failure carries no code or generic "internal".
+func SetupErrorCode(err error) string {
+	code, _ := ErrorCode(err)
+	if code == "" || code == "internal" {
+		if derived := UnavailableSetupCode(err); derived != "" {
+			return derived
+		}
+	}
+	return code
 }
 
 // PermanentRPCError reports whether err is a permanent downstream RPC failure (archived thread, missing rollout,
@@ -223,13 +278,18 @@ func (t *SetupTracker) Conversations() []string {
 }
 
 // ClearMatching removes tracked setup-failure entries for which match(conv, machine) is true and returns
-// the sorted conversation IDs cleared along with their recorded machine IDs (parallel slice).
-func (t *SetupTracker) ClearMatching(match func(conv, machine string) bool) (convs, machines []string) {
+// the sorted conversation IDs cleared along with their recorded machine IDs (parallel slice). named is the one
+// conversation a change was about, or "" for a broad change (a profile, the machines or a machine's launchers read
+// again). A broad change leaves tool-setup entries (RelayToolSetupCodes) alone: it says nothing about whether the
+// runtime can load its tools now, and clearing restarts their backoff at its first step and retries at once, so
+// changes that keep coming (every 30 s, or every second or two under load) kept a refusing conversation from ever
+// backing off (#34104). Their own backoff, capped at ToolSetupBackoffMax, retries them.
+func (t *SetupTracker) ClearMatching(named string, match func(conv, machine string) bool) (convs, machines []string) {
 	if len(t.entries) == 0 {
 		return nil, nil
 	}
-	for conv := range t.entries {
-		if match(conv, t.entries[conv].machine) {
+	for conv, e := range t.entries {
+		if (conv == named || !ToolSetupCode(e.code)) && match(conv, e.machine) {
 			convs = append(convs, conv)
 		}
 	}
@@ -283,10 +343,16 @@ func ExtractMissingLauncher(err error, code string) string {
 			Launcher string `json:"launcher"`
 		}
 		if json.Unmarshal(re.Data, &d) == nil {
+			if proto.IsAgySignInRefusal(code) {
+				return proto.SignInLauncher(d.Launcher, "Antigravity")
+			}
 			if l := strings.TrimSpace(d.Launcher); l != "" {
 				return l
 			}
 		}
+	}
+	if proto.IsAgySignInRefusal(code) {
+		return "Antigravity"
 	}
 	if err != nil {
 		msg := err.Error()
@@ -338,6 +404,18 @@ func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher str
 		// The launcher is there; its tools did not load. Nothing for the owner to fix first: delivery resumes by itself.
 		title = i18n.T(lang, "assistant-conversations.relay_tools_held_title")
 		body = i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": convName})
+	} else if isAuthSetupCode(code) {
+		title = i18n.T(lang, "assistant-conversations.relay_auth_held_title")
+		if trimmed := proto.SignInLauncher(launcher); trimmed != "" {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_launcher", i18n.Args{
+				"conversation": convName,
+				"launcher":     trimmed,
+			})
+		} else if proto.IsAgySignInRefusal(code) {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_generic", i18n.Args{"conversation": convName})
+		} else {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_any", i18n.Args{"conversation": convName})
+		}
 	} else if strings.TrimSpace(launcher) != "" {
 		body = i18n.T(lang, "assistant-conversations.relay_setup_held_launcher", i18n.Args{
 			"conversation": convName,

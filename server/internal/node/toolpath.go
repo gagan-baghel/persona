@@ -6,16 +6,16 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nwverse/persona/server/internal/node/toolpath"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 )
 
 func versionManagerShims(home string, getenv func(string) string) []string {
-	return toolpath.VersionManagerShims(home, getenv)
+	return workspace.VersionManagerShims(home, getenv)
 }
 
-func withDirsBefore(path string, dirs []string) string { return toolpath.WithDirsBefore(path, dirs) }
+func withDirsBefore(path string, dirs []string) string { return workspace.WithDirsBefore(path, dirs) }
 
-func withDirsAfter(path string, dirs []string) string { return toolpath.WithDirsAfter(path, dirs) }
+func withDirsAfter(path string, dirs []string) string { return workspace.WithDirsAfter(path, dirs) }
 
 // extraPath tracks the node's PATH base from New and the hub-configured extra_path dirs placed in front of it.
 var extraPath struct {
@@ -54,7 +54,7 @@ func resetExtraPath(path string) {
 
 // setExtraPath places hub-configured machines[].extra_path directories at the front of PATH.
 func (n *Node) setExtraPath(dirs []string) {
-	keep := toolpath.NormalizeExtraDirs(n.home, dirs)
+	keep := workspace.NormalizeExtraDirs(n.home, dirs)
 	extraPath.mu.Lock()
 	if extraPath.base == nil {
 		base := os.Getenv("PATH")

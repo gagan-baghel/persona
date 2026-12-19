@@ -38,3 +38,25 @@ func PermissionTurnItem(it proto.Item) (owner, background bool, err error) {
 	}
 	return false, false, ErrPermissionInputProvenance
 }
+
+// ScanPermissionTurnItems applies the permission-turn item filter and classifies every
+// qualifying user item in order. The first owner-authored item decides the turn
+// (owner=true); otherwise automated reports whether any trusted automated input was
+// seen. A provenance failure on a qualifying item is returned as err so the caller
+// fails closed instead of guessing who started the turn.
+func ScanPermissionTurnItems(items []proto.Item) (owner, automated bool, err error) {
+	for _, it := range items {
+		if it.Role != "user" || it.ToolUseID != "" || (it.Kind != proto.KindText && it.Kind != proto.KindImage) {
+			continue
+		}
+		isOwner, isAutomated, perr := PermissionTurnItem(it)
+		if perr != nil {
+			return false, false, perr
+		}
+		if isOwner {
+			return true, false, nil
+		}
+		automated = automated || isAutomated
+	}
+	return false, automated, nil
+}

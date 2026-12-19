@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/appointments/appointmenttest"
+	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -290,5 +291,22 @@ func TestToneProposalCardCommitsOnlyOnTheOwnersAllow(t *testing.T) {
 	}
 	if got := state(other, stale); got.State != assistantwire.ToneProposalFailed || s.tonecards().Revision(ctx) != 1 {
 		t.Fatalf("a stale proposal: %+v, revision %d", got, s.tonecards().Revision(ctx))
+	}
+}
+
+func TestInboxAutomationDocumentCardAppliesOnOwnerApproval(t *testing.T) {
+	database := taskRecoveryDatabase(t)
+	s, _ := newTaskServiceOn(t, database)
+	doc := `{"enabled":false,"sources":[],"scripts":[],"rules":[]}`
+	id, err := s.CreateAutomationCard(context.Background(), json.RawMessage(doc))
+	if err != nil || !strings.HasPrefix(id, inboxrun.CardPrefix) {
+		t.Fatalf("create card %q: %v", id, err)
+	}
+	if w := answerOutboundSettingsCard(s, id, true, `{"allow":true}`); w.Code != http.StatusOK {
+		t.Fatalf("owner approval %d %s", w.Code, w.Body)
+	}
+	var got map[string]any
+	if ok, err := s.Store().Setting(context.Background(), inboxrun.ConfigKey, &got); err != nil || !ok {
+		t.Fatalf("config not applied: ok=%v err=%v", ok, err)
 	}
 }

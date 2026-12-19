@@ -18,10 +18,44 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/modules/recording"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/recordingwire"
+)
+
+// Wave A PR-A5 (#34532): the module's and the core seam's Host must stay the same wide interface, segmented into the
+// same domain ports. These bidirectional compile-time assertions fail the build if a port gains, loses or changes a
+// method on only one side.
+var (
+	_ recordinghost.Host = recording.Host(nil)
+	_ recording.Host     = recordinghost.Host(nil)
+
+	_ recordinghost.RuntimePort       = recording.RuntimePort(nil)
+	_ recording.RuntimePort           = recordinghost.RuntimePort(nil)
+	_ recordinghost.ContextPort       = recording.ContextPort(nil)
+	_ recording.ContextPort           = recordinghost.ContextPort(nil)
+	_ recordinghost.KBPort            = recording.KBPort(nil)
+	_ recording.KBPort                = recordinghost.KBPort(nil)
+	_ recordinghost.SettingsPort      = recording.SettingsPort(nil)
+	_ recording.SettingsPort          = recordinghost.SettingsPort(nil)
+	_ recordinghost.NotifyPort        = recording.NotifyPort(nil)
+	_ recording.NotifyPort            = recordinghost.NotifyPort(nil)
+	_ recordinghost.TodoPort          = recording.TodoPort(nil)
+	_ recording.TodoPort              = recordinghost.TodoPort(nil)
+	_ recordinghost.ModelPort         = recording.ModelPort(nil)
+	_ recording.ModelPort             = recordinghost.ModelPort(nil)
+	_ recordinghost.FleetPort         = recording.FleetPort(nil)
+	_ recording.FleetPort             = recordinghost.FleetPort(nil)
+	_ recordinghost.OriginPort        = recording.OriginPort(nil)
+	_ recording.OriginPort            = recordinghost.OriginPort(nil)
+	_ recordinghost.SessionPort       = recording.SessionPort(nil)
+	_ recording.SessionPort           = recordinghost.SessionPort(nil)
+	_ recordinghost.TranscriptionPort = recording.TranscriptionPort(nil)
+	_ recording.TranscriptionPort     = recordinghost.TranscriptionPort(nil)
+	_ recordinghost.SpacePort         = recording.SpacePort(nil)
+	_ recording.SpacePort             = recordinghost.SpacePort(nil)
 )
 
 const (
@@ -55,11 +89,24 @@ func newRecordingModule(t *testing.T) *recordingModule {
 	return openRecordingModule(t, t.TempDir())
 }
 
+// recordingModuleKnobs are the short timings and counting timer the module tests run with.
+func recordingModuleKnobs(m *recordingModule) *recordingwire.Knobs {
+	return recordingwire.NewKnobs(
+		map[string]time.Duration{
+			"replayAhead": time.Second, "audioAckEvery": 30 * time.Millisecond, "liveEvery": time.Millisecond,
+			"finalEvery": 10 * time.Millisecond, "finalGapWait": 0, "hubTick": 10 * time.Millisecond, "fallbackAfter": 300 * time.Millisecond,
+		}, map[string][]time.Duration{"finalRetries": {0, 0}},
+		time.Now, func(time.Duration, func()) func() bool {
+			m.feedTimers.Add(1)
+			return func() bool { return true }
+		})
+}
+
 func openRecordingModule(t *testing.T, dir string) *recordingModule {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	m := &recordingModule{t: t, ctx: ctx, dir: dir, mux: http.NewServeMux()}
-	layer, ok := recordinghost.New(moduleswitch.Set{}, m)
+	layer, ok := recordinghost.New(moduleswitch.Set{}, m, recordingModuleKnobs(m))
 	if !ok {
 		t.Fatal("recording module missing")
 	}
@@ -116,10 +163,12 @@ func (m *recordingModule) MeetingStore(context.Context) (recordingwire.MeetingSt
 	return m.engine(), nil
 }
 
-func (m *recordingModule) KBWake()                                            {}
-func (m *recordingModule) KBConnected() bool                                  { return true }
-func (m *recordingModule) KBReadOnly(context.Context) bool                    { return m.readOnly }
-func (m *recordingModule) SpeakerTurnsImport() bool                           { return m.speakerTurnsImport }
+func (m *recordingModule) KBWake()                         {}
+func (m *recordingModule) KBConnected() bool               { return true }
+func (m *recordingModule) KBReadOnly(context.Context) bool { return m.readOnly }
+func (m *recordingModule) MeetingPolicy(context.Context) recordingwire.MeetingPolicy {
+	return recordingwire.MeetingPolicy{SpeakerTurnsImport: m.speakerTurnsImport}
+}
 func (m *recordingModule) InSpaceRecording(_ context.Context, id string) bool { return m.track == id }
 func (m *recordingModule) SpaceRecordingStates(context.Context) ([]recordingwire.RecordingState, []string) {
 	return nil, nil
@@ -129,16 +178,8 @@ func (m *recordingModule) DeleteSpaceRecording(http.ResponseWriter, *http.Reques
 	return false
 }
 
-func (m *recordingModule) DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
-}
-
 func (m *recordingModule) TranscriptionReadyAwait() bool { return true }
-func (m *recordingModule) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
-	return 0, 0, false
-}
 
-func (m *recordingModule) MeetingGlossary(context.Context) []string     { return nil }
 func (m *recordingModule) MainSession(context.Context) (string, string) { return "server", "main" }
 func (m *recordingModule) WebBase(context.Context) string               { return "" }
 func (m *recordingModule) Owner(context.Context) string                 { return m.owner }
@@ -164,20 +205,6 @@ func (m *recordingModule) Event(_ context.Context, ev map[string]any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.liveEvents = append(m.liveEvents, ev)
-}
-
-func (m *recordingModule) Timings() (map[string]time.Duration, map[string][]time.Duration) {
-	return map[string]time.Duration{
-		"replayAhead": time.Second, "audioAckEvery": 30 * time.Millisecond, "liveEvery": time.Millisecond,
-		"finalEvery": 10 * time.Millisecond, "finalGapWait": 0, "hubTick": 10 * time.Millisecond, "fallbackAfter": 300 * time.Millisecond,
-	}, map[string][]time.Duration{"finalRetries": {0, 0}}
-}
-
-func (m *recordingModule) FeedClock() (func() time.Time, func(time.Duration, func()) func() bool) {
-	return time.Now, func(time.Duration, func()) func() bool {
-		m.feedTimers.Add(1)
-		return func() bool { return true }
-	}
 }
 
 func (m *recordingModule) request(method, path, role string, data []byte) *httptest.ResponseRecorder {

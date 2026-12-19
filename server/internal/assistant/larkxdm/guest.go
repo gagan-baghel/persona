@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -49,6 +50,7 @@ type record struct {
 	// note); it is passed to the review model as data and can only relax business-boundary judgments.
 	OwnerBoundary string `json:"owner_boundary,omitempty"`
 	ReviewPrompt  string `json:"review_prompt,omitempty"`
+	GuestPrompt   string `json:"guest_prompt,omitempty"`
 	HoldNotice    string `json:"hold_notice,omitempty"`
 	// HoldNoticeSent records that the one-time visitor placeholder for this request was durably sent.
 	HoldNoticeSent bool      `json:"hold_notice_sent,omitempty"`
@@ -136,7 +138,34 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 		b.mu.Unlock()
 		return nil
 	}
-	if rec != nil && rec.State == stateAsked && requestID != rec.RequestID && time.Since(rec.At) < 10*time.Minute {
+	machine := h.MachineID(ctx)
+	idleHours := turn.IdleHours
+	if idleHours <= 0 {
+		idleHours = 24
+	}
+	// Explicit workspace research grants keep their isolated research guest path even when FullSession is on.
+	fullSession := turn.FullSession && turn.WorkspaceRevision == ""
+	checkSession := ""
+	if rec != nil && rec.SessionID != "" && rec.MachineID != "" {
+		busy := rec.State == stateAsked && requestID != rec.RequestID && time.Since(rec.At) < 10*time.Minute
+		reviewDup := rec.State == stateReview && time.Now().Before(rec.ExpiresAt) && rec.RequestID == requestID
+		if !reviewDup && (busy || !needsFreshRecord(rec, machine, idleHours, turn, fullSession)) {
+			checkSession = rec.SessionID
+		}
+	}
+	reusable := true
+	if checkSession != "" {
+		b.mu.Unlock()
+		reusable = h.SessionReusable(ctx, machine, checkSession)
+		b.mu.Lock()
+		rec = b.records[k]
+		if rec != nil && rec.RequestID == requestID && rec.Started && (rec.State == stateAsked || rec.State == stateSent) {
+			b.mu.Unlock()
+			return nil
+		}
+	}
+	sessionGone := checkSession != "" && !reusable && rec != nil && rec.SessionID == checkSession
+	if !sessionGone && rec != nil && rec.State == stateAsked && requestID != rec.RequestID && time.Since(rec.At) < 10*time.Minute {
 		b.mu.Unlock()
 		return &rpc.Error{Code: assistantwire.CodeGuestBusy, Message: "the previous question is still being answered"}
 	}
@@ -148,18 +177,10 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 		}
 		supersededDecision, supersededRequest = rec.DecisionID, rec.RequestID
 	}
-	machine := h.MachineID(ctx)
-	idleHours := turn.IdleHours
-	if idleHours <= 0 {
-		idleHours = 24
-	}
-	// Explicit workspace research grants keep their isolated research guest path even when FullSession is on.
-	fullSession := turn.FullSession && turn.WorkspaceRevision == ""
-	if rec == nil || rec.SessionID == "" || time.Since(rec.At) > time.Duration(idleHours)*time.Hour ||
-		turn.WorkspaceRevision != "" || rec.WorkspaceRevision != "" || turn.ReadOnlyTools != rec.ReadOnly ||
-		fullSession != rec.FullSession {
-		// Changing between isolated guest, read-only tier, workspace grant, and full Persona session starts fresh.
-		rec = &record{Key: k, ChatID: chatID, SenderID: senderID, SessionID: h.NewSessionID()}
+	if sessionGone || needsFreshRecord(rec, machine, idleHours, turn, fullSession) {
+		// Changing between isolated guest, read-only tier, workspace grant, and full Persona session,
+		// or finding the bound session archived, deleted, or missing on the machine, starts fresh.
+		rec = &record{Key: k, ChatID: chatID, SenderID: senderID, SessionID: s.nextSessionID()}
 		b.records[k] = rec
 	}
 	isNew := rec.SessionID == "" || rec.MachineID == ""
@@ -176,6 +197,7 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	rec.Review, rec.OnReviewError = turn.Review, turn.OnReviewError
 	rec.OwnerBoundary = clipRunes(ownerNote, 4000)
 	rec.ReviewPrompt = clipRunes(strings.TrimSpace(turn.ReviewPrompt), 4000)
+	rec.GuestPrompt = clipRunes(strings.TrimSpace(turn.GuestPrompt), 4000)
 	rec.HoldNotice = clipRunes(strings.TrimSpace(turn.HoldNotice), 500)
 	rec.HoldNoticeSent = false
 	rec.ReadOnly = turn.ReadOnlyTools
@@ -205,12 +227,20 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	}
 
 	// ownerNote was resolved above and stored on the record; the prompt render uses the same value.
+	empty := emptyQuestion(turn.Question)
+	emptyBody := ""
+	if empty {
+		// The empty trigger is often the fixed Chinese /agent or /ask sentence, so a script heuristic on the
+		// question would mislabel it as zh-Hans. This owner-visible placeholder follows the owner/bot locale.
+		emptyBody = i18n.T(h.Lang(ctx), "assistant-feishu.larkx_dm_empty_question_body")
+	}
 	var prompt string
 	var err error
 	if fullSession {
 		prompt = prompts.RenderLarkxDMFullTurn(prompts.LarkxDMFullTurn{Owner: h.Owner(ctx),
 			Language: answerlang.Of(h.Locale(ctx)), Max: turn.MaxAnswer, RequestID: requestID,
-			Question: turn.Question, Empty: emptyQuestion(turn.Question), OwnerNote: ownerNote})
+			Question: turn.Question, Empty: empty, EmptyBody: emptyBody, OwnerNote: ownerNote,
+			Continuing: !isNew, CustomPrompt: rec.GuestPrompt})
 	} else {
 		ref, refErr := s.loadReference(ctx, turn)
 		if refErr != nil {
@@ -219,8 +249,9 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 		}
 		prompt = prompts.RenderLarkxDMGuestTurn(prompts.LarkxDMGuestTurn{Owner: h.Owner(ctx),
 			Language: answerlang.Of(h.Locale(ctx)), Max: turn.MaxAnswer, Sender: "visitor", RequestID: requestID,
-			Question: turn.Question, Empty: emptyQuestion(turn.Question), Projects: ref.projects,
+			Question: turn.Question, Empty: empty, EmptyBody: emptyBody, Projects: ref.projects,
 			Memories: ref.memories, Published: ref.published, OwnerNote: ownerNote,
+			Continuing: !isNew, CustomPrompt: rec.GuestPrompt,
 			ReadOnlyTools: turn.ReadOnlyTools, ReadOnlyToolNames: ReadOnlyToolNames,
 			Workspace: turn.WorkspaceRevision != "", WorkspaceTools: turn.WorkspaceTools})
 	}
@@ -228,7 +259,9 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	if isNew {
 		var tools []string
 		var purpose string
-		if !fullSession {
+		if fullSession {
+			purpose = models.PurposeLarkxGuest
+		} else {
 			tools = StartToolNames(turn.ReadOnlyTools, turn.WorkspaceTools)
 			if len(tools) > 1 || turn.WorkspaceRevision != "" || turn.ReadOnlyTools {
 				purpose = models.PurposeLarkxGuest
@@ -258,6 +291,13 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	b.mu.Unlock()
 	h.Audit(ctx, "triggered", "", turn, session)
 	return nil
+}
+
+func needsFreshRecord(rec *record, machine string, idleHours int, turn assistantwire.LarkxDMGuestTurn, fullSession bool) bool {
+	return rec == nil || rec.SessionID == "" || time.Since(rec.At) > time.Duration(idleHours)*time.Hour ||
+		(rec.MachineID != "" && machine != "" && rec.MachineID != machine) ||
+		turn.WorkspaceRevision != "" || rec.WorkspaceRevision != "" ||
+		turn.ReadOnlyTools != rec.ReadOnly || fullSession != rec.FullSession
 }
 
 // HasFullSession reports whether session is an active opt-in full Persona conversation for a private-DM visitor.

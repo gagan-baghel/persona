@@ -3,6 +3,8 @@
 package all_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers/writerstest"
@@ -130,7 +133,7 @@ func TestPhotosStoredAndListed(t *testing.T) {
 	if md := readFile(t, e, recID, photosText); md != want {
 		t.Fatalf("photos.md %q, want %q", md, want)
 	}
-	if texts := e.PhotoTexts(recID); len(texts) != 3 || texts[0] != (recordingwire.PhotoText{N: 1, At: 12.5, Caption: "白板", Text: "Q3 预算\n  第二行"}) {
+	if texts := e.Engine.PhotoTexts(recID); len(texts) != 3 || texts[0] != (recordingwire.PhotoText{N: 1, At: 12.5, Caption: "白板", Text: "Q3 预算\n  第二行"}) {
 		t.Fatalf("texts %+v", texts)
 	}
 
@@ -214,7 +217,7 @@ func TestPhotoDelete(t *testing.T) {
 	if mime, data, err := roe.PhotoImage(recID, 1); err != nil || mime != recordingwire.PhotoJPEG || string(data) != "image bytes 1" {
 		t.Fatalf("read-only image %q %v", data, err)
 	}
-	if texts := roe.PhotoTexts(recID); len(texts) != 2 || texts[0].Caption != "第一张" {
+	if texts := roe.Engine.PhotoTexts(recID); len(texts) != 2 || texts[0].Caption != "第一张" {
 		t.Fatalf("read-only texts %+v", texts)
 	}
 
@@ -596,13 +599,27 @@ func TestPhotosTrimProjectionFinished(t *testing.T) {
 	}
 	markTrimmed(t, e, bare, now)
 	st := e.core
-	b, err := st.PhotoBook(bare)
-	if err == nil {
-		b.Photos, b.Rev = nil, b.Rev+1
-		st.Locks().Files.Lock()
-		err = st.WriteDurable(e.Store.Path(recordingwire.KindRecording, bare, photosFile), []byte(jsonOf(t, b)))
-		st.Locks().Files.Unlock()
+	snap, err := st.KBDoc().ReadSnapshot(context.Background(), kbdoc.DomainID(bare))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var b recordingwire.PhotoBook
+	var bookRaw []byte
+	for _, book := range snap.Books {
+		if book.Book == kbdoc.BookPhotos {
+			bookRaw = book.Data
+		}
+	}
+	if bookRaw == nil {
+		t.Fatalf("photos book for bare recording %s missing", bare)
+	}
+	if err := json.Unmarshal(bookRaw, &b); err != nil {
+		t.Fatal(err)
+	}
+	b.Photos, b.Rev = nil, b.Rev+1
+	st.Locks().Files.Lock()
+	err = st.WriteDurable(e.Store.Path(recordingwire.KindRecording, bare, photosFile), []byte(jsonOf(t, b)))
+	st.Locks().Files.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}

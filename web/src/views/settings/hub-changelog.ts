@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../../lib/api";
+import { matchNamedFeatureTarget, resolveNamedSettingsLocation } from "../../lib/settings/feature-targets";
+import type { FeatureDecision } from "../../lib/types";
 
 export const HUB_CHANGELOG_FEATURE = "hub_changelog";
 export const AUTO_POPUP_SETTING = "hub.changelog_auto_popup";
@@ -128,8 +130,16 @@ export function safeToggle(action: TryIt | undefined): ToggleKey | undefined {
   if (action.setting_key === MANUAL_READ_SETTING || action.setting_key === AUTO_POPUP_SETTING) return action.setting_key;
 }
 
-export function settingsPath(action: TryIt | undefined): string | undefined {
-  if (action?.action === "open_settings" && /^\/settings\/[a-z][a-z-]*#[a-z][a-z0-9-]*$/.test(action.settings_path)) {
+const SAFE_SETTINGS_PATH = /^\/settings\/[a-z][a-z-]*#[a-z][a-z0-9-]*$/;
+
+export function settingsPath(action: TryIt | undefined, features?: readonly FeatureDecision[] | null): string | undefined {
+  if (action?.action !== "open_settings") return;
+  const target = matchNamedFeatureTarget(action.setting_key, action.settings_path);
+  if (target) {
+    if (action.settings_path !== target.labsPath && !SAFE_SETTINGS_PATH.test(action.settings_path)) return;
+    return resolveNamedSettingsLocation(target.target, features).path;
+  }
+  if (SAFE_SETTINGS_PATH.test(action.settings_path)) {
     return action.settings_path;
   }
 }

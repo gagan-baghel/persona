@@ -31,7 +31,7 @@ func (s *Recordings) putKBRecording(store transcriptionStore, id string, u recor
 		// Whether hub transcription is ready is read under the knowledge base's locks (the first upload naming the
 		// hub), as it stands: probed here first, and waited for while no answer stands (the choice just changed),
 		// so a probe in flight never makes a ready hub look unavailable.
-		s.transcriptionReadyAwait()
+		s.h.TranscriptionReadyAwait()
 	}
 	put, err := store.writers.PutRecording(id, u, time.Now())
 	if err != nil {
@@ -271,7 +271,7 @@ func (c capturePort) LiveSnapshot(ctx context.Context, id string) (recordingwire
 		}
 	}
 	if rec.MinutesState == recordingwire.MinutesReady {
-		if m, merr := e.RecordingCore().ReadMinutes(rec.ID); merr == nil && m != nil {
+		if m, merr := writers.ReadMinutesDoc(e.RecordingCore().KBDoc(), rec.ID); merr == nil && m != nil {
 			cp := *m
 			snap.Minutes = &cp
 		}

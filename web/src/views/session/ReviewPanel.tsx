@@ -10,7 +10,7 @@ import { addCodeComment, commentKey } from "../../lib/comment-target";
 import { addQuote, sendDraft } from "../../lib/drafts";
 import type { UIAction, UIActionResult, UIItem, UIView } from "../../lib/extension-ui";
 import type { FileContent, GitCommit } from "../../lib/files";
-import { splitLines } from "../../lib/files";
+import { splitLines } from "../../lib/file-panels";
 import { shortPath } from "../../lib/format";
 import { whenComposer } from "../../lib/links";
 import { openPanel, type ReviewSpot } from "../../lib/panel";

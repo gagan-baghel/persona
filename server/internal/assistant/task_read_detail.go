@@ -44,7 +44,7 @@ type taskDetailRow struct {
 	StartError      string                           `json:"start_error,omitempty"`
 	StartFailure    *startfailure.Failure            `json:"start_failure,omitempty"`
 	RetryWith       []string                         `json:"retry_with,omitempty"`
-	Quiet           bool                             `json:"quiet"`
+	Quiet           bool                             `json:"quiet"` // always present: strict detail decoders require the key, even when false
 	Agents          []TodoAgent                      `json:"agents"`
 	Images          []TodoImage                      `json:"images,omitempty"`
 	Brief           *TaskBrief                       `json:"brief,omitempty"`
@@ -194,10 +194,9 @@ func (s *Service) readTaskGates(ctx context.Context, id string) ([]assistantwire
 	for _, row := range rows {
 		gates = append(gates, taskGateRecord(row))
 	}
-	edge := func(i int) (string, string, string, string) {
+	return taskview.NameGateTargets(gates, s.resolveBlockerTodos(ctx, taskview.TodoDoneTargets(len(rows), func(i int) (string, string, string, string) {
 		return rows[i].TodoID, rows[i].Kind, rows[i].TargetRef, rows[i].State
-	}
-	return taskview.NameGateTargets(gates, s.resolveBlockerTodos(ctx, taskview.TodoDoneTargets(len(rows), edge))), nil
+	}))), nil
 }
 
 // readTaskBlocks is the open tasks waiting for task id to be done, for its page's Blocks (#26743).

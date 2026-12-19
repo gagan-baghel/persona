@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsAgentView: View {
     var inSettingsV2 = false
     @Environment(AppModel.self) private var model
+    @State private var labExperiments = LabsSettingsModel()
 
     var body: some View {
         SettingsForm {
@@ -53,12 +54,35 @@ struct SettingsAgentView: View {
             AgentTurnChangesSection()
             AgentHerdrTabNameSection()
             AgentQuietIntroducedUnreadSection()
+            settledLabExperimentsSection
             readSection
         }
         .themedGroupedPage()
         .detailTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.refreshReadSettings() }
+        .task { await labExperiments.load() }
+        .onChange(of: model.assistantConfig) { _, next in
+            labExperiments.adopt(next)
+        }
+        .onChange(of: model.assistantSettingsRevision) {
+            Task { await labExperiments.load() }
+        }
+    }
+
+    /// A Labs experiment whose manager projection settled it into this advanced Settings page
+    /// (`labs_window.settings_target`, e.g. `agents.highlights`). It uses the same switch and optimistic-lock write.
+    @ViewBuilder private var settledLabExperimentsSection: some View {
+        let experiments = labExperiments.experiments(settledIn: .agentsHighlights)
+        if !experiments.isEmpty {
+            Section {
+                ForEach(experiments) { experiment in
+                    LabExperimentSettingRows(experiment: experiment, page: labExperiments)
+                }
+            } header: {
+                SettingsHeading(String(localized: "Highlights [Agent Highlights]"))
+            }
+        }
     }
 
     private var title: String {

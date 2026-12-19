@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/convinturn"
 	"github.com/nwverse/persona/server/internal/assistant/inturn"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -49,7 +48,7 @@ func (s *Service) holdConversationInTurn(ctx context.Context, machine, to string
 	}
 	if msg.Quote != nil {
 		text := relayText(msg, s.quoteWords(ctx, msg.Quote))
-		s.a2aInTurn.Hold(to, convinturn.Key(relayMsgID(to, msg)), msg.At, inTurnNote{at: msg.At, text: text, conv: &msg})
+		s.a2aInTurn.Hold(to, relaypriority.ConvInTurnKey(relayMsgID(to, msg)), msg.At, inTurnNote{at: msg.At, text: text, conv: &msg})
 	}
 	s.signalInTurn(ctx, machine, to)
 }
@@ -59,7 +58,7 @@ func (m relayMsg) readyInTurn(now time.Time) bool {
 		!m.DeliveryQueued && !m.NoWake && !m.DeferredWake && !m.Withdrawn && m.DoubtedAt.IsZero()
 }
 
-func (s *Service) pendingInTurn(id string, except convinturn.Reservation) bool {
+func (s *Service) pendingInTurn(id string, except relaypriority.ConvInTurnReservation) bool {
 	if s.a2aInTurn.HasMatching(id, nil) {
 		return true
 	}
@@ -76,7 +75,7 @@ func (s *Service) pendingInTurn(id string, except convinturn.Reservation) bool {
 }
 
 func (s *Service) signalInTurn(ctx context.Context, machine, id string) {
-	if _, ok := s.physicalDevices().(mcpWaitNotifier); !ok {
+	if _, ok := s.logicalHistory().PhysicalDevices().(mcpWaitNotifier); !ok {
 		return
 	}
 	target := id
@@ -86,7 +85,7 @@ func (s *Service) signalInTurn(ctx context.Context, machine, id string) {
 		a, _ := c.Active()
 		machine, target = a.MachineID, a.SessionID
 	}
-	s.a2aInTurn.Signal(s.physicalDevices(), machine, target, func() bool { return s.pendingInTurn(id, nil) })
+	s.a2aInTurn.Signal(s.logicalHistory().PhysicalDevices(), machine, target, func() bool { return s.pendingInTurn(id, nil) })
 }
 
 func (s *Service) pullInTurn(ctx context.Context, machine string, q assistantwire.InTurnQuery) (assistantwire.InTurnReply, error) {
@@ -140,7 +139,7 @@ type wakeInTurnClaim struct {
 	session         string
 	reports, quotes []inTurnNote
 	cards           []claimedWakeCard
-	reserved        convinturn.Reservation
+	reserved        relaypriority.ConvInTurnReservation
 }
 type claimedWakeCard struct {
 	inTurnNote
@@ -182,7 +181,7 @@ func (s *Service) claimInTurn(ctx context.Context, st a2aStore, session string, 
 		notes = s.a2aInTurn.TakeFitting(session, now, accept, func(n inTurnNote) string { return n.text }, maxBytes)
 	}
 	if deferCommit && includeConv {
-		claim.reserved = convinturn.Reservation{}
+		claim.reserved = relaypriority.ConvInTurnReservation{}
 	}
 	for _, n := range notes {
 		switch {
@@ -197,7 +196,7 @@ func (s *Service) claimInTurn(ctx context.Context, st a2aStore, session string, 
 				b.mu.Lock()
 				for _, m := range b.st.Queue[session] {
 					if m.TriedAt.IsZero() && relayMsgID(session, m) == once {
-						s.a2aInTurn.Hold(session, convinturn.Key(once), n.at, n)
+						s.a2aInTurn.Hold(session, relaypriority.ConvInTurnKey(once), n.at, n)
 						break
 					}
 				}
@@ -308,7 +307,7 @@ func (s *Service) finishWakeInTurn(ctx context.Context, st a2aStore, claim wakeI
 	}
 	if noDelivery {
 		for _, n := range claim.quotes {
-			s.a2aInTurn.Hold(id, convinturn.Key(relayMsgID(id, *n.conv)), n.at, n)
+			s.a2aInTurn.Hold(id, relaypriority.ConvInTurnKey(relayMsgID(id, *n.conv)), n.at, n)
 		}
 	}
 }

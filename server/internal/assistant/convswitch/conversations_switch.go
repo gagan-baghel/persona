@@ -44,6 +44,16 @@ const (
 	Refused   = "refused"
 )
 
+// Refusal reasons for a fresh segment. They are both the item's Code and the suffix of its localized message in
+// assistant-conversation_segments; "busy" remains the reason for the database contention and ordinary turn queue.
+const (
+	ReasonNeedsYou         = "needs_you"
+	ReasonPendingSwitch    = "pending_switch"
+	ReasonUnknown          = "unknown"
+	ReasonBlocked          = "blocked"
+	ReasonStateUnavailable = "state_unavailable"
+)
+
 // ConversationSwitchItem is one conversation's switch in a batch: its before-image, its target and how it went.
 type ConversationSwitchItem struct {
 	// Version is local to the saved item. Older records start at zero.
@@ -123,8 +133,9 @@ type conversationSwitchBook struct {
 	scheduled bool
 	idle      bool
 	// due: when a usage-limit fallback next needs a look though nothing is under way (its restore); zero: none.
-	due       time.Time
-	autoFresh segmentrotate.Book
+	due                 time.Time
+	autoFresh           segmentrotate.Book
+	machineFallbackRate machineFallbackRateLimiter
 }
 
 // Cover the gap from observing no receipt to starting the operation. A
@@ -304,6 +315,37 @@ func (a *ConversationsSwitchArgs) validate(status bool) error {
 	return nil
 }
 
+// normalizeMachines turns a machine id, display name or ssh alias in either machine field into the stable id the
+// execution declarations and session lookups use. Unknown names fail before any target spec is projected, with the
+// machines the caller could have named.
+func (c *Component) normalizeMachines(ctx context.Context, a *ConversationsSwitchArgs) error {
+	devices := c.host.DeviceList(ctx)
+	if len(devices) == 0 {
+		// Standalone and test hosts have no inventory to validate against. Keep an id (or a name the caller's
+		// resolver may still understand) instead of rejecting every explicit machine.
+		return nil
+	}
+	for _, value := range []*string{&a.Machine, &a.TargetMachine} {
+		if *value == "" {
+			continue
+		}
+		d, matches, err := assistantwire.ResolveMachine(devices, *value)
+		if err != nil {
+			args := i18n.Args{"machine": *value}
+			key := "assistant-conversation_segments.unknown_machine"
+			candidates := assistantwire.MachineCandidates(devices)
+			if errors.Is(err, assistantwire.ErrAmbiguousMachine) {
+				key = "assistant-conversation_segments.ambiguous_machine"
+				candidates = assistantwire.MachineCandidates(matches)
+			}
+			args["machines"] = strings.Join(candidates, ", ")
+			return fmt.Errorf("%w: %w", errConversationSwitchInvalid, i18n.Err(key, args))
+		}
+		*value = d.ID
+	}
+	return nil
+}
+
 // Load reads the book's saved state; found says whether there was any.
 func (c *Component) Load(ctx context.Context) (ConversationSwitchState, bool, error) {
 	var state ConversationSwitchState
@@ -394,32 +436,50 @@ func (s *Component) planItem(ctx context.Context, state ConversationSwitchState,
 	if require != nil && !s.host.Models().SameExecutionNow(ctx, item.Before, *require) {
 		return refuse(errChanged.Error())
 	}
-	item.Outcome = s.readiness(&item, row)
+	outcome, reason := s.readiness(&item, row)
+	item.Outcome = outcome
 	if item.Outcome == Refused {
-		item.Code, item.Reason = assistantwire.CodeConversationBusy, s.host.Refusal(ctx, "busy").Error()
+		item.Code, item.Reason = reason, s.host.Refusal(ctx, reason).Error()
 	}
 	return item
 }
 
 // An explicit fresh segment can wait for the current turn, but cannot outlive
-// a pending decision. Recheck the same constraints when the queue wakes.
-func (s *Component) readiness(item *ConversationSwitchItem, row proto.Session) string {
-	blocked := s.host.ConversationSwitchBlocked(item.Machine, item.ConversationID, row, item.FreshSegment)
+// a pending decision. Recheck the same constraints when the queue wakes. The second return is the precise refusal
+// reason (also the item's code), empty for ready and queued outcomes. With no pending decision, switch or blockage an
+// offline source is fine: the new segment does not resume or depend on its old process, just like the non-fresh path.
+func (s *Component) readiness(item *ConversationSwitchItem, row proto.Session) (outcome, reason string) {
+	blocked, needsYou := s.host.ConversationSwitchBlocked(item.Machine, item.ConversationID, row, item.FreshSegment)
 	if item.FreshSegment {
-		if blocked || row.State == proto.StateNeedsYou || row.PendingSwitch != nil || row.State == proto.StateOffline || row.State == proto.StateUnknown {
-			return Refused
+		switch {
+		case row.State == proto.StateNeedsYou || needsYou:
+			return Refused, ReasonNeedsYou
+		case row.PendingSwitchValue() != nil:
+			return Refused, ReasonPendingSwitch
+		case row.State == proto.StateUnknown:
+			return Refused, ReasonUnknown
+		case blocked:
+			return Refused, ReasonBlocked
+		}
+		if row.State == proto.StateOffline && row.Status == proto.StatusWorking {
+			// StateOffline is the unified connection/session state; the last working status can be stale after the
+			// link drops. It must not queue a fresh handoff forever, and a new segment does not resume that process.
+			return Ready, ""
 		}
 		if row.Status == proto.StatusWorking || row.State == proto.StateWorking {
-			return Queued
+			return Queued, ""
 		}
-		if row.Status != proto.StatusIdle && row.Status != proto.StatusDone {
-			return Refused
+		switch row.Status {
+		case proto.StatusOffline, proto.StatusIdle, proto.StatusDone:
+			return Ready, ""
+		default:
+			return Refused, ReasonStateUnavailable
 		}
 	}
 	if blocked || row.Status == proto.StatusWorking {
-		return Queued
+		return Queued, ""
 	}
-	return Ready
+	return Ready, ""
 }
 
 func checkConversationSwitchUnique(items []ConversationSwitchItem) error {
@@ -706,11 +766,12 @@ func (s *Component) runConversationSwitchItem(ctx context.Context, switches Conv
 			item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the conversation is no longer available for a fresh segment"
 			return true
 		}
-		switch s.readiness(item, row) {
+		outcome, reason := s.readiness(item, row)
+		switch outcome {
 		case Queued:
 			return false
 		case Refused:
-			item.Outcome, item.Phase, item.Code, item.Reason = Refused, "rejected", assistantwire.CodeConversationBusy, s.host.Refusal(ctx, "busy").Error()
+			item.Outcome, item.Phase, item.Code, item.Reason = Refused, "rejected", reason, s.host.Refusal(ctx, reason).Error()
 			return true
 		}
 	}
@@ -998,6 +1059,10 @@ func (c *Component) Routes() {
 			apierr.Write(w, 400, err)
 			return
 		}
+		if err := c.normalizeMachines(r.Context(), &a); err != nil {
+			writeConversationSwitchError(w, err)
+			return
+		}
 		explicitMachine := a.Machine
 		defaultMachine := cmp.Or(explicitMachine, c.host.MachineID(r.Context()))
 		a.Machine = defaultMachine
@@ -1066,6 +1131,9 @@ func (c *Component) Tool(ctx context.Context, machine, self string, raw json.Raw
 		}
 		encoded, _ := json.MarshalIndent(report, "", "  ")
 		return string(encoded), nil
+	}
+	if err := c.normalizeMachines(ctx, &a); err != nil {
+		return "", err
 	}
 	explicitMachine := a.Machine
 	defaultMachine := cmp.Or(explicitMachine, c.host.MachineID(ctx))

@@ -31,5 +31,7 @@
   "duration_hours_other": "{count}時間",
   "duration_hours_minutes": "{hours}時間{minutes}分",
   "not_background_blocked": "このメッセージはもうバックグラウンドタスク待ちではありません。",
-  "stop_background_unsupported": "ここからバックグラウンドタスクを停止するには、このコンピューターの Persona Link を更新してください。"
+  "stop_background_unsupported": "ここからバックグラウンドタスクを停止するには、このコンピューターの Persona Link を更新してください。",
+  "auth_required_launcher": "このコンピューターの「{launcher}」は再サインインが必要です。サインインしてから再試行してください。",
+  "auth_required": "このコンピューターの Antigravity は再サインインが必要です。サインインしてから再試行してください。"
 }

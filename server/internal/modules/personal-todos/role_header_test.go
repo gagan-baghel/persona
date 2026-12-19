@@ -171,7 +171,6 @@ func TestRoleHeaderRejectsMultiValueAndMalformedHeaders(t *testing.T) {
 		{"comma_joined", func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "full, readonly") }},
 		{"uppercase_full", func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "FULL") }},
 		{"mixed_case_full", func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "Full") }},
-		{"restricted_extension", func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "extension") }},
 		{"restricted_readonly", func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "readonly") }},
 		{"restricted_answer", func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "answer") }},
 		{"restricted_scoped", func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "scoped") }},
@@ -246,6 +245,62 @@ func TestRoleHeaderRejectsMultiValueAndMalformedHeaders(t *testing.T) {
 			t.Fatalf("nil Header map: status=%d body=%s, want 200", rec.Code, rec.Body.String())
 		}
 	})
+
+	// The extension read grant is narrow: only the items collection itself.
+	extensionHeader := func(hdr http.Header) { hdr.Add(assistantwire.RoleHeader, "extension") }
+	t.Run("extension_allowed_only_on_items_list", func(t *testing.T) {
+		for _, rt := range routes {
+			before := port.calls.Load()
+			rec := send(rt, extensionHeader)
+			if rt.pattern == "GET "+items {
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s extension: status=%d body=%s, want 200", rt.pattern, rec.Code, rec.Body.String())
+				}
+				if port.calls.Load() <= before {
+					t.Fatalf("%s extension: expected port call, got none", rt.pattern)
+				}
+				continue
+			}
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s extension: status=%d body=%s, want 403", rt.pattern, rec.Code, rec.Body.String())
+			}
+			if got := port.calls.Load(); got != before {
+				t.Fatalf("%s extension: port calls=%d, want 0 new calls", rt.pattern, got-before)
+			}
+		}
+	})
+
+	extensionRejected := []struct {
+		name      string
+		setHeader func(http.Header)
+	}{
+		{"duplicate_extension", func(hdr http.Header) {
+			hdr.Add(assistantwire.RoleHeader, "extension")
+			hdr.Add(assistantwire.RoleHeader, "extension")
+		}},
+		{"comma_joined_extension_full", func(hdr http.Header) {
+			hdr.Add(assistantwire.RoleHeader, "extension, full")
+		}},
+		{"mixed_case_extension", func(hdr http.Header) {
+			hdr.Add(assistantwire.RoleHeader, "Extension")
+		}},
+		{"extension_then_readonly", func(hdr http.Header) {
+			hdr.Add(assistantwire.RoleHeader, "extension")
+			hdr.Add(assistantwire.RoleHeader, "readonly")
+		}},
+	}
+	for _, tc := range extensionRejected {
+		t.Run("items/reject_extension_shape/"+tc.name, func(t *testing.T) {
+			before := port.calls.Load()
+			rec := send(routeSpec{"GET " + items, http.MethodGet, items, "", http.StatusOK}, tc.setHeader)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("items (%s): status=%d body=%s, want 403", tc.name, rec.Code, rec.Body.String())
+			}
+			if got := port.calls.Load(); got != before {
+				t.Fatalf("items (%s): port calls=%d, want 0 new calls", tc.name, got-before)
+			}
+		})
+	}
 }
 
 func TestNilPersonalPortServesUnavailable(t *testing.T) {

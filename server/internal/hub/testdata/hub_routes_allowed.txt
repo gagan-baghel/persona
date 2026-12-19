@@ -376,3 +376,4 @@ PUT /api/v1/admin/artifacts/pause
 PUT /api/v1/sharing/site # the sharing site the hub routes: its own public ingress, set by a single-owner hub's owner (sharing_site.go)
 POST /api/v1/admin/artifacts/{id}/revoke
 POST /api/v1/admin/artifacts/{id}/permanent-delete
+GET /api/v1/auth/oauth/callback # fixed OAuth callback boundary, relays to manager

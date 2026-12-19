@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -139,7 +140,7 @@ func (n *Node) existingGates() *gateProxy {
 	if n == nil {
 		return nil
 	}
-	if k := n.keeper; k != nil {
+	if k := n.keeper(); k != nil {
 		k.mu.Lock()
 		p := k.gp
 		k.mu.Unlock()
@@ -156,7 +157,7 @@ func (n *Node) existingGates() *gateProxy {
 // addresses, and a call the next connection's Node lets through is the one they send. Otherwise it is the Node's.
 func (n *Node) gates() *gateProxy {
 	var p *gateProxy
-	if k := n.keeper; k != nil {
+	if k := n.keeper(); k != nil {
 		k.mu.Lock()
 		if k.gp == nil {
 			k.gp = newGateProxy()
@@ -183,7 +184,7 @@ func (n *Node) gateProxyIfInit() *gateProxy {
 	if n == nil {
 		return nil
 	}
-	if k := n.keeper; k != nil {
+	if k := n.keeper(); k != nil {
 		k.mu.Lock()
 		gp := k.gp
 		k.mu.Unlock()
@@ -995,44 +996,25 @@ func (r *replyCopy) add(b []byte) {
 	r.buf = append(r.buf, b...)
 }
 
-// messageRef is the id of the message the API's answer says the write made: the first non-empty string among
-// data.message_id, data.messageId, message_id and messageId (a gateway's receipt names it one way, the Open Platform's
-// answer another), as the API wrote it (proto.CleanMessageRef: one longer than proto.MessageRefMost characters is none,
-// never a cut one). It is empty when the answer has none, is not JSON, was longer than gateReplyMax (compressed or not),
-// or is compressed in a way other than gzip: the write is told all the same, only without an id. The copy is dropped once
-// it is read.
-func (r *replyCopy) messageRef() string {
+// takeBytes returns the copied (and gunzipped, if gzip-encoded) response body, dropping the buffer once read.
+func (r *replyCopy) takeBytes() []byte {
 	if r == nil {
-		return ""
+		return nil
 	}
 	body := r.buf
 	r.buf = nil
 	if !r.on || r.over || len(body) == 0 {
-		return ""
+		return nil
 	}
 	switch r.encoding {
 	case "", "identity":
+		return body
 	case "gzip", "x-gzip":
-		var ok bool
-		if body, ok = gunzipCapped(body, gateReplyMax); !ok {
-			return ""
-		}
-	default:
-		return ""
-	}
-	var answer map[string]any
-	if json.Unmarshal(body, &answer) != nil {
-		return ""
-	}
-	data, _ := answer["data"].(map[string]any)
-	for _, from := range []map[string]any{data, answer} {
-		for _, key := range []string{"message_id", "messageId"} {
-			if id, _ := from[key].(string); strings.TrimSpace(id) != "" {
-				return proto.CleanMessageRef(id)
-			}
+		if body, ok := gunzipCapped(body, gateReplyMax); ok {
+			return body
 		}
 	}
-	return ""
+	return nil
 }
 
 // gunzipCapped is b gunzipped, which may be at most most bytes; false when it is not gzip or has more. It reads most+1
@@ -1075,11 +1057,16 @@ func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, is
 	}
 	go func() {
 		defer func() { <-p.reporting }()
+		var reqJSON []byte
 		if isJSON {
-			s.Text = proto.WrittenText(body, gateTextMost)
+			reqJSON, s.Text = body, proto.WrittenText(body, gateTextMost)
 		}
-		s.MessageRef = reply.messageRef()
-		body = nil // the call below can take a while: the request body is let go of, as messageRef let go of the copy of the answer
+		respBody := reply.takeBytes()
+		s.MessageRef = larkgateport.ExtractGateMessageRef(respBody)
+		if s.DocRef == "" && (s.Method == http.MethodPost || s.Method == http.MethodPut || s.Method == http.MethodPatch) {
+			s.DocRef = larkgateport.ExtractGateDocRef(s.Path, reqJSON, respBody)
+		}
+		body, reqJSON, respBody = nil, nil, nil // release request and response copies before the RPC
 		ctx, cancel := context.WithTimeout(context.Background(), gateReportFor)
 		defer cancel()
 		if err := peer.Call(ctx, proto.MethodLarkSent, s, nil); err != nil { // never the words it said

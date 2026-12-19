@@ -22,7 +22,6 @@ func (s *Service) trackRoutes() {
 	trackapi.New(&trackAPIHost{s}).Routes()
 	s.trackSpaceMDRoutes()      // track_space_md.go
 	s.trackConversationRoutes() // track_conversations.go
-	s.trackMessageRoutes()      // track_messages.go
 }
 
 // trackTitleMax bounds a track's title, in characters (space_context.go reads it).
@@ -56,17 +55,6 @@ func (r *trackRow) Override() []byte                      { return r.e.Override 
 func (r *trackRow) CaptureTarget() bool                   { return r.e.Config.CaptureTarget }
 func (r *trackRow) Dir() string                           { return trackRel(r.e) }
 
-// kindRow is a track kind as the tracks API reads it: track_kinds.go's kindEntry, as it is.
-type kindRow struct{ k kindEntry }
-
-func (r *kindRow) Slug() string                          { return r.k.Slug }
-func (r *kindRow) Title() string                         { return r.k.Title }
-func (r *kindRow) Config() assistantwire.TrackKindConfig { return r.k.Config }
-func (r *kindRow) Builtin() bool                         { return r.k.Builtin }
-func (r *kindRow) Extension() bool                       { return r.k.Extension }
-func (r *kindRow) Revision() int64                       { return r.k.Revision }
-func (r *kindRow) Disabled() string                      { return r.k.Disabled }
-
 // trackAPIHost is the tracks API's Host: the Service it forwards to, held in a field (platform_host.go says why).
 type trackAPIHost struct{ s *Service }
 
@@ -98,20 +86,23 @@ func (h *trackAPIHost) Kinds(ctx context.Context) []trackapi.Kind {
 	list := h.s.trackKinds(ctx)
 	out := make([]trackapi.Kind, len(list))
 	for i := range list {
-		out[i] = &kindRow{list[i]}
+		out[i] = list[i]
 	}
 	return out
 }
 
 func (h *trackAPIHost) Kind(ctx context.Context, slug string) (trackapi.Kind, bool) {
-	k, ok := kindOf(h.s.trackKinds(ctx), slug)
+	k, ok := h.s.trackKinds(ctx).Find(slug)
 	if !ok {
 		return nil, false
 	}
-	return &kindRow{k}, true
+	return k, true
 }
 
-func (h *trackAPIHost) TracksChanged()                     { h.s.tracksChanged() }
+func (h *trackAPIHost) TracksChanged(slug, kind string) {
+	h.s.invalidateTracks(slug, kind)
+}
+
 func (h *trackAPIHost) DefaultTrackDir(slug string) string { return h.s.defaultTrackDir(slug) }
 func (h *trackAPIHost) PrepareTrackSoon(slug string)       { h.s.prepareTrackSoon(slug) }
 

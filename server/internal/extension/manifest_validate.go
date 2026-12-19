@@ -468,6 +468,11 @@ func (r *NodeRuntime) validate(m *Manifest) []error {
 			bad("node.permissions.network: %q is not a host name (lowercase, no scheme, port or path; *. allowed first)", h)
 		}
 	}
+	// agent_runtimes hands the program a relay to the machine's runtime socket, so it must be a real packaged program
+	// with a per-platform command the node can start; a built-in or commandless node cannot own that relay.
+	if r.Permissions.AgentRuntimes && (r.Builtin() || len(r.Command.ByPlatform) == 0) {
+		bad("node.permissions.agent_runtimes: requires a legal node.command with one program per platform (not builtin)")
+	}
 	f := m.NodeMachines()
 	switch {
 	case r.Machines == "":

@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -90,7 +91,7 @@ type agyWarmKey struct {
 	proc         agyProcKey
 	provider     string // "gemini" or "" (agy's own sign-in); also hashed into proc.channel
 	settingsHash [32]byte
-	signInStamp  string // canonical sign-in identity across token file and macOS keychain (modelrun_agy_account.go)
+	signInStamp  string // canonical sign-in identity across token file and macOS keychain (agyEffectiveSignInStamp in launchercheck.go)
 	realDataRoot string
 }
 
@@ -1336,7 +1337,7 @@ func (n *Node) startAgyWarmWorker(
 	if err != nil {
 		return nil, agyWarmStartFallbackNoCache, nil
 	}
-	iso, err := agygeminidir.Prepare(workerDir, key.realDataRoot, launch.sourceHome, agySignInFiles, agygeminidir.Takes(ctx, target, runAgyGeminiDirProbe))
+	iso, err := agygeminidir.Prepare(workerDir, key.realDataRoot, launch.sourceHome, agy.SignInFiles, agygeminidir.Takes(ctx, target, runAgyGeminiDirProbe))
 	if err != nil {
 		return nil, agyWarmStartError, err
 	}
@@ -1577,7 +1578,7 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 	if !iso.ByFlag() {
 		envExports.WriteString(" HOME=" + scriptPath(iso.Home()))
 	}
-	if a := agyFileSignInAssignment(iso.DataDir()); a != "" {
+	if a := agy.FileSignInAssignment(iso.DataDir()); a != "" {
 		envExports.WriteString(" " + a)
 	}
 	script := "cd " + scriptPath(wsDir) +
@@ -1612,7 +1613,7 @@ func agyWarmProcessEnv(base []string, iso agygeminidir.Isolation) []string {
 			out = append(out, "USERPROFILE="+iso.Home())
 		}
 	}
-	return withAgyFileSignIn(out, iso.DataDir())
+	return agy.WithFileSignIn(out, iso.DataDir())
 }
 
 type agyACPConfigChoice struct {

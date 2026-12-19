@@ -26,9 +26,11 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/aisearch/bm25"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -45,6 +47,11 @@ const (
 	maxCandidates        = 500
 	maxCatalogCandidates = 5000
 	maxEnrichCandidates  = 300
+	enrichAnyMinHits     = 12
+	enrichAnyPerChat     = 3
+	maxEnrichAnyTerms    = 6
+	maxEnrichBodyRunes   = 4096
+	maxEnrichScanBytes   = 128 << 10
 	llmShortlistCap      = 60
 	shortlistLexicalCap  = 42
 	defaultLimit         = 10
@@ -96,6 +103,10 @@ func configuredBlockedSubstrings() []string {
 
 type snippetStore interface {
 	SearchAssistantItems(ctx context.Context, machines, sessions, words []string, perConversation int) ([]db.SearchHitRow, error)
+}
+
+type anySnippetStore interface {
+	SearchAssistantItemsAny(ctx context.Context, machines, sessions, terms []string, perConversation int) ([]db.SearchHitRow, error)
 }
 
 type deletionStore interface {
@@ -528,168 +539,11 @@ var synonymGroups = [][]string{
 	{"sync", "同步", "备份", "云盘", "backup", "rsync"},                     // i18n-ignore: bilingual search synonym table
 }
 
-type queryFeatures struct {
-	folded   string
-	terms    []string
-	bigrams  []string
-	expanded []string
-}
-
-func extractQueryFeatures(raw string) queryFeatures {
-	folded := strings.ToLower(strings.TrimSpace(raw))
-	if folded == "" {
-		return queryFeatures{}
-	}
-	termSet := map[string]bool{}
-	var terms []string
-	var cjkRuns []string
-
-	var curASCII strings.Builder
-	var curCJK strings.Builder
-	flushASCII := func() {
-		if curASCII.Len() > 0 {
-			tok := curASCII.String()
-			curASCII.Reset()
-			if len(tok) >= 2 && !termSet[tok] {
-				termSet[tok] = true
-				terms = append(terms, tok)
-			}
-		}
-	}
-	flushCJK := func() {
-		if curCJK.Len() > 0 {
-			run := curCJK.String()
-			curCJK.Reset()
-			cjkRuns = append(cjkRuns, run)
-			if !termSet[run] {
-				termSet[run] = true
-				terms = append(terms, run)
-			}
-		}
-	}
-
-	for _, r := range folded {
-		switch {
-		case unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
-			flushASCII()
-			curCJK.WriteRune(r)
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.':
-			flushCJK()
-			curASCII.WriteRune(r)
-		default:
-			flushASCII()
-			flushCJK()
-		}
-	}
-	flushASCII()
-	flushCJK()
-
-	bigramSet := map[string]bool{}
-	var bigrams []string
-	for _, run := range cjkRuns {
-		runes := []rune(run)
-		if len(runes) == 1 {
-			g := string(runes[0])
-			if !bigramSet[g] {
-				bigramSet[g] = true
-				bigrams = append(bigrams, g)
-			}
-			continue
-		}
-		for i := 0; i < len(runes)-1; i++ {
-			g := string(runes[i : i+2])
-			if !bigramSet[g] {
-				bigramSet[g] = true
-				bigrams = append(bigrams, g)
-			}
-		}
-	}
-
-	expSet := map[string]bool{}
-	var expanded []string
-	for _, group := range synonymGroups {
-		matched := false
-		for _, w := range group {
-			if strings.Contains(folded, w) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		for _, w := range group {
-			if !termSet[w] && !expSet[w] {
-				expSet[w] = true
-				expanded = append(expanded, w)
-			}
-		}
-	}
-
-	return queryFeatures{
-		folded:   folded,
-		terms:    terms,
-		bigrams:  bigrams,
-		expanded: expanded,
-	}
-}
-
 type scoredCandidate struct {
 	candidate   candidate
 	score       float64
 	updatedMS   int64
 	matchFields []string
-}
-
-func scoreField(field string, weight float64, qf queryFeatures) (float64, bool) {
-	if field == "" {
-		return 0, false
-	}
-	low := strings.ToLower(field)
-	var score float64
-	hit := false
-	if strings.Contains(low, qf.folded) {
-		score += weight * 3.5
-		if strings.HasPrefix(low, qf.folded) {
-			score += weight * 1.5
-		}
-		hit = true
-	}
-	termHits := 0
-	for _, tok := range qf.terms {
-		if strings.Contains(low, tok) {
-			termHits++
-			score += weight * 1.4
-			hit = true
-		}
-	}
-	if len(qf.terms) > 1 && termHits == len(qf.terms) {
-		score += weight * 2.0
-	}
-	if len(qf.bigrams) > 0 {
-		biHits := 0
-		for _, bg := range qf.bigrams {
-			if strings.Contains(low, bg) {
-				biHits++
-			}
-		}
-		if biHits > 0 {
-			hit = true
-			coverage := float64(biHits) / float64(len(qf.bigrams))
-			score += weight * (1.0 + 2.2*coverage)
-		}
-	}
-	expHits := 0
-	for _, exp := range qf.expanded {
-		if strings.Contains(low, exp) {
-			expHits++
-			if expHits <= 3 {
-				score += weight * 0.75
-				hit = true
-			}
-		}
-	}
-	return score, hit
 }
 
 func parseCandidateTime(raw string) int64 {
@@ -707,69 +561,35 @@ func parseCandidateTime(raw string) int64 {
 }
 
 func preRankCandidates(query string, candidates []candidate, now time.Time) []scoredCandidate {
-	qf := extractQueryFeatures(query)
-	nowMS := now.UnixMilli()
-	scored := make([]scoredCandidate, 0, len(candidates))
-
+	filtered := make([]candidate, 0, len(candidates))
+	docs := make([]bm25.Document, 0, len(candidates))
 	for _, c := range candidates {
 		if strings.TrimSpace(c.ID) == "" {
 			continue
 		}
-		var total float64
-		var fields []string
-
-		if s, hit := scoreField(c.Title, 4.0, qf); hit {
-			total += s
-			fields = append(fields, "title")
-		}
-		if s, hit := scoreField(c.Space, 2.5, qf); hit {
-			total += s
-			fields = append(fields, "space")
-		}
-		if s, hit := scoreField(c.Snippet, 2.2, qf); hit {
-			total += s
-			fields = append(fields, "content")
-		}
-		if s, hit := scoreField(c.Cwd+" "+c.Branch, 1.6, qf); hit {
-			total += s
-			fields = append(fields, "workspace")
-		}
-		if s, hit := scoreField(c.Agent+" "+c.State, 0.8, qf); hit {
-			total += s
-		}
-
-		updatedMS := parseCandidateTime(c.UpdatedAt)
-		if total > 0 {
-			if updatedMS > 0 && nowMS >= updatedMS {
-				ageHours := float64(nowMS-updatedMS) / float64(time.Hour/time.Millisecond)
-				total += 1.2 * math.Pow(0.5, ageHours/48.0)
-			}
-			switch strings.ToLower(c.State) {
-			case "needs_you", "working":
-				total += 0.6
-			case "unread":
-				total += 0.35
-			}
-		}
-
-		scored = append(scored, scoredCandidate{
-			candidate:   c,
-			score:       total,
-			updatedMS:   updatedMS,
-			matchFields: fields,
-		})
+		filtered = append(filtered, c)
+		docs = append(docs, bm25.NewDocument(
+			c.ID,
+			c.Title,
+			c.Space,
+			c.Snippet,
+			strings.TrimSpace(c.Cwd+" "+c.Branch),
+			strings.TrimSpace(c.Agent+" "+c.State),
+			parseCandidateTime(c.UpdatedAt),
+			c.State,
+		))
 	}
-
-	sort.SliceStable(scored, func(i, j int) bool {
-		if math.Abs(scored[i].score-scored[j].score) > 1e-6 {
-			return scored[i].score > scored[j].score
+	ranked := bm25.Rank(query, docs, now, synonymGroups)
+	out := make([]scoredCandidate, len(ranked))
+	for i, item := range ranked {
+		out[i] = scoredCandidate{
+			candidate:   filtered[item.Index()],
+			score:       item.Score(),
+			updatedMS:   item.UpdatedMS(),
+			matchFields: item.MatchFields(),
 		}
-		if scored[i].updatedMS != scored[j].updatedMS {
-			return scored[i].updatedMS > scored[j].updatedMS
-		}
-		return scored[i].candidate.ID < scored[j].candidate.ID
-	})
-	return scored
+	}
+	return out
 }
 
 // buildLLMShortlist blends top lexical/transcript hits with diverse recent sessions across spaces/machines
@@ -1359,29 +1179,29 @@ func (m *Module) lookupDeleted(ctx context.Context, keys [][2]string) (map[[2]st
 	return out, nil
 }
 
-func (m *Module) filterDeletedCandidates(ctx context.Context, candidates []candidate) ([]candidate, error) {
-	keys := make([][2]string, 0, len(candidates))
-	for _, c := range candidates {
-		if c.MachineID != "" && c.SessionID != "" {
-			keys = append(keys, [2]string{c.MachineID, c.SessionID})
+func (m *Module) filterDeletedScored(ctx context.Context, items []scoredCandidate) ([]scoredCandidate, error) {
+	keys := make([][2]string, 0, len(items))
+	for _, item := range items {
+		if item.candidate.MachineID != "" && item.candidate.SessionID != "" {
+			keys = append(keys, [2]string{item.candidate.MachineID, item.candidate.SessionID})
 		}
 	}
 	if len(keys) == 0 {
-		return candidates, nil
+		return items, nil
 	}
 	deleted, err := m.lookupDeleted(ctx, keys)
 	if err != nil {
 		return nil, err
 	}
 	if len(deleted) == 0 {
-		return candidates, nil
+		return items, nil
 	}
-	out := make([]candidate, 0, len(candidates))
-	for _, c := range candidates {
-		if c.MachineID != "" && c.SessionID != "" && deleted[[2]string{c.MachineID, c.SessionID}] {
+	out := make([]scoredCandidate, 0, len(items))
+	for _, item := range items {
+		if item.candidate.MachineID != "" && item.candidate.SessionID != "" && deleted[[2]string{item.candidate.MachineID, item.candidate.SessionID}] {
 			continue
 		}
-		out = append(out, c)
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -1455,34 +1275,170 @@ func (m *Module) enrichFromIndex(ctx context.Context, query string, candidates [
 		return candidates
 	}
 	qctx, cancel := context.WithTimeout(ctx, enrichTimeout)
+	defer cancel()
 	rows, err := st.SearchAssistantItems(qctx, machines, sessions, words, 1)
-	cancel()
-	if err != nil || len(rows) == 0 {
+	if err != nil {
+		rows = nil
+	}
+
+	var out []candidate
+	ensureCopy := func() {
+		if out == nil {
+			out = make([]candidate, len(candidates))
+			copy(out, candidates)
+		}
+	}
+	enriched := make(map[[2]string]bool, len(rows))
+	applyRows := func(hitRows []db.SearchHitRow, terms []string, requireBoundary bool) {
+		for _, row := range hitRows {
+			if qctx.Err() != nil {
+				break
+			}
+			k := [2]string{row.MachineID, row.SessionID}
+			if enriched[k] {
+				continue
+			}
+			i, ok := idxByKey[k]
+			if !ok {
+				continue
+			}
+			body := row.Body
+			if row.Role == "user" {
+				body = transcript.WithoutInlineReferenceAnchors(body)
+			}
+			// Bound per-row normalization cost while centering around a matched term on long messages.
+			body = boundEnrichBody(body, terms, requireBoundary)
+			snipTerms := terms
+			if requireBoundary {
+				foldedBody := searchtext.Fold(body)
+				var valid []string
+				for _, t := range terms {
+					if bm25.HasBoundaryTerm(foldedBody, t) {
+						valid = append(valid, t)
+					}
+				}
+				// Reject SQL substring false positives (e.g. "pr" inside "private") so unrelated
+				// historical excerpts never replace a candidate preview or reach an external LLM.
+				if len(valid) == 0 {
+					continue
+				}
+				snipTerms = valid
+			}
+			snip, _ := searchtext.Snippet(body, snipTerms)
+			cleanSnip := sanitizeField(snip, 220)
+			if cleanSnip == "" {
+				continue
+			}
+			ensureCopy()
+			enriched[k] = true
+			if out[i].Snippet == "" {
+				out[i].Snippet = cleanSnip
+			} else if !strings.Contains(out[i].Snippet, cleanSnip) {
+				// Prepend the matched transcript excerpt so a long unrelated preview never truncates away the only hit.
+				out[i].Snippet = sanitizeField(cleanSnip+" · "+out[i].Snippet, 220)
+			}
+		}
+	}
+
+	applyRows(rows, words, false)
+
+	// When strict-AND recall yields few conversations (e.g. multi-term or CJK compound queries whose
+	// words span separate messages or wording), run a bounded OR-recall pass within the remaining
+	// enrichTimeout budget on the unenriched verified conversations. Request up to enrichAnyPerChat
+	// rows per conversation so rejecting a substring false positive still preserves genuine older hits.
+	if len(enriched) < enrichAnyMinHits && qctx.Err() == nil {
+		if anySt, ok := st.(anySnippetStore); ok {
+			anyTerms := bm25.EnrichTerms(query, maxEnrichAnyTerms)
+			broadens := len(anyTerms) > 1 || len(words) > 1 || (len(anyTerms) == 1 && len(words) == 1 && anyTerms[0] != words[0])
+			if len(anyTerms) > 0 && broadens {
+				remMachines := make([]string, 0, len(machines)-len(enriched))
+				remSessions := make([]string, 0, len(sessions)-len(enriched))
+				for idx := range machines {
+					if enriched[[2]string{machines[idx], sessions[idx]}] {
+						continue
+					}
+					remMachines = append(remMachines, machines[idx])
+					remSessions = append(remSessions, sessions[idx])
+				}
+				if len(remMachines) > 0 {
+					if anyRows, anyErr := anySt.SearchAssistantItemsAny(qctx, remMachines, remSessions, anyTerms, enrichAnyPerChat); anyErr == nil && len(anyRows) > 0 {
+						applyRows(anyRows, anyTerms, true)
+					}
+				}
+			}
+		}
+	}
+
+	if out == nil {
 		return candidates
 	}
-	out := make([]candidate, len(candidates))
-	copy(out, candidates)
-	for _, row := range rows {
-		i, ok := idxByKey[[2]string{row.MachineID, row.SessionID}]
-		if !ok {
-			continue
-		}
-		body := row.Body
-		if row.Role == "user" {
-			body = transcript.WithoutInlineReferenceAnchors(body)
-		}
-		snip, _ := searchtext.Snippet(body, words)
-		if snip == "" {
-			continue
-		}
-		if out[i].Snippet == "" {
-			out[i].Snippet = sanitizeField(snip, 220)
-		} else if !strings.Contains(out[i].Snippet, snip) {
-			// Prepend the matched transcript excerpt so a long unrelated preview never truncates away the only hit.
-			out[i].Snippet = sanitizeField(snip+" · "+out[i].Snippet, 220)
-		}
-	}
 	return out
+}
+
+// boundEnrichBody caps very large transcript bodies before folding/snippet extraction while keeping
+// a window centered around the first matching term so long pasted logs still surface their hit.
+func boundEnrichBody(body string, terms []string, requireBoundary bool) string {
+	const maxBytes = maxEnrichBodyRunes * 4
+	if len(body) <= maxBytes {
+		return body
+	}
+	scanLimit := min(len(body), maxEnrichScanBytes)
+	for scanLimit > 0 && scanLimit < len(body) && !utf8.RuneStart(body[scanLimit]) {
+		scanLimit--
+	}
+	const chunkBytes = 8192
+	const overlap = 256
+	const halfWindow = 2048
+	for start := 0; start < scanLimit; {
+		end := min(start+chunkBytes, scanLimit)
+		for end < scanLimit && !utf8.RuneStart(body[end]) {
+			end++
+		}
+		chunk := body[start:end]
+		foldedChunk := searchtext.Fold(chunk)
+		matched := false
+		for _, t := range terms {
+			if t == "" {
+				continue
+			}
+			if requireBoundary {
+				if bm25.HasBoundaryTerm(foldedChunk, t) {
+					matched = true
+					break
+				}
+			} else if strings.Contains(foldedChunk, t) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			winStart := max(0, start-halfWindow)
+			for winStart > 0 && winStart < len(body) && !utf8.RuneStart(body[winStart]) {
+				winStart++
+			}
+			winEnd := min(len(body), end+halfWindow)
+			for winEnd > winStart && winEnd < len(body) && !utf8.RuneStart(body[winEnd]) {
+				winEnd--
+			}
+			return body[winStart:winEnd]
+		}
+		if end >= scanLimit {
+			break
+		}
+		next := end - overlap
+		for next > start && !utf8.RuneStart(body[next]) {
+			next++
+		}
+		if next <= start {
+			next = end
+		}
+		start = next
+	}
+	cut := maxBytes
+	for cut > 0 && cut < len(body) && !utf8.RuneStart(body[cut]) {
+		cut--
+	}
+	return body[:cut]
 }
 
 func (m *Module) invokeLLM(ctx context.Context, cfg ai.Config, system, user string, maxTokens int) (string, error) {
@@ -1710,19 +1666,21 @@ func (m *Module) runSearch(ctx context.Context, req searchRequest) (searchRespon
 	candidates = m.enrichFromIndex(totalCtx, query, candidates, allowedIndexKeys)
 	ranked := preRankCandidates(query, candidates, started)
 	shortlist := buildLLMShortlist(ranked)
+	// Enforce deleted-conversation fence on the shortlist before any cache lookup or upstream provider dispatch.
+	// Preserve the full-corpus BM25F scores and ordering across deletion filtering rather than recomputing
+	// IDF on the relevance-biased shortlist (which would invert rare vs. common term weights).
+	filteredShortlist, err := m.filterDeletedScored(totalCtx, shortlist)
+	if err != nil {
+		return searchResponse{}, err
+	}
+	if len(filteredShortlist) == 0 {
+		return searchResponse{Engine: "local-hybrid", TookMS: time.Since(started).Milliseconds(), Matches: make([]searchMatch, 0)}, nil
+	}
+	shortlist = filteredShortlist
 	shortlistCands := make([]candidate, len(shortlist))
 	for i, item := range shortlist {
 		shortlistCands[i] = item.candidate
 	}
-	// Enforce deleted-conversation fence on the shortlist before any cache lookup or upstream provider dispatch.
-	shortlistCands, err := m.filterDeletedCandidates(totalCtx, shortlistCands)
-	if err != nil {
-		return searchResponse{}, err
-	}
-	if len(shortlistCands) == 0 {
-		return searchResponse{Engine: "local-hybrid", TookMS: time.Since(started).Milliseconds(), Matches: make([]searchMatch, 0)}, nil
-	}
-	shortlist = preRankCandidates(query, shortlistCands, started)
 
 	models := m.discoverModels(totalCtx, req.BypassCache)
 	explicitLocal := reqModelID == localHybridModelID
@@ -1765,7 +1723,7 @@ func (m *Module) runSearch(ctx context.Context, req searchRequest) (searchRespon
 		orderedModels = m.deprioritizeCoolingModels(orderedModels, started)
 	}
 
-	modelSig := "local-hybrid"
+	modelSig := fmt.Sprintf("local-hybrid#%d", len(candidates))
 	if len(orderedModels) > 0 {
 		m0 := orderedModels[0]
 		modelSig = m0.option.ID + "|" + m0.cfg.API + "|" + m0.cfg.BaseURL + "|" + m0.cfg.Model

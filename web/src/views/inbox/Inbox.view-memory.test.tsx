@@ -32,7 +32,7 @@ import { t } from "../../i18n";
 import { resetInboxViewMemoryForTests } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { closePanel, getPanel } from "../../lib/panel";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { Inbox } from "./Inbox";
 
 settleRosterDefault();

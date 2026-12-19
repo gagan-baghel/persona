@@ -144,6 +144,12 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 			} else if d, ok := c.host.Device(ctx, config.ViaMachine); ok && !d.Online {
 				p.Status = Mc(l, "status_machine_offline")
 			}
+		case effectiveProvider.Kind == proto.KindFallback:
+			if e != nil {
+				p.Status = i18n.Localize(e, l)
+			} else if pause := ai.HeldActive(config); pause != nil {
+				p.Status, p.Limit = pause.Text(), pause
+			}
 		case p.Effective.Model == "":
 			p.Status = Mc(l, "status_no_model")
 		case e != nil:
@@ -222,6 +228,12 @@ func providerOffersAPIEffort(p ModelProvider) bool {
 func (c *Component) purposeProviderIDs(p ModelPurpose, providers []ModelProvider, stored []StoredLauncher, roomHere []assistantwire.ConfiguredLauncher) []string {
 	ids := []string{}
 	for _, v := range providers {
+		if v.Kind == proto.KindFallback {
+			if c.fallbackProviderCompatibleWith(p, v, providers, stored, roomHere, false) {
+				ids = append(ids, v.ID)
+			}
+			continue
+		}
 		if p.ID == kb.PurposeMeetingRoom { // Claude Code or opt-in verified GuestIsolation runtime on the assistant's computer.
 			here, ok, isolatedRuntime := onRoomMachine(v, stored, roomHere)
 			if !ok {

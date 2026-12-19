@@ -184,7 +184,11 @@ func (e *Engine) CollectItems(ctx context.Context, src ItemSource, sources ...st
 func (e *Engine) FillCollectDocTitles(ctx context.Context, src ItemSource, source string) {
 	sel := e.selection()
 	n := 0
-	for _, it := range e.Store.Items(KindDoc) {
+	items, err := e.Store.ItemsContext(ctx, KindDoc)
+	if err != nil {
+		return
+	}
+	for _, it := range items {
 		if it.Title != "" || n >= 10 || ctx.Err() != nil || e.itemSource(it) != source {
 			continue
 		}
@@ -220,7 +224,7 @@ func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) 
 		default:
 			continue
 		}
-		for _, it := range e.Store.Items(k) {
+		for _, it := range e.Store.ItemsWithContent(k) {
 			if strings.TrimSpace(it.URL) == "" || strings.TrimSpace(it.Content) != "" || it.BodyHash != "" {
 				continue
 			}
@@ -301,7 +305,13 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 	var todo []*Item
 	due := map[string]bool{}
 	for _, k := range []string{KindEvent, KindMeeting, KindDoc} {
-		for _, it := range e.Store.Items(k) {
+		items, err := e.Store.ItemsContext(ctx, k)
+		if err != nil {
+			// Cancellation ends the scan as it already ended the model-call loop, without turning a shutdown into a
+			// tagging failure for the caller.
+			return len(todo) > 0, nil
+		}
+		for _, it := range items {
 			if !it.MetadataOnly() && it.TaggedAt.IsZero() && it.Title != "" && !it.Locked {
 				key := it.Kind + "/" + it.ID
 				due[key] = true
@@ -742,17 +752,40 @@ func Rank(list []Entry) {
 // List returns the entities of a kind as ranked entries; tag filters to those carrying it. The meetings leave out the
 // other join entries of a meeting a recording carries (meetingFold), so every list shows that meeting once.
 func (e *Engine) List(kind, tag string, includeUntitled ...bool) []Entry {
-	return e.ListByBodyState(kind, tag, len(includeUntitled) > 0 && includeUntitled[0], nil)
+	out, _ := e.ListContext(context.Background(), kind, tag, includeUntitled...)
+	return out
+}
+
+// ListContext is List with request cancellation.
+func (e *Engine) ListContext(ctx context.Context, kind, tag string, includeUntitled ...bool) ([]Entry, error) {
+	return e.listForToolContext(ctx, kind, tag, len(includeUntitled) > 0 && includeUntitled[0], nil, true)
 }
 
 // ListByBodyState filters at enumeration time, before ranking and paging.
 func (e *Engine) ListByBodyState(kind, tag string, includeUntitled bool, states []string) []Entry {
-	return e.ListForTool(kind, tag, includeUntitled, states, true)
+	out, _ := e.ListByBodyStateContext(context.Background(), kind, tag, includeUntitled, states)
+	return out
+}
+
+// ListByBodyStateContext is ListByBodyState with request cancellation.
+func (e *Engine) ListByBodyStateContext(ctx context.Context, kind, tag string, includeUntitled bool, states []string) ([]Entry, error) {
+	return e.listForToolContext(ctx, kind, tag, includeUntitled, states, true)
 }
 
 // ListForTool skips resolving linked project sources for navigation rows.
 // Other readers keep the full entry contract through ListByBodyState.
 func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []string, provenance bool) []Entry {
+	out, _ := e.listForToolContext(context.Background(), kind, tag, includeUntitled, states, provenance)
+	return out
+}
+
+func (e *Engine) listForToolContext(ctx context.Context, kind, tag string, includeUntitled bool, states []string, provenance bool) ([]Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var out []Entry
 	has := func(t []string) bool {
 		if tag == "" {
@@ -767,23 +800,40 @@ func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []st
 	}
 	switch kind {
 	case KindProject:
-		return e.listProjectEntries(has, provenance)
+		return e.listProjectEntriesContext(ctx, has, provenance)
 	case KindChat:
-		for _, c := range e.Store.Chats() {
+		chats, err := e.Store.ChatsContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range chats {
 			if has(c.Tags) {
-				out = append(out, Entry{Kind: kind, ID: c.ID, Name: c.Name, OneLine: c.OneLine, Importance: c.Importance,
-					Relevance: c.Relevance, Tags: c.Tags, Updated: c.LastAt, Extra: c.Kind, Source: c.Source})
+				en := Entry{Kind: kind, ID: c.ID, Name: c.Name, OneLine: c.OneLine, Importance: c.Importance,
+					Relevance: c.Relevance, Tags: c.Tags, Updated: c.LastAt, Extra: c.Kind, Source: c.Source}
+				sens, cat := SensitivityOfTagging(c.Tagging)
+				applyEntrySensitivity(&en, sens, cat)
+				out = append(out, en)
 			}
 		}
 	case KindPerson:
-		for _, p := range e.Store.People() {
+		people, err := e.Store.PeopleContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range people {
 			if p.Status != "ignored" && has(p.Tags) {
-				out = append(out, Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance,
-					Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen})
+				en := Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance,
+					Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen}
+				sens, cat := SensitivityOfTagging(p.Tagging)
+				applyEntrySensitivity(&en, sens, cat)
+				out = append(out, en)
 			}
 		}
 	case KindDoc, KindMeeting, KindEvent:
-		items := e.Store.Items(kind)
+		items, err := e.Store.ItemsContext(ctx, kind)
+		if err != nil {
+			return nil, err
+		}
 		var fold meetingFold
 		if kind == KindMeeting { // a meeting its app lists once per join is one entry, its recording's (#28748)
 			fold = e.meetingFold(items)
@@ -794,33 +844,66 @@ func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []st
 			}
 		}
 	case KindRecording:
-		for _, r := range e.Store.Recordings() {
+		recordings, err := e.Store.RecordingsContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recordings {
 			if has(r.Tags) {
 				out = append(out, e.recordingEntryOf(r))
 			}
 		}
 	case KindTopic:
-		return e.listTopics(has) // the biggest first: topics carry no importance of their own
+		return e.listTopicsContext(ctx, has)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	Rank(out)
-	return out
+	return out, nil
 }
 
 func (e *Engine) listProjectEntries(has func([]string) bool, provenance bool) []Entry {
+	out, _ := e.listProjectEntriesContext(context.Background(), has, provenance)
+	return out
+}
+
+func (e *Engine) listProjectEntriesContext(ctx context.Context, has func([]string) bool, provenance bool) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	e.Store.metaMu.Lock()
 	defer e.Store.metaMu.Unlock()
 	catalog := e.projectSourceLookup()
 	if !provenance {
 		catalog = nil
 	}
+	projects, err := e.Store.ProjectsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out []Entry
-	for _, project := range e.Store.Projects() {
+	for _, project := range projects {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if has(project.Tags) && project.Live() {
 			out = append(out, e.projectEntry(project, catalog))
 		}
 	}
 	Rank(out)
-	return out
+	return out, nil
+}
+
+// Page applies an already validated offset and limit to total entries. next is set when another page starts at end.
+func Page(total, offset, limit int) (start, end int, next *int) {
+	start = min(offset, total)
+	end = start + min(total-start, limit)
+	if end < total {
+		n := end
+		next = &n
+	}
+	return start, end, next
 }
 
 // Tagged is entries, one kind's List, less those that do not carry tag, in their order: what List(kind, tag) returns,
@@ -841,7 +924,7 @@ func Tagged(entries []Entry, tag string) []Entry {
 // itemEntry is a document, meeting or event of kind as lists and links show it: Extra is its link, Source the connector
 // that supplied it (#8872).
 func itemEntry(kind string, it *Item) Entry {
-	return Entry{
+	en := Entry{
 		Kind:                kind,
 		ID:                  it.ID,
 		Name:                it.Title,
@@ -861,6 +944,9 @@ func itemEntry(kind string, it *Item) Entry {
 		Extra:               it.URL,
 		Source:              it.Source,
 	}
+	sens, cat := SensitivityOfItem(it)
+	applyEntrySensitivity(&en, sens, cat)
+	return en
 }
 
 // recordingEntry is a recording as lists show it: Extra is the device it was made on, RecordingKind its kind (a
@@ -886,6 +972,8 @@ func recordingEntry(r *Recording) Entry {
 	if r.ImportedMeeting != nil {
 		e.MeetingID = string(r.ImportedMeeting.ID)
 	}
+	sens, cat := SensitivityOfTagging(r.Tagging)
+	applyEntrySensitivity(&e, sens, cat)
 	return e
 }
 

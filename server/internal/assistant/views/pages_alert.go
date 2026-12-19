@@ -41,6 +41,9 @@ func pageAlertBody(question, readingWords, alertText string, l i18n.Lang) string
 func (c *Component) PageReadingWritten(ctx context.Context, p *db.AssistantPageRow, verified ...*db.AssistantPageReadingRow) {
 	if pending, ok := ctx.Value(pendingPageReading{}).(**db.AssistantPageRow); ok {
 		*pending = p
+		if pendingVerified, ok := ctx.Value(pendingVerifiedPageReading{}).(**db.AssistantPageReadingRow); ok && len(verified) > 0 {
+			*pendingVerified = verified[0]
+		}
 		return
 	}
 	c.pageReadingCommitted(ctx, p, verified...)
@@ -56,6 +59,10 @@ func (c *Component) pageReadingCommitted(ctx context.Context, p *db.AssistantPag
 	if runID := c.pages.events.refresh.runForWrite(p.ClearedRefresh); runID != 0 {
 		c.completePageRefresh(ctx, p.ID, p.ContentAt, runID)
 	}
+	if !pageOwnerSupported(p) {
+		c.pageReadingChanged(p)
+		return
+	}
 	st, ok := c.PageStore()
 	if !ok {
 		return
@@ -67,10 +74,9 @@ func (c *Component) pageReadingCommitted(ctx context.Context, p *db.AssistantPag
 		if reading == nil || reading.PageID != p.ID || reading.At.IsZero() {
 			return
 		}
+		// The write's own transaction cleared the refresh mark it answered (p.ClearedRefresh); clearing again here,
+		// after the commit, would drop a refresh the owner asked for since.
 		evalAt = reading.At
-		if _, _, err := st.ClearAssistantPageRefresh(ctx, p.ID, time.Now()); err != nil {
-			c.host.Logf("assistant pages: clear refresh page_id=%s outcome=failed", p.ID)
-		}
 	} else {
 		rows, err := st.AssistantPageReadings(ctx, p.ID, 1)
 		if err != nil {

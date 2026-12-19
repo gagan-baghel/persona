@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "outbound.schema.json",
+  "title": "Outbound hooks",
+  "description": "Domain-neutral hooks through which the hub asks an extension to prepare outbound text and to observe delivery. The contract names no channel, vendor or product workflow: Core maps its own surface and intent vocabulary onto the neutral fields here. prepare is a synchronous hub-to-program call whose result is a candidate only: the hub still validates and decides adoption through its visible-write airlock, and a missing extension, timeout, panic or invalid result fails open to the baseline text. observe is best effort and carries non-sensitive metadata only. Plugin-side: only the hub and the program speak it.",
+  "x-side": "plugin",
+  "x-methods": {
+    "outbound.prepare": {"from": "hub", "params": "OutboundPrepareParams", "result": "OutboundPrepareResult"},
+    "outbound.observe": {"from": "hub", "params": "OutboundObserveParams"}
+  },
+  "$defs": {
+    "OutboundSurface": {
+      "type": "string",
+      "enum": ["message", "document"],
+      "description": "The kind of outbound content a prepare call describes: conversational/addressed text (message) or a document body/edit (document)."
+    },
+    "OutboundSlotKind": {
+      "type": "string",
+      "enum": ["entity_ref", "mention", "link"],
+      "description": "The neutral structural category of one placeholder slot."
+    },
+    "OutboundSeverity": {
+      "type": "string",
+      "enum": ["soft", "info"],
+      "description": "How advisory an annotation is. Neither value blocks sending; the hub decides what to surface."
+    },
+    "OutboundSlot": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Metadata about one placeholder slot in text. It carries only the slot identity, structural kind and a short display label, never the raw referenced value, mention target, URL or other sensitive payload.",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "The stable slot identifier as the hub knows it."},
+        "kind": {"$ref": "#/$defs/OutboundSlotKind"},
+        "label": {"type": "string", "maxLength": 256, "description": "A short, non-sensitive display label for the slot."}
+      },
+      "required": ["id", "kind"]
+    },
+    "OutboundAnnotation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A provider-produced note about the content. Candidate feedback only; the hub decides whether and how to surface it.",
+      "properties": {
+        "code": {"type": "string", "minLength": 1, "maxLength": 64, "description": "A stable, machine-readable annotation code in the provider's own namespace."},
+        "severity": {"$ref": "#/$defs/OutboundSeverity"},
+        "message": {"type": "string", "maxLength": 1000, "description": "A short human-readable note. It must not repeat secrets the hub did not send."}
+      },
+      "required": ["code", "severity", "message"]
+    },
+    "OutboundPrepareParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The neutral input to outbound.prepare. text and ask are model-facing content; slots describe structure only and never hold raw sensitive values. The set of categorical vocabularies (purpose, channel, origin, audience, privacy_scope) is open: unknown values are informational and a provider may ignore them rather than reject the call.",
+      "properties": {
+        "surface": {"$ref": "#/$defs/OutboundSurface"},
+        "purpose": {"type": "string", "maxLength": 64, "description": "The neutral intent, e.g. inform, ask, review or signoff; open vocabulary."},
+        "channel": {"type": "string", "maxLength": 64, "description": "The transport category (im, email, doc, code_review, channel_reply, web_publish, generic); not a vendor."},
+        "origin": {"type": "string", "maxLength": 64, "description": "The Core entry point that produced the content (main, leader, inbox_agent, desktop, api, bot_group, node_cli)."},
+        "audience": {"type": "string", "maxLength": 64, "description": "The intended reader register, e.g. engineer or executive."},
+        "privacy_scope": {"type": "string", "maxLength": 64, "description": "How far the content may travel (owner_private, internal_workspace, external_shared, public)."},
+        "text": {"type": "string", "maxLength": 100000, "description": "The current outbound text the provider may propose a candidate for."},
+        "ask": {"type": "string", "maxLength": 100000, "description": "An optional ask or instruction about the rewrite."},
+        "lang": {"type": "string", "maxLength": 16, "description": "BCP-47-ish language hint for the text, e.g. en or zh-Hans."},
+        "recipient_count": {"type": "integer", "minimum": 0, "maximum": 100000, "description": "Number of recipients the content is addressed to, when known."},
+        "is_group": {"type": "boolean", "description": "Whether the audience is a group or chat rather than one person."},
+        "slots": {"type": "array", "maxItems": 64, "uniqueItems": false, "items": {"$ref": "#/$defs/OutboundSlot"}, "description": "Non-sensitive structural metadata about placeholders in text."},
+        "annotations_in": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/OutboundAnnotation"}, "description": "Annotations already known to the hub, so the provider can avoid repeating them."}
+      },
+      "required": ["surface"]
+    },
+    "OutboundPrepareResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A provider's candidate output. An empty text means no rewrite is proposed and the hub keeps the original. All fields are optional; the hub validates any candidate text through its visible-write airlock before adoption.",
+      "properties": {
+        "text": {"type": "string", "maxLength": 100000, "description": "An optional candidate rewrite."},
+        "annotations": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/OutboundAnnotation"}},
+        "guard_codes": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}, "description": "Stable guard/rule codes the provider raised; candidate signals only."},
+        "model": {"type": "string", "maxLength": 128, "description": "The model that produced the result when the provider used one."}
+      }
+    },
+    "OutboundObserveParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A best-effort delivery observation. It carries only non-sensitive, non-reversible metadata; the provider must not use it to send anything.",
+      "properties": {
+        "surface": {"$ref": "#/$defs/OutboundSurface"},
+        "kind": {"type": "string", "enum": ["sent", "doc_write"], "description": "sent: a message was delivered; doc_write: a document was written."},
+        "channel": {"type": "string", "maxLength": 64, "description": "The neutral transport category."},
+        "account_hash": {"type": "string", "maxLength": 128, "description": "A non-reversible hash of the sending account, never the account itself."},
+        "doc_ref": {"type": "string", "maxLength": 512, "description": "An opaque document reference when kind is doc_write."},
+        "timestamp": {"type": "string", "format": "date-time", "description": "RFC 3339 UTC time at which the delivery happened."}
+      },
+      "required": ["surface", "kind"]
+    }
+  }
+}

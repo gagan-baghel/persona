@@ -75,11 +75,7 @@ func TestGuestConversationRegistersBeforeDiscovery(t *testing.T) {
 			t.Fatal("guest start has no registered session id")
 		}
 		names := func() []string {
-			raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": send.NewSessionID, "guest": true})
-			out, handled, err := s.NodeRequest(context.Background(), "server", "mcp.tools", raw)
-			if err != nil || !handled {
-				t.Fatalf("mcp.tools during start: %v handled=%v", err, handled)
-			}
+			out := privacyRequest(t, s, "server", "mcp.tools", map[string]any{"assistant": true, "session_id": send.NewSessionID, "guest": true})
 			var names []string
 			for _, tool := range out.(map[string]any)["tools"].([]proto.Tool) {
 				names = append(names, tool.Name)
@@ -196,24 +192,15 @@ func TestGuestConversationTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := func(session string, guest bool) []string {
-		raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": session, "guest": guest})
-		out, handled, err := s.NodeRequest(ctx, "mac", "mcp.tools", raw)
-		if err != nil || !handled {
-			t.Fatal(err, handled)
-		}
 		var got []string
+		out := privacyRequest(t, s, "mac", "mcp.tools", map[string]any{"assistant": true, "session_id": session, "guest": guest})
 		for _, tool := range out.(map[string]any)["tools"].([]proto.Tool) {
 			got = append(got, tool.Name)
 		}
 		return got
 	}
 	call := func(session, name string, guest bool) proto.ToolResult {
-		raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": session, "name": name, "args": map[string]any{}, "guest": guest})
-		out, _, err := s.NodeRequest(ctx, "mac", "mcp.call", raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out.(proto.ToolResult)
+		return privacyRequest(t, s, "mac", "mcp.call", map[string]any{"assistant": true, "session_id": session, "name": name, "args": map[string]any{}, "guest": guest}).(proto.ToolResult)
 	}
 	if got := names("g1", true); !slices.Equal(got, []string{"lark_agent_reply"}) {
 		t.Fatalf("the guest's tools: %v", got)

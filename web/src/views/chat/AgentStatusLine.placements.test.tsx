@@ -36,9 +36,9 @@ vi.mock("../../lib/viewport", async (original) => ({
 import * as api from "../../lib/api";
 import { openFirstScreenGate } from "../../lib/first-screen-gate";
 import type { Session } from "../../lib/types";
-import { AgentStatusLine } from "./AgentStatusLine";
-import { RefinedAgentStatusLine } from "./RefinedAgentStatusLine";
-import { ComposerLayout } from "./composer-layout/host";
+import { AgentStatusLine } from "../shell/chat/AgentStatusLine";
+import { RefinedAgentStatusLine } from "../shell/chat/RefinedAgentStatusLine";
+import { ComposerLayout } from "../shell/chat/composer-layout/host";
 import { ModelPill } from "./ModelPill";
 import { PermissionPicker } from "./PermissionPicker";
 import { resolveComposerLayout } from "./composer-layout/resolve";

@@ -153,7 +153,7 @@ function onRequest(msg) {
     case 'session/prompt': {
       const sessionId = params.sessionId
       const text = params.prompt?.find((b) => b.type === 'text')?.text || ''
-      // agy's answer for an account out of quota, which makes the companion replace the worker once idle.
+      if (text === 'signed-out') return send({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Please sign in' } })
       if (text === 'quota') return send({ jsonrpc: '2.0', id, error: { code: -32603, message: 'RESOURCE_EXHAUSTED (code 429): Individual quota reached.' } })
       if (text.includes('hold') || text === 'ask') {
         turns.set(sessionId, { id })

@@ -414,7 +414,7 @@ struct IntegrationsAdapterTests {
         #expect(older.capabilitiesCatalogV1 == nil)
     }
 
-    @Test func capabilitiesPresentationFiltersFoldsHandlesUnknownsAndPreservesAll21Modules() throws {
+    @Test func capabilitiesPresentationFiltersFoldsHandlesUnknownsAndPreservesAll22Modules() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // PersonaTests
             .deletingLastPathComponent() // apple
@@ -483,14 +483,14 @@ struct IntegrationsAdapterTests {
         #expect(IntegrationsPresentation.areContributionsInactive(for: offItem) == true)
         #expect(IntegrationsPresentation.areContributionsInactive(for: extItem) == false)
 
-        // All 21 built-in server modules have localized plain-language title and description.
-        let all21 = [
-            "briefing", "cache-monitor", "engines-extra", "execution-pools", "github",
+        // All 22 built-in server modules have localized plain-language title and description.
+        let all22 = [
+            "briefing", "cache-monitor", "computer-use", "engines-extra", "execution-pools", "github",
             "health", "imessage", "knowledge-history", "lark", "mail", "office",
             "personal-todos", "phone-extra", "recording", "screen-share", "second-opinion",
             "task-workspace", "voice", "volc", "web-publishing", "weekly-review",
         ]
-        for id in all21 {
+        for id in all22 {
             let copy = try #require(IntegrationsPresentation.builtinModuleCopy(for: id), "Missing copy for \(id)")
             #expect(!copy.title.isEmpty)
             #expect(!copy.description.isEmpty)

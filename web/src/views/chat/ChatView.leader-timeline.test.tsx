@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { setToken } from "../../lib/api";
+import type { ConversationSwitchState } from "../../lib/conversation-switch";
+import { receiveFeedItems, type FeedItem } from "../../lib/feed";
 import { applyCompleteSessions, getState, patchAssistant, reset } from "../../lib/store";
 import type { Item, Session } from "../../lib/types";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
@@ -57,17 +59,25 @@ vi.mock("../../lib/ui-placements-client", async (load) => {
 });
 
 const transcript = vi.hoisted(() => ({ items: [] as Item[] }));
+const switchState = vi.hoisted(() => ({
+  fn: vi.fn<() => Promise<ConversationSwitchState>>(async () => ({ enabled: false, epoch: 1 })),
+}));
+vi.mock("../../lib/conversation-switch", async (load) => ({
+  ...await load<typeof import("../../lib/conversation-switch")>(),
+  conversationSwitchState: () => switchState.fn(),
+  sharedConversationSwitchState: () => switchState.fn(),
+}));
 vi.mock("./useTranscript", () => ({
   useTranscript: () => ({
     items: transcript.items, loading: false, firstRead: true, error: "", hasMore: false,
     streaming: "", history: "leader-history", reload: vi.fn(), loadEarlier: vi.fn(), expandFold: vi.fn(),
   }),
 }));
-vi.mock("./Composer", async (load) => ({ ...await load<typeof import("./Composer")>(), Composer: () => null }));
+vi.mock("../shell/chat/Composer", async (load) => ({ ...await load<typeof import("../shell/chat/Composer")>(), Composer: () => null }));
 vi.mock("../../lib/panel", async (load) => ({ ...await load<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { ChatView, Header } = await import("./ChatView");
+const { ChatView, Header } = await import("../shell/chat/ChatView");
 const { ReadOnlyChatView } = await import("./ReadOnlyChatView");
 const MID = "hub";
 const SID = "direction-leader";
@@ -143,6 +153,7 @@ beforeEach(() => {
   localStorage.clear();
   forgetExpanded();
   transcript.items = [];
+  switchState.fn.mockReset().mockResolvedValue({ enabled: false, epoch: 1 });
   placementState.snapshot = undefined;
   reset();
   Object.assign(getState(), {
@@ -573,5 +584,119 @@ describe("ChatView leader timeline governance (#33369)", () => {
     expect(menu).not.toBeNull();
     await act(async () => { menuRow(menu!, "Show top view bar")!.click(); });
     expect(restore).toHaveBeenCalledTimes(1);
+  });
+
+  it("coalesces interleaved inbox auto-forwards, automated routed receipts, and auto-section dividers in Focused mode while keeping legacy and Full log un-folded (#34981)", async () => {
+    const t0 = Date.parse("2026-12-15T12:00:00Z");
+    const ts = (sec: number) => new Date(t0 + sec * 1000).toISOString();
+    const owner: Item = { id: "owner-1#0", seq: 1, ts: ts(0), role: "user", kind: "text", text: "Monitor the release branch.", client_msg_id: "owner-1" };
+    const ownerReply: Item = { id: "owner-a#0", seq: 2, ts: ts(5), role: "assistant", kind: "text", text: "Monitoring now." };
+    const bg1: Item = {
+      id: "bg1#0", seq: 3, ts: ts(60), role: "user", kind: "text", text: "Routine check 1",
+      injected: { kind: "followup", state: "daily", title: "Routine check 1", line: "Routine check 1 started" },
+      source: { kind: "patrol", title: "Routine check 1" },
+    };
+    const bg1Answer: Item = { id: "bg1-a#0", seq: 4, ts: ts(65), role: "assistant", kind: "text", text: "Routine check 1 clear." };
+    const bg2: Item = {
+      id: "bg2#0", seq: 5, ts: ts(180), role: "user", kind: "text", text: "Routine check 2",
+      injected: { kind: "followup", state: "daily", title: "Routine check 2", line: "Routine check 2 started" },
+      source: { kind: "patrol", title: "Routine check 2" },
+    };
+    const bg2Answer: Item = { id: "bg2-a#0", seq: 6, ts: ts(185), role: "assistant", kind: "text", text: "Routine check 2 clear." };
+    const bg3: Item = {
+      id: "bg3#0", seq: 7, ts: ts(300), role: "user", kind: "text", text: "Routine check 3",
+      injected: { kind: "followup", state: "daily", title: "Routine check 3", line: "Routine check 3 started" },
+      source: { kind: "patrol", title: "Routine check 3" },
+    };
+    const bg3Answer: Item = { id: "bg3-a#0", seq: 8, ts: ts(305), role: "assistant", kind: "text", text: "Routine check 3 clear." };
+
+    transcript.items = [owner, ownerReply, bg1, bg1Answer, bg2, bg2Answer, bg3, bg3Answer];
+    const feedItems: FeedItem[] = [
+      {
+        id: "fwd-before-bg1",
+        conversation: SID,
+        at: ts(50),
+        kind: "routed",
+        ref: "todo-1",
+        body: {
+          from: "assistant",
+          todo_forward_status: "fallback",
+          inbox_item: "github:evt-1",
+          text: "Inbox auto-forward (fallback): https://example.com/pull/10 from CI (github:evt-1)",
+        },
+      },
+      {
+        id: "owner-answer-between",
+        conversation: SID,
+        at: ts(240),
+        kind: "routed",
+        ref: "todo-1",
+        body: { relay: "answer", answer: "Ship it", text: "The user chose:\nShip it" },
+      },
+    ];
+    receiveFeedItems(feedItems);
+    patchAssistant({
+      auto_fresh_segment: {
+        enabled: true, idle_minutes: 60, min_compactions: 2,
+        idle_minutes_default: 60, idle_minutes_min: 10, idle_minutes_max: 120,
+        min_compactions_default: 2, min_compactions_max: 10,
+      },
+      manager: "personal",
+    });
+    applyCompleteSessions([{ ...row, manager: "personal" }, otherRow, normalRow]);
+    switchState.fn.mockResolvedValue({
+      enabled: true,
+      epoch: 3,
+      fresh_sessions: [
+        { ordinal: 2, after_seq: 4, kind: "auto" },
+        { ordinal: 3, after_seq: 6, kind: "reference" },
+      ],
+    });
+
+    // 1. Legacy mode (hidden placement): zero BackgroundFoldGroup; all dividers & feed items stay inline
+    await import("./AutoFreshSegmentNotice");
+    setPlacements(makeChromePlacements("hidden"));
+    await open(false);
+    // Expand earlier sections collapsed above the manual reference boundary so both dividers are rendered.
+    const earlierBtn = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => b.getAttribute("aria-expanded") === "false");
+    if (earlierBtn) {
+      await act(async () => { earlierBtn.click(); });
+    }
+    expect(host.querySelectorAll("[data-background-fold-group]")).toHaveLength(0);
+    expect(host.querySelector('[data-section-kind="auto"]')).not.toBeNull();
+    expect(host.querySelector('[data-section-kind="reference"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="relayed-answer-line"]')).not.toBeNull();
+    expect(host.textContent).toContain("Routine check 1 clear.");
+
+    // 2. Pin leader timeline (Focused mode): fwd-before-bg1 + bg1 + auto section 2 + bg2 coalesce into one group;
+    //    manual reference section 3 and owner answer relay stay strictly inline; bg3 is its own group after them.
+    await act(async () => { setPlacements(makeChromePlacements("pinned")); });
+    for (let i = 0; i < 6; i++) await act(async () => { await vi.dynamicImportSettled(); });
+    const groups = host.querySelectorAll("[data-background-fold-group]");
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.getAttribute("data-background-fold-count")).toBe("3");
+    expect(groups[1]!.getAttribute("data-background-fold-count")).toBe("1");
+    expect(host.querySelector('[data-section-kind="auto"]')).toBeNull();
+    expect(host.querySelector('[data-section-kind="reference"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="relayed-answer-line"]')?.textContent).toContain("Ship it");
+
+    // 3. Expanding group 1 reveals chronological order including the internal auto-section divider
+    await act(async () => {
+      groups[0]!.querySelector<HTMLButtonElement>('[data-testid="background-fold-toggle"]')!.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(groups[0]!.querySelector('[data-section-kind="auto"]')).not.toBeNull();
+    expect(groups[0]!.querySelectorAll("[data-background-fold-item]")).toHaveLength(3);
+
+    // 4. Switch to Full log: zero BackgroundFoldGroup, auto-section divider and rounds render inline again
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="leader-view-full"]')!.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelectorAll("[data-background-fold-group]")).toHaveLength(0);
+    expect(host.querySelector('[data-section-kind="auto"]')).not.toBeNull();
+    expect(host.querySelector('[data-section-kind="reference"]')).not.toBeNull();
+    expect(host.textContent).toContain("Routine check 1 clear.");
+    expect(host.textContent).toContain("Routine check 2 clear.");
   });
 });

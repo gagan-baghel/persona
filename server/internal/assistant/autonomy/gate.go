@@ -350,6 +350,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		}
 		action := strings.ToLower(strings.TrimSpace(it.Action))
 		if action != "get" && action != "list" {
+			if _, ok := settings.DirectionPromptID(strings.ToLower(key)); ok {
+				return "", "direction_prompt_owner_approval_required"
+			}
 			switch settings.BatchConflictGroup(strings.ToLower(key)) {
 			case settings.DeliveryGateKey:
 				return "", "delivery_gate_owner_approval_required"

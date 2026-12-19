@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -240,6 +241,16 @@ func projectMemoryVerification(r ProjectMemoryRecord) (string, bool) {
 	return verification, verification == ProjectMemoryAgentReported
 }
 
+func projectMemoryBy(r ProjectMemoryRecord, lang i18n.Lang) string {
+	if r.Origin == OriginHuman || r.Verification == ProjectMemoryOwner {
+		return i18n.T(lang, "hub-kb.memory_by_user")
+	}
+	if agent := oneLine(r.Agent); agent != "" {
+		return i18n.T(lang, "hub-kb.memory_by_agent", i18n.Args{"agent": agent})
+	}
+	return i18n.T(lang, "hub-kb.memory_by_agent_unknown")
+}
+
 // projectEvidence reads the same bounded input on the read and refresh paths.
 // Pending chat messages are reported separately because they were not in the prompt.
 func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectInput, []kbwire.ProjectEvidenceRef) {
@@ -248,7 +259,7 @@ func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectI
 
 func (e *Engine) projectEvidenceContext(ctx context.Context, p *Project, timeline projectTimeline) (projectInput, []kbwire.ProjectEvidenceRef) {
 	in := projectInput{
-		KBProjectInput: prompts.KBProjectInput{Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: p.Aliases, Log: timeline.lines},
+		KBProjectInput: prompts.KBProjectInput{Owner: e.ownerName(), Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: p.Aliases, Log: timeline.lines},
 		cutoff: kbwire.ProjectCutoff{
 			TimelineFrom: timeline.from, TimelineThrough: timeline.end, TimelineTruncated: timeline.count > projectLogWindow,
 		},
@@ -304,11 +315,12 @@ func (e *Engine) projectEvidenceContext(ctx context.Context, p *Project, timelin
 	}
 	if memory, ok := e.ProjectMemoryForDispatch(p.Slug, projectSummaryOutcomesMost, projectSummaryDecisionsMost, projectSummaryPitfallsMost); ok {
 		in.Memory = &prompts.KBProjectMemory{}
+		lang := e.ownerLang()
 		results := map[string]string{}
 		for _, r := range memory.Outcomes {
 			verification, unaccepted := projectMemoryVerification(r)
 			in.Memory.Outcomes = append(in.Memory.Outcomes, prompts.KBProjectMemoryOutcome{ID: r.ID, Text: r.Conclusion,
-				Links: r.Links, When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted})
+				Links: r.Links, When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted, By: projectMemoryBy(r, lang)})
 			results[r.ID] = r.Conclusion
 			add(KindProject+"/"+p.Slug+"/memory.jsonl#"+r.ID, r.ID, r)
 		}
@@ -316,13 +328,13 @@ func (e *Engine) projectEvidenceContext(ctx context.Context, p *Project, timelin
 			verification, unaccepted := projectMemoryVerification(r)
 			in.Memory.Decisions = append(in.Memory.Decisions, prompts.KBProjectMemoryDecision{ID: r.ID, Question: r.Question,
 				Choice: r.Decision, Reason: r.Reason, Result: results[projectMemoryResultID(r.ID)], When: r.RecordedAt,
-				Verification: verification, Unaccepted: unaccepted})
+				Verification: verification, Unaccepted: unaccepted, By: projectMemoryBy(r, lang)})
 			add(KindProject+"/"+p.Slug+"/memory.jsonl#"+r.ID, r.ID, r)
 		}
 		for _, r := range memory.Pitfalls {
 			verification, unaccepted := projectMemoryVerification(r)
 			in.Memory.Pitfalls = append(in.Memory.Pitfalls, prompts.KBProjectMemoryPitfall{Text: r.Conclusion,
-				When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted})
+				When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted, By: projectMemoryBy(r, lang)})
 			add(KindProject+"/"+p.Slug+"/memory.jsonl#"+r.ID, r.ID, r)
 		}
 	}
@@ -439,10 +451,13 @@ func (e *Engine) projectEntry(p *Project, catalog func() map[string]kbwire.Proje
 	} else if freshness != nil {
 		freshness = &kbwire.ProjectFreshness{NeedsReview: freshness.NeedsReview}
 	}
-	return Entry{Kind: KindProject, ID: p.Slug, Name: p.Name, OneLine: p.OneLine, Importance: p.Importance,
+	en := Entry{Kind: KindProject, ID: p.Slug, Name: p.Name, OneLine: p.OneLine, Importance: p.Importance,
 		Relevance: p.Relevance, Tags: p.Tags, Updated: p.Updated, Extra: p.Kind + " · " + p.Status,
 		ProjectMode: p.Mode, Sources: sources,
 		Freshness: freshness}
+	sens, cat := SensitivityOfTagging(p.Tagging)
+	applyEntrySensitivity(&en, sens, cat)
+	return en
 }
 
 // projectDetail takes the summary, metadata and timeline under the digest's commit lock.

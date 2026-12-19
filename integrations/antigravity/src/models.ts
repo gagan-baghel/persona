@@ -6,6 +6,13 @@ const run = promisify(execFile);
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const EFFORT_SUFFIX = new RegExp(`-(${EFFORTS.join("|")})$`);
 const ORCHESTRATOR_MODEL_RE = /^gemini-(?:pro-)?orchestrator(?:-([a-z0-9-]+))?$/i;
+const SIGNIN_CORE_PATTERN =
+  String.raw`\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b`;
+const SIGNIN_STDERR_RE = new RegExp(
+  `${SIGNIN_CORE_PATTERN}|flowName=GlifWebSignIn|/auth_success_gemini\\b`,
+  "i",
+);
+const SIGNIN_DETAIL_RE = new RegExp(SIGNIN_CORE_PATTERN, "i");
 export const SIGNIN_TIMEOUT = "agy_signin_timeout";
 
 export interface RawModelEntry {
@@ -161,12 +168,18 @@ export async function discoverModels(
       ? `agy models did not answer within ${duration}: the Antigravity CLI sign-in may have expired. Run agy once on this computer to sign in again.`
       : `agy models failed (${status ?? "unknown status"})`;
 
-    let detail = stripVTControlCharacters(err.stderr ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim();
+    const fullDetail = stripVTControlCharacters(err.stderr ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim();
     const key = String(env.GEMINI_API_KEY ?? "").trim();
-    if (key) detail = detail.replaceAll(key, "***");
+    const safeDetail = key ? fullDetail.replaceAll(key, "***") : fullDetail;
+    const authRequired = !timedOut && SIGNIN_STDERR_RE.test(safeDetail);
+    let detail = safeDetail;
     if (detail.length > 200) detail = `…${detail.slice(-199)}`;
+    if (authRequired && !SIGNIN_DETAIL_RE.test(detail)) message += ": sign-in required";
     if (detail) message += `; stderr: ${detail}`;
-    throw Object.assign(new Error(message), { code: timedOut ? SIGNIN_TIMEOUT : err.code });
+    throw Object.assign(new Error(message), {
+      code: timedOut ? SIGNIN_TIMEOUT : err.code,
+      ...(authRequired ? { authRequired: true } : {}),
+    });
   } finally {
     signal?.removeEventListener("abort", abort);
   }

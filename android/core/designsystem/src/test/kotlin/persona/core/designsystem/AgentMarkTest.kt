@@ -24,6 +24,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.xmlpull.v1.XmlPullParser
+import persona.core.contracts.BuiltinDrivers
+import persona.core.contracts.DriverBrandWire
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverFamily
+import persona.core.contracts.DriverIconKind
+import persona.core.contracts.DriverIconWire
 import persona.core.contracts.Session
 
 /** Which mark an agent's row draws and whether it carries the command line's </> badge (#6390), as iOS and the web. */
@@ -309,5 +315,46 @@ class AgentMarkTest {
             }
             assertTrue("$resName had no <path> elements", pathCount > 0)
         }
+    }
+
+    @Test fun driverDescriptorControlsBrandMarkAndUnknownDegradesToLetterTile() {
+        // Built-in descriptors map via their icon keys.
+        assertEquals(AgentMarkSpec(AgentMarkKind.Claude, "Claude Code", null), session(agent = "claude").copy(driver = BuiltinDrivers.Claude).agentMark)
+        assertEquals(AgentMarkSpec(AgentMarkKind.Codex, "Codex", null), session(agent = "codex").copy(driver = BuiltinDrivers.Codex).agentMark)
+        assertEquals(AgentMarkSpec(AgentMarkKind.Antigravity, "Antigravity", null), session(agent = "agy").copy(driver = BuiltinDrivers.Agy).agentMark)
+        assertEquals(AgentMarkSpec(AgentMarkKind.Trae, "TRAE CLI", null), session(agent = "traex").copy(driver = BuiltinDrivers.Traex).agentMark)
+
+        // Unknown driver degrades to a letter-tile badge and never falls back to model vendor or Claude.
+        val future = DriverDescriptorWire(
+            family = DriverFamily.Unknown("future-driver"),
+            displayName = "Quantum Agent",
+            icon = DriverIconWire(kind = DriverIconKind.Builtin, key = "future"),
+            brand = DriverBrandWire(glyph = "Q"),
+        )
+        val futureMark = session(agent = null, model = "claude-sonnet-4").copy(driver = future).agentMark!!
+        assertNull(futureMark.kind)
+        assertEquals("Quantum Agent", futureMark.name)
+        assertEquals("Q", futureMark.glyph)
+
+        // Extension-icon driver also degrades safely to letter tile in light and dark themes.
+        val ext = DriverDescriptorWire(
+            family = DriverFamily.Unknown("acme/nebula"),
+            displayName = "Nebula CLI",
+            icon = DriverIconWire(kind = DriverIconKind.Extension, path = "icons/nebula.svg"),
+        )
+        val extMark = session(agent = "acme/nebula").copy(driver = ext).agentMark!!
+        assertNull(extMark.kind)
+        assertEquals("Nebula CLI", extMark.name)
+
+        rule.setContent {
+            Column {
+                PersonaTheme(darkTheme = false) { JAgentMark(futureMark, Modifier.testTag("light-future")) }
+                PersonaTheme(darkTheme = true) { JAgentMark(extMark, Modifier.testTag("dark-ext")) }
+            }
+        }
+        rule.onNodeWithText("Q", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("N", useUnmergedTree = true).assertExists()
+        rule.onAllNodesWithContentDescription("Quantum Agent", useUnmergedTree = true).assertCountEquals(1)
+        rule.onAllNodesWithContentDescription("Nebula CLI", useUnmergedTree = true).assertCountEquals(1)
     }
 }

@@ -6,7 +6,7 @@ import { clientInstance } from "./device-id";
 import { DEV_MODE_KEY } from "./early-contract";
 import type { EarlyWire, PersonaEarlyReads } from "./early-reads-global";
 import { intercepted } from "./edge-auth";
-import { feedCacheScope, mainConversationMachine, readFeedCache } from "./feed-cache";
+import { feedCacheScope, mainConversationMachine, readFeedCache, readMemoryPage } from "./feed-cache";
 import { isMainConversationAddress } from "./first-screen-gate";
 import { chosenManager, defaultKnown, defaultManager, MANAGER_HEADER, managerHeaderFor } from "./manager-choice";
 import type { AssistantInfo, ItemsPage } from "./types";
@@ -20,7 +20,7 @@ type EarlyContext = AssistantContext & {
   at: number;
 };
 let assistant: (EarlyContext & { answer: Promise<AssistantAnswer> }) | undefined;
-let items: (EarlyContext & { path: string; itemRoute: string; answer: Promise<ItemsPage> }) | undefined;
+let items: (EarlyContext & { path: string; itemRoute: string; foldBackground: boolean; answer: Promise<ItemsPage> }) | undefined;
 let pendingItemReads: Set<string> | undefined;
 
 function readEarly<T>(path: string, { owner, token, lang }: EarlyContext, route: string, onOK?: (headers: Headers) => void): Promise<T> {
@@ -48,14 +48,15 @@ function matches(early: EarlyContext, { owner, token, page, route }: AssistantCo
     && early.lang === lang && Date.now() - early.at <= MAX_AGE_MS;
 }
 
-function startItems(context: EarlyContext, mid: string, sid: string, readPaths?: ReadonlySet<string>): void {
+function startItems(context: EarlyContext, mid: string, sid: string, readPaths?: ReadonlySet<string>, foldBackground = false): void {
   const path = sessionPath(mid, sid);
   if (readPaths?.has(path)) return;
   const itemRoute = managerHeaderFor(path) ?? "";
   const at = Date.now();
-  const answer = readEarly<ItemsPage>(`${path}/items?${PAGE}`, context, itemRoute);
+  const query = foldBackground ? `${PAGE}&fold_background=1` : PAGE;
+  const answer = readEarly<ItemsPage>(`${path}/items?${query}`, context, itemRoute);
   void answer.catch(() => {});
-  items = { ...context, at, path, itemRoute, answer };
+  items = { ...context, at, path, itemRoute, foldBackground, answer };
 }
 
 function startupContext(): EarlyContext | undefined {
@@ -142,14 +143,27 @@ export function noteItemsRead(path: string): void {
   pendingItemReads?.add(path);
 }
 
-export function takeEarlyItems(path: string, owner: string, { replacing = false } = {}): Promise<ItemsPage> | undefined {
+/** Warms the first page of a session's transcript on pointer-down so useTranscript's takeEarlyItems reuses it on click. */
+export function prefetchSessionItems(mid: string, sid: string): void {
+  if (!mid || !sid) return;
+  if ((globalThis as { navigator?: { connection?: { saveData?: boolean } } }).navigator?.connection?.saveData) return;
+  const token = getToken();
+  if (!token) return;
+  if (readMemoryPage(feedCacheScope(), mid, sid)) return;
+  const path = sessionPath(mid, sid);
+  const context: EarlyContext = { ...currentContext(credentialOwner(), token), lang: currentLanguage(), at: Date.now() };
+  if (items && items.path === path && matches(items, context, context.lang)) return;
+  startItems(context, mid, sid);
+}
+
+export function takeEarlyItems(path: string, owner: string, { replacing = false, foldBackground = false } = {}): Promise<ItemsPage> | undefined {
   const early = items;
   if (!early) return undefined;
   if (Date.now() - early.at > MAX_AGE_MS) {
     items = undefined;
     return undefined;
   }
-  if (early.path !== path || replacing) return undefined;
+  if (early.path !== path || replacing || early.foldBackground !== foldBackground) return undefined;
   items = undefined;
   if (!matches(early, currentContext(owner)) || early.itemRoute !== (managerHeaderFor(path) ?? "")) return undefined;
   return early.answer;

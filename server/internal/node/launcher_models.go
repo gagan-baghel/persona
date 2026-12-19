@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -352,7 +353,7 @@ func (n *Node) launcherModelsAgent(ctx context.Context, name, agentType string) 
 			return h.agent()
 		}
 	}
-	if d := n.launcherProbeCached(ctx, name); d.Agent != "" {
+	if d, _ := n.launcherProbeCached(ctx, name); d.Agent != "" {
 		return d.Agent
 	}
 	return "claude" // a probe that failed: as claude, like every other start
@@ -409,7 +410,7 @@ func (n *Node) agentModelsCommand(ctx context.Context, name, agent, dir string, 
 	switch agent {
 	case agyAgent:
 		launcher += " models"
-		if a := agyFileSignInAssignment(n.agyDataRoot()); a != "" {
+		if a := agy.FileSignInAssignment(n.agyDataRoot()); a != "" {
 			launcher = "export " + a + "; " + launcher
 		}
 	case cursorAgent:

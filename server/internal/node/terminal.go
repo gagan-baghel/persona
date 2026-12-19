@@ -673,7 +673,7 @@ func (e *termEmitter) emit(f host.Frame) {
 		return
 	}
 	// Complete JSON scrubbing here, before sharing the immutable frame.
-	raw = n.handoffs().scrub.filter(raw)
+	raw = n.handoffs().scrub.Filter(raw)
 	if e.watch != nil {
 		n.offerTerminalOutput(e.watch, append(raw, '\n'))
 	}

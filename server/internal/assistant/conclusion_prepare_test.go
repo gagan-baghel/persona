@@ -9,15 +9,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/db"
 )
 
 // Preparing the durable conclusion must not release the in-memory claim: another save retains it, while a sweep or
 // duplicate initial conclusion cannot send it until the original call ends (#10393).
 func TestConclusionPreparedBeforeProviderCall(t *testing.T) {
 	needsLarkLayer(t)
-	st := conclusionDatabase(t)
+	st := managerDB(t)
 	s, f, todo, _, _ := conclusionServiceOn(t, st, true)
 	calls := 0
 	f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
@@ -86,7 +84,7 @@ func (s *conclusionFailStore) PutSetting(ctx context.Context, key string, value 
 // must also save successfully before sending; when storage recovers it uses the original key once.
 func TestConclusionSaveFailureWaitsBeforeSending(t *testing.T) {
 	needsLarkLayer(t)
-	st := &conclusionFailStore{Store: conclusionDatabase(t)}
+	st := &conclusionFailStore{Store: managerDB(t)}
 	s, f, todo, _, _ := conclusionServiceOn(t, st, true)
 	lark := newCardLark(f, "结论：")
 	st.unavailable.Store(true)
@@ -109,14 +107,4 @@ func TestConclusionSaveFailureWaitsBeforeSending(t *testing.T) {
 	if saved[todo.ID] == nil || saved[todo.ID].MessageID == "" {
 		t.Fatal("delivered conclusion was not kept")
 	}
-}
-
-func conclusionDatabase(t *testing.T) *db.DB {
-	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
-	return database
 }

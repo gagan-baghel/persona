@@ -1,5 +1,7 @@
 import type { Item } from "./types";
 
+export { containsInput, inputEntry } from "./user-input-entry";
+
 export interface UserInputPosition {
   id: string;
   seq: number;
@@ -48,8 +50,6 @@ export function validUserInputPreviews(value: unknown): value is UserInputPrevie
   });
 }
 
-export const inputEntry = (id: string) => id.split("#")[0];
-
 export function hasInputExcerpt(input: UserInputPosition): boolean {
   return Boolean(input.preview || input.answer || input.attachments);
 }
@@ -58,8 +58,4 @@ export function hasInputExcerpt(input: UserInputPosition): boolean {
  * The server owns provenance filtering; tool-result frames never trigger a full-history scan. */
 export function userInputRevision(items: Item[]): string | undefined {
   return items.findLast((item) => item.role === "user" && (item.kind === "text" || item.kind === "image") && !item.tool_use_id)?.id;
-}
-
-export function containsInput(items: Item[], input: UserInputPosition): boolean {
-  return items.some((item) => item.seq === input.seq && inputEntry(item.id) === inputEntry(input.id));
 }

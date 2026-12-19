@@ -24,7 +24,7 @@ import { sidebarDerivedNav, writeSidebarDerivedNav } from "../lib/labs";
 import { t } from "../i18n";
 import type { Session } from "../lib/types";
 import { POPOVER_POINTER_LEAVE_MS } from "./assistant/usePopoverPointerLeave";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -145,6 +145,22 @@ describe("Sidebar Labs gating (sidebar-derived-nav)", () => {
     });
     await flush();
     expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+  });
+
+  it("constrains horizontal overflow on [data-sidebar-scroller] and keeps coarse-pointer compose action within scroller bounds (#32047)", async () => {
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    const scroller = host.querySelector<HTMLElement>("[data-sidebar-scroller]")!;
+    expect(scroller.className).toMatch(/\boverflow-x-hidden\b/);
+    expect(scroller.className).toMatch(/\boverflow-y-auto\b/);
+
+    const compose = host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-create"]')!;
+    expect(compose.className).toContain("[@media(pointer:coarse)]:size-11");
   });
 
   it("defers CompleteSessions (summary=0) while primaryTab is chats and enables it on dispatched", async () => {

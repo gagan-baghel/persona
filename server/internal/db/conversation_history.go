@@ -472,7 +472,7 @@ const conversationHighlightsQuery = `WITH meta AS MATERIALIZED (
 		FROM conversation_items i
 		CROSS JOIN LATERAL json_to_record(replace(convert_from(i.payload,'UTF8'),'\u0000','\ufffd')::json)
 			AS x(role text, kind text, tool_use_id text, tool_name text, wake bool, supervision_user bool, injected json, fold json)
-		WHERE i.machine_id=$1 AND i.session_id=$2 AND i.seq<=$3
+		WHERE i.machine_id=$1 AND i.session_id=$2 AND i.seq<=$3 AND i.seq>$7
 	)
 	SELECT i.payload,i.complete,i.source_bytes FROM meta m
 	CROSS JOIN LATERAL (
@@ -497,8 +497,19 @@ func (d *DB) ConversationHighlights(ctx context.Context, machine, session, histo
 		patterns[i] = "%" + tool
 	}
 	var index *transcript.CompactHighlightIndex
+	var clearFloor *int
 	err := d.readConversationHistory(ctx, machine, session, history, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, conversationHighlightsQuery, machine, session, through, patterns, pending, starred)
+		// Read the clear floor in the same repeatable-read snapshot as the highlight query so the fallback cannot
+		// mix a floor from one version with rows from another.
+		if err := tx.QueryRow(ctx, `SELECT nav_clear_floor FROM conversation_histories
+			WHERE machine_id=$1 AND session_id=$2`, machine, session).Scan(&clearFloor); err != nil {
+			return err
+		}
+		floor := 0
+		if clearFloor != nil && *clearFloor > 0 {
+			floor = *clearFloor
+		}
+		rows, err := tx.Query(ctx, conversationHighlightsQuery, machine, session, through, patterns, pending, starred, floor)
 		if err != nil {
 			return err
 		}
@@ -509,7 +520,15 @@ func (d *DB) ConversationHighlights(ctx context.Context, machine, session, histo
 	if err != nil {
 		return proto.UserInputIndex{}, err
 	}
-	return index.Index(history), nil
+	out := index.Index(history)
+	// Report the floor on the fallback result exactly as the projection-hit path does, including an explicit zero
+	// boundary, so presence semantics match across backfilling, incomplete-row and covered reads. The SQL already
+	// excluded seq <= floor (zero excludes nothing).
+	if clearFloor != nil {
+		floor := *clearFloor
+		out.ClearFloorSeq = &floor
+	}
+	return out, nil
 }
 
 // ConversationItemsContaining returns up to limit durable items of the expected generation

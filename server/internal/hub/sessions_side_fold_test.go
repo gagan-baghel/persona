@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 )
 
 // sideFoldHub is a hub whose machine "demo" lists a parent with two side sessions folded under it (the second a side
@@ -81,7 +82,7 @@ func TestRuntimeSearchSideFold(t *testing.T) {
 	if got := pageIDs(page.listTestPage); !slices.Equal(got, []string{"demo/parent"}) || page.Total != 1 {
 		t.Fatalf("a side's hit: %v (total %d)", got, page.Total)
 	}
-	hit := page.Hits[runtimeListID("demo", "parent")]
+	hit := page.Hits[sessionlist.ListID("demo", "parent")]
 	if hit.HitSessionID != "side" || hit.Evidence == nil || hit.Evidence.Match != "twice" {
 		t.Fatalf("the hit does not name the side: %+v", hit)
 	}
@@ -90,12 +91,12 @@ func TestRuntimeSearchSideFold(t *testing.T) {
 	if got := pageIDs(page.listTestPage); !slices.Equal(got, []string{"demo/parent"}) {
 		t.Fatalf("two sides' hits: %v", got)
 	}
-	if hit := page.Hits[runtimeListID("demo", "parent")]; hit.HitSessionID != "side" {
+	if hit := page.Hits[sessionlist.ListID("demo", "parent")]; hit.HitSessionID != "side" {
 		t.Fatalf("the sides' tie: %+v", hit)
 	}
 	// The parent's own title wins over its sides.
 	page = searchRuntime(t, h, "search=parent&summary=1&roots=1")
-	if hit := page.Hits[runtimeListID("demo", "parent")]; len(page.Sessions) != 1 || hit.HitSessionID != "" || hit.Score != 105 {
+	if hit := page.Hits[sessionlist.ListID("demo", "parent")]; len(page.Sessions) != 1 || hit.HitSessionID != "" || hit.Score != 105 {
 		t.Fatalf("the parent's own hit: %v %+v", pageIDs(page.listTestPage), hit)
 	}
 	// Filters apply to the row returned: the parent shows working (its side works), not unread.

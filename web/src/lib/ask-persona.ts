@@ -8,12 +8,12 @@ import { noteConversation, ownerHeaders, stampedHeaders } from "./manager-choice
 import { navigate } from "./router";
 import { getState, refreshAssistant } from "./store";
 import type { AssistantInfo } from "./types";
-import { adoptConversation, noteSent, outboxKey, sendToSession } from "./outbox";
+import { adoptConversation, noteSent, outboxKey, sendToSession, type OutboxImage } from "./outbox";
 
-function sendToMain(mid: string, sid: string, text: string, owner: string | undefined): Promise<boolean> {
+function sendToMain(mid: string, sid: string, text: string, owner: string | undefined, images?: OutboxImage[]): Promise<boolean> {
   navigate(conversationPage(sid, mid, owner));
   const key = outboxKey(mid, sid);
-  return sendToSession(mid, sid, { text }, { launcher: pickedLauncher(key), model: pickedModel(key) });
+  return sendToSession(mid, sid, images?.length ? { text, images } : { text }, { launcher: pickedLauncher(key), model: pickedModel(key) });
 }
 
 export interface AskPersonaContext {
@@ -45,7 +45,7 @@ export async function askPersona(text: string, context: AskPersonaContext): Prom
 }
 
 /** Ask one manager's main conversation, whatever assistant the page currently shows. */
-export async function askPersonaOfWithContext(owner: string | undefined, text: string, context: AskPersonaContext): Promise<{ sent: Promise<boolean> }> {
+export async function askPersonaOfWithContext(owner: string | undefined, text: string, context: AskPersonaContext, images?: OutboxImage[]): Promise<{ sent: Promise<boolean> }> {
   const { credential, opId } = context;
   if (credentialOwner() !== credential) throw new DOMException("aborted", "AbortError");
   const headers = stampedHeaders(owner) ?? ownerHeaders(owner);
@@ -53,18 +53,19 @@ export async function askPersonaOfWithContext(owner: string | undefined, text: s
   if (credentialOwner() !== credential) throw new DOMException("aborted", "AbortError");
   if (a.machine_id && a.main) {
     adoptConversation(owner, a.main, a.machine_id);
-    return { sent: sendToMain(a.machine_id, a.main, text, owner) };
+    return { sent: sendToMain(a.machine_id, a.main, text, owner, images) };
   }
-  const r = await startConversation({ prompt: text, main: true }, headers, opId);
+  const withImages = images?.length ? { images } : {};
+  const r = await startConversation({ prompt: text, main: true, ...withImages }, headers, opId);
   if (credentialOwner() !== credential) throw new DOMException("aborted", "AbortError");
   adoptConversation(owner, r.session.session_id, r.session.machine_id);
-  noteSent(r.session.machine_id, r.session.session_id, { text });
+  noteSent(r.session.machine_id, r.session.session_id, { text, ...withImages });
   void refreshAssistant().catch(() => {});
   navigate(conversationPage(r.session.session_id, r.session.machine_id, owner));
   return { sent: Promise.resolve(true) };
 }
 
 /** Captures the click before any manager or credential can move, then asks that owner's main conversation. */
-export function askPersonaOf(owner: string | undefined, text: string): Promise<{ sent: Promise<boolean> }> {
-  return askPersonaOfWithContext(owner, text, { credential: credentialOwner(), opId: uuid() });
+export function askPersonaOf(owner: string | undefined, text: string, images?: OutboxImage[]): Promise<{ sent: Promise<boolean> }> {
+  return askPersonaOfWithContext(owner, text, { credential: credentialOwner(), opId: uuid() }, images);
 }

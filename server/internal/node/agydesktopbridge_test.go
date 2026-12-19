@@ -344,9 +344,9 @@ func TestAgyDesktopBridgeEnableAutoCompanionsSwitch(t *testing.T) {
 				return false
 			}
 		}
-		host.agyDesktop.mu.Lock()
-		active := host.agyDesktop.cancel != nil
-		host.agyDesktop.mu.Unlock()
+		host.agyDesktop().mu.Lock()
+		active := host.agyDesktop().cancel != nil
+		host.agyDesktop().mu.Unlock()
 		return active
 	}
 

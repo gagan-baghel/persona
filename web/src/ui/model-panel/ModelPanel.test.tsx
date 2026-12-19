@@ -763,6 +763,18 @@ describe("launcher-first acceptance #10249", () => {
     expect(launcher("account-4").getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("keeps the gateway and reported owner visible in search results", async () => {
+    await open({ providers: [claude({ name: "Team gateway", typable: false, models: [
+      { id: "vendor/model-a", name: "Example", owner: "north", efforts: [] },
+      { id: "vendor/model-b", name: "Example", owner: "south", efforts: [] },
+    ] })] });
+    type(search(), "NORTH");
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("north");
+    expect(rows()[0].textContent).toContain("Team gateway");
+    expect(rows()[0].textContent).toContain("vendor/model-a");
+  });
+
   it("search waits for unread launcher lists before claiming there are no matches", async () => {
     const { render } = await open({ providers: [claude(), codex({ models: null, loading: true, unavailable: undefined })] });
     type(search(), "unlisted model");

@@ -31,5 +31,7 @@
   "duration_hours_other": "{count} hr",
   "duration_hours_minutes": "{hours} hr {minutes} min",
   "not_background_blocked": "This message is no longer waiting on background tasks.",
-  "stop_background_unsupported": "Update Persona Link on this computer to stop background tasks from here."
+  "stop_background_unsupported": "Update Persona Link on this computer to stop background tasks from here.",
+  "auth_required_launcher": "“{launcher}” needs to be signed in again on this computer before sending. Sign in, then tap Retry.",
+  "auth_required": "Antigravity needs to be signed in again on this computer before sending. Sign in, then tap Retry."
 }

@@ -167,7 +167,7 @@ class SpaceProWave5MarkdownMotionTest {
         assertEquals(SpatialMarkdownBlock.Heading(5, "Heading Five"), blocks[0])
         assertEquals(SpatialMarkdownBlock.Heading(6, "Heading Six"), blocks[1])
 
-        val tasks = blocks[2] as SpatialMarkdownBlock.TaskList
+        val tasks = blocks[2] as SpatialMarkdownBlock.Checklist
         assertEquals(
             listOf(
                 SpatialTaskListItem(checked = true, text = "Ship Wave 5 parser", indentLevel = 0),
@@ -332,7 +332,7 @@ class SpaceProWave5MarkdownMotionTest {
             val blocks = SpatialMarkdownParser.parse(doc)
             blocks.forEach { block ->
                 if (block is SpatialMarkdownBlock.Heading) assertTrue(block.level in 1..6)
-                if (block is SpatialMarkdownBlock.TaskList) assertTrue(block.items.isNotEmpty())
+                if (block is SpatialMarkdownBlock.Checklist) assertTrue(block.items.isNotEmpty())
             }
             val inline = formatSpatialInlineMarkdown(doc, palette.inlineCodeBg, palette.inlineCodeInk, palette.accent)
             assertTrue(inline.text.length <= doc.length + 64)

@@ -2,6 +2,7 @@
   "search_empty": "知识库里没有与「{query}」相关的内容。",
   "search_empty_no_query": "知识库里没有相关内容。",
   "list_empty": "知识库里还没有内容。",
+  "domain_uncategorized": "未归类",
   "needs_review": "需要复核",
   "moments_heading": "公司圈里关于它的帖子（全文：moments/posts/<id>.md）："
 }

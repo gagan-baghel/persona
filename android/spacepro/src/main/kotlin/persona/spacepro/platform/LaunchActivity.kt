@@ -72,9 +72,12 @@ class LaunchActivity : SpatialLaunchActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_RECORD_AUDIO) {
+        if (requestCode in REQ_RECORD_AUDIO_BASE until (REQ_RECORD_AUDIO_BASE + REQ_RECORD_AUDIO_SLOTS)) {
+            val requestId = synchronized(activityLock) {
+                pendingRecordAudioRequestIds.remove(requestCode)
+            }
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            SpatialAppController.shared.onRecordAudioPermissionResult(applicationContext, granted)
+            SpatialAppController.shared.onRecordAudioPermissionResult(applicationContext, granted, requestId)
         }
     }
 
@@ -140,23 +143,36 @@ class LaunchActivity : SpatialLaunchActivity() {
         private val REQUEST_ID = Regex("[a-f0-9]{32}")
         const val EXTRA_AUTO_PAIR = "persona.spacepro.EXTRA_AUTO_PAIR"
         const val EXTRA_PAIR_URI = "persona.spacepro.EXTRA_PAIR_URI"
-        private const val REQ_RECORD_AUDIO = 4201
+        private const val REQ_RECORD_AUDIO_BASE = 4201
+        private const val REQ_RECORD_AUDIO_SLOTS = 512
 
         private val activityLock = Any()
         private var currentActivityRef: WeakReference<LaunchActivity> = WeakReference(null)
+        private var nextRecordAudioSlot = 0
+        private val pendingRecordAudioRequestIds = mutableMapOf<Int, Long>()
 
         /** Requests runtime `RECORD_AUDIO` from the active `LaunchActivity` when available. */
-        fun requestRecordAudioPermission(context: Context): Boolean {
+        fun requestRecordAudioPermission(context: Context, requestId: Long = 0L): Boolean {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 return true
             }
-            val activity = synchronized(activityLock) { currentActivityRef.get() } ?: return false
-            if (activity.isFinishing || activity.isDestroyed) return false
+            val (activity, requestCode) = synchronized(activityLock) {
+                val act = currentActivityRef.get() ?: return false
+                if (act.isFinishing || act.isDestroyed) return false
+                val code = REQ_RECORD_AUDIO_BASE + (nextRecordAudioSlot % REQ_RECORD_AUDIO_SLOTS)
+                nextRecordAudioSlot += 1
+                if (requestId > 0L) {
+                    pendingRecordAudioRequestIds[code] = requestId
+                } else {
+                    pendingRecordAudioRequestIds.remove(code)
+                }
+                act to code
+            }
             activity.runOnUiThread {
                 ActivityCompat.requestPermissions(
                     activity,
                     arrayOf(Manifest.permission.RECORD_AUDIO),
-                    REQ_RECORD_AUDIO,
+                    requestCode,
                 )
             }
             return true

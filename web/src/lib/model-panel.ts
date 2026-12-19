@@ -34,6 +34,8 @@ export interface PanelPrice {
 
 /** One model of a provider, as the panel shows and picks it. */
 export interface PanelModel {
+  /** Owner reported by the gateway, separate from the provider. */
+  owner?: string;
   /** Hub-reported model-specific unavailability; other models stay pickable. */
   unavailable?: string;
   /** What a pick sends (Claude Code's aliases too: opus, sonnet…). */
@@ -254,6 +256,7 @@ export function followDefaultRow(m: PanelModel, runs: string, o: { own?: boolean
   if (m.id !== LAUNCHER_DEFAULT_MODEL_ID || m.custom) return m;
   const { description, ...row } = m;
   const out: PanelModel = { ...row, name: t("ui-modelpanel.default_row"), providerDefault: true };
+  if (!o.own) delete out.owner;
   let note = o.own ? description : undefined;
   if (note && runs && (note === runs || note.startsWith(`${runs} · `))) note = note.slice(runs.length + 3);
   note = localizeModelDescription(note);
@@ -346,9 +349,9 @@ export function rowCustomizable(row: Pick<PanelRow, "kind" | "current" | "provid
 }
 
 /** The search (every word, any case): the model's name, id, the model it stands for, the spellings folded into it, its
- *  description, the provider's name. */
-export function matchesQuery(provider: Pick<PanelProvider, "name"> & { id?: string }, model: Pick<PanelModel, "id" | "name" | "resolved" | "aliases" | "description">, query: string): boolean {
-  return matches([model.name, model.id, model.resolved, ...(model.aliases ?? []), model.description, provider.name,
+ *  description, reported owner and the provider name. */
+export function matchesQuery(provider: Pick<PanelProvider, "name"> & { id?: string }, model: Pick<PanelModel, "id" | "name" | "resolved" | "aliases" | "description" | "owner">, query: string): boolean {
+  return matches([model.name, model.id, model.resolved, ...(model.aliases ?? []), model.description, model.owner, provider.name,
     isAgyAccount(provider.id) ? provider.id : undefined], query);
 }
 

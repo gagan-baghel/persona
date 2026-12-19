@@ -31,12 +31,25 @@ struct MeetingSettingsView: View {
             if let transcription, transcription.offered, let values = transcription.values {
                 MeetingTranscriptionSettingsSections(settings: transcription, values: values)
             }
+            RecordingDayAudioSettingsSection(recording: RecordingModule.allowance)
             if offered { limitsSection }
             if MeetingAttendees.conversation(model) {
                 // Off until a phone has measured how long the microphone stops and how far-off voices sound with it.
                 Section {
-                    Toggle(isOn: $echoWithSpeaker) { Text("Echo Cancellation with the Speaker") }
-                        .accessibilityIdentifier("settings-meeting-echo-speaker")
+                    // This phone's own choice wins; without one, the assistant's feature channel decides, with its stage.
+                    let key = MeetingRecorder.echoWithSpeakerKey, feature = DeviceFeatureChannel.echoWithSpeaker
+                    let echoOn = DeviceFeatureChannel.chosen(key) ? echoWithSpeaker : DeviceFeatureChannel.channelOn(feature)
+                    let stage = model.hubFeatures.contains(FeatureChannelText.capability)
+                        ? FeatureChannelText.stage(model.assistantConfig?.featureDecision(feature)) : nil
+                    Toggle(isOn: Binding(get: { echoOn }, set: { echoWithSpeaker = $0 })) {
+                        HStack(spacing: Theme.Space.s) {
+                            Text("Echo Cancellation with the Speaker")
+                            if let stage {
+                                Chip(text: stage.text, look: stage.inDevelopment ? .tint(Theme.caution.opacity(0.14), text: Theme.cautionText) : .tint(Theme.accent))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings-meeting-echo-speaker")
                 } header: {
                     Text("Experimental [Meeting Settings]")
                 } footer: {
@@ -164,6 +177,55 @@ struct MeetingSettingsView: View {
             role = next
             if api.sameSettingsScope(as: model.api) { await model.refreshAssistant() }
         } catch { model.show(error) }
+    }
+}
+
+/// Opt-in all-day audio staging controls in Settings › Meetings, shown only when the connected hub advertises
+/// `day_audio_staging: true`.
+struct RecordingDayAudioSettingsSection: View {
+    var recording: RecordingAllowance = .on
+    @State private var audioSync = RecordingDayAudioSync.shared
+
+    var body: some View {
+        if audioSync.stagingSupported, recording.offersWrites {
+            Section {
+                SettingsSwitchRow(
+                    title: String(localized: "Upload All-Day Audio to Hub"),
+                    symbol: Theme.Icon.allDay,
+                    tint: Theme.Hue.blue,
+                    accessibilityID: "allday-audio-upload-switch",
+                    isOn: Binding(
+                        get: { audioSync.uploadEnabled },
+                        set: { enabled in Task { _ = await audioSync.setUploadEnabled(enabled) } }
+                    )
+                )
+                .disabled(audioSync.savingUploadSetting)
+                if audioSync.uploadEnabled {
+                    SettingsSwitchRow(
+                        title: String(localized: "Upload All-Day Audio on Wi-Fi Only"),
+                        symbol: Theme.Icon.wifiOnly,
+                        tint: Theme.Hue.blue,
+                        accessibilityID: "allday-audio-wifi-only-switch",
+                        isOn: Binding(
+                            get: { audioSync.wifiOnly },
+                            set: { audioSync.setWiFiOnly($0) }
+                        )
+                    )
+                }
+            } header: {
+                Text("All-Day Recording")
+            } footer: {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Text("Temporarily stages all-day audio on your own Persona hub for up to 36 hours (removed earlier once processed). Never sent to external services.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let failure = audioSync.settingFailure {
+                        Text(failure)
+                            .foregroundStyle(Theme.danger)
+                            .accessibilityIdentifier("allday-audio-upload-error")
+                    }
+                }
+            }
+        }
     }
 }
 #endif

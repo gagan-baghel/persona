@@ -512,7 +512,8 @@ struct RecordingDayWriterTests {
         var state: UInt64 = 1
         for i in 0..<Int(buffer.frameLength) {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            let noise = Double(state >> 11) / Double(1 << 53) * 2 - 1
+            let unit: Double = Double(state >> 11) / Double(1 << 53) // typed in two steps for Xcode 26.0 (#34374)
+            let noise: Double = unit * 2 - 1
             let t = Double(i) / rate
             let voice = sin(2 * .pi * 140 * t) + 0.5 * sin(2 * .pi * 280 * t) + 0.25 * sin(2 * .pi * 420 * t)
             data[i] = Float(0.003 * noise + 0.06 * (1 - cos(2 * .pi * 4 * t)) * voice)

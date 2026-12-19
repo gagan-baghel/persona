@@ -123,7 +123,7 @@ func (s *Service) queueAdmissionRefusal(planID string, i int, t PlanTask, err er
 	s.logf("task %s: admission queued (attempt %d): %s", t.TodoID, q.Attempt, reason)
 	// The current refusal and the last saved refusal must both be resource lines. The notice's durable
 	// fingerprint covers the entire queue stretch, so changed readings or a restart cannot repeat it.
-	if before != nil && admissionResourceRefusal(before.Key) && admissionResourceRefusal(q.Key) && denied.recommended != "" && !t.canReroute() {
+	if before != nil && admissionline.ResourceRefusal(before.Key) && admissionline.ResourceRefusal(q.Key) && denied.recommended != "" && !t.canReroute() {
 		s.noticeAdmissionWait(ctx, planID, t, q, now)
 	}
 }
@@ -141,8 +141,6 @@ func admissionQueueEntry(now time.Time, reason, key string, retry bool, before *
 	}
 	return q
 }
-
-var admissionResourceRefusal = admissionline.ResourceRefusal
 
 func admissionWaitKey(planID string, q *TaskQueue) string {
 	return planID + "@" + q.QueuedAt.UTC().Format(time.RFC3339Nano)
@@ -476,11 +474,11 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 			return true
 		}
 		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg)
-		return directionLineClear(s.directionInFlight(ctx, direction), lim.directionCap)
+		return admissionline.DirectionLineClear(s.directionInFlight(ctx, direction), lim.DirectionCap)
 	// Every reason machineViolationWith can produce, machine facts, swap and process lines included.
 	case "assistant-tasks.admission_procs",
 		"assistant-tasks.admission_load",
-		"assistant-tasks.admission_memory",
+		"assistant-tasks.admission_memory", "assistant-tasks.admission_memory_reserve", "assistant-tasks.admission_host_memory",
 		"assistant-tasks.admission_slots",
 		"assistant-tasks.admission_swap",
 		"assistant-tasks.admission_swap_memory",
@@ -494,17 +492,12 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 		}
 		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg)
 		if pt.PlacementConstraints != nil {
-			lim.workload = pt.PlacementConstraints.Workload
+			lim.Workload = pt.PlacementConstraints.Workload
 		}
 		return s.machineViolation(ctx, pt.Machine, lim) == nil
 	}
 	return false
 }
-
-// directionLineClear reports whether the direction line passes for inFlight against limit, matching
-// placementViolationLocked (which refuses whenever running >= lim.directionCap). A non-positive limit therefore
-// returns false rather than pulling a queued start forward into an immediate refusal.
-var directionLineClear = admissionline.DirectionLineClear
 
 // queueBounded says the generic attempt and time bounds apply. Group, prerequisite, quota, workspace, placement,
 // blocker and busy-runtime waits manage their own.

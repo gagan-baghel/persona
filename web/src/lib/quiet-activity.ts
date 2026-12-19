@@ -15,9 +15,10 @@ function isBackgroundRound(line: ChatLine): line is QuietRound {
   return line.kind === "supervision" && (line.activity === true || line.foldCategory !== undefined);
 }
 
-/** Feed written during a background round: [its first input, the next real input). Other cards never move. */
+/** Feed written during a background round: [its first input, the next real input). Owner answer relays and other cards never move. */
 function inRound(item: FeedItem, line: QuietRound): boolean {
   if (!ROUND_FEED.has(item.kind)) return false;
+  if (item.kind === "routed" && item.body?.relay === "answer") return false;
   const at = time(item.at);
   // Missing boundaries parse as NaN. Only the far boundary may be open.
   return at >= time(line.start) && !(at >= time(line.until));

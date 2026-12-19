@@ -28,14 +28,7 @@ func (s *Service) autoFreshSegmentView(saved *assistantwire.AutoFreshSegmentPatc
 	if err != nil {
 		return nil
 	}
-	return &assistantwire.AutoFreshSegmentSettings{
-		AutoFreshSegmentValues: settings.FreshSegmentValues(p),
-		IdleMinutesDefault:     segmentrotate.DefaultIdleMinutes, IdleMinutesMax: segmentrotate.MaxIdleMinutes,
-		IdleMinutesMin:        segmentrotate.MinIdleMinutes,
-		MinCompactionsDefault: segmentrotate.DefaultMinCompactions, MinCompactionsMax: segmentrotate.MaxMinCompactions,
-		MaxItemsDefault: segmentrotate.DefaultMaxItems, MaxItemsMax: segmentrotate.MaxItemsLimit,
-		MaxTokensDefault: segmentrotate.DefaultMaxTokens, MaxTokensMax: segmentrotate.MaxTokensLimit,
-	}
+	return segmentrotate.FreshSegmentSettings(p)
 }
 
 func (s *Service) applyAutoFreshSegment(v *Settings, patch assistantwire.AutoFreshSegmentPatch) (segmentrotate.Policy, error) {
@@ -48,7 +41,7 @@ func (s *Service) applyAutoFreshSegment(v *Settings, patch assistantwire.AutoFre
 	}
 	p, err := s.autoFreshSegmentPolicyFor(&patch)
 	if err != nil {
-		return p, fmt.Errorf("%w: %v", settings.ErrAutoFreshSegmentPatch, err)
+		return p, fmt.Errorf("%w: %v", segmentrotate.ErrAutoFreshSegmentPatch, err)
 	}
 	v.AutoFreshSegment = &patch
 	return p, nil
@@ -60,14 +53,14 @@ func (s *Service) autoFreshSegmentSetting(actions []string) ownSetting {
 		cardTitle: func(l i18n.Lang) string { return i18n.T(l, "assistant-settings_tool.title_auto_fresh_segment") },
 		get: func(ctx context.Context) (string, error) {
 			p, err := s.autoFreshSegmentPolicyFor(s.settings(ctx).AutoFreshSegment)
-			return string(reversibleSettingJSON(settings.FreshSegmentValues(p))), err
+			return string(reversibleSettingJSON(segmentrotate.FreshSegmentValues(p))), err
 		},
 		set: s.setAutoFreshSegment,
 	}
 }
 
 func (s *Service) setAutoFreshSegment(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	patch, err := settings.DecodeAutoFreshSegmentPatch(raw)
+	patch, err := segmentrotate.DecodeAutoFreshSegmentPatch(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +90,7 @@ func (s *Service) setAutoFreshSegment(ctx context.Context, raw json.RawMessage) 
 				if err != nil {
 					return err
 				}
-				if settings.FreshSegmentValues(current) != settings.FreshSegmentValues(before) {
+				if segmentrotate.FreshSegmentValues(current) != segmentrotate.FreshSegmentValues(before) {
 					return i18n.Err("assistant-settings_tool.auto_fresh_segment_changed")
 				}
 				_, err = s.applyAutoFreshSegment(v, patch)

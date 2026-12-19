@@ -10,9 +10,10 @@ import { reset } from "../../lib/store";
 import { emptyTaskIndex } from "../../lib/tasks";
 import { chatLines } from "../../lib/turns";
 import type { Item } from "../../lib/types";
-import { groupAssistantLines, type BackgroundFoldLine } from "../assistant/Handoff";
+import { groupAssistantLines, type BackgroundFoldEntry, type BackgroundFoldLine, type FoldGroupLines, type ServerBackgroundFoldLine } from "../assistant/Handoff";
 import { ChatContext } from "./chat-context";
 import { BackgroundFoldGroup, summarizeBackgroundGroup } from "./BackgroundFoldGroup";
+import type { ExpandedBackgroundFold } from "./useTranscript";
 import { forgetExpanded } from "./expanded";
 import { forgetReveals, revealItem, undoReveals } from "./search-reveal";
 import { VirtualTranscriptRows } from "./virtual/VirtualTranscriptRows";
@@ -72,14 +73,31 @@ afterEach(async () => {
 });
 
 function renderGroup(
-  lines: readonly BackgroundFoldLine[],
-  opts: { scope?: string; id?: string; feedByLine?: ReadonlyMap<string, readonly FeedItem[]> } = {},
+  lines: FoldGroupLines,
+  opts: {
+    scope?: string;
+    id?: string;
+    entries?: readonly BackgroundFoldEntry[];
+    feedByLine?: ReadonlyMap<string, readonly FeedItem[]>;
+    expandBackgroundFold?: (fold: Item, options?: { continueFrom?: number }) => Promise<ExpandedBackgroundFold | null>;
+    backgroundFoldCache?: ReadonlyMap<string, ExpandedBackgroundFold>;
+  } = {},
 ) {
   const scope = opts.scope ?? "mac/s1:";
-  const id = opts.id ?? lines[0]!.id;
+  const id = opts.id ?? lines[0]?.id ?? opts.entries?.[0]?.id ?? "group-1";
   act(() => root.render(
     <ChatContext.Provider value={{ tasks: emptyTaskIndex(), subagents: [], scope }}>
-      <BackgroundFoldGroup id={id} lines={lines} feedByLine={opts.feedByLine} mid="mac" sid="s1" expandFold={async () => {}} />
+      <BackgroundFoldGroup
+        id={id}
+        lines={lines}
+        entries={opts.entries}
+        feedByLine={opts.feedByLine}
+        mid="mac"
+        sid="s1"
+        expandFold={async () => {}}
+        expandBackgroundFold={opts.expandBackgroundFold}
+        backgroundFoldCache={opts.backgroundFoldCache}
+      />
     </ChatContext.Provider>,
   ));
 }
@@ -122,7 +140,7 @@ describe("BackgroundFoldGroup", () => {
     // Single round and running round summaries + en/ja localization
     const single = buildFoldLines([relayInput("only-u#0", 1, at("2026-12-08T09:40:00Z")), answer("only-a#0", 2, at("2026-12-08T09:40:05Z"), "Done")]);
     expect(summarizeBackgroundGroup(single)).toBe("后台汇报 · 对话同步");
-    const running = buildFoldLines([...threeRoundItems, relayInput("live-u#0", 9, at("2026-12-08T09:45:00Z"))], { live: true });
+    const running: BackgroundFoldLine[] = [...foldLines, { ...single[0]!, id: "live-round", live: true }];
     expect(summarizeBackgroundGroup(running)).toBe("后台处理中 · 4 条汇报");
     renderGroup(running);
     expect(host.querySelector('[data-shape="arc"]')).not.toBeNull();
@@ -140,17 +158,22 @@ describe("BackgroundFoldGroup", () => {
 
   it("shows that supervision has recorded progress when another segment starts in the same round", () => {
     const input = supervisionInput("input#0", 1, "2026-12-08T09:50:00Z");
-    renderGroup(buildFoldLines([input], { live: true }));
+    const runningSingle: BackgroundFoldLine = { ...buildFoldLines([input])[0]!, live: true };
+    renderGroup([runningSingle]);
     act(() => toggleBtn().click());
     const row = () => host.querySelector('[data-supervision="running"]');
     expect(row()?.textContent).toContain("正在后台处理…");
 
-    renderGroup(buildFoldLines([
-      input,
-      answer("progress#0", 2, "2026-12-08T09:50:10Z", "The first check is complete."),
-      { id: "wake#-1", seq: 3, ts: "2026-12-08T09:50:20Z", role: "system", kind: "notice", wake: true, text: "Background task updated" },
-      { id: "t1#0", seq: 4, ts: "2026-12-08T09:50:21Z", role: "assistant", kind: "tool_use", tool_use_id: "running", tool_name: "Read" },
-    ], { live: true }));
+    const progressed: BackgroundFoldLine = {
+      ...buildFoldLines([
+        input,
+        answer("progress#0", 2, "2026-12-08T09:50:10Z", "The first check is complete."),
+        { id: "wake#-1", seq: 3, ts: "2026-12-08T09:50:20Z", role: "system", kind: "notice", wake: true, text: "Background task updated" },
+        { id: "t1#0", seq: 4, ts: "2026-12-08T09:50:21Z", role: "assistant", kind: "tool_use", tool_use_id: "running", tool_name: "Read" },
+      ])[0]!,
+      live: true,
+    };
+    renderGroup([progressed]);
 
     expect(host.querySelectorAll("[data-supervision]")).toHaveLength(1);
     expect(row()?.textContent).toContain("已有进展");
@@ -394,5 +417,324 @@ describe("groupAssistantLines background coalescing across empty day dividers", 
     const legacy = chatLines([supervisionInput("leg#0", 1, at("2026-11-01T15:00:00Z")), answer("leg-a#0", 2, at("2026-11-01T15:00:10Z"), "Ok")], { main: false });
     const legacyDisp: DisplayLine[] = [{ kind: "chat", id: legacy[0]!.id, line: legacy[0]! }];
     expect(groupAssistantLines(legacyDisp)).toEqual(legacyDisp);
+  });
+});
+
+describe("groupAssistantLines coalescing automated feed notices and auto-section dividers (#34981)", () => {
+  const inboxForward = (id: string, ts: string, status = "forwarded"): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "routed",
+    ref: "todo-1",
+    body: {
+      from: "assistant",
+      todo_forward_status: status,
+      inbox_item: `github:${id}`,
+      text: `Inbox auto-forward (${status}): https://example.com/pr/1 from CI (github:${id})`,
+    },
+  });
+  const prEventRouted = (id: string, ts: string, text = "[Persona PR Event — automated hub notification]\nChecks updated"): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "routed",
+    ref: "todo-1",
+    body: { from: "assistant", text },
+  });
+  const ownerAnswerRelay = (id: string, ts: string, extra: Record<string, unknown> = {}): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "routed",
+    ref: "todo-1",
+    body: { relay: "answer", answer: "Approve PR", text: "The user chose:\nApprove PR", ...extra },
+  });
+  const userRouted = (id: string, ts: string): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "routed",
+    ref: "todo-1",
+    body: { text: "Please re-run tests after rebasing." },
+  });
+  const sectionLine = (ordinal: number, sectionKind: "auto" | "reference" | "summary" | "none"): DisplayLine => ({
+    kind: "auto_section",
+    id: `fresh-section:${ordinal}`,
+    sectionKind,
+    divider: <div role="separator" data-auto-fresh-section data-section-kind={sectionKind}>Section {ordinal}</div>,
+  });
+
+  it("coalesces interleaved inbox auto-forwards, automated sentByPersona routed receipts, and auto-section dividers into one chronological BackgroundFoldGroup", async () => {
+    const items: Item[] = [
+      ownerMsg("u1#0", 1, at("2026-12-10T09:00:00Z"), "Keep an eye on the release PR."),
+      answer("a1#0", 2, at("2026-12-10T09:00:05Z"), "Watching the release PR."),
+      supervisionInput("bg1#0", 3, at("2026-12-10T09:10:00Z")),
+      answer("bg1-a#0", 4, at("2026-12-10T09:10:10Z"), "First background check clear."),
+      relayInput("bg2#0", 5, at("2026-12-10T09:30:00Z")),
+      answer("bg2-a#0", 6, at("2026-12-10T09:30:10Z"), "Second background check clear."),
+      ownerMsg("u2#0", 7, at("2026-12-10T10:00:00Z"), "What is the current status?"),
+      answer("a2#0", 8, at("2026-12-10T10:00:05Z"), "Everything is green."),
+    ];
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
+    const fLead = inboxForward("f-lead", at("2026-12-10T09:08:00Z"), "fallback");
+    const fMid = prEventRouted("f-mid", at("2026-12-10T09:20:00Z"));
+    const fTail = inboxForward("f-tail", at("2026-12-10T09:35:00Z"), "forwarded");
+
+    const base = displayLines(lines, [fLead, fMid, fTail]);
+    const bg2Index = base.findIndex((d) => d.kind === "chat" && d.line.kind === "supervision" && d.line.id === "seg:bg2#0");
+    const withSection: DisplayLine[] = [
+      ...base.slice(0, bg2Index),
+      sectionLine(2, "auto"),
+      ...base.slice(bg2Index),
+    ];
+
+    // Without coalesceBackground (legacy / Full log gate off): auto_section and feed rows stay separate
+    const legacyGrouped = groupAssistantLines(withSection, { coalesceBackground: false });
+    expect(legacyGrouped.filter((g) => g.kind === "background_group")).toHaveLength(2);
+    expect(legacyGrouped.some((g) => g.kind === "auto_section")).toBe(true);
+
+    // With coalesceBackground: all 5 automated entries + internal auto_section coalesce into one group
+    const grouped = groupAssistantLines(withSection, { coalesceBackground: true });
+    const groups = grouped.filter((g): g is Extract<typeof g, { kind: "background_group" }> => g.kind === "background_group");
+    expect(groups).toHaveLength(1);
+    expect(grouped.some((g) => g.kind === "auto_section")).toBe(false);
+    expect(groups[0]!.entries?.map((e) => (e.kind === "chat" ? `chat:${e.line.id}` : `${e.kind}:${e.id}`))).toEqual([
+      "feed:feed-f-lead",
+      "chat:seg:bg1#0",
+      "feed:feed-f-mid",
+      "auto_section:fresh-section:2",
+      "chat:seg:bg2#0",
+      "feed:feed-f-tail",
+    ]);
+
+    // Summary localization across zh-Hans, en, ja (counts 2 rounds + 3 feeds = 5; excludes structural auto_section)
+    const bgLines = groups[0]!.lines as readonly BackgroundFoldLine[];
+    const entries = groups[0]!.entries!;
+    expect(summarizeBackgroundGroup(bgLines, entries)).toBe("后台汇报 · 5 条（督办 1 · 对话同步 1 · 自动转发 2 · 自动转达 1）");
+    await initI18n("en");
+    expect(summarizeBackgroundGroup(bgLines, entries)).toBe("Background reports · 5 (Supervision 1 · Conversation sync 1 · Auto-forward 2 · Auto-routed 1)");
+    await initI18n("ja");
+    expect(summarizeBackgroundGroup(bgLines, entries)).toBe("バックグラウンド報告 · 5件（進捗チェック 1 · 会話同期 1 · 自動転送 2 · 自動送信 1）");
+    await initI18n("zh-Hans");
+
+    // Collapsed by default, expands in exact chronological order, and preserves useReveal search reveal
+    renderGroup(bgLines, { id: groups[0]!.id, entries, scope: "mac/coalesce:" });
+    const groupEl = host.querySelector("[data-background-fold-group]")!;
+    expect(groupEl.getAttribute("data-background-fold-count")).toBe("5");
+    expect(groupEl.getAttribute("data-background-fold-state")).toBe("collapsed");
+    expect(host.querySelector("[data-background-fold-body]")).toBeNull();
+
+    await act(async () => {
+      toggleBtn().click();
+      await vi.dynamicImportSettled();
+    });
+    expect(groupEl.getAttribute("data-background-fold-state")).toBe("expanded");
+    const bodyChildren = [...host.querySelector("[data-background-fold-body]")!.children];
+    expect(bodyChildren.map((el) => el.getAttribute("data-background-fold-item") ?? `section:${el.getAttribute("data-background-fold-section")}`)).toEqual([
+      "feed-f-lead",
+      "seg:bg1#0",
+      "feed-f-mid",
+      "section:fresh-section:2",
+      "seg:bg2#0",
+      "feed-f-tail",
+    ]);
+    expect(host.querySelector('[data-section-kind="auto"]')?.textContent).toContain("Section 2");
+
+    // Collapse back and verify useReveal opens both the coalesced group and the target inner round
+    act(() => { toggleBtn().click(); });
+    expect(groupEl.getAttribute("data-background-fold-state")).toBe("collapsed");
+    await act(async () => {
+      revealItem("mac/coalesce:", "bg2-a#0");
+      await vi.dynamicImportSettled();
+    });
+    expect(groupEl.getAttribute("data-background-fold-state")).toBe("expanded");
+    expect(host.textContent).toContain("Second background check clear.");
+    act(() => { undoReveals(); });
+    expect(groupEl.getAttribute("data-background-fold-state")).toBe("collapsed");
+  });
+
+  it("never folds manual section dividers, owner answer relays, user-authored routed messages, decision cards, or standalone auto-sections", () => {
+    const items: Item[] = [
+      supervisionInput("bg1#0", 1, at("2026-12-10T09:10:00Z")),
+      answer("bg1-a#0", 2, at("2026-12-10T09:10:05Z"), "Bg 1"),
+      supervisionInput("bg2#0", 3, at("2026-12-10T09:20:00Z")),
+      answer("bg2-a#0", 4, at("2026-12-10T09:20:05Z"), "Bg 2"),
+    ];
+    const [bg1, bg2] = buildFoldLines(items);
+    const dBg1: DisplayLine = { kind: "chat", id: bg1!.id, line: bg1! };
+    const dBg2: DisplayLine = { kind: "chat", id: bg2!.id, line: bg2! };
+
+    for (const kind of ["reference", "summary", "none"] as const) {
+      const grouped = groupAssistantLines([dBg1, sectionLine(2, kind), dBg2], { coalesceBackground: true });
+      expect(grouped.map((g) => g.kind), `manual section ${kind}`).toEqual(["background_group", "auto_section", "background_group"]);
+    }
+
+    // Missing sectionKind fails visible (treated as non-auto)
+    const unknownSection: DisplayLine = { kind: "auto_section", id: "fresh-section:9", divider: <div role="separator">Section 9</div> };
+    expect(groupAssistantLines([dBg1, unknownSection, dBg2], { coalesceBackground: true }).map((g) => g.kind))
+      .toEqual(["background_group", "auto_section", "background_group"]);
+
+    // Owner answer relays (even if body.from were unexpectedly "assistant") and user-authored routed messages stay inline
+    for (const feedItem of [
+      ownerAnswerRelay("ra-1", at("2026-12-10T09:15:00Z")),
+      ownerAnswerRelay("ra-2", at("2026-12-10T09:15:00Z"), { from: "assistant" }),
+      userRouted("ur-1", at("2026-12-10T09:15:00Z")),
+      { id: "ans-1", conversation: "s1", at: at("2026-12-10T09:15:00Z"), kind: "answered", ref: "todo-1", body: { answer: "Yes" } } satisfies FeedItem,
+      { id: "msg-1", conversation: "s1", at: at("2026-12-10T09:15:00Z"), kind: "message", ref: "todo-1", body: { text: "Decision needed" } } satisfies FeedItem,
+    ]) {
+      const grouped = groupAssistantLines([dBg1, { kind: "feed", id: `feed-${feedItem.id}`, item: feedItem }, dBg2], { coalesceBackground: true });
+      expect(grouped.map((g) => g.kind), feedItem.id).toEqual(["background_group", "feed", "background_group"]);
+    }
+
+    // Standalone auto-section between owner messages stays visible
+    const ownerLines = chatLines([
+      ownerMsg("o1#0", 1, at("2026-12-10T09:00:00Z"), "First question"),
+      answer("oa1#0", 2, at("2026-12-10T09:00:05Z"), "First answer"),
+      ownerMsg("o2#0", 3, at("2026-12-10T10:00:00Z"), "Second question"),
+      answer("oa2#0", 4, at("2026-12-10T10:00:05Z"), "Second answer"),
+    ], { background: true, main: true, pushGrading: true });
+    const standalone = groupAssistantLines([
+      { kind: "chat", id: ownerLines[0]!.id, line: ownerLines[0]! },
+      sectionLine(2, "auto"),
+      { kind: "chat", id: ownerLines[1]!.id, line: ownerLines[1]! },
+    ], { coalesceBackground: true });
+    expect(standalone.map((g) => g.kind)).toEqual(["chat", "auto_section", "chat"]);
+  });
+
+  it("folds standalone bursts of consecutive automated routing receipts while keeping single receipts inline and preserving failedAnchorIds", () => {
+    const r1 = prEventRouted("pr-1", at("2026-12-10T09:10:00Z"));
+    const r2 = prEventRouted("pr-2", at("2026-12-10T09:11:00Z"));
+    const f1 = inboxForward("fw-1", at("2026-12-10T09:12:00Z"));
+    const f2 = inboxForward("fw-2", at("2026-12-10T09:13:00Z"));
+
+    // Single standalone routed receipt stays inline (preserves clear user-visible handoff)
+    const single = groupAssistantLines([{ kind: "feed", id: "feed-pr-1", item: r1 }], { coalesceBackground: true });
+    expect(single.map((g) => g.kind)).toEqual(["feed"]);
+
+    // Plain same-day contiguous inbox auto-forward run keeps specialized inbox_forward_run
+    const pureInbox = groupAssistantLines([
+      { kind: "feed", id: "feed-fw-1", item: f1 },
+      { kind: "feed", id: "feed-fw-2", item: f2 },
+    ], { coalesceBackground: true });
+    expect(pureInbox.map((g) => g.kind)).toEqual(["inbox_forward_run"]);
+
+    // 2+ consecutive automated PR-event / mixed routing receipts fold into a BackgroundFoldGroup
+    const burst = groupAssistantLines([
+      { kind: "feed", id: "feed-pr-1", item: r1 },
+      { kind: "feed", id: "feed-pr-2", item: r2 },
+      { kind: "feed", id: "feed-fw-1", item: f1 },
+    ], { coalesceBackground: true });
+    expect(burst.map((g) => g.kind)).toEqual(["background_group"]);
+    const burstGroup = burst[0]!;
+    expect(burstGroup.kind === "background_group" && burstGroup.entries?.length).toBe(3);
+
+    // Failed outbox anchor on a later background round breaks the coalesced run before that round
+    const [bg1, bg2] = buildFoldLines([
+      supervisionInput("a1#0", 1, at("2026-12-10T09:10:00Z")),
+      answer("a1-a#0", 2, at("2026-12-10T09:10:05Z"), "Bg 1"),
+      supervisionInput("a2#0", 3, at("2026-12-10T09:20:00Z")),
+      answer("a2-a#0", 4, at("2026-12-10T09:20:05Z"), "Bg 2"),
+    ]);
+    const anchored = groupAssistantLines([
+      { kind: "chat", id: bg1!.id, line: bg1! },
+      { kind: "feed", id: "feed-pr-1", item: r1 },
+      { kind: "chat", id: bg2!.id, line: bg2! },
+    ], { coalesceBackground: true, failedAnchorIds: new Set([bg2!.id]) });
+    expect(anchored.map((g) => g.kind)).toEqual(["background_group", "background_group"]);
+    expect(anchored[0]!.kind === "background_group" && anchored[0]!.lines.map((l) => l.id)).toEqual([bg1!.id]);
+    expect(anchored[1]!.kind === "background_group" && anchored[1]!.lines.map((l) => l.id)).toEqual([bg2!.id]);
+  });
+});
+
+describe("BackgroundFoldGroup server KindFold(scope='background') lazy expansion and session-memory caching (#35466)", () => {
+  const serverFoldItem: Item = {
+    id: "bg-fold:10-80",
+    seq: 10,
+    ts: at("2026-12-10T09:00:00Z"),
+    role: "system",
+    kind: "fold",
+    fold: {
+      scope: "background",
+      items: 120,
+      tools: 30,
+      thoughts: 5,
+      rounds: 29,
+      through_seq: 80,
+      until: at("2026-12-10T10:30:00Z"),
+      categories: [
+        { kind: "patrol", count: 25 },
+        { kind: "supervision", count: 3 },
+        { kind: "settled_approval", count: 1 },
+      ],
+    },
+  };
+  const serverFoldLine: ServerBackgroundFoldLine = { kind: "background_fold", id: serverFoldItem.id, item: serverFoldItem };
+
+  it("summarizes KindFold(scope='background') with rounds & categories and lazily fetches once, reusing session cache on reopen", async () => {
+    const cache = new Map<string, ExpandedBackgroundFold>();
+    const expandedBatch: Item[] = [
+      supervisionInput("det-1#0", 10, at("2026-12-10T09:00:00Z")),
+      answer("det-2#0", 11, at("2026-12-10T09:00:05Z"), "Lazy expanded patrol report."),
+    ];
+    const expandBackgroundFold = vi.fn(async (fold: Item, options?: { continueFrom?: number }): Promise<ExpandedBackgroundFold | null> => {
+      if (options?.continueFrom) {
+        const moreItems: Item[] = [
+          ...cache.get(fold.id)!.items,
+          supervisionInput("det-3#0", 40, at("2026-12-10T09:30:00Z")),
+          answer("det-4#0", 41, at("2026-12-10T09:30:05Z"), "Continued lazy patrol report."),
+        ];
+        const next: ExpandedBackgroundFold = { items: moreItems, more: false };
+        cache.set(fold.id, next);
+        return next;
+      }
+      const entry: ExpandedBackgroundFold = { items: expandedBatch, more: true, nextFrom: 40 };
+      cache.set(fold.id, entry);
+      return entry;
+    });
+
+    const renderWithCache = () => renderGroup([serverFoldLine], {
+      id: serverFoldLine.id,
+      entries: [{ kind: "server_fold", id: serverFoldLine.id, line: serverFoldLine }],
+      scope: "mac/server-fold:",
+      expandBackgroundFold,
+      backgroundFoldCache: new Map(cache),
+    });
+
+    renderWithCache();
+    expect(toggleBtn().textContent).toContain("后台汇报 · 29 条（督办 3 · 定时巡检 25 · 已结案审批 1）");
+    expect(host.querySelector("[data-background-fold-group]")?.getAttribute("data-background-fold-count")).toBe("29");
+    expect(expandBackgroundFold).not.toHaveBeenCalled();
+
+    // First expand triggers lazy range fetch.
+    await act(async () => {
+      toggleBtn().click();
+      await vi.dynamicImportSettled();
+      await Promise.resolve();
+    });
+    expect(expandBackgroundFold).toHaveBeenCalledTimes(1);
+    expect(expandBackgroundFold).toHaveBeenCalledWith(serverFoldItem, undefined);
+    renderWithCache();
+    expect(host.textContent).toContain("Lazy expanded patrol report.");
+
+    // Compatible with `more: true`: clicking Load more continues from nextFrom.
+    const loadMoreBtn = host.querySelector<HTMLButtonElement>(`[data-server-fold-more="${serverFoldItem.id}"]`);
+    expect(loadMoreBtn).not.toBeNull();
+    await act(async () => {
+      loadMoreBtn!.click();
+      await Promise.resolve();
+    });
+    expect(expandBackgroundFold).toHaveBeenCalledTimes(2);
+    expect(expandBackgroundFold).toHaveBeenLastCalledWith(serverFoldItem, { continueFrom: 40 });
+    renderWithCache();
+    expect(host.textContent).toContain("Continued lazy patrol report.");
+    expect(host.querySelector(`[data-server-fold-more="${serverFoldItem.id}"]`)).toBeNull();
+
+    // Collapse and re-expand -> served strictly from session memory cache (zero extra fetch!).
+    act(() => { toggleBtn().click(); });
+    act(() => { toggleBtn().click(); });
+    renderWithCache();
+    expect(expandBackgroundFold).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain("Continued lazy patrol report.");
   });
 });

@@ -287,6 +287,31 @@ func TestSupervisionPointerReplacesOnlyTheDirectMainPolicy(t *testing.T) {
 	}
 }
 
+func TestSupervisionPointerInlineOmitsReferenceFile(t *testing.T) {
+	for _, autonomous := range []bool{false, true} {
+		p := SupervisionParts{Main: true, Autonomous: autonomous}
+		filePtr := RenderSupervisionPointer(p)
+		inlinePtr := RenderSupervisionPointerInline(p)
+		if strings.Contains(inlinePtr, SupervisionReferenceFile) {
+			t.Fatalf("inline pointer (autonomous=%v) must not mention %s:\n%s", autonomous, SupervisionReferenceFile, inlinePtr)
+		}
+		if strings.Contains(inlinePtr, "working directory") {
+			t.Fatalf("inline pointer (autonomous=%v) must not tell the model to read from its working directory:\n%s", autonomous, inlinePtr)
+		}
+		for _, want := range []string{"`task_review`", "`supervision_finish`", `visibility="silent"`, "closing sentence", "empty"} {
+			if !strings.Contains(inlinePtr, want) {
+				t.Fatalf("inline pointer (autonomous=%v) misses %q:\n%s", autonomous, want, inlinePtr)
+			}
+		}
+		if gotAuto, ok := MatchSupervisionPointer(filePtr); !ok || gotAuto != autonomous {
+			t.Fatalf("MatchSupervisionPointer(filePtr autonomous=%v) = (%v, %v)", autonomous, gotAuto, ok)
+		}
+		if _, ok := MatchSupervisionPointer(inlinePtr); ok {
+			t.Fatalf("MatchSupervisionPointer unexpectedly matched inline pointer:\n%s", inlinePtr)
+		}
+	}
+}
+
 func TestContextSpaceSupervisors(t *testing.T) {
 	for _, lang := range directLanguages {
 		for _, direct := range []bool{false, true} {

@@ -651,10 +651,7 @@ func TestDeliveryGateSettingsAndBackwardCompat(t *testing.T) {
 	checkGate(deliveryGateOff)
 
 	// persona_settings get/set for assistant.delivery_gate.
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	if out, _ := tool(`{"action":"get","key":"assistant.delivery_gate"}`); out != deliveryGateOff {
 		t.Fatalf("get delivery_gate = %q, want off", out)
 	}

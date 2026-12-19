@@ -29,6 +29,7 @@ type wireMessage[P any] struct {
 	ID     MessageID `json:"id,omitempty"`
 	Method string    `json:"method,omitempty"`
 	Event  string    `json:"event,omitempty"`
+	Trace  string    `json:"trace,omitempty"` // a request's traceparent, before params (trace.go)
 	Params P         `json:"params,omitempty"`
 	Result P         `json:"result,omitempty"`
 	Error  *Error    `json:"error,omitempty"`
@@ -153,6 +154,10 @@ type Peer struct {
 
 	OnRequest Handler
 	OnEvent   EventHandler
+
+	// AcceptTrace hands the trace a request carries to its handler (CallerTrace, trace.go). Set it before Serve, and
+	// only on the connection to the program whose trace this one continues; any other peer's trace is ignored.
+	AcceptTrace bool
 
 	// ObserveFrame receives metadata for decoded input and successfully written output.
 	// Set it before use. It can run concurrently and must return promptly.
@@ -396,6 +401,7 @@ func (p *Peer) handle(ctx context.Context, m message) {
 	if req != nil {
 		defer p.finishRequest(string(m.ID), req)
 	}
+	ctx = p.withCallerTrace(ctx, m)
 	var res any
 	var err error
 	if p.OnRequest == nil {
@@ -763,7 +769,7 @@ func (p *Peer) call(ctx context.Context, method string, params, out any, grace t
 	defer func() { p.retireAfter(id, writing, nil) }()
 	label := (message{ID: MessageID(id), Method: method}).writeLabel(detail)
 	obs, writeErr := p.sendPrepared(ctx, p.lanes.request(method), label, true, func() ([]byte, error) {
-		return p.prepareCall(id, method, params)
+		return p.prepareCall(id, method, traceOf(ctx), params)
 	})
 	writing = obs.completion
 	if writeErr != nil {

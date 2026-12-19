@@ -434,6 +434,45 @@ func TestAGYPartialQuotaRecoveryNotifiesModelCatalog(t *testing.T) {
 	}
 }
 
+func TestAGYRepeatSameModelQuotaDoesNotSpamChangedEvents(t *testing.T) {
+	s, f := launcherHealthHub(t)
+	resetsSoon := time.Now().Add(10 * time.Hour).UTC().Truncate(time.Second)
+	fail := HealthResult{
+		Agent:    "agy",
+		Model:    "carbon",
+		Kind:     ErrKindUsageLimit,
+		Err:      "usage limit reached. Resets in 10h0m0s.",
+		Source:   HealthSourceSession,
+		ResetsAt: &resetsSoon,
+	}
+	first := s.RecordHealth(t.Context(), "l4", "agy", fail)
+	afterFirst := strings.Count(eventTypesB1(f), "launcher_health")
+	if afterFirst != 1 {
+		t.Fatalf("first failing event count = %d, want 1", afterFirst)
+	}
+
+	// Repeat probe and session failures on the same already-limited model (with drifting countdowns or stale Observed)
+	// must not emit redundant failing -> failing launcher_health events.
+	laterReset := resetsSoon.Add(2 * time.Minute)
+	fail.Err = "usage limit reached. Resets in 10h2m0s."
+	fail.ResetsAt = &laterReset
+	fail.Source = HealthSourceCheck
+	s.RecordHealth(t.Context(), "l4", "agy", fail)
+	fail.Observed = &first
+	s.RecordHealth(t.Context(), "l4", "agy", fail)
+	if got := strings.Count(eventTypesB1(f), "launcher_health"); got != afterFirst {
+		t.Fatalf("repeat same-model quota events = %d, want unchanged %d", got, afterFirst)
+	}
+
+	// A second model hitting quota changes LimitModels and emits one new event.
+	fail.Observed = nil
+	fail.Model = "hydrogen"
+	s.RecordHealth(t.Context(), "l4", "agy", fail)
+	if got := strings.Count(eventTypesB1(f), "launcher_health"); got != afterFirst+1 {
+		t.Fatalf("new-model quota event count = %d, want %d", got, afterFirst+1)
+	}
+}
+
 func TestChatSaveTierAliasRollbackOnlyKeepsProfileRevision(t *testing.T) {
 	s, f, st := chatAliasFixtureM8(t)
 	ctx := context.Background()

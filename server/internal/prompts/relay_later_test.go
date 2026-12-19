@@ -51,3 +51,10 @@ func TestRelayLaterPromptExternalTrilingualAndEscaping(t *testing.T) {
 		}
 	}
 }
+
+// The closing line of a folded quiet-relay index counts what it could not list (#34743).
+func TestRelayLaterMore(t *testing.T) {
+	if got, want := RenderRelayLaterMore(3), "+3 more quiet messages are in this event; expand_event shows every one in full."; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

@@ -25,10 +25,11 @@ func NewMatchTask(id, prURL string, prs []string, title, notes string, matchRepo
 
 // MatchItem is the Inbox item snapshot matched against InboxTaskIndex.
 type MatchItem struct {
-	link, thread, pr string
-	repo             string
-	own              uint64
-	refs             []string
+	link, thread string
+	prs          []string
+	repo         string
+	own          uint64
+	refs         []string
 }
 
 // NewMatchItem extracts the references InboxTaskIndex.Match needs from an Inbox item.
@@ -38,13 +39,13 @@ func NewMatchItem(text, repo string, own uint64, rawURL string) MatchItem {
 		ref, kind := InboxLinkRef(rawURL)
 		item.link = ref
 		if kind == "pull_request" {
-			item.pr = ref
+			item.prs = []string{ref}
 		}
 	}
 	if repo != "" && own != 0 {
 		item.thread = GitHubRef(repo, own)
 	}
-	if item.pr == "" {
+	if len(item.prs) == 0 {
 		item.refs = InboxRefs(text, false)
 	}
 	return item
@@ -86,7 +87,8 @@ func (x *InboxTaskIndex) AddReferences(id string, rows []repository.TaskReposito
 	}
 }
 
-// Add indexes an open task's authoritative delivery bindings or legacy PR/issue references.
+// Add indexes an open task's authoritative delivery bindings and stage PRs, and without a binding its legacy PR/issue
+// references.
 func (x *InboxTaskIndex) Add(t MatchTask, rows []repository.TaskRepository) {
 	x.AddReferences(t.id, rows)
 	hasBinding := false
@@ -103,13 +105,13 @@ func (x *InboxTaskIndex) Add(t MatchTask, rows []repository.TaskRepository) {
 			}
 		}
 	}
-	if hasBinding {
-		return
-	}
-	for _, raw := range append([]string{t.prURL}, t.prs...) {
+	for _, raw := range append([]string{t.prURL}, t.prs...) { // a stage PR is the task's whatever else it is bound to
 		if ref, kind := InboxLinkRef(raw); kind == "pull_request" && !x.references[t.id][ref] && !slices.Contains(x.stagePRs[ref], t.id) {
 			x.stagePRs[ref] = append(x.stagePRs[ref], t.id)
 		}
+	}
+	if hasBinding {
+		return
 	}
 	for _, ref := range InboxRefs(t.title+"\n"+t.notes, true) {
 		if !x.references[t.id][ref] && !slices.Contains(x.byRef[ref], t.id) {
@@ -174,8 +176,10 @@ func (x *InboxTaskIndex) Match(item MatchItem, closes map[string][]uint64) strin
 			}
 		}
 	}
-	if item.pr != "" {
-		note(item.pr, "", 0, true)
+	if len(item.prs) > 0 { // a task delivering any of them
+		for _, pr := range item.prs {
+			note(pr, "", 0, true)
+		}
 	} else {
 		for _, ref := range item.refs {
 			note(ref, "", 0, false)
@@ -214,8 +218,9 @@ func BoundToRepo(rows []repository.TaskRepository, repo string) bool {
 }
 
 // OutsideTaskScope reports whether an automatically linked Inbox item falls outside taskID's routing scope
-// (either marked as a reference on taskID or belonging to a different repository/PR than taskID delivers).
-func (x *InboxTaskIndex) OutsideTaskScope(taskID, rawURL, repo string, itemNum uint64, taskDone, taskInRepo bool, rows []repository.TaskRepository) bool {
+// (either marked as a reference on taskID or belonging to a different repository/PR than taskID delivers). prs is what
+// the item is about (InboxItemPRs): it fits the task delivering any of them.
+func (x *InboxTaskIndex) OutsideTaskScope(taskID, rawURL string, prs []string, repo string, itemNum uint64, taskDone, taskInRepo bool, rows []repository.TaskRepository) bool {
 	link, thread := InboxItemRefs(rawURL, repo, itemNum)
 	if x.ItemIsReference(taskID, link, thread) {
 		return true
@@ -223,8 +228,11 @@ func (x *InboxTaskIndex) OutsideTaskScope(taskID, rawURL, repo string, itemNum u
 	if taskDone {
 		return false
 	}
-	if pr := InboxItemPR(rawURL); pr != "" {
-		return !x.IsBound(pr, taskID) && !x.IsStagePR(pr, taskID)
+	if len(prs) > 0 {
+		return !slices.ContainsFunc(prs, func(pr string) bool {
+			ref, _ := InboxLinkRef(pr)
+			return x.IsBound(ref, taskID) || x.IsStagePR(ref, taskID)
+		})
 	}
 	return repo != "" && !x.IsBound(link, taskID) && !taskInRepo && !BoundToRepo(rows, repo)
 }

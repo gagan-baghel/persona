@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/ChatDiagnostics', '../core/TransportPolicy', '../core/SurfaceStream', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/ChatDiagnostics', '../core/TransportPolicy', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
       return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -1008,4 +1008,33 @@ test('AssistantFeedModel acceptVerifications posts conversation items, refreshes
       { todo_id: 'v2' }
     ]
   });
+});
+
+test('answerTodoDecision and dismissTodoDecision share a synchronous mutex per decision round', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const posts = [];
+  const f = fixture(async (call) => {
+    if (call.method === 'POST') {
+      posts.push(call);
+      await gate;
+      return { ok: true };
+    }
+    return { items: [], todos: [] };
+  });
+  const feed = new AssistantFeedModel();
+  await feed.open(f.model, f.row);
+  const p1 = feed.answerTodoDecision('todo-mutex', '2026-12-19T10:00:00Z', 'Approve');
+  const p2 = feed.dismissTodoDecision('todo-mutex', '2026-12-19T10:00:00Z', '', true);
+  assert.equal(posts.length, 1, 'concurrent dismiss while resend is in flight must be rejected');
+  release();
+  assert.equal(await p1, true);
+  assert.equal(await p2, false);
+
+  // After completion, mutex releases cleanly and distinct rounds do not block each other
+  const p3 = feed.dismissTodoDecision('todo-mutex', '2026-12-19T10:00:00Z', '', true);
+  const p4 = feed.answerTodoDecision('todo-other-round', '2026-12-19T10:05:00Z', 'Approve');
+  assert.equal(posts.length, 3, 'released round and distinct round should both dispatch');
+  assert.equal(await p3, true);
+  assert.equal(await p4, true);
 });

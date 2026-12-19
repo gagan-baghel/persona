@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/todo/boardview"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -40,15 +41,20 @@ type todoAsk struct {
 	assistantwire.TodoDecisionAsk
 	// Questions retains an expired ask_user card's original form, including multiple questions/selections.
 	Questions []proto.Question `json:"questions,omitempty"`
+	// AskConversation is the session whose ask_user card expired into this todo (#1617): the ask record's
+	// SessionID. It homes the question in that conversation's Needs-you tray. It never sets origin, so the
+	// to-do stays a personal question rather than a task the conversation handed out (#1852, #1909).
+	AskConversation string `json:"ask_conversation,omitempty"`
 	// VisualEvidence carries sanitized, client-ready visual acceptance evidence (metrics, links, and
 	// screenshot preview metadata without local filesystem paths) for Web/App renderers.
 	VisualEvidence *todoVisualEvidence `json:"visual_evidence,omitempty"`
 }
 
-// How a decision's default reads on its to-do (todoAsk.Default).
+// How a decision's default reads on its to-do (todoAsk.Default). The wire values and the rule that picks them
+// live with the ask record in askround (ExpiredQuestionDeadline).
 const (
-	defaultTaken = "taken"
-	defaultNever = "never"
+	defaultTaken = askround.DefaultTaken
+	defaultNever = askround.DefaultNever
 )
 
 // listedTodo is a to-do as GET /api/v1/todos lists it: with its ask while one waits (none: no `ask`, which a client that

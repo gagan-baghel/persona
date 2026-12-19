@@ -218,6 +218,7 @@
     </plurals>
     <string name="settings_hub_update_compat_confirm_title">アップグレード前にアプリの更新が必要です</string>
     <string name="settings_hub_update_compat_confirm_body">新しいハブはこのアプリに対応しません。先にアプリを更新することをおすすめします。</string>
+    <string name="settings_hub_update_compat_self_lockout">操作中のこの端末自身もアップグレード後に切断され、ここからハブをロールバックできなくなります。先にこの端末のアプリを更新することをおすすめします。</string>
     <string name="settings_hub_update_compat_confirm_footer">このままハブをアップグレードすると、これらの端末はアプリを更新するまで再接続できません。</string>
     <string name="settings_hub_update_compat_update_apps_first">先にアプリを更新</string>
     <string name="settings_hub_update_compat_upgrade_anyway">それでも更新</string>

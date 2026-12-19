@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/task/rounds"
 	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/history"
 	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/timelinewire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -36,62 +36,86 @@ import (
 const (
 	// todoTimelineFeedCap is how many of a to-do's feed items a read takes, the newest: a to-do has a few hundred at
 	// most, and the cap keeps a runaway one's read bounded. A to-do past it serves the rounds that began within them
-	// (windowTimeline).
+	// (history.Window).
 	todoTimelineFeedCap = 1000
-	// todoTimelinePage is how many rounds GET …/timeline answers when it is not told, todoTimelineMaxPage at most.
-	todoTimelinePage    = 20
-	todoTimelineMaxPage = 100
 )
 
+// The pager and its bounds live in internal/assistant/task/rounds; these aliases keep the root route tests' names.
+const todoTimelinePage, todoTimelineMaxPage = rounds.DefaultPage, rounds.MaxPage
+
 func (s *Service) todoTimelineRoutes() {
-	// GET /api/v1/todos/{id}/timeline?before=<round id>&limit=<n>: the to-do's conversation → assistantwire.TodoTimeline,
-	// its latest limit rounds (todoTimelinePage when not given, at most todoTimelineMaxPage) before the round named
-	// before (none: up to the latest), oldest first, with more while earlier ones are left. An unknown id 404
-	// todo_not_found, and so does a to-do an extension is not shown (todoScoped); a before that names no round (one
-	// read from rows the stores no longer keep, or never one) 409 round_not_found, and the client reads the latest page
-	// again; the to-dos or their history unreadable 503.
-	s.handle("GET /api/v1/todos/{id}/timeline", func(w http.ResponseWriter, r *http.Request) {
-		ctx, id, q := r.Context(), r.PathValue("id"), r.URL.Query()
-		ext := r.Header.Get(RoleHeader) == roleExtension
-		if f := s.todoItemCopyHook; f != nil {
-			f(id)
-		}
-		list, err := s.listedTodosOf(ctx, false, map[string]bool{id: true}) // loads the to-dos first
-		if err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
-			return
-		}
-		if len(list) == 0 {
+	// GET /api/v1/todos/{id}/timeline keeps the legacy round-page registration. The canonical
+	// GET /api/v1/tasks/{id}/rounds twin is registered with the other Task read routes in taskReadRoutes
+	// (routes.Register); both call todoRoundsHandler, so the two prefixes share one {rounds,more} pager.
+	s.handle("GET /api/v1/todos/{id}/timeline", s.todoRoundsHandler)
+}
+
+// todoRoundsHandler is the round-page read shared by GET /api/v1/todos/{id}/timeline and
+// GET /api/v1/tasks/{id}/rounds?before=<round id>&limit=<n>: the to-do's conversation → assistantwire.TodoTimeline,
+// its latest limit rounds (rounds.DefaultPage when not given, at most rounds.MaxPage) before the round named before
+// (none: up to the latest), oldest first, with more while earlier ones are left. An unknown id 404 todo_not_found,
+// and so does a to-do an extension is not shown (todoScoped); a before that names no round (one read from rows the
+// stores no longer keep, or never one) 409 round_not_found, and the client reads the latest page again; the to-dos
+// or their history unreadable 503.
+func (s *Service) todoRoundsHandler(w http.ResponseWriter, r *http.Request) {
+	ctx, id, q := r.Context(), r.PathValue("id"), r.URL.Query()
+	ext := r.Header.Get(RoleHeader) == roleExtension
+	// The canonical /tasks twin answers the Task family's not-found/scope code, as readTaskTimeline does; the
+	// legacy /todos route keeps todo_not_found and its todo scope refusal. The URL path (not r.Pattern) decides so a
+	// directly invoked handler sees the family too.
+	taskFamily := strings.HasPrefix(r.URL.Path, "/api/v1/tasks/")
+	if f := s.todoItemCopyHook; f != nil {
+		f(id)
+	}
+	list, err := s.listedTodosOf(ctx, false, map[string]bool{id: true}) // loads the to-dos first
+	if err != nil {
+		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		return
+	}
+	if len(list) == 0 {
+		if taskFamily {
+			writeTaskNotFound(w)
+		} else {
 			apierr.WriteCode(w, http.StatusNotFound, "todo_not_found", i18n.Err("assistant-todos.not_found"))
+		}
+		return
+	}
+	sessions := s.todoFactsOf(ctx, list, s.location(ctx))[0].Sessions
+	list[0].Todo = s.withBrief(list[0].Todo) // as the item route lists it
+	raw, err := json.Marshal(list[0])
+	if err != nil {
+		apierr.Write(w, http.StatusInternalServerError, err)
+		return
+	}
+	d, err := s.todoTimelineOf(ctx, raw, sessions, ext)
+	if err != nil {
+		s.logf("todo %s: timeline: %v", id, err)
+		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		return
+	}
+	if ext {
+		// The /tasks twin uses the Task family's task_not_found refusal (readTaskTimeline); the legacy
+		// /todos route keeps its todo_not_found scope refusal.
+		if taskFamily {
+			if !s.extensionTaskAllowed(w, r, list[0].Todo, sessions) {
+				return
+			}
+		} else if !s.extensionTodoAllowed(ctx, w, id, &list[0].Todo, sessionsReadMap(sessions)) {
 			return
 		}
-		sessions := s.todoFactsOf(ctx, list, s.location(ctx))[0].Sessions
-		list[0].Todo = s.withBrief(list[0].Todo) // as the item route lists it
-		raw, err := json.Marshal(list[0])
-		if err != nil {
-			apierr.Write(w, http.StatusInternalServerError, err)
-			return
-		}
-		d, err := s.todoTimelineOf(ctx, raw, sessions, ext)
-		if err != nil {
-			s.logf("todo %s: timeline: %v", id, err)
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
-			return
-		}
-		if ext && !s.extensionTodoAllowed(ctx, w, id, &list[0].Todo, sessionsReadMap(sessions)) {
-			return
-		}
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		if limit <= 0 {
-			limit = todoTimelinePage
-		}
-		rounds, more, ok := timelinePage(d.Rounds, q.Get("before"), min(limit, todoTimelineMaxPage))
-		if !ok {
-			apierr.WriteCode(w, http.StatusConflict, "round_not_found", i18n.Err("assistant-todos.round_not_found"))
-			return
-		}
-		apierr.WriteJSON(w, assistantwire.TodoTimeline{Rounds: rounds, More: more})
-	})
+	}
+	page, more, ok := rounds.Page(d.Rounds, q.Get("before"), rounds.Limit(q.Get("limit")))
+	if !ok {
+		apierr.WriteCode(w, http.StatusConflict, "round_not_found", i18n.Err("assistant-todos.round_not_found"))
+		return
+	}
+	// Both envelopes are the same {rounds,more} JSON; the named type matches the route family so the contract stays
+	// strongly typed at each edge.
+	if taskFamily {
+		apierr.WriteJSON(w, assistantwire.TaskRounds{Rounds: page, More: more})
+		return
+	}
+	apierr.WriteJSON(w, assistantwire.TodoTimeline{Rounds: page, More: more})
 }
 
 // supervisorOf is the conversation that follows to-do t up ("" none).
@@ -141,20 +165,6 @@ func (s *Service) leaderSpace(ctx context.Context, machine, sid string) (string,
 		}
 	}
 	return "", false
-}
-
-// timelinePage is the page GET …/timeline answers of rounds (oldest first): the latest limit before the round whose id
-// is before ("": up to the latest), in the same order, and whether earlier ones are left; ok false when no round has
-// that id. The page is never nil, so an empty one writes [].
-func timelinePage(rounds []assistantwire.TodoRound, before string, limit int) (page []assistantwire.TodoRound, more, ok bool) {
-	end := len(rounds)
-	if before != "" {
-		if end = slices.IndexFunc(rounds, func(r assistantwire.TodoRound) bool { return r.ID == before }); end < 0 {
-			return nil, false, false
-		}
-	}
-	start := max(0, end-limit)
-	return append([]assistantwire.TodoRound{}, rounds[start:end]...), start > 0, true
 }
 
 // todoItemDetail is what GET /api/v1/todos/{id} answers beside to-do t's row raw, whose active runs' sessions are
@@ -224,38 +234,7 @@ func (s *Service) readTodoHistory(ctx context.Context, raw json.RawMessage, sess
 	if len(in.Feed) < todoTimelineFeedCap {
 		return history.Derive(in), decisions, nil
 	}
-	return windowTimeline(in), decisions, nil
-}
-
-// windowTimeline is the timeline of a to-do whose feed items in were cut at todoTimelineFeedCap: the rounds that began
-// at or after the oldest item kept, worked out only from what is no older than that item (its decisions, brief log and
-// ledger reviews are cut at the same time as its feed), so that every round served is whole and a round read again
-// after newer items is the same round. Earlier rounds are not served, so rounds_total and more count from there, and
-// a recap that began in a round left out starts at the first one served.
-func windowTimeline(in timelinewire.Input) timelinewire.Derived {
-	cut := in.Feed[0].At
-	for _, f := range in.Feed {
-		if f.At.Before(cut) {
-			cut = f.At
-		}
-	}
-	in.Decisions = slices.DeleteFunc(in.Decisions, func(d timelinewire.Decision) bool { return d.CreatedAt.Before(cut) })
-	if b := in.Todo.Brief; b != nil {
-		b.Log = slices.DeleteFunc(b.Log, func(e timelinewire.BriefEvent) bool { return e.At.Before(cut) })
-	}
-	if v := in.Todo.Supervision; v != nil {
-		v.Reviews = slices.DeleteFunc(v.Reviews, func(r timelinewire.Review) bool { return r.At.Before(cut) })
-	}
-	d := history.Derive(in)
-	d.Rounds = slices.DeleteFunc(d.Rounds, func(r assistantwire.TodoRound) bool { return r.At.Before(cut) })
-	if d.Recap != nil && !slices.ContainsFunc(d.Rounds, func(r assistantwire.TodoRound) bool { return r.ID == d.Recap.Round }) {
-		if len(d.Rounds) == 0 {
-			d.Recap = nil
-		} else {
-			d.Recap.Round = d.Rounds[0].ID
-		}
-	}
-	return d
+	return history.Window(in), decisions, nil
 }
 
 // todoFeed are the feed's items about to-do id of the kinds the timeline reads, in every conversation (the origin's,

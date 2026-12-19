@@ -36,6 +36,22 @@ func TestDynamicSlotsModeDefaultsAndValidation(t *testing.T) {
 	}}); err == nil {
 		t.Fatal("empty repo path accepted")
 	}
+	for _, path := range []string{"relative/app", "~/app", "/srv/../app", `C:relative\app`, `\\server`, `\\server\`, "//server", "/srv/app\x00", "/srv/ap\np"} {
+		err := ValidateSettings(assistantwire.AdmissionSettings{RepoPaths: map[string]map[string]string{
+			"https://github.com/example/app": {"box": path},
+		}})
+		if err == nil {
+			t.Errorf("unsafe repo path %q accepted", path)
+		}
+	}
+	for _, path := range []string{"/srv/app", `C:\src\app`, `\\server\share\app`, "//server/share/app"} {
+		err := ValidateSettings(assistantwire.AdmissionSettings{RepoPaths: map[string]map[string]string{
+			"https://github.com/example/app": {"box": path},
+		}})
+		if err != nil {
+			t.Errorf("absolute repo path %q rejected: %v", path, err)
+		}
+	}
 }
 
 func TestSpillOnlyActiveWithEnforcement(t *testing.T) {

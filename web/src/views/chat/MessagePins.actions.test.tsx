@@ -8,7 +8,7 @@ import { closePanel, getPanel } from "../../lib/panel";
 import { setStarredRows, starKey } from "../../lib/starred-rows";
 import { setStarredEnabled, setStarredSummary } from "../../lib/starred-summary";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import { LatestReplyId } from "./latest-message-time";
 
 const toastSpy = vi.hoisted(() => vi.fn());

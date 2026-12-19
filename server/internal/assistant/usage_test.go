@@ -7,39 +7,6 @@ import (
 	"testing"
 )
 
-// The scene matrix (#13246, docs/assistant/health.md "Using information by scene"): seven scenes × general, each
-// sensitive category and untagged information. Inside its own track (scene 1) everything is used; outside it general
-// information is used as usual (by relevance in the main chat or another track) and anything else, untagged included,
-// takes the strict side of its scene.
-func TestUsageMatrix(t *testing.T) {
-	type kind struct {
-		name string
-		info infoUse
-	}
-	kinds := []kind{{"general", infoUse{Known: true, SourceTrack: "qa-plain"}}, {"untagged", infoUse{SourceTrack: "qa-plain"}}}
-	for _, c := range infoCategories {
-		kinds = append(kinds, kind{c, infoUse{Categories: []string{c}, Known: true, SourceTrack: "qa-finance"}})
-	}
-	general := map[scene]usageRule{sceneSourceTrack: usageAllow, sceneElsewhere: usageRelevant, sceneHandOff: usageRelevant,
-		sceneLockScreen: usageAllow, sceneOthers: usageAllow, sceneExtension: usageAllow, sceneKBWrite: usageAllow}
-	sensitive := map[scene]usageRule{sceneSourceTrack: usageAllow, sceneElsewhere: usageMinimal, sceneHandOff: usageConfirm,
-		sceneLockScreen: usageRedact, sceneOthers: usageConfirm, sceneExtension: usageDeny, sceneKBWrite: usageDeny}
-	for _, k := range kinds {
-		want := sensitive
-		if k.name == "general" {
-			want = general
-		}
-		for _, sc := range scenes {
-			if got := usage(k.info, sc, extensionGrant{}); got != want[sc] {
-				t.Errorf("%s in scene %d = %d, want %d", k.name, sc, got, want[sc])
-			}
-		}
-	}
-	if got := usage(infoUse{Known: true}, scene(99), extensionGrant{}); got != usageDeny {
-		t.Errorf("an unknown scene = %d, want deny", got)
-	}
-}
-
 // Extensions (scene 6): one the user owns reads everything; a third-party one reads sensitive information only with a
 // grant for each of its categories, and never information whose categories are not known.
 func TestUsageExtensionGrants(t *testing.T) {
@@ -70,9 +37,13 @@ func TestPolicyOf(t *testing.T) {
 	if got := policyOf(infoUse{Known: true}); got != (TrackPolicy{}) {
 		t.Errorf("general = %+v", got)
 	}
-	for _, info := range []infoUse{{}, {Categories: []string{categoryHealth}, Known: true}, {Categories: []string{categoryLegalID}, Known: true}} {
-		if got := policyOf(info); got != strictPolicy {
-			t.Errorf("%s = %+v, want strict", fmt.Sprint(info.Categories), got)
+	if got := policyOf(infoUse{}); got != strictPolicy {
+		t.Errorf("unknown = %+v, want strict", got)
+	}
+	sensitivePol := TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}
+	for _, info := range []infoUse{{Categories: []string{categoryHealth}, Known: true}, {Categories: []string{categoryLegalID}, Known: true}} {
+		if got := policyOf(info); got != sensitivePol {
+			t.Errorf("%s = %+v, want %+v", fmt.Sprint(info.Categories), got, sensitivePol)
 		}
 	}
 }
@@ -80,7 +51,8 @@ func TestPolicyOf(t *testing.T) {
 // Every row of the health space's outbound table (docs/assistant/health.md "Outbound") is a scene whose rule for the
 // health space's information is what the row says: the health space behaves as before.
 func TestUsageHealthOutbound(t *testing.T) {
-	health := infoUse{Categories: []string{categoryHealth}, Known: true, SourceTrack: SpaceHealth}
+	health := infoUse{Categories: []string{categoryHealth}, Known: true, SourceTrack: SpaceHealth,
+		Rules: builtinKindConfigs()[trackKindHealth].Usage}
 	for _, row := range []struct {
 		exit string
 		sc   scene

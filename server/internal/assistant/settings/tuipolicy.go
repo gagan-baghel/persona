@@ -33,3 +33,17 @@ func PutSessionProcessPolicies(claudeInteractive, submitConfirm, supervisor bool
 	PutInteractivePolicies(claudeInteractive, submitConfirm, p)
 	p["follows_setting"] = supervisor
 }
+
+// PutSendProcessPolicies attaches what the manager attests on every send and warm into conversation id: the
+// interactive policies and follows_setting (supervisor: the conversation is a direction's lead or the background
+// supervisor; for a start with no id yet, the role the start was authorized for). follows_setting is in the node's
+// process key, so a relay, a supervision digest, a resumed turn and a supervisor's first start carry it as the owner's
+// message does (sendModel), or the next turn on another path restarts the conversation on the same model. Any other
+// start keeps what it put.
+func PutSendProcessPolicies(id string, claudeInteractive, submitConfirm, supervisor bool, p map[string]any) {
+	if id != "" || supervisor {
+		PutSessionProcessPolicies(claudeInteractive, submitConfirm, supervisor, p)
+		return
+	}
+	PutInteractivePolicies(claudeInteractive, submitConfirm, p)
+}

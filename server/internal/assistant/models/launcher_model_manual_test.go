@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,5 +212,33 @@ func TestAGYManualQuotaContinuesAcrossSiblingLaunchersAfterFailure(t *testing.T)
 	}
 	if h := healthState(s, "l4", "agy-work"); h.State != HealthOK {
 		t.Fatalf("sibling agy-work health = %+v, want ok", h)
+	}
+}
+
+func TestAGYManualQuotaSurfacesIncompatibilityOverStaleUsageLimit(t *testing.T) {
+	s, f := launcherHealthHub(t)
+	f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+	reset := time.Now().Add(48 * time.Hour)
+	s.RecordHealth(t.Context(), "l4", "agy", HealthResult{
+		Agent:    "agy",
+		Model:    "gemini-4-hydrogen-high",
+		Err:      "usage limit reached",
+		Kind:     ErrKindUsageLimit,
+		ResetsAt: &reset,
+		Source:   HealthSourceSession,
+	})
+	const compatErr = "agy 1.6.0 is not compatible with this Persona Antigravity runtime: native: GetCascadeTrajectory: unauthenticated: missing CSRF token."
+	f.checks["l4/agy"] = proto.LauncherCheck{
+		Agent: "agy",
+		Error: compatErr,
+	}
+
+	_, err := s.ManualAGYQuota(t.Context(), "l4", "agy")
+	if err == nil || !strings.Contains(err.Error(), "agy 1.6.0 is not compatible") {
+		t.Fatalf("ManualAGYQuota error = %v, want incompatibility reason surfaced", err)
+	}
+	h := healthState(s, "l4", "agy")
+	if h.State != HealthFailing || h.Kind != ErrKindOther || h.ResetsAt != nil || len(h.LimitModels) != 0 {
+		t.Fatalf("health after compatibility check failure = %+v, want failing(other) with stale limit cleared", h)
 	}
 }

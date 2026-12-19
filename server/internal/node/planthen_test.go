@@ -107,7 +107,7 @@ func TestDispatchReadonlyPreToolExecutionGuard(t *testing.T) {
 	} {
 		n.state.update("ro-1", func(v *sessionState) bool { v.DispatchReadonly = tc.ro; return true })
 		raw, _ := json.Marshal(map[string]any{"command": tc.cmd})
-		if dec, blocked := n.dispatchReadonlyDecision(context.Background(), hookInput{HookEventName: "PreToolUse", SessionID: "ro-1", ToolName: tc.tool, Cwd: "/work/repo", ToolInput: raw}); blocked != tc.want || (blocked && dec == nil) {
+		if dec, blocked := n.dispatchReadonlyDecision(context.Background(), sockRequest{}, hookInput{HookEventName: "PreToolUse", SessionID: "ro-1", ToolName: tc.tool, Cwd: "/work/repo", ToolInput: raw}); blocked != tc.want || (blocked && dec == nil) {
 			t.Fatalf("%+v blocked=%v dec=%v", tc, blocked, dec)
 		}
 	}

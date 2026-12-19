@@ -185,7 +185,7 @@ func TestAgentCommandByShell(t *testing.T) {
 			t.Errorf("%s: %q\nwant %q", sh, got, want)
 		}
 	}
-	if got, want := n.agentCommand(cmd, shellQuote, "/opt/homebrew/bin/fish"), "PERSONA_HOME="+shellQuote(n.dir)+" "+agentMarkEnv+" PERSONA_MAIN_WRITE_BOUNDARY= "+opGuardCommandPrefix(n.dir, shellQuote, true)+cmd; got != want {
+	if got, want := n.agentCommand(cmd, shellQuote, "/opt/homebrew/bin/fish"), "PERSONA_HOME="+shellQuote(n.dir)+" "+agentMarkEnv+" "+agentWriteBoundaryOff+" "+opGuardCommandPrefix(n.dir, shellQuote, true)+cmd; got != want {
 		t.Errorf("fish: %q, want %q", got, want)
 	}
 	if got := n.agentCommand(cmd, shellQuote, "/bin/zsh", "/opt/homebrew/bin/fish"); strings.HasPrefix(got, "unset") {

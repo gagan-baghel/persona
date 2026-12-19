@@ -61,8 +61,9 @@ type Host interface {
 	// ConfirmOutbound is Service.confirmOutbound: the owner's confirmation of the tool's batch on the phone (1 uses).
 	ConfirmOutbound(ctx context.Context, machine string, self string, tool string, text string, summary string, input json.RawMessage) (bool, string, error)
 	// ConversationSwitchBlocked is Service.conversationSwitchBlocked: work other than the active turn
-	// prevents a switch.
-	ConversationSwitchBlocked(machine string, id string, row proto.Session, fresh bool) bool
+	// prevents a switch. needsYou separately identifies a pending question, approval or interaction so a fresh
+	// segment asks the person to answer it first instead of reporting generic background blockage.
+	ConversationSwitchBlocked(machine string, id string, row proto.Session, fresh bool) (blocked, needsYou bool)
 	// DirectionMachine is Service.directionMachineNow: the computer hosting conversation id, by the settings as they
 	// are (1 uses).
 	DirectionMachine(ctx context.Context, id string) string

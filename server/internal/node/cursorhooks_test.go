@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -61,8 +62,8 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 	if err := os.WriteFile(path, []byte(cursorUserHooks), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	want := cursorHooksWanted("/opt/persona/personad", dir, dir)
-	changed, err := editCursorHooks(path, want)
+	want := cursor.ECursorHooksWanted("/opt/persona/personad", dir, dir)
+	changed, err := cursor.EEditCursorHooks(path, want)
 	if err != nil || !changed {
 		t.Fatalf("install: changed %v, %v", changed, err)
 	}
@@ -74,7 +75,7 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 		t.Fatalf("version = %s", v)
 	}
 	start := hooks["sessionStart"]
-	if len(start) != 2 || !strings.Contains(string(start[0]), "herdr-core-hook.mjs") || !isCursorPersonaEntry(start[1]) {
+	if len(start) != 2 || !strings.Contains(string(start[0]), "herdr-core-hook.mjs") || !cursor.EIsCursorPersonaEntry(start[1]) {
 		t.Fatalf("sessionStart = %s", start)
 	}
 	if edit := hooks["afterFileEdit"]; len(edit) != 1 || !strings.Contains(string(edit[0]), "format.sh") {
@@ -83,7 +84,7 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 	for _, ev := range nodeclient.CursorEvents {
 		n := 0
 		for _, e := range hooks[ev] {
-			if isCursorPersonaEntry(e) {
+			if cursor.EIsCursorPersonaEntry(e) {
 				n++
 				var flat bytes.Buffer
 				_ = json.Compact(&flat, e)
@@ -99,21 +100,21 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 	if st, err := os.Stat(path); err != nil || !permIs(st, 0o644) {
 		t.Fatalf("mode changed: %v %v", st.Mode(), err)
 	}
-	if st, _ := cursorHooksState(path, want); st != "installed" {
+	if st, _ := cursor.ECursorHooksState(path, want); st != "installed" {
 		t.Fatalf("state = %s", st)
 	}
 
 	// Idempotent: a second install changes nothing.
-	if changed, err := editCursorHooks(path, want); err != nil || changed {
+	if changed, err := cursor.EEditCursorHooks(path, want); err != nil || changed {
 		t.Fatalf("second install: changed %v, %v", changed, err)
 	}
 
 	// A moved binary: stale, and an install replaces the entry where it is.
-	moved := cursorHooksWanted("/new/personad", dir, dir)
-	if st, _ := cursorHooksState(path, moved); st != "stale" {
+	moved := cursor.ECursorHooksWanted("/new/personad", dir, dir)
+	if st, _ := cursor.ECursorHooksState(path, moved); st != "stale" {
 		t.Fatalf("state after move = %s", st)
 	}
-	if _, err := editCursorHooks(path, moved); err != nil {
+	if _, err := cursor.EEditCursorHooks(path, moved); err != nil {
 		t.Fatal(err)
 	}
 	_, hooks = readCursorHooks(t, path)
@@ -122,7 +123,7 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 	}
 
 	// Uninstall removes Persona's entries only, and the events that had nothing else.
-	if changed, err := editCursorHooks(path, nil); err != nil || !changed {
+	if changed, err := cursor.EEditCursorHooks(path, nil); err != nil || !changed {
 		t.Fatalf("uninstall: changed %v, %v", changed, err)
 	}
 	top, hooks = readCursorHooks(t, path)
@@ -132,7 +133,7 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 	if len(hooks) != 2 || len(hooks["sessionStart"]) != 1 || len(hooks["afterFileEdit"]) != 1 {
 		t.Fatalf("after uninstall: %v", hooks)
 	}
-	if st, _ := cursorHooksState(path, want); st != "missing" {
+	if st, _ := cursor.ECursorHooksState(path, want); st != "missing" {
 		t.Fatalf("state after uninstall = %s", st)
 	}
 }
@@ -140,13 +141,13 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 func TestCursorHooksCreateAndLeaveAlone(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hooks.json")
-	if changed, err := editCursorHooks(path, nil); err != nil || changed {
+	if changed, err := cursor.EEditCursorHooks(path, nil); err != nil || changed {
 		t.Fatalf("uninstall of nothing: changed %v, %v", changed, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("uninstall created the file")
 	}
-	if changed, err := editCursorHooks(path, cursorHooksWanted("/opt/personad", dir, dir)); err != nil || !changed {
+	if changed, err := cursor.EEditCursorHooks(path, cursor.ECursorHooksWanted("/opt/personad", dir, dir)); err != nil || !changed {
 		t.Fatalf("create: changed %v, %v", changed, err)
 	}
 	_, hooks := readCursorHooks(t, path)
@@ -157,7 +158,7 @@ func TestCursorHooksCreateAndLeaveAlone(t *testing.T) {
 	if err := os.WriteFile(broken, []byte(`{"hooks": {"stop": "not a list"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := editCursorHooks(broken, cursorHooksWanted("/opt/personad", dir, dir)); err == nil {
+	if _, err := cursor.EEditCursorHooks(broken, cursor.ECursorHooksWanted("/opt/personad", dir, dir)); err == nil {
 		t.Fatal("rewrote a hooks file it cannot read")
 	}
 	if b, _ := os.ReadFile(broken); string(b) != `{"hooks": {"stop": "not a list"}}` {
@@ -184,7 +185,7 @@ func TestCursorHooksRespectTheOptOut(t *testing.T) {
 
 	// Enabled, but opted out: neither ensureCursorHooks nor ensureCursorHooksForLaunch writes hooks.json.
 	n.cursor.on.Store(true)
-	if err := os.WriteFile(filepath.Join(dir, cursorHooksOffFile), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, cursor.ECursorHooksOffFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	n.ensureCursorHooks()
@@ -192,24 +193,24 @@ func TestCursorHooksRespectTheOptOut(t *testing.T) {
 	if _, err := os.Stat(n.cursorHooksFile()); !os.IsNotExist(err) {
 		t.Fatal("wrote the hooks with the opt-out file there")
 	}
-	if err := os.Remove(filepath.Join(dir, cursorHooksOffFile)); err != nil {
+	if err := os.Remove(filepath.Join(dir, cursor.ECursorHooksOffFile)); err != nil {
 		t.Fatal(err)
 	}
 	n.ensureCursorHooks()
-	if st, _ := cursorHooksState(n.cursorHooksFile(), cursorHooksWanted(n.bin, n.dir, n.home)); st != "installed" {
+	if st, _ := cursor.ECursorHooksState(n.cursorHooksFile(), cursor.ECursorHooksWanted(n.bin, n.dir, n.home)); st != "installed" {
 		t.Fatalf("state = %s", st)
 	}
 }
 
 func TestCursorHookCommandNamesANonDefaultHome(t *testing.T) {
 	home := t.TempDir()
-	if got := cursorHookCommand("/bin/personad", filepath.Join(home, "elsewhere"), home, "stop"); !strings.Contains(got, nodeclient.HomeFlag) {
+	if got := cursor.ECursorHookCommand("/bin/personad", filepath.Join(home, "elsewhere"), home, "stop"); !strings.Contains(got, nodeclient.HomeFlag) {
 		t.Fatalf("command = %s", got)
 	}
-	if !isCursorPersonaEntry(json.RawMessage(`{"command":"'/x/personad' hook --persona-home '/d' --cursor stop"}`)) {
+	if !cursor.EIsCursorPersonaEntry(json.RawMessage(`{"command":"'/x/personad' hook --persona-home '/d' --cursor stop"}`)) {
 		t.Fatal("a home-flag entry is not recognized as Persona's")
 	}
-	if isCursorPersonaEntry(json.RawMessage(`{"command":"echo --cursor hook"}`)) {
+	if cursor.EIsCursorPersonaEntry(json.RawMessage(`{"command":"echo --cursor hook"}`)) {
 		t.Fatal("someone else's entry taken for Persona's")
 	}
 }
@@ -232,14 +233,14 @@ func TestCursorHooksUsePersonaNodeOnlyOfTheSameBuild(t *testing.T) {
 	t.Cleanup(setCursorHookBuildForTest(func(_ context.Context, p string) (string, error) { return builds[p], nil }))
 	t.Setenv("PERSONA_SPLIT_PROGRAMS", "")
 
-	if got := cursorHookBin(personad, dir, dir); got != personad {
+	if got := cursor.ECursorHookBin(personad, dir, dir); got != personad {
 		t.Fatalf("another build: hooks run %s", got)
 	}
 	builds[node] = "v2"
-	if got := cursorHookBin(personad, dir, dir); got != node {
+	if got := cursor.ECursorHookBin(personad, dir, dir); got != node {
 		t.Fatalf("same build: hooks run %s", got)
 	}
-	if got := cursorHookBin(node, dir, dir); got != node {
+	if got := cursor.ECursorHookBin(node, dir, dir); got != node {
 		t.Fatalf("persona-node itself: hooks run %s", got)
 	}
 }
@@ -376,7 +377,7 @@ func TestCursorHooksInstallOnEnableOrLaunchOnly(t *testing.T) {
 		close(release)
 		n.cursor.hooksWait.Wait()
 
-		if st, err := cursorHooksState(n.cursorHooksFile(), cursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
+		if st, err := cursor.ECursorHooksState(n.cursorHooksFile(), cursor.ECursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
 			t.Fatalf("hooks state after history enable = %q, %v", st, err)
 		}
 	})
@@ -393,7 +394,7 @@ func TestCursorHooksInstallOnEnableOrLaunchOnly(t *testing.T) {
 
 		n.setCatalog([]proto.ManagedLauncher{{Name: "work-cursor", Agent: cursorAgent}})
 		n.cursor.hooksWait.Wait()
-		if st, err := cursorHooksState(n.cursorHooksFile(), cursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
+		if st, err := cursor.ECursorHooksState(n.cursorHooksFile(), cursor.ECursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
 			t.Fatalf("hooks state after Cursor catalog = %q, %v", st, err)
 		}
 
@@ -402,7 +403,7 @@ func TestCursorHooksInstallOnEnableOrLaunchOnly(t *testing.T) {
 		}
 		n.setManaged([]proto.ManagedLauncher{{Name: "legacy-cursor", Agent: cursorAgent}})
 		n.cursor.hooksWait.Wait()
-		if st, err := cursorHooksState(n.cursorHooksFile(), cursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
+		if st, err := cursor.ECursorHooksState(n.cursorHooksFile(), cursor.ECursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
 			t.Fatalf("hooks state after Cursor managed launchers = %q, %v", st, err)
 		}
 	})
@@ -412,7 +413,7 @@ func TestCursorHooksInstallOnEnableOrLaunchOnly(t *testing.T) {
 		t.Cleanup(setCursorHookBuildForTest(func(_ context.Context, _ string) (string, error) { return "v1", nil }))
 
 		n.ensureCursorHooksForLaunch()
-		if st, err := cursorHooksState(n.cursorHooksFile(), cursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
+		if st, err := cursor.ECursorHooksState(n.cursorHooksFile(), cursor.ECursorHooksWanted(n.bin, n.dir, n.home)); err != nil || st != "installed" {
 			t.Fatalf("hooks state after launch install = %q, %v", st, err)
 		}
 	})

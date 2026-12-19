@@ -506,7 +506,20 @@ func TestPersonaCardsCountEachCardByItsAskingSession(t *testing.T) {
 		asked("missing", 11, 12),
 	}
 	expect(t, tally(t, fleetcount.SurfacePersonaCards(), agents, cards),
-		"card 0 needs_you\ncard 1 needs_you\ncard 2 needs_you\ntotal 3")
+		"card 0 needs_you\ncard 1 needs_you\ncard 2 needs_you\ncard 10 needs_you\ntotal 4")
+}
+
+func TestPersonaCardsHomesSessionlessOwnerCardsToMain(t *testing.T) {
+	// A sessionless owner-held card is homed to the main Persona conversation even when the supplied Persona
+	// agents list is empty, so the main entry can count it with no eligible session.
+	cards := []card{
+		asked("", 0, 1), // plain sessionless owner permission
+		{session: "", i: 1, m: 2, holding: fleetcount.HoldingHeldBySupervisor()},
+		{session: "", i: 2, m: 3, holding: fleetcount.HoldingHeldByPersona()},
+		{session: "", i: 3, m: 4, standing: fleetcount.CardStandingDisplayCopy()},
+	}
+	expect(t, tally(t, fleetcount.SurfacePersonaCards(), nil, cards),
+		"card 0 needs_you\ntotal 1")
 }
 
 func TestDisplayCopiesDoNotStandForAgents(t *testing.T) {

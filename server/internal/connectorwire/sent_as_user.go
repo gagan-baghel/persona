@@ -114,6 +114,10 @@ type SentAsUser struct {
 	Authored        proto.SentAuthored    `json:"authored,omitempty"`
 	ToneCard        proto.ToneCardID      `json:"tone_card,omitempty"`
 	ToneCardVersion proto.ToneCardVersion `json:"tone_card_version,omitempty"`
+	// SettledSeq is allocated strictly monotonically from sent_as_user_id_seq when a row settles out of
+	// pending (or equal to ID for post-send inserts), leaving legacy N-1 rows at 0 (COALESCE(settled_seq, id)).
+	SettledSeq      int64           `json:"settled_seq,omitempty"`
+	OutboundEventID OutboundEventID `json:"outbound_event_id,omitempty"`
 }
 
 // NodeSentContext carries manager-attested provenance and voice-gate metadata from the assistant

@@ -1,13 +1,17 @@
 import { t } from "../i18n";
 import { api, ApiError, credentialOwner } from "./api";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
-import { localUILabChoice, type UILabId } from "./labs-catalog";
+import { channelChoice, localUILabChoice, type UILabId } from "./labs-catalog";
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
 import { getState, onHubEvent, patchAssistant } from "./store";
 import type { AssistantInfo } from "./types";
 import { subscribeLocalUILab, writeLocalUILab } from "./ui-lab-preferences";
 
-type Profile = Pick<AssistantInfo, "manager" | "settings_revision" | UILabId>;
+type Profile = Pick<AssistantInfo, "manager" | "settings_revision" | "features" | "feature_channel_changes" | UILabId>;
+
+// A lab with no choice anywhere that the feature channel turns on: its revision says so, so the form redraws when the
+// channel changes, and a write still compares against the stored choice alone.
+const CHANNEL_ON = "+channel";
 
 export function uiLabSource(manager: string, id: "focused_directions" | "task_detail_tabs" | "rpg_role_icons"): ConfigurationSource {
   return uiLabFormSource(manager, id, id, (enabled, revision, shared) => {
@@ -41,8 +45,9 @@ export function uiLabFormSource(manager: string | undefined, id: UILabId, field:
     if (manager && !sameManager(profile.manager, manager)) throw new ConfigurationError("configuration_unavailable");
     const raw = profile[id];
     const local = localUILabChoice(id);
-    const enabled = raw ?? local ?? false;
-    const revision = raw !== undefined ? `hub:${raw}` : String(id === "sidebar_keep_place" ? local : enabled);
+    const channel = raw === null && local === null && channelChoice(profile, id) === true;
+    const enabled = raw ?? local ?? channel;
+    const revision = raw !== undefined ? `hub:${raw}${channel ? CHANNEL_ON : ""}` : String(id === "sidebar_keep_place" ? local : enabled);
     return render(enabled, revision, raw !== undefined);
   }
   const read = async (signal?: AbortSignal) => document(manager ? await api<Profile>("/assistant", { headers, signal }) : {});
@@ -60,9 +65,12 @@ export function uiLabFormSource(manager: string | undefined, id: UILabId, field:
     async update(update, signal) {
       const owner = credentialOwner();
       const shared = update.revision.startsWith("hub:");
-      const expected = update.revision === "hub:null" ? null : update.revision === "hub:true";
+      const channel = update.revision.endsWith(CHANNEL_ON);
+      const stored = channel ? update.revision.slice(0, -CHANNEL_ON.length) : update.revision;
+      const expected = stored === "hub:null" ? null : stored === "hub:true";
+      const features = channel ? [{ id, stage: "beta" as const, effective: true, source: "channel" as const }] : undefined;
       // Recheck local-only forms in case the manager has upgraded since the read.
-      const refused = checkUpdate(shared ? document({ manager, [id]: expected }) : await read(signal), update);
+      const refused = checkUpdate(shared ? document({ manager, [id]: expected, features }) : await read(signal), update);
       if (refused) throw refused;
       const reset = update.reset?.includes(field);
       const next = !reset && update.changes?.[field] === true;
@@ -79,7 +87,10 @@ export function uiLabFormSource(manager: string | undefined, id: UILabId, field:
         if (profile[id] !== next) throw new ConfigurationError("configuration_unavailable");
         const result = document(profile);
         if (!signal?.aborted && owner === credentialOwner() && sameManager(manager, shownManager()) && sameManager(manager, getState().assistant?.manager)) {
-          patchAssistant({ [id]: next, ...(profile.settings_revision && { settings_revision: profile.settings_revision }) });
+          patchAssistant({
+            [id]: next, ...(profile.settings_revision && { settings_revision: profile.settings_revision }),
+            ...(profile.features && { features: profile.features, feature_channel_changes: profile.feature_channel_changes }),
+          });
         }
         return result;
       } catch (error) {

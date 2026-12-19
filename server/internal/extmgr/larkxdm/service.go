@@ -44,6 +44,7 @@ type config struct {
 	review           string
 	reviewError      string
 	reviewPrompt     string
+	guestPrompt      string
 	holdNotice       string
 	hourly           int
 	daily            int

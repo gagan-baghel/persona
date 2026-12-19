@@ -8,6 +8,7 @@
 // Option answers go through POST /todos/{id}/accept (lib/feed acceptBrief), as the recommendation's OK always did; a
 // written answer uses the decision's ask or routed answer on an older hub (DecisionReply).
 import { cardOffer } from "../../lib/card-actions";
+import { decisionKeys, moveDecisionFocus } from "./decision-option-keys";
 import { openTask } from "../../lib/handoff";
 import { lazy, Suspense, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { t } from "../../i18n";
@@ -231,7 +232,7 @@ function DecisionEvidence({ body, mid, open, onToggle }: { body: DecisionBody; m
   );
 }
 
-export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnswered, blocked = false, moreItems, hideTitle = false, hideBriefingMark = false, dock = false, collapse, onBlockedChoice, onDismiss, dismissingBlocked = false, blockedDone = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view" | "agents">; ask: TodoAsk; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; onAnswered?: () => void; blocked?: boolean; /** What else the ⋯ menu offers (#23314): putting the decision aside (Later, Don't handle) and other ways to answer it (Ask in main chat), each group under its heading. */ moreItems?: { aside: MenuItem[]; another: MenuItem[] }; hideTitle?: boolean; hideBriefingMark?: boolean; collapse?: React.ReactNode; /** Over an Agent's composer: a raised card, as the pending cards there, instead of the tray's row. */ dock?: boolean; /** Notifies the owner wrapper when an inline refusal records a choice on this round (#34424). */ onBlockedChoice?: (choice: string) => void; /** Dismisses a blocked round via the asks decline handoff, sharing `admission` with Resend (#34424). */ onDismiss?: () => void; dismissingBlocked?: boolean; blockedDone?: boolean }) {
+export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, onBusyChange, onAnswered, blocked = false, moreItems, hideTitle = false, hideBriefingMark = false, dock = false, collapse, onBlockedChoice, onDismiss, dismissingBlocked = false, blockedDone = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view" | "agents">; ask: TodoAsk; trayKeys?: boolean; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; onAnswered?: () => void; blocked?: boolean; /** What else the ⋯ menu offers (#23314): putting the decision aside (Later, Don't handle) and other ways to answer it (Ask in main chat), each group under its heading. */ moreItems?: { aside: MenuItem[]; another: MenuItem[] }; hideTitle?: boolean; hideBriefingMark?: boolean; collapse?: React.ReactNode; /** Over an Agent's composer: a raised card, as the pending cards there, instead of the tray's row. */ dock?: boolean; /** Notifies the owner wrapper when an inline refusal records a choice on this round (#34424). */ onBlockedChoice?: (choice: string) => void; /** Dismisses a blocked round via the asks decline handoff, sharing `admission` with Resend (#34424). */ onDismiss?: () => void; dismissingBlocked?: boolean; blockedDone?: boolean }) {
   const options = askOptions(ask);
   const recommended = ask.recommend && (options.find((o) => o.label === ask.recommend) ?? options.find((o) => o.id === ask.recommend));
   const responses = askResponses(ask);
@@ -259,6 +260,9 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
   const admitted = admission ?? ownAdmission;
   const menu = useMenu();
   const fit = Math.min(options.length, OPTION_ROWS);
+  const [focusKeys, setFocusKeys] = useState<string[] | null>(null);
+  const choiceList = useRef<HTMLUListElement>(null);
+  const keys = trayKeys && !dock && !window.personaDesktop;
   const busy = answering.state === "busy";
   const done = answering.state === "done" || blockedDone;
   const disabled = busy || done || blocked || replyBusy || replyUncertain;
@@ -352,11 +356,23 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   // the custom answer opens on request (#23364) and stays open for the round, so nothing typed is ever put away
   const [writing, setWriting] = useState(false);
+  // Opening the editor cancels an outstanding confirmation even on touch,
+  // where tapping an option need not focus the button or dispatch blur.
+  useLayoutEffect(() => {
+    if (writing) setArmed(null);
+  }, [writing]);
   useLayoutEffect(() => {
     setExpanded(false);
     setEvidenceOpen(false);
     setWriting(false);
+    setArmed(null);
+    setFocusKeys(null);
   }, [todo.id, ask.asked_at]);
+  const activeKeys = focusKeys?.length === fit ? focusKeys : null;
+  const focusedChoice = activeKeys?.indexOf("↵") ?? null;
+  const defaultChoice = keys && !writing && !disabled && armed === null && recommended
+    ? options.slice(0, fit).indexOf(recommended) : -1;
+  const shortcuts = activeKeys ?? decisionKeys(fit, defaultChoice);
   // The hub appends "Earlier decision"/"What changed" to the detail (server decisionbrief.WithContext); lift them
   // out so the owner reads the new fact before the review log.
   const body = useMemo(() => parseDecisionBody(detail || (!headline ? question : "")), [detail, headline, question]);
@@ -524,22 +540,46 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
             </div>
           ))}
           {!kept && !replyDone && options.length > 0 && (
-            <ul className="flex min-w-0 flex-col gap-1.5 pt-0.5">
+            <ul ref={choiceList} data-choice-list={keys || undefined} onKeyDown={keys ? moveDecisionFocus : undefined}
+              className="group/choices flex min-w-0 flex-col gap-1.5 pt-0.5">
               {options.slice(0, fit).map((o, i) => {
                 const isArmed = armed === i;
                 const isRecommended = o === recommended;
+                const isDefault = i === defaultChoice;
+                const showKey = keys && !disabled && (!isArmed || focusedChoice === i);
+                const hint = shortcuts[i];
                 return (
                   <li key={i} className="flex min-w-0 [[data-assistant-tray=needs]_&]:border-t [[data-assistant-tray=needs]_&]:border-line">
                     <button
                       type="button"
                       disabled={disabled}
                       title={isRecommended ? t("assistant-decisionrow.choose_recommended", { option: o.label, title: todo.title }) : t("assistant-decisionrow.choose", { option: o.label, title: todo.title })}
+                      data-choice-index={keys ? i : undefined}
+                      data-choice-arrow={showKey && (hint === "↑" || hint === "↓") ? hint : undefined}
+                      data-choice-default={isDefault || undefined}
+                      aria-keyshortcuts={keys && !disabled ? String(i + 1) : undefined}
+                      onFocus={keys ? () => {
+                        setFocusKeys(decisionKeys(fit, i, shortcuts));
+                        if (armed !== null && armed !== i) setArmed(null);
+                      } : undefined}
+                      onBlur={keys ? (event) => {
+                        if (!(event.relatedTarget instanceof Node) || !choiceList.current?.contains(event.relatedTarget)) setFocusKeys(null);
+                        if (isArmed) setArmed(null);
+                      } : undefined}
                       onClick={() => choose(o, i)}
                       className={cx(
                         "flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-control px-3 py-1.5 text-left transition-colors disabled:opacity-45 @max-md/decision:py-2.5",
+                        keys && "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
                         isArmed ? "bg-ink text-surface" : cx(dock ? "bg-field" : "bg-surface", "enabled:hover:bg-hover [[data-assistant-tray=needs]_&]:bg-transparent [[data-assistant-tray=needs]_&]:enabled:hover:bg-hover", isRecommended && "ring-2 ring-inset ring-status-needs [[data-assistant-tray=needs]_&]:@md/decision:ring-0"),
                       )}
                     >
+                      {keys && (
+                        <span aria-hidden data-choice-number={i + 1}
+                          className={cx("inline-flex size-5 shrink-0 items-center justify-center self-start rounded-full text-label font-medium tabular-nums",
+                            isArmed ? "bg-surface/20" : focusedChoice === i ? "bg-accent/10 text-accent-ink" : "bg-inset text-ink-2")}>
+                          {i + 1}
+                        </span>
+                      )}
                       {/* the effect sits beside the label when the whole sentence fits there, else it moves to the next line whole;
                           never cut: seeing what an option does before pressing it is the point of the row (#23243) */}
                       <span className="flex min-w-0 flex-1 flex-col gap-y-0.5 @md/decision:flex-row @md/decision:flex-wrap @md/decision:items-baseline @md/decision:gap-x-2.5 [[data-assistant-tray=needs]_&]:flex-col [[data-assistant-tray=needs]_&]:items-start">
@@ -555,8 +595,16 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
                           </span>
                         )}
                       </span>
-                      {/* a press answers: no "›" (that opens something elsewhere); the armed second press shows that it sends */}
-                      {busy && answering.key === `option:${i}` ? <Spinner /> : isArmed && <Icon name="up" size={14} className="shrink-0" />}
+                      {showKey && (
+                        <kbd aria-hidden data-choice-key={i + 1}
+                          className={cx("inline-flex size-5 shrink-0 items-center justify-center rounded-chip border font-sans text-label font-medium empty:invisible pointer-coarse:hidden pointer-coarse:group-has-focus-visible/choices:inline-flex pointer-coarse:group-focus-visible/question:inline-flex",
+                            isDefault && focusedChoice === null && "invisible group-focus/question:visible",
+                            isArmed ? "border-current/30 bg-surface/10" : "border-line bg-inset text-ink-2")}>
+                          {hint}
+                        </kbd>
+                      )}
+                      {/* The send icon would look like an Up shortcut beside a focused choice. */}
+                      {busy && answering.key === `option:${i}` ? <Spinner /> : isArmed && !showKey && <Icon name="up" size={14} className="shrink-0" />}
                     </button>
                   </li>
                 );
@@ -578,7 +626,12 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           {replyTarget && !kept && (writing || replyDone || replyBusy || replyUncertain) && (
             <DecisionReply
               autoFocus={writing}
-              onClose={() => setWriting(false)}
+              onClose={() => {
+                setWriting(false);
+                if (keys && document.activeElement === document.body) {
+                  choiceList.current?.closest<HTMLElement>("[data-choice-start]")?.focus({ preventScroll: true });
+                }
+              }}
               key={`${todo.id}:${ask.asked_at}`}
               id={replyId}
               todo={todo}

@@ -10,7 +10,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/outboundhook"
+	"github.com/nwverse/persona/server/internal/outboundhookwire"
 )
+
+// secretOutboundSentinel stands in for private outbound text an untrusted
+// provider could echo inside an error or panic. It must never appear in logs.
+const secretOutboundSentinel = "SECRET_OUTBOUND_TEXT_DO_NOT_LOG"
 
 // ---- test helpers -----------------------------------------------------------
 
@@ -46,6 +51,13 @@ func (l *logCapture) contains(want string) bool {
 	return false
 }
 
+// snapshot returns a copy of every captured line.
+func (l *logCapture) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.lines...)
+}
+
 // waitFor blocks until a log line containing want is recorded or the deadline
 // passes. It is channel-driven rather than a fixed sleep poll.
 func (l *logCapture) waitFor(t *testing.T, want string) {
@@ -75,14 +87,14 @@ func newDispatcher(t *testing.T, opts ...outboundhook.Option) (*outboundhook.Dis
 	return outboundhook.NewDispatcher(all...), logs
 }
 
-func sampleRequest() outboundhook.PrepareRequest {
-	return outboundhook.PrepareRequest{
-		Surface:        outboundhook.SurfaceMessage,
-		Purpose:        outboundhook.PurposeInform,
-		Channel:        outboundhook.ChannelIM,
-		Origin:         outboundhook.OriginMain,
-		Audience:       outboundhook.AudienceEngineer,
-		PrivacyScope:   outboundhook.PrivacyInternalWorkspace,
+func sampleRequest() outboundhookwire.PrepareRequest {
+	return outboundhookwire.PrepareRequest{
+		Surface:        outboundhookwire.SurfaceMessage,
+		Purpose:        outboundhookwire.PurposeInform,
+		Channel:        outboundhookwire.ChannelIM,
+		Origin:         outboundhookwire.OriginMain,
+		Audience:       outboundhookwire.AudienceEngineer,
+		PrivacyScope:   outboundhookwire.PrivacyInternalWorkspace,
 		Text:           "Original text",
 		Lang:           "en",
 		RecipientCount: 1,
@@ -95,15 +107,15 @@ type scriptedProvider struct {
 	mu          sync.Mutex
 	prepareN    int
 	observeN    int
-	prepareFn   func(context.Context, outboundhook.PrepareRequest) (outboundhook.PrepareResult, error)
-	observeFn   func(context.Context, outboundhook.ObserveEvent) error
-	observeGot  outboundhook.ObserveEvent
+	prepareFn   func(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error)
+	observeFn   func(context.Context, outboundhookwire.ObserveEvent) error
+	observeGot  outboundhookwire.ObserveEvent
 	observeSeen chan struct{}
 }
 
 func (p *scriptedProvider) ID() string { return p.id }
 
-func (p *scriptedProvider) Prepare(ctx context.Context, req outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
+func (p *scriptedProvider) Prepare(ctx context.Context, req outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
 	p.mu.Lock()
 	p.prepareN++
 	fn := p.prepareFn
@@ -111,10 +123,10 @@ func (p *scriptedProvider) Prepare(ctx context.Context, req outboundhook.Prepare
 	if fn != nil {
 		return fn(ctx, req)
 	}
-	return outboundhook.PrepareResult{}, nil
+	return outboundhookwire.PrepareResult{}, nil
 }
 
-func (p *scriptedProvider) Observe(ctx context.Context, ev outboundhook.ObserveEvent) error {
+func (p *scriptedProvider) Observe(ctx context.Context, ev outboundhookwire.ObserveEvent) error {
 	p.mu.Lock()
 	p.observeN++
 	p.observeGot = ev
@@ -145,7 +157,7 @@ func (p *scriptedProvider) observeCount() int {
 	return p.observeN
 }
 
-func (p *scriptedProvider) observed() outboundhook.ObserveEvent {
+func (p *scriptedProvider) observed() outboundhookwire.ObserveEvent {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.observeGot
@@ -155,10 +167,10 @@ func (p *scriptedProvider) observed() outboundhook.ObserveEvent {
 type panicProvider struct{ id string }
 
 func (p *panicProvider) ID() string { return p.id }
-func (p *panicProvider) Prepare(context.Context, outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
+func (p *panicProvider) Prepare(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
 	panic("prepare boom")
 }
-func (p *panicProvider) Observe(context.Context, outboundhook.ObserveEvent) error {
+func (p *panicProvider) Observe(context.Context, outboundhookwire.ObserveEvent) error {
 	panic("observe boom")
 }
 
@@ -183,14 +195,14 @@ func newHangProvider(id string) *hangProvider {
 
 func (p *hangProvider) ID() string { return p.id }
 
-func (p *hangProvider) Prepare(context.Context, outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
+func (p *hangProvider) Prepare(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
 	p.once.Do(func() { close(p.entered) })
 	<-p.release
 	close(p.finished)
-	return outboundhook.PrepareResult{}, nil
+	return outboundhookwire.PrepareResult{}, nil
 }
 
-func (p *hangProvider) Observe(context.Context, outboundhook.ObserveEvent) error {
+func (p *hangProvider) Observe(context.Context, outboundhookwire.ObserveEvent) error {
 	return nil
 }
 
@@ -202,6 +214,91 @@ func (p *hangProvider) releaseAndWait(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("hang provider %s did not finish after release", p.id)
 	}
+}
+
+// lockingIDProvider holds one mutex for the whole Prepare/Observe call while
+// ignoring context cancellation, and ID() tries to take the same mutex. On the
+// old dispatcher a timeout re-entered ID() on the caller goroutine and blocked
+// forever on the mutex Prepare held; caching the id at registration removes
+// that re-entry.
+type lockingIDProvider struct {
+	id          string
+	mu          sync.Mutex
+	entered     chan struct{}
+	release     chan struct{}
+	finished    chan struct{}
+	enterOnce   sync.Once
+	finishOnce  sync.Once
+	releaseOnce sync.Once
+}
+
+func newLockingIDProvider(id string) *lockingIDProvider {
+	return &lockingIDProvider{
+		id:       id,
+		entered:  make(chan struct{}),
+		release:  make(chan struct{}),
+		finished: make(chan struct{}),
+	}
+}
+
+func (p *lockingIDProvider) ID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.id
+}
+
+func (p *lockingIDProvider) Prepare(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.enterOnce.Do(func() { close(p.entered) })
+	<-p.release
+	p.finishOnce.Do(func() { close(p.finished) })
+	return outboundhookwire.PrepareResult{}, nil
+}
+
+func (p *lockingIDProvider) Observe(context.Context, outboundhookwire.ObserveEvent) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.enterOnce.Do(func() { close(p.entered) })
+	<-p.release
+	p.finishOnce.Do(func() { close(p.finished) })
+	return nil
+}
+
+func (p *lockingIDProvider) releaseProvider() {
+	p.releaseOnce.Do(func() { close(p.release) })
+}
+
+func (p *lockingIDProvider) releaseAndWait(t *testing.T) {
+	t.Helper()
+	p.releaseProvider()
+	select {
+	case <-p.finished:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("locking provider %s did not finish after release", p.id)
+	}
+}
+
+// secretFaultProvider fails and panics with the same sentinel text so a test
+// can prove the raw fault value never reaches the log sink.
+type secretFaultProvider struct {
+	id string
+}
+
+func (p *secretFaultProvider) ID() string { return p.id }
+
+func (p *secretFaultProvider) Prepare(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
+	if p.id == "secret-error" {
+		return outboundhookwire.PrepareResult{}, errors.New(secretOutboundSentinel)
+	}
+	panic(secretOutboundSentinel)
+}
+
+func (p *secretFaultProvider) Observe(context.Context, outboundhookwire.ObserveEvent) error {
+	if p.id == "secret-error" {
+		return errors.New(secretOutboundSentinel)
+	}
+	panic(secretOutboundSentinel)
 }
 
 // ctxBlockProvider respects cancellation and signals when its call returns.
@@ -216,13 +313,13 @@ func newCtxBlockProvider(id string) *ctxBlockProvider {
 
 func (p *ctxBlockProvider) ID() string { return p.id }
 
-func (p *ctxBlockProvider) Prepare(ctx context.Context, _ outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
+func (p *ctxBlockProvider) Prepare(ctx context.Context, _ outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
 	<-ctx.Done()
 	close(p.finished)
-	return outboundhook.PrepareResult{}, ctx.Err()
+	return outboundhookwire.PrepareResult{}, ctx.Err()
 }
 
-func (p *ctxBlockProvider) Observe(ctx context.Context, _ outboundhook.ObserveEvent) error {
+func (p *ctxBlockProvider) Observe(ctx context.Context, _ outboundhookwire.ObserveEvent) error {
 	<-ctx.Done()
 	close(p.finished)
 	return ctx.Err()
@@ -251,11 +348,11 @@ func (r *orderRecorder) snapshot() []string {
 func healthyProvider(id string, recorder *orderRecorder) *scriptedProvider {
 	return &scriptedProvider{
 		id: id,
-		prepareFn: func(_ context.Context, req outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
+		prepareFn: func(_ context.Context, req outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
 			if recorder != nil {
 				recorder.add(id)
 			}
-			return outboundhook.PrepareResult{
+			return outboundhookwire.PrepareResult{
 				Text:  "candidate-" + id,
 				Model: "model-" + id,
 			}, nil
@@ -269,12 +366,12 @@ func TestPrepareReturnsRewriteAndAnnotations(t *testing.T) {
 	d, _ := newDispatcher(t)
 	d.Register(&scriptedProvider{
 		id: "ext-a",
-		prepareFn: func(_ context.Context, _ outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
-			return outboundhook.PrepareResult{
+		prepareFn: func(_ context.Context, _ outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
+			return outboundhookwire.PrepareResult{
 				Text: "Rewritten text",
-				Annotations: []outboundhook.Annotation{{
+				Annotations: []outboundhookwire.Annotation{{
 					Code:     "tone",
-					Severity: outboundhook.SeveritySoft,
+					Severity: outboundhookwire.SeveritySoft,
 					Message:  "Consider a softer tone",
 				}},
 				GuardCodes: []string{"guard.one"},
@@ -298,7 +395,7 @@ func TestPrepareReturnsRewriteAndAnnotations(t *testing.T) {
 		t.Errorf("ProviderID = %q, want backfilled ext-a", got.ProviderID)
 	}
 	if len(got.Annotations) != 1 || got.Annotations[0].Code != "tone" ||
-		got.Annotations[0].Severity != outboundhook.SeveritySoft ||
+		got.Annotations[0].Severity != outboundhookwire.SeveritySoft ||
 		got.Annotations[0].Message != "Consider a softer tone" {
 		t.Errorf("unexpected annotations: %+v", got.Annotations)
 	}
@@ -311,8 +408,8 @@ func TestPrepareEmptyResultPassesOriginalThrough(t *testing.T) {
 	d, _ := newDispatcher(t)
 	d.Register(&scriptedProvider{
 		id: "empty",
-		prepareFn: func(context.Context, outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
-			return outboundhook.PrepareResult{}, nil
+		prepareFn: func(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
+			return outboundhookwire.PrepareResult{}, nil
 		},
 	})
 
@@ -377,6 +474,51 @@ func TestPrepareTimeoutFailsOpenAndKeepsSiblings(t *testing.T) {
 	slow.releaseAndWait(t)
 }
 
+// TestPrepareTimeoutDoesNotReenterBlockingID is the P1 regression: a provider
+// whose Prepare holds the same mutex its ID() takes and ignores cancellation
+// must not make the timeout path call ID() on the send goroutine. The cached
+// registration id lets the timeout return strictly inside its budget; on the
+// old providerLabel path this test deadlocked.
+func TestPrepareTimeoutDoesNotReenterBlockingID(t *testing.T) {
+	d, logs := newDispatcher(t, outboundhook.WithEnforceTimeout(40*time.Millisecond))
+	p := newLockingIDProvider("locker")
+	t.Cleanup(p.releaseProvider)
+	d.Register(p) // ID() is called exactly once here, while the lock is free.
+
+	done := make(chan struct{})
+	var elapsed time.Duration
+	go func() {
+		start := time.Now()
+		results := d.Prepare(context.Background(), sampleRequest())
+		elapsed = time.Since(start)
+		if len(results) != 0 {
+			t.Errorf("expected the locked provider to be skipped, got %+v", results)
+		}
+		close(done)
+	}()
+
+	select {
+	case <-p.entered:
+	case <-time.After(time.Second):
+		t.Fatal("locking provider never entered Prepare")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Prepare blocked past its timeout because the failure path re-entered a blocking ID()")
+	}
+	if elapsed > time.Second {
+		t.Fatalf("Prepare took %v, want well under the 40ms budget", elapsed)
+	}
+	if !logs.contains("timed out") || !logs.contains("locker") {
+		t.Fatalf("expected a timeout log naming the cached id, got %v", logs.lines)
+	}
+
+	// Release the abandoned worker so the race detector sees a quiescent set.
+	p.releaseAndWait(t)
+}
+
 func TestPrepareCooperativeTimeoutIsBounded(t *testing.T) {
 	d, _ := newDispatcher(t, outboundhook.WithEnforceTimeout(40*time.Millisecond))
 	slow := newCtxBlockProvider("cooperative")
@@ -403,8 +545,8 @@ func TestPrepareProviderErrorFailsOpen(t *testing.T) {
 	d, logs := newDispatcher(t)
 	bad := &scriptedProvider{
 		id: "bad",
-		prepareFn: func(context.Context, outboundhook.PrepareRequest) (outboundhook.PrepareResult, error) {
-			return outboundhook.PrepareResult{}, errors.New("provider boom")
+		prepareFn: func(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
+			return outboundhookwire.PrepareResult{}, errors.New("provider boom")
 		},
 	}
 	good := healthyProvider("good", nil)
@@ -415,8 +557,14 @@ func TestPrepareProviderErrorFailsOpen(t *testing.T) {
 	if len(results) != 1 || results[0].ProviderID != "good" {
 		t.Fatalf("expected only the healthy sibling, got %+v", results)
 	}
-	if !logs.contains("prepare failed") || !logs.contains("provider boom") {
-		t.Errorf("expected the error to be logged, got %v", logs.lines)
+	if !logs.contains("prepare failed") || !logs.contains("bad") {
+		t.Errorf("expected a sanitized failure log naming the provider, got %v", logs.lines)
+	}
+	if !logs.contains("error(*errors.errorString)") {
+		t.Errorf("expected a bounded error-type classification, got %v", logs.lines)
+	}
+	if logs.contains("provider boom") {
+		t.Errorf("raw provider error text must not reach the log, got %v", logs.lines)
 	}
 }
 
@@ -499,12 +647,12 @@ func TestPrepareStopsWhenParentCanceled(t *testing.T) {
 // ---- Observe tests ----------------------------------------------------------
 
 func TestObserveIsAsynchronousAndDeliversEvent(t *testing.T) {
-	observed := make(chan outboundhook.ObserveEvent, 1)
+	observed := make(chan outboundhookwire.ObserveEvent, 1)
 	release := make(chan struct{})
 	finished := make(chan struct{})
 	p := &scriptedProvider{
 		id: "obs",
-		observeFn: func(ctx context.Context, ev outboundhook.ObserveEvent) error {
+		observeFn: func(ctx context.Context, ev outboundhookwire.ObserveEvent) error {
 			observed <- ev
 			<-release
 			close(finished)
@@ -516,10 +664,10 @@ func TestObserveIsAsynchronousAndDeliversEvent(t *testing.T) {
 
 	returned := make(chan struct{})
 	go func() {
-		d.Observe(context.Background(), outboundhook.ObserveEvent{
-			Surface:     outboundhook.SurfaceMessage,
-			Kind:        outboundhook.ObserveSent,
-			Channel:     outboundhook.ChannelEmail,
+		d.Observe(context.Background(), outboundhookwire.ObserveEvent{
+			Surface:     outboundhookwire.SurfaceMessage,
+			Kind:        outboundhookwire.ObserveSent,
+			Channel:     outboundhookwire.ChannelEmail,
 			AccountHash: "hash-123",
 			DocRef:      "doc-456",
 			Timestamp:   time.Unix(1700000000, 0).UTC(),
@@ -532,13 +680,13 @@ func TestObserveIsAsynchronousAndDeliversEvent(t *testing.T) {
 		t.Fatal("Observe blocked the caller")
 	}
 
-	var ev outboundhook.ObserveEvent
+	var ev outboundhookwire.ObserveEvent
 	select {
 	case ev = <-observed:
 	case <-time.After(time.Second):
 		t.Fatal("observer never received the event")
 	}
-	if ev.Kind != outboundhook.ObserveSent || ev.Channel != outboundhook.ChannelEmail ||
+	if ev.Kind != outboundhookwire.ObserveSent || ev.Channel != outboundhookwire.ChannelEmail ||
 		ev.AccountHash != "hash-123" || ev.DocRef != "doc-456" {
 		t.Errorf("unexpected event: %+v", ev)
 	}
@@ -560,7 +708,7 @@ func TestObserveIsBoundedByTimeout(t *testing.T) {
 	d.Register(slow)
 
 	start := time.Now()
-	d.Observe(context.Background(), outboundhook.ObserveEvent{Kind: outboundhook.ObserveSent})
+	d.Observe(context.Background(), outboundhookwire.ObserveEvent{Kind: outboundhookwire.ObserveSent})
 	select {
 	case <-slow.finished:
 	case <-time.After(2 * time.Second):
@@ -582,7 +730,7 @@ func TestObservePanicDoesNotStopOtherObservers(t *testing.T) {
 	d.Register(&panicProvider{id: "panic-obs"})
 	d.Register(good)
 
-	d.Observe(context.Background(), outboundhook.ObserveEvent{Kind: outboundhook.ObserveDocWrite})
+	d.Observe(context.Background(), outboundhookwire.ObserveEvent{Kind: outboundhookwire.ObserveDocWrite})
 
 	select {
 	case <-goodSeen:
@@ -596,9 +744,46 @@ func TestObservePanicDoesNotStopOtherObservers(t *testing.T) {
 	}
 }
 
+// TestFaultLogsAreSanitized is the P2 regression: an untrusted provider's
+// error text and panic value may embed outbound content. Every Prepare (enforce
+// path) and Observe fault line must carry the provider id and a bounded type
+// classification, and none may contain the raw sentinel text.
+func TestFaultLogsAreSanitized(t *testing.T) {
+	d, logs := newDispatcher(t)
+	d.Register(&secretFaultProvider{id: "secret-error"})
+	d.Register(&secretFaultProvider{id: "secret-panic"})
+
+	// The enforced Prepare path logs synchronously.
+	if results := d.Prepare(context.Background(), sampleRequest()); len(results) != 0 {
+		t.Fatalf("both secret providers must fail open, got %+v", results)
+	}
+
+	// Observe is asynchronous; wait for both classifications.
+	d.Observe(context.Background(), outboundhookwire.ObserveEvent{Kind: outboundhookwire.ObserveSent})
+	logs.waitFor(t, "observe failed")
+	logs.waitFor(t, "observe panicked")
+
+	wantClasses := map[string]bool{
+		`provider "secret-error" prepare failed: error(*errors.errorString)`: true,
+		`provider "secret-panic" prepare panicked: panic(string)`:            true,
+		`provider "secret-error" observe failed: error(*errors.errorString)`: true,
+		`provider "secret-panic" observe panicked: panic(string)`:            true,
+	}
+	for line := range wantClasses {
+		if !logs.contains(line) {
+			t.Errorf("expected sanitized log line containing %q, got %v", line, logs.snapshot())
+		}
+	}
+	for _, line := range logs.snapshot() {
+		if strings.Contains(line, secretOutboundSentinel) {
+			t.Fatalf("raw untrusted fault text leaked into the log: %q", line)
+		}
+	}
+}
+
 func TestObserveWithNoProvidersIsNoop(t *testing.T) {
 	d := outboundhook.NewDispatcher()
-	d.Observe(context.Background(), outboundhook.ObserveEvent{Kind: outboundhook.ObserveSent})
+	d.Observe(context.Background(), outboundhookwire.ObserveEvent{Kind: outboundhookwire.ObserveSent})
 }
 
 // ---- helpers ----------------------------------------------------------------

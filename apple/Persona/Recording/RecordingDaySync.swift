@@ -627,7 +627,10 @@ nonisolated enum RecordingDayUpload {
          audioDays: @escaping () -> Int = { RecordingSync.shared.audioRetentionDays },
          appState: RecordingDayAppState = RecordingDaySystemState.shared,
          noteParts: @escaping (UUID, [UUID]) -> Void = { RecordingSync.shared.noteDayParts($0, $1) },
-         removed: @escaping (UUID) -> Void = { RecordingDayTranscriber.shared.cancel($0) },
+         removed: @escaping (UUID) -> Void = {
+             RecordingDayTranscriber.shared.cancel($0)
+             RecordingDayAudioSync.shared.cancel($0)
+         },
          removeEverywhere: @escaping (UUID) -> Void = { try? RecordingSync.shared.delete($0, day: true) },
          recapFinal: @escaping () -> Void = { RecordingDayKeeper.shared.deadlineChanged() },
          debounce: Duration = .seconds(1)) {

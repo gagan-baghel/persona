@@ -1,6 +1,6 @@
 {
   "default_at": "{time} 未回复将默认采用推荐",
-  "default_never": "不会自动执行，等待你的回复",
+  "default_never": "你不回复，助手就不会替你选。",
   "cost": "暂缓的影响：{cost}",
   "separator": " · ",
   "leads_to": "：{leads}",

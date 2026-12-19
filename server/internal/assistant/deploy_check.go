@@ -188,7 +188,7 @@ func (s *Service) checkPRDeployment(ctx context.Context, pr string, checkMerge b
 		r = s.compareGitHub(ctx, repo, number, hub)
 		cacheable = !errors.Is(r.Err, errGitHubUnconfigured)
 		if hasList && (r.State == deployUnknown || r.State == deployUnverified) {
-			r.State = deployNotIn // as far as the file goes, not deployed
+			r.State, r.Err = l.ResolveUncertainDeploy(ctx, s.forge(), repo, r.State, r.Merge, r.Err)
 		}
 	}
 	if cacheable {

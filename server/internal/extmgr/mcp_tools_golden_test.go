@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -86,6 +88,13 @@ func TestGoldenConnectorTools(t *testing.T) {
 	}
 	golden(t, "connector_tools.assistant_with_imessage", show(true))
 	golden(t, "connector_tools.agent", show(false))
+	// While a meeting provider can join meetings: the assistant's meeting tools too (meetings_tools.go).
+	if botport.Available(h.modules()) {
+		register()
+		installFakeMeetingService(h).provider = routeProvider{start: time.Now().Add(26 * time.Hour).Truncate(time.Second)}
+		golden(t, "connector_tools.assistant_with_meetings", show(true))
+		golden(t, "connector_tools.agent", show(false))
+	}
 }
 
 // TestMailSendLocalizesAcrossLanguages pins byte-for-byte parity between the bundled Mail extension's

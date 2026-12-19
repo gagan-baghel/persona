@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { api, ApiError, errorText } from "../../lib/api";
 import type { Session } from "../../lib/types";
-import { QueuePanel } from "./QueuePanel";
+import { QueuePanel } from "../shell/chat/QueuePanel";
 
 const mocks = vi.hoisted(() => ({
   ask: vi.fn<(request: { title: string; message?: string; confirmLabel: string }) => Promise<boolean>>(),

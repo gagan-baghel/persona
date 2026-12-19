@@ -94,7 +94,7 @@ func (m Module) validateProbe(ctx context.Context, c w.Caller, a registration) e
 			return errInvalid
 		}
 	case "extension_read_tool":
-		if !c.Main && !(c.Leader && c.MainSpace) {
+		if !c.Main && !(c.MainSpace && (c.Leader || c.Background)) {
 			return errDenied
 		}
 		if !validPart(p.Tool) || !strings.HasSuffix(p.Tool, "_status") || len(p.Args) > 2048 {

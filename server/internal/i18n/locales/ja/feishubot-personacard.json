@@ -1,3 +1,8 @@
 {
-  "remaining": "残り"
+  "remaining": "残り",
+  "unit_label": "単位：{unit}",
+  "chart_label": "ラベル",
+  "chart_series": "シリーズ",
+  "chart_value": "値",
+  "series_n": "シリーズ {n}"
 }

@@ -11,10 +11,11 @@ const MethodLarkSent = "lark.sent"
 
 // How the node's gate let a write through (LarkSent.LetThrough.Kind), in the ledger's terms.
 const (
-	LarkThroughRule   = "rule"                // a rule of the gate allowed it
-	LarkThroughAlways = "conversation_always" // "Always allow in this conversation" covered it, no card was shown
-	LarkThroughCard   = "card"                // the user (or the assistant for them) allowed it on a card
-	LarkThroughBypass = "permission_mode"     // the assistant conversation runs in bypassPermissions
+	LarkThroughRule    = "rule"                // a rule of the gate allowed it
+	LarkThroughAlways  = "conversation_always" // "Always allow in this conversation" covered it, no card was shown
+	LarkThroughCard    = "card"                // the user (or the assistant for them) allowed it on a card
+	LarkThroughBypass  = "permission_mode"     // the assistant conversation runs in bypassPermissions
+	LarkThroughObserve = "observe"             // observe-only post-tool document write report (never enters sent-as-user)
 )
 
 // agentAPIWriteGETRoutes are the GET/HEAD routes that mint or hand out
@@ -76,6 +77,10 @@ type LarkSent struct {
 	// empty when the answer had none, could not be read or had one longer than MessageRefMost. It is the answer's word
 	// for whatever the write was, so the manager keeps it only for a route that creates one message.
 	MessageRef string `json:"message_ref,omitempty"`
+	// DocRef is a sanitized document URL (query/fragment stripped) or document token extracted from a 2xx
+	// document-write call (response body, request body, or route path), bounded and free of control characters
+	// or raw document body text.
+	DocRef string `json:"doc_ref,omitempty"`
 }
 
 // LarkLetThrough is how the gate let a write through.

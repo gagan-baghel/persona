@@ -18,15 +18,13 @@ import (
 
 func TestSupervisionHoldAcrossRestart(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		held       bool
-		wantSilent bool
-		wantNoop   bool
-		wantErr    error
+		name                                 string
+		held                                 bool
+		wantSilent, wantNoop, wantDowngraded bool
 	}{
 		{name: "active", held: true, wantSilent: true},
-		{name: "promoted", held: true, wantErr: errSupervisionFinishPromoted},
-		{name: "user finish", held: true, wantErr: errSupervisionFinishPromoted},
+		{name: "promoted", held: true, wantDowngraded: true},
+		{name: "user finish", held: true, wantDowngraded: true},
 		{name: "released", wantNoop: true},
 		{name: "normal send", wantNoop: true},
 		{name: "owner send params", wantNoop: true},
@@ -77,8 +75,8 @@ func TestSupervisionHoldAcrossRestart(t *testing.T) {
 				failSupervisionIf(t, err != nil || !strings.Contains(result, `"visibility":"silent"`), "silent finish after restart = %q, %v", result, err)
 			} else if tc.wantNoop {
 				failSupervisionIf(t, err != nil || !strings.Contains(result, `"noop":true`) || strings.Contains(result, `"visibility"`), "ordinary finish after restart = %q, %v, want no-op", result, err)
-			} else if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("silent finish after restart = %q, %v, want %v", result, err, tc.wantErr)
+			} else if tc.wantDowngraded {
+				failSupervisionIf(t, err != nil || !strings.Contains(result, `"downgraded":true`) || !strings.Contains(result, `"visibility":"user"`) || strings.Contains(result, `"visibility":"silent"`), "promoted finish after restart = %q, %v", result, err)
 			}
 		})
 	}
@@ -210,8 +208,10 @@ func TestQueuedOwnerInputSupervisionRechecksConcurrentChanges(t *testing.T) {
 				}
 			}
 			f.mu.Unlock()
-			if _, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); err == nil {
-				t.Fatalf("the transcript check ignored a concurrent %s transition", change)
+			if receipt, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); change == "promoted" {
+				failSupervisionIf(t, err != nil || !strings.Contains(receipt, `"downgraded":true`) || !strings.Contains(receipt, `"visibility":"user"`) || strings.Contains(receipt, `"visibility":"silent"`), "concurrent promoted silent finish = %q, %v", receipt, err)
+			} else if err == nil {
+				t.Fatalf("the transcript check ignored a concurrent %s transition: %q", change, receipt)
 			}
 		})
 	}
@@ -232,8 +232,8 @@ func TestQueuedOwnerInputSupervisionPromotion(t *testing.T) {
 			if _, err := s.runTool(ctx, machine, session, tc.tool, json.RawMessage(tc.args)); err != nil {
 				t.Fatalf("user-facing %s: %v", tc.tool, err)
 			}
-			if _, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); err == nil {
-				t.Fatal("a user-facing action could be hidden")
+			if receipt, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); err != nil || !strings.Contains(receipt, `"downgraded":true`) || !strings.Contains(receipt, `"visibility":"user"`) || strings.Contains(receipt, `"visibility":"silent"`) {
+				t.Fatalf("a user-facing action must stay visible via downgraded receipt, got %q, %v", receipt, err)
 			}
 		})
 	}
@@ -343,8 +343,8 @@ func TestSupervisionHoldFollowsBackgroundForkAcrossRestart(t *testing.T) {
 	}
 	requireSupervisionOK(t, restarted.promoteSupervision("fork"))
 	promoted := newServiceOn(t, f, database)
-	if _, err := promoted.toolSupervisionFinish(ctx, "fork", silentSupervisionFinish); err == nil {
-		t.Fatal("background fork lost its base promotion")
+	if receipt, err := promoted.toolSupervisionFinish(ctx, "fork", silentSupervisionFinish); err != nil || !strings.Contains(receipt, `"downgraded":true`) || !strings.Contains(receipt, `"visibility":"user"`) || strings.Contains(receipt, `"visibility":"silent"`) {
+		t.Fatalf("background fork lost its base promotion: %q, %v", receipt, err)
 	}
 	requireSupervisionOK(t, promoted.releasePushes(ctx, "fork"))
 	released := newServiceOn(t, f, database)

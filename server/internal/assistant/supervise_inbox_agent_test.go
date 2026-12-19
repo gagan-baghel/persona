@@ -17,6 +17,9 @@ import (
 
 // linkedPRItem is a GitHub PR thread linked to task todo, a new comment just received.
 func linkedPRItem(s *Service, todo, last, preview string) *InboxItem {
+	if todo != "" { // its task delivers the PR: only a delivered PR's thread reaches a task
+		s.setTaskStage(context.Background(), todo, "review", linkedPRURL)
+	}
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()

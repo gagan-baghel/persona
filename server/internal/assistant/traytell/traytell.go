@@ -9,6 +9,7 @@ package traytell
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"slices"
 	"sync"
@@ -38,6 +39,14 @@ type Teller struct {
 	plans    map[string]assistantwire.TrayPlan
 	analysis *tray.Analysis
 	trays    map[wireids.ConversationID]*kept
+
+	// rowSums are each of todos' list row's SHA-256, in order, and planSums each of plans' JSON's: a new list decodes
+	// only the rows and plans whose bytes changed (#34657), and a list whose rows are all the same keeps its analysis.
+	rowSums  [][sha256.Size]byte
+	planSums map[string][sha256.Size]byte
+
+	planMu   sync.Mutex          // PlanJSON's own: Round holds mu while its plans loader runs
+	planRows map[string]planKept // PlanJSON's plans of the last read, by id
 }
 
 // Round sorts this round's trays and answers those whose entries changed, each a rev up, as the messages that tell
@@ -56,12 +65,15 @@ func (t *Teller) Round(gen uint64, rows func() []byte, plans func([]string) []by
 		t.epoch, t.trays = assistantwire.ConversationTrayEpoch(rand.Text()), map[wireids.ConversationID]*kept{}
 	}
 	if !t.known || gen != t.gen {
-		var todos []assistantwire.TrayTodo
-		if err := json.Unmarshal(rows(), &todos); err != nil {
+		todos, sums, ok := t.decodeRows(rows())
+		if !ok {
 			return nil // a list this build cannot read: keep the trays told
 		}
-		t.todos, t.gen, t.plans = todos, gen, t.loadPlans(todos, plans)
-		t.analysis = nil
+		if !slices.Equal(sums, t.rowSums) || t.rowSums == nil {
+			t.todos, t.rowSums, t.analysis = todos, sums, nil
+		}
+		t.gen = gen
+		t.plans = t.loadPlans(t.todos, plans)
 	}
 	t.known = true
 	in.SideFold, in.Todos, in.Plans = true, t.todos, t.plans
@@ -166,23 +178,76 @@ func emptyEntries(e assistantwire.ConversationTrayEntries) bool {
 	return true
 }
 
-// loadPlans loads the plans the to-dos name; none when the loader is absent or answers what this build cannot read.
+// decodeRows reads the list rows raw, a JSON array, with each row's SHA-256: a row whose bytes the last list had is
+// that list's decoded row, and only the others are decoded. False when the list or a row is what this build cannot
+// read.
+func (t *Teller) decodeRows(raw []byte) ([]assistantwire.TrayTodo, [][sha256.Size]byte, bool) {
+	var rows []json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, nil, false
+	}
+	if rows == nil {
+		return nil, nil, true // null: no list rows, as a decode into the rows' slice answers
+	}
+	was := make(map[[sha256.Size]byte]int, len(t.rowSums))
+	for i, sum := range t.rowSums {
+		was[sum] = i
+	}
+	todos, sums := make([]assistantwire.TrayTodo, len(rows)), make([][sha256.Size]byte, len(rows))
+	for i, row := range rows {
+		sums[i] = sha256.Sum256(row)
+		if j, ok := was[sums[i]]; ok {
+			todos[i] = t.todos[j]
+			continue
+		}
+		if err := json.Unmarshal(row, &todos[i]); err != nil {
+			return nil, nil, false
+		}
+	}
+	return todos, sums, true
+}
+
+// loadPlans loads the plans the to-dos name; none when the loader is absent or answers what this build cannot read. A
+// plan whose JSON is what the last load answered for it is the plan decoded then.
 func (t *Teller) loadPlans(todos []assistantwire.TrayTodo, load func([]string) []byte) map[string]assistantwire.TrayPlan {
 	plans := map[string]assistantwire.TrayPlan{}
 	if load == nil {
+		t.planSums = nil
 		return plans
 	}
 	var ids []string
+	named := map[string]bool{} // a set, not a scan of ids: thousands of to-dos name plans (#34657)
 	for i := range todos {
-		if id := string(todos[i].PlanID); id != "" && !slices.Contains(ids, id) {
+		if id := string(todos[i].PlanID); id != "" && !named[id] {
+			named[id] = true
 			ids = append(ids, id)
 		}
 	}
 	if len(ids) == 0 {
+		t.planSums = nil
 		return plans
 	}
-	if err := json.Unmarshal(load(ids), &plans); err != nil {
+	var raws map[string]json.RawMessage
+	if err := json.Unmarshal(load(ids), &raws); err != nil {
+		t.planSums = nil
 		return map[string]assistantwire.TrayPlan{}
 	}
+	sums := make(map[string][sha256.Size]byte, len(raws))
+	for id, raw := range raws {
+		sum := sha256.Sum256(raw)
+		if was, ok := t.planSums[id]; ok && was == sum {
+			if p, ok := t.plans[id]; ok {
+				plans[id], sums[id] = p, sum
+				continue
+			}
+		}
+		var p assistantwire.TrayPlan
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.planSums = nil
+			return map[string]assistantwire.TrayPlan{}
+		}
+		plans[id], sums[id] = p, sum
+	}
+	t.planSums = sums
 	return plans
 }

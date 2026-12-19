@@ -156,6 +156,41 @@ test('queue capabilities forward edits and steering, and publish both changes', 
   await until('send-now published', () => node.last('runtime.sessions').sessions[0].queued?.length === 0)
 })
 
+test('session.send deduplicates retries by independent once_id and preserves queued receipt', async (t) => {
+  const node = await startFakeNode(t)
+  const received = []
+  const rt = createRuntime(minimal({
+    send: async (params) => {
+      received.push(params)
+      return params.once_id ? { queued: true, queued_durable: true } : { queued: true }
+    },
+  }), { runtime: 'toy', socketPath: node.path, pushDelayMs: 5, refreshMs: 0 })
+  t.after(() => rt.stop())
+  await rt.start()
+  await node.ready
+
+  const first = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-x' })
+  const retry = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-x' })
+  assert.deepEqual(first, { ok: true, queued: true, queued_durable: true })
+  assert.deepEqual(retry, { ok: true, queued: true, queued_durable: true })
+  assert.equal(received.length, 1)
+  assert.equal(received[0].once_id, 'relay-x')
+  assert.equal(received[0].client_msg_id, undefined)
+
+  // A client_msg_id with the same raw string uses a separate namespace from once_id.
+  const owner = await node.peer.call('session.send', { session_id: 's1', text: 'owner', client_msg_id: 'relay-x' })
+  assert.deepEqual(owner, { ok: true, queued: true })
+  assert.equal(received.length, 2)
+
+  // A client can supply a string that looks exactly like the internal relay cache key.
+  const collision = { session_id: 's1', text: 'another input', client_msg_id: 'once:relay-x' }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await node.peer.call('session.send', collision), owner)
+  }
+  assert.equal(received.length, 3)
+  assert.equal(received[2].text, collision.text)
+})
+
 test('fork advertises native support and returns the driver response', async (t) => {
   const node = await startFakeNode(t)
   const params = { session_id: 's1', at_item_id: '12#0' }
@@ -613,6 +648,38 @@ test('a capped watch catch-up says there is more after its last batch', async (t
   assert.equal(batches.at(-1).to_seq, 4001)
   assert.equal(batches.at(-1).more_after, true, 'the client must fetch the 500 items still missing')
   assert.ok(batches.slice(0, -1).every((b) => b.more_after === undefined), 'only the capped batch needs client recovery')
+})
+
+test('watch catch-up separates internal batch continuation from client more_after and forwards commit watermark', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime(minimal({
+    items: async (params) => {
+      if (params.after_seq === 1) {
+        return {
+          items: [{ id: 'i2#0', seq: 2, role: 'assistant', kind: 'text', text: 'two' }],
+          history: 'h', from_seq: 1, to_seq: 2, more_after: true, committed_to_seq: 2,
+        }
+      }
+      return {
+        items: [{ id: 'i3#0', seq: 3, role: 'assistant', kind: 'text', text: 'three' }],
+        history: 'h', from_seq: 2, to_seq: 3, more_after: false, committed_to_seq: 3,
+      }
+    },
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await n.peer.call('session.watch', { session_id: 's1', since_seq: 1 })
+  await until('two catch-up batches', () => n.all('session.items').length === 2)
+  const [first, second] = n.all('session.items')
+  // Internal continuation is truthfully reported on every page that has a next page.
+  assert.equal(first.batch_more, true, 'the hub cache must know another catch-up page follows')
+  assert.equal(first.more_after, undefined, 'intermediate pages must not ask clients to page again')
+  assert.equal(first.committed_to_seq, 2, 'the commit watermark must reach the hub')
+  // The terminal page proves the end: no continuation hint and no client recovery flag.
+  assert.equal(second.batch_more, undefined)
+  assert.equal(second.more_after, undefined)
+  assert.equal(second.committed_to_seq, 3)
 })
 
 test('content committed while a watch catches up is held, then sent once without repeats', async (t) => {
@@ -1753,7 +1820,7 @@ test('supervision_policy and assistant_environment are explicit assistant-only c
 
 test('session.send passes on context_reset and queued, and nothing else the driver returns', async (t) => {
   const node = await startFakeNode(t)
-  const answers = [{ context_reset: true }, { queued: true, context_reset: true }, { context_reset: 'yes', secret: 1 }, undefined]
+  const answers = [{ context_reset: true, queued_durable: true }, { queued: true, context_reset: true, queued_durable: 'yes' }, { context_reset: 'yes', secret: 1 }, undefined]
   const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => answers.shift() }),
     { runtime: 'reset-like', socketPath: node.path, retryMs: 20, assistant: true })
   t.after(() => rt.stop())
@@ -2507,4 +2574,34 @@ test('hostPids, caps.verify_session, and caps.resolve_call flow across hello, up
   n.peer.close(new Error('drop for reconnect'))
   await until('reconnected with updated host_pids in hello', () => n.hellos > prevHellos)
   assert.deepEqual(n.hello.host_pids, [4300])
+})
+
+test('enforceReadonly advertises caps.enforce_readonly and captures readonlySandbox from hello', async (t) => {
+  const sb = ['/usr/bin/sandbox-exec', '-p', '(version 1)']
+  const n = await startFakeNode(t, {
+    features: ['prefer_running', 'enforce_readonly'],
+    readonlySandbox: sb,
+  })
+  const starts = []
+  const rt = createRuntime(minimal({
+    start: async (p) => { starts.push(p); return { session: { session_id: 's-ro', status: 'idle' } } },
+  }), {
+    runtime: 'agy',
+    socketPath: n.path,
+    enforceReadonly: true,
+    retryMs: 20,
+    refreshMs: 0,
+  })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await until('runtime ready', () => rt.ready)
+
+  assert.equal(n.hello.caps.enforce_readonly, true)
+  assert.deepEqual(rt.readonlySandbox, sb)
+  assert.equal(rt.nodeHas('enforce_readonly'), true)
+
+  const res = await n.peer.call('session.start', { cwd: '/tmp', enforce_readonly: true })
+  assert.equal(res.session.session_id, 's-ro')
+  assert.equal(starts[0].enforce_readonly, true)
 })

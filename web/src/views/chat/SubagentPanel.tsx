@@ -22,7 +22,7 @@ import { AgentMark } from "../../ui/AgentMark";
 import { Button, IconButton, Menu, toast, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 import { SwarmBoardSlot, SwarmHeaderOwnerContext } from "./SwarmBoardSlot";
 import { openExpanded } from "./expanded";
 import {

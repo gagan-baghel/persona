@@ -277,7 +277,7 @@ func TestStopSettledReleasesLockGuardsActiveAndCleansCodexKey(t *testing.T) {
 		}},
 		{name: "active recovery", set: func(n *Node, p *assistantProc) func() {
 			n.mu.Lock()
-			n.recoveries = map[string]*assistantTurnRecovery{p.id: {proc: p}}
+			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{p.id: {proc: p}})
 			n.mu.Unlock()
 			return func() {}
 		}},

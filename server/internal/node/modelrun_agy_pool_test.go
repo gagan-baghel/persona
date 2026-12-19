@@ -1069,10 +1069,10 @@ func TestModelRunAgyWarmReuseAndSessionCleanup(t *testing.T) {
 		n.home = fx2.home
 		t.Cleanup(n.closeAgyModelRunPool)
 		const inst = "builtin-warm-inst"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = inst
-		n.runtimeHost.agy.bin = fx2.exePath
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = inst
+		n.runtimeHost.agy().bin = fx2.exePath
+		n.runtimeHost.agy().mu.Unlock()
 		dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
 			"agent":    "agy",
@@ -2004,10 +2004,10 @@ func TestModelRunAgyWarmTransientVsPermanentInitFailures(t *testing.T) {
 		n.home = fx.home
 		t.Cleanup(n.closeAgyModelRunPool)
 		const inst = "builtin-transient-start"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = inst
-		n.runtimeHost.agy.bin = fx.exePath
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = inst
+		n.runtimeHost.agy().bin = fx.exePath
+		n.runtimeHost.agy().mu.Unlock()
 		dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
 			"agent":    "agy",
@@ -2321,7 +2321,7 @@ func TestModelRunAgyRealBench(t *testing.T) {
 	t.Cleanup(n.closeAgyModelRunPool)
 	// Point builtinAgyBacked directly at the installed agy binary to measure pure agy startup vs warm reuse.
 	n.runtimeHost = &RuntimeHost{}
-	n.runtimeHost.agy.bin = bin
+	n.runtimeHost.agy().bin = bin
 
 	timedOut := &rpc.Error{Code: proto.CodeModelRunTimeout, Message: "bench timeout"}
 
@@ -2584,10 +2584,10 @@ func TestModelRunAgyWarmDollarHomeWrapperFailsFastWithDiagnostic(t *testing.T) {
 		n.home = home
 		t.Cleanup(n.closeAgyModelRunPool)
 		const inst = "builtin-wrapper-127"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = inst
-		n.runtimeHost.agy.bin = wrapper
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = inst
+		n.runtimeHost.agy().bin = wrapper
+		n.runtimeHost.agy().mu.Unlock()
 		dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
 			"agent":    "agy",

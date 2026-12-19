@@ -81,9 +81,7 @@ func forgetCodexCatalogs(t *testing.T) {
 		codexMissingUntil.Lock()
 		codexMissingUntil.until = time.Time{}
 		codexMissingUntil.Unlock()
-		agentExecutableMu.Lock()
-		delete(agentExecutableCache, "codex")
-		agentExecutableMu.Unlock()
+		agentExecutables.Forget("codex")
 	}
 	reset()
 	t.Cleanup(reset)
@@ -422,37 +420,6 @@ func TestLauncherEnvCodexCatalog(t *testing.T) {
 	}
 	if env := n.launcherEnv("without"); env["codex_catalog_url"] != nil || env["codex_catalog_codex"] != nil {
 		t.Fatalf("without a catalog: %v", env)
-	}
-}
-
-func TestCodexVersionWords(t *testing.T) {
-	for _, c := range []struct {
-		out, version string
-		reads        bool
-	}{
-		{"codex-cli 0.167.0\n", "0.167.0", true},
-		{"codex-cli 0.161.0", "0.161.0", true},
-		{"codex-cli 1.0.0", "1.0.0", true},
-		{"codex-cli 0.160.9", "0.160.9", false},
-		{"codex-cli 0.161.0-alpha.2", "0.161.0-", false},
-		{"codex-cli 0.170.0-alpha.1", "0.170.0-", true},
-		{"codex-cli 0.167.0+build.5", "0.167.0", true},
-		{"codex-cli", "", false},
-		{"", "", false},
-		{"codex-cli 0.167", "", false},
-		{"codex-cli v0.167.0", "", false},
-		{"codex-cli 0.167.0\nnote: a newer version is out\n", "0.167.0", true},
-	} {
-		v := parseCodexVersion(c.out)
-		if v != c.version || codexReadsCatalog(v) != c.reads {
-			t.Errorf("%q: version %q reads %v, want %q %v", c.out, v, codexReadsCatalog(v), c.version, c.reads)
-		}
-	}
-	if got := codexCatalogClientVersion("0.170.0-"); got != "0.170.0" {
-		t.Errorf("client_version %q", got)
-	}
-	if strings.Contains(codexCatalogClientVersion("0.167.0"), "-") {
-		t.Error("a release's client_version")
 	}
 }
 

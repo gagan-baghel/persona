@@ -5,18 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentLanguage, initI18n } from "../../i18n";
 import earlyNamespaces from "../../i18n/early-namespaces.json";
 import startupNamespaces from "../../i18n/startup-namespaces.json";
-import { displayLines, type FeedItem } from "../../lib/feed";
+import { displayLines, type AutoSectionKind, type DisplayLine, type FeedItem } from "../../lib/feed";
 import { foldsLeaderChatBackground, foldsMainChatBackground, resolveLeaderTimelineMode, type LeaderTimelineMode } from "../../lib/main-chat-fold";
 import { splitBackgroundActivity } from "../../lib/quiet-activity";
 import { reset } from "../../lib/store";
 import { emptyTaskIndex } from "../../lib/tasks";
 import { chatLines } from "../../lib/turns";
 import type { Item } from "../../lib/types";
-import { groupAssistantLines } from "../assistant/Handoff";
+import { groupAssistantLines, InboxForwardFeedRun } from "../assistant/Handoff";
+import { FeedLineView } from "../assistant/Tasks";
 import { BackgroundFoldGroup } from "./BackgroundFoldGroup";
 import { ChatContext } from "./chat-context";
 import { forgetExpanded } from "./expanded";
-import LeaderTimelineBar from "./LeaderTimelineBar";
+import LeaderTimelineBar from "../shell/chat/LeaderTimelineBar";
 import { ChatLineView } from "./Lines";
 import { forgetReveals, revealItem } from "./search-reveal";
 
@@ -88,12 +89,14 @@ const doneTaskNoticeItem = (seq: number): Item => ({
 function LeaderTimelineHarness({
   items,
   feed = [],
+  sections = [],
   scope = "mac/lead-1:",
   initialFull = false,
   collaborationRoles = false,
 }: {
   items: Item[];
   feed?: FeedItem[];
+  sections?: { afterIndex: number; ordinal: number; kind: AutoSectionKind }[];
   scope?: string;
   initialFull?: boolean;
   collaborationRoles?: boolean;
@@ -109,7 +112,22 @@ function LeaderTimelineHarness({
   const timelineSource = leaderFold
     ? allLines.filter((l) => l.kind !== "supervision" || !l.activity || l.foldCategory !== undefined)
     : quiet.timeline;
-  const grouped = groupAssistantLines(displayLines(timelineSource, quiet.timelineFeed));
+  const baseRows = displayLines(timelineSource, quiet.timelineFeed);
+  const rows: DisplayLine[] = [];
+  baseRows.forEach((row, index) => {
+    rows.push(row);
+    for (const sec of sections) {
+      if (sec.afterIndex === index) {
+        rows.push({
+          kind: "auto_section",
+          id: `fresh-section:${sec.ordinal}`,
+          sectionKind: sec.kind,
+          divider: <div role="separator" data-auto-fresh-section data-section-kind={sec.kind}>Section {sec.ordinal} ({sec.kind})</div>,
+        });
+      }
+    }
+  });
+  const grouped = groupAssistantLines(rows, { internalReviews: leaderFold, coalesceBackground: leaderFold });
   return (
     <div>
       {items.length > 0 && (
@@ -124,7 +142,13 @@ function LeaderTimelineHarness({
         <div data-testid="timeline-rows">
           {grouped.map((d) =>
             d.kind === "background_group" ? (
-              <BackgroundFoldGroup key={d.id} id={d.id} lines={d.lines} feedByLine={feedByLine} mid="mac" sid="lead-1" expandFold={async () => {}} />
+              <BackgroundFoldGroup key={d.id} id={d.id} lines={d.lines} entries={d.entries} feedByLine={feedByLine} mid="mac" sid="lead-1" expandFold={async () => {}} />
+            ) : d.kind === "inbox_forward_run" ? (
+              <InboxForwardFeedRun key={d.id} items={d.items} />
+            ) : d.kind === "feed" ? (
+              <FeedLineView key={d.id} item={d.item} simplified />
+            ) : d.kind === "auto_section" ? (
+              <div key={d.id}>{d.divider}</div>
             ) : d.kind === "chat" ? (
               <ChatLineView key={d.id} line={d.line} mid="mac" sid="lead-1" expandFold={async () => {}} assistant />
             ) : null,
@@ -452,5 +476,95 @@ describe("leader conversation grouping and Focused vs Full log toggle", () => {
     // Return to lead-A: preserves A's expanded state
     await mount(<LeaderTimelineHarness items={items} scope="mac/lead-A:" />);
     expect(host.querySelector("[data-background-fold-group]")?.getAttribute("data-background-fold-state")).toBe("expanded");
+  });
+
+  it("coalesces interleaved inbox auto-forwards, automated PR-event routed receipts, and auto-section dividers in Focused mode while keeping Full log, manual dividers, and owner answer relays un-folded (#34981)", async () => {
+    const items: Item[] = [
+      ownerMsg(10, "Track release PRs."),
+      answer(11, "Tracking release PRs now."),
+      supervisionItem(20), answer(21, "First supervision sweep clear."),
+      supervisionItem(40), answer(41, "Second supervision sweep clear."),
+      supervisionItem(60), answer(61, "Third supervision sweep clear."),
+      ownerMsg(80, "Any blocker left?"),
+      answer(81, "No blockers remaining."),
+    ];
+    // Feed items outside supervision [start, until) windows or interleaved before/after rounds:
+    // seq 10 = t+100s, seq 20 = t+200s, seq 40 = t+400s, seq 60 = t+600s, seq 80 = t+800s.
+    const feed: FeedItem[] = [
+      {
+        id: "fwd-lead",
+        conversation: "lead-1",
+        at: at(180),
+        kind: "routed",
+        ref: "todo-1",
+        body: {
+          from: "assistant",
+          todo_forward_status: "fallback",
+          inbox_item: "github:pr-1",
+          text: "Inbox auto-forward (fallback): https://example.com/pull/1 from CI (github:pr-1)",
+        },
+      },
+      {
+        id: "owner-answer-mid",
+        conversation: "lead-1",
+        at: at(500),
+        kind: "routed",
+        ref: "todo-1",
+        body: { relay: "answer", answer: "Merge when green", text: "The user chose:\nMerge when green" },
+      },
+      {
+        id: "pr-event-after",
+        conversation: "lead-1",
+        at: at(850),
+        kind: "routed",
+        ref: "todo-1",
+        body: { from: "assistant", text: "[Persona PR Event — automated hub notification]\nChecks completed" },
+      },
+    ];
+    // baseRows in Focused mode: [0: day, 1: owner10, 2: feed(fwd-lead), 3: sup20, 4: sup40, 5: feed(owner-answer-mid), 6: sup60, 7: owner80, 8: feed(pr-event-after)]
+    // Insert auto section between sup20 & sup40 (index 3) and manual reference section between sup40 & owner-answer-mid (index 4).
+    const sections = [
+      { afterIndex: 3, ordinal: 2, kind: "auto" as const },
+      { afterIndex: 4, ordinal: 3, kind: "reference" as const },
+    ];
+
+    await mount(<LeaderTimelineHarness items={items} feed={feed} sections={sections} scope="mac/coalesce-lead:" />);
+
+    // Focused mode: fwd-lead + sup20 + auto-section 2 + sup40 coalesce into Group 1; manual reference section 3 and
+    // owner answer relay stay strictly inline; sup60 is Group 2; standalone pr-event-after stays inline after owner80.
+    const groups = host.querySelectorAll("[data-background-fold-group]");
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.getAttribute("data-background-fold-count")).toBe("3");
+    expect(groups[1]!.getAttribute("data-background-fold-count")).toBe("1");
+    expect(host.querySelector('[data-section-kind="auto"]')).toBeNull();
+    expect(host.querySelector('[data-section-kind="reference"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="relayed-answer-line"]')?.textContent).toContain("Merge when green");
+    expect(host.querySelector('[data-testid="sent-line"]')).not.toBeNull();
+
+    // Expanding Group 1 reveals fwd-lead, sup20, auto-section 2, and sup40 in exact chronological order
+    await act(async () => {
+      groups[0]!.querySelector<HTMLButtonElement>('[data-testid="background-fold-toggle"]')!.click();
+      await vi.dynamicImportSettled();
+    });
+    const bodyChildren = [...groups[0]!.querySelector("[data-background-fold-body]")!.children];
+    expect(bodyChildren.map((el) => el.getAttribute("data-background-fold-item") ?? `section:${el.getAttribute("data-background-fold-section")}`)).toEqual([
+      "feed-fwd-lead",
+      "seg:sup-20#0",
+      "section:fresh-section:2",
+      "seg:sup-40#0",
+    ]);
+    expect(groups[0]!.querySelector('[data-section-kind="auto"]')).not.toBeNull();
+
+    // Switch to Full log -> zero BackgroundFoldGroup, all dividers & feed rows render inline
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="leader-view-full"]')!.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelectorAll("[data-background-fold-group]")).toHaveLength(0);
+    expect(host.querySelector('[data-section-kind="auto"]')).not.toBeNull();
+    expect(host.querySelector('[data-section-kind="reference"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="relayed-answer-line"]')).not.toBeNull();
+    expect(host.textContent).toContain("First supervision sweep clear.");
+    expect(host.textContent).toContain("Second supervision sweep clear.");
   });
 });

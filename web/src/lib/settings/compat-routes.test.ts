@@ -66,6 +66,10 @@ describe("Settings v2 destinations", () => {
 
   it.each([
     ["/settings?tab=general#theme", { category: "appearance", anchor: "theme" }],
+    ["/settings/appearance#sidebar-keep-place", { category: "appearance", anchor: "sidebar-keep-place" }],
+    ["/settings#sidebar-keep-place", { category: "appearance", anchor: "sidebar-keep-place" }],
+    ["/settings/agents#highlights", { category: "agents", anchor: "highlights" }],
+    ["/settings#highlights", { category: "agents", anchor: "highlights" }],
     ["/settings#about-persona", { category: "general", anchor: "about-persona" }],
     ["/settings?tab=general#about-persona", { category: "general", anchor: "about-persona" }],
     ["/settings?tab=system&safe_ui=1#about-persona", { category: "general", anchor: "about-persona" }],

@@ -74,7 +74,7 @@ func shorten[T comparable](t *testing.T, v *T, short T, product ...T) {
 
 // staleListedCheck fails a run in which a GET listed an item from bytes that were not its encoding any more.
 func staleListedCheck(code int) int {
-	notes := inboxMemoStale.taken()
+	notes := inboxMemoStale.Taken()
 	for _, n := range notes {
 		fmt.Fprintln(os.Stderr, n)
 	}

@@ -598,7 +598,7 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
       await Promise.all([first, second]);
       const posts = fetcher.mock.calls.filter(([, init]) => init?.method === "POST");
       expect(posts).toHaveLength(1);
-      expect(String(posts[0][0])).toMatch(/\/todos\/t1\/retry$/);
+      expect(String(posts[0][0])).toMatch(/\/tasks\/t1\/retry$/);
       expect(getFeedState().busy[retryKey("t1")]).toBe(false);
     });
 

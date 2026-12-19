@@ -363,23 +363,20 @@ func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 	for _, mode := range []string{"success from PATH script", "success from login shell", "status failure", "cancel during ACP", "cancel during HTTP"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := t.TempDir()
-			logFile := filepath.Join(fixture, "log-path")
-			pidFile := filepath.Join(fixture, "pid")
+			logFile, pidFile, tokenFile := filepath.Join(fixture, "log-path"), filepath.Join(fixture, "pid"), filepath.Join(fixture, "csrf")
 			t.Setenv("PERSONA_TEST_AGY_LOG_PATH", logFile)
 			t.Setenv("PERSONA_TEST_AGY_PID", pidFile)
-			if mode == "cancel during ACP" {
-				t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", "1")
-			} else {
-				t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", "")
-			}
-
-			quotaRequested := make(chan struct{}, 1)
-			statusRequested := make(chan struct{}, 1)
+			t.Setenv("PERSONA_TEST_AGY_TOKEN_FILE", tokenFile)
+			t.Setenv(agyServerTokenEnv, "stale-parent-token")
+			t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", map[bool]string{true: "1"}[mode == "cancel during ACP"])
+			quotaRequested, statusRequested := make(chan struct{}, 1), make(chan struct{}, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, err := io.ReadAll(r.Body)
+				wantTokRaw, _ := os.ReadFile(tokenFile)
+				wantTok := strings.TrimSpace(string(wantTokRaw))
 				if err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
-					r.Header.Get("Connect-Protocol-Version") != "1" {
-					t.Errorf("unexpected native request %s %s: %v", r.Method, r.URL.Path, err)
+					r.Header.Get("Connect-Protocol-Version") != "1" || len(wantTok) != 64 || wantTok == "stale-parent-token" || r.Header.Get("X-Codeium-Csrf-Token") != wantTok {
+					t.Errorf("unexpected native request %s %s (csrf len=%d): %v", r.Method, r.URL.Path, len(wantTok), err)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
@@ -422,6 +419,7 @@ case "$request" in
 esac
 printf '%s\n' "$$" > "$PERSONA_TEST_AGY_PID"
 printf '%s\n' "$3" > "$PERSONA_TEST_AGY_LOG_PATH"
+printf '%s\n' "$ANTIGRAVITY_SERVER_CSRF_TOKEN" > "$PERSONA_TEST_AGY_TOKEN_FILE"
 if [ -z "$PERSONA_TEST_AGY_BLOCK_ACP" ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
   IFS= read -r request || exit 6

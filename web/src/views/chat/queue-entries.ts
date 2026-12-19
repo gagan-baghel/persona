@@ -1,6 +1,8 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
-import { parseQueued } from "../../lib/queue";
+import { matchesQueuedEntry } from "./queue-match";
 import type { Session } from "../../lib/types";
+
+export { matchesQueuedEntry };
 
 export interface QueueEntry {
   id: string;
@@ -11,33 +13,6 @@ export interface QueueEntry {
 export interface QueueCandidate extends QueueEntry {
   /** Own queue at dispatch. Undefined while waiting behind another POST. */
   before?: string[];
-}
-
-function content(raw: string, images = 0) {
-  const { text, photos, files, contexts } = parseQueued(raw, images);
-  const norm = text.replace(/\s+/g, " ").trim();
-  return {
-    text: norm,
-    words: JSON.stringify([norm, files.map(({ kind, path }) => [kind, path]), contexts]),
-    photos: photos.length + images,
-  };
-}
-
-function previewPrefix(text: string): string | undefined {
-  const m = text.match(/^(.*?)(?:\.{3}|…)$/);
-  const base = m?.[1]?.trim();
-  return base && base.length >= 4 ? base : undefined;
-}
-
-export function matchesQueuedEntry(raw: string, local: Pick<QueueEntry, "raw" | "images">): boolean {
-  const sent = content(local.raw, local.images?.length);
-  const queued = content(raw);
-  if (!sent.text && !queued.photos) return false;
-  if (queued.photos && sent.photos !== queued.photos) return false;
-  if (sent.words === queued.words) return true;
-  // An agy TUI screen preview may truncate a longer queued prompt with "..." or "…".
-  const prefix = previewPrefix(queued.text);
-  return Boolean(prefix && sent.text.toLowerCase().startsWith(prefix.toLowerCase()));
 }
 
 function matches(raw: string, local: QueueCandidate): boolean {
@@ -51,6 +26,7 @@ interface QueueEdit {
 
 export interface QueueSnapshot {
   source?: string[];
+  unconfirmed?: number[];
   pending?: QueueCandidate[];
   own: number;
   rows: QueueEntry[];
@@ -73,7 +49,17 @@ function reconcile(previous: QueueSnapshot, source: string[] | undefined, own: n
   // When our edit is reflected in the push, prefer the exact retained occurrences over the wire's identical strings.
   const unchanged = edit && matchesRows(rawRows, edit.before);
   const applied = edit && !unchanged && matchesRows(rawRows, edit.kept);
-  const available = (applied ? edit.kept : previous.rows).slice();
+  // A dequeue consumes the oldest sendable occurrence, skipping inputs held for review.
+  // Match counts independently of later appends so equal messages keep their own ids and photos.
+  const removed = new Map<string, number>();
+  for (const { raw } of previous.rows) removed.set(raw, (removed.get(raw) ?? 0) + 1);
+  for (const raw of rawRows) removed.set(raw, (removed.get(raw) ?? 0) - 1);
+  const available = applied ? edit.kept.slice() : previous.rows.filter(({ raw }, i) => {
+    const count = removed.get(raw)!;
+    if (count <= 0 || previous.unconfirmed?.includes(i)) return true;
+    removed.set(raw, count - 1);
+    return false;
+  });
   const accepted: string[] = [];
   let next = previous.next;
   const rows = rawRows.map((raw, index) => {
@@ -106,8 +92,8 @@ export function useQueueEntries(session: Session, pending: QueueCandidate[], mem
   const count = source?.length ?? 0;
   const own = count - Math.min(Math.max(session.queued_relayed ?? 0, 0), count);
   let snapshot = previous;
-  if (source !== previous.source || own !== previous.own || (pending !== previous.pending && (pending.length > 0 || (previous.pending?.length ?? 0) > 0))) {
-    snapshot = { ...reconcile(previous, source, own, pending), pending };
+  if (source !== previous.source || session.queued_unconfirmed !== previous.unconfirmed || own !== previous.own || (pending !== previous.pending && (pending.length > 0 || (previous.pending?.length ?? 0) > 0))) {
+    snapshot = { ...reconcile(previous, source, own, pending), pending, unconfirmed: session.queued_unconfirmed };
     setPrevious(snapshot);
   }
   const { rows, accepted } = snapshot;

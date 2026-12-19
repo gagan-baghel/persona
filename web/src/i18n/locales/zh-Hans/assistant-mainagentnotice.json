@@ -1,3 +1,4 @@
 {
-  "main_other_kind": "当前主对话使用 {actual}。新建主对话已设为使用 {configured}，新建即可切换。"
+  "main_other_kind": "当前主对话使用 {actual}。新建主对话已设为使用 {configured}，新建即可切换。",
+  "direction_other_kind": "此方向当前使用 {actual}，默认设置为 {configured}。"
 }

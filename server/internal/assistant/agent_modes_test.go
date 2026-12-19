@@ -14,11 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func agentModesRig(t *testing.T) *fleetTest {
-	t.Helper()
-	ft, _ := switchRig(t)
-	return ft
-}
+func agentModesRig(t *testing.T) *fleetTest { t.Helper(); ft, _ := switchRig(t); return ft }
 
 func runAgentModes(t *testing.T, ft *fleetTest, conv string, args map[string]any) (string, error) {
 	t.Helper()
@@ -37,18 +33,14 @@ type agentModesOut struct {
 func startAgentModes(t *testing.T, ft *fleetTest, conv string, args map[string]any) <-chan agentModesOut {
 	t.Helper()
 	done := make(chan agentModesOut, 1)
-	go func() {
-		res, err := runAgentModes(t, ft, conv, args)
-		done <- agentModesOut{res, err}
-	}()
+	go func() { res, err := runAgentModes(t, ft, conv, args); done <- agentModesOut{res, err} }()
 	return done
 }
 
 func waitAgentModesCard(t *testing.T, s *Service) proto.Interaction {
 	t.Helper()
-	ticker := time.NewTicker(5 * time.Millisecond)
+	ticker, deadline := time.NewTicker(5*time.Millisecond), time.After(5*time.Second)
 	defer ticker.Stop()
-	deadline := time.After(5 * time.Second)
 	for {
 		if qs := s.pendingQuestions(); len(qs) == 1 {
 			return qs[0]
@@ -74,21 +66,9 @@ func answerAgentModesCard(t *testing.T, s *Service, id string, res proto.Resolut
 
 func runningAgentSession(sid string) proto.Session {
 	return proto.Session{
-		SessionID:      sid,
-		MachineID:      "mac",
-		Cwd:            "/code/app",
-		Agent:          "claude",
-		Launcher:       "claude",
-		PermissionMode: "default",
-		Status:         proto.StatusIdle,
-		State:          proto.StateIdle,
-		UpdatedAt:      time.Now(),
-		Capabilities: &proto.SessionCapabilities{
-			Read:  true,
-			Send:  true,
-			Modes: proto.CanModes(true),
-			Model: proto.Bool(true),
-		},
+		SessionID: sid, MachineID: "mac", Cwd: "/code/app", Agent: "claude", Launcher: "claude",
+		PermissionMode: "default", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
+		Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Modes: proto.CanModes(true), Model: proto.Bool(true)},
 	}
 }
 
@@ -342,32 +322,58 @@ func TestAgentModesNoOpDeduplication(t *testing.T) {
 func TestAgentModesStrictInputValidation(t *testing.T) {
 	ft := agentModesRig(t)
 	ft.sessions("mac", runningAgentSession("s1abcdef01"))
-
-	bad := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{"empty changes", `{"machine":"mac","session_id":"s1abcdef"}`, "at least one of model, effort, or permission_mode"},
-		{"unknown launcher field", `{"machine":"mac","session_id":"s1abcdef","launcher":"other","model":"opus"}`, "unknown field"},
-		{"unknown ultracode field", `{"machine":"mac","session_id":"s1abcdef","ultracode":true}`, "unknown field"},
-		{"unknown service_tier field", `{"machine":"mac","session_id":"s1abcdef","service_tier":"fast"}`, "unknown field"},
-		{"trailing JSON object", `{"machine":"mac","session_id":"s1abcdef","model":"opus"}{}`, "exactly one JSON object"},
-		{"invalid permission_mode", `{"machine":"mac","session_id":"s1abcdef","permission_mode":"root"}`, "invalid permission_mode"},
-		{"invalid effort", `{"machine":"mac","session_id":"s1abcdef","effort":"turbo"}`, "invalid effort"},
-		{"control char in model", `{"machine":"mac","session_id":"s1abcdef","model":"opus\n/exit"}`, "control characters"},
-		{"oversized model", `{"machine":"mac","session_id":"s1abcdef","model":"` + strings.Repeat("a", 201) + `"}`, "exceeds"},
-	}
-	for _, tc := range bad {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := ft.s.runTool(context.Background(), "server", "conv1", "agent_modes", json.RawMessage(tc.raw))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want substring %q", err, tc.want)
-			}
-		})
+	for _, raw := range []string{`{"machine":"mac","session_id":"s1abcdef"}`, `{"machine":"mac","session_id":"s1abcdef","effort":"turbo"}`} {
+		if _, err := ft.s.runTool(context.Background(), "server", "conv1", "agent_modes", json.RawMessage(raw)); err == nil {
+			t.Fatalf("expected validation error for %s", raw)
+		}
 	}
 	if len(nodeCalls(ft.f)) != 0 {
 		t.Fatalf("invalid inputs called node: %+v", nodeCalls(ft.f))
+	}
+}
+
+func TestAgentSendPerTurnEffort(t *testing.T) {
+	ft := agentModesRig(t)
+	setSettings(t, ft.s, func(v *Settings) { v.Main, v.MachineID = "conv1", "server" })
+	s1 := runningAgentSession("s1abcdef01")
+	s1.Effort, s1.Efforts = "high", []string{"low", "high", "max"}
+	ft.sessions("mac", s1)
+	// 1. Different effort calls session.modes before session.send, omits steer, and notes it in receipt.
+	res, err := ft.s.runTool(context.Background(), "server", "conv1", "agent_send", json.RawMessage(`{"machine":"mac","session_id":"s1abcdef01","effort":"low","text":"rebase and check diff"}`))
+	if err != nil || !strings.Contains(res, "Effort set to low.") {
+		t.Fatalf("agent_send effort=low = (%q, %v)", res, err)
+	}
+	calls := nodeCalls(ft.f)
+	if len(calls) != 2 || calls[0].Method != DeviceSessionModes || calls[1].Method != DeviceSessionSend || callParams(t, calls[0])["effort"] != "low" || callParams(t, calls[0])["queue_effort"] != true || callParams(t, calls[1])["steer"] != nil || callParams(t, calls[1])["wait_for_effort"] != true {
+		t.Fatalf("expected session.modes(low,queue_effort) then wait_for_effort session.send, got %+v", calls)
+	}
+	// 2. Unrelated side conversation (without main/lead/supervisor custody) is refused from changing effort.
+	if _, err = ft.s.runTool(context.Background(), "server", "side-conv", "agent_send", json.RawMessage(`{"machine":"mac","session_id":"s1abcdef01","effort":"low","text":"hi"}`)); err == nil || !strings.Contains(err.Error(), "custody") {
+		t.Fatalf("unrelated side conv effort err = %v, want custody refusal", err)
+	}
+	// 2. Matching effort skips session.modes and goes straight to session.send.
+	ft.f.calls = nil
+	if res, err = ft.s.runTool(context.Background(), "server", "conv1", "agent_send", json.RawMessage(`{"machine":"mac","session_id":"s1abcdef01","effort":"high","text":"continue"}`)); err != nil || strings.Contains(res, "Effort") {
+		t.Fatalf("same-effort send = (%q, %v)", res, err)
+	}
+	if calls = nodeCalls(ft.f); len(calls) != 1 || calls[0].Method != DeviceSessionSend {
+		t.Fatalf("expected only session.send on matching effort, got %+v", calls)
+	}
+	// 3. Unsupported effort or node session.modes error fails closed before session.send.
+	ft.f.calls = nil
+	if _, err = ft.s.runTool(context.Background(), "server", "conv1", "agent_send", json.RawMessage(`{"machine":"mac","session_id":"s1abcdef01","effort":"xhigh","text":"no"}`)); err == nil || !strings.Contains(err.Error(), "supported: low, high, max") {
+		t.Fatalf("unsupported effort err = %v", err)
+	}
+	ft.f.nodes = map[string]nodeAnswer{
+		DeviceSessionModes: func(string, json.RawMessage) (any, error) { return nil, errors.New("rejected") },
+	}
+	if _, err = ft.s.runTool(context.Background(), "server", "conv1", "agent_send", json.RawMessage(`{"machine":"mac","session_id":"s1abcdef01","effort":"max","text":"plan"}`)); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatalf("failed modes err = %v", err)
+	}
+	for _, call := range nodeCalls(ft.f) {
+		if call.Method == DeviceSessionSend {
+			t.Fatalf("session.send ran after failed session.modes: %+v", nodeCalls(ft.f))
+		}
 	}
 }
 

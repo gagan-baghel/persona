@@ -104,8 +104,7 @@ func TestOwnershipClaimWriteProtectionAndMemberHubRefusal(t *testing.T) {
 
 	// 2. Duplicate X-Persona-Manager header -> 400 manager_required.
 	r = httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"verification_id":"v","verification_version":"v","confirmed":true}`))
-	r.Header.Set("Authorization", "Bearer "+rawTok)
-	r.Header.Set("Content-Type", "application/json")
+	r.Header = http.Header{"Authorization": {"Bearer " + rawTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	r.Header.Add(ManagerHeader, devicesOwner)
 	r.Header.Add(ManagerHeader, "other-mgr")
 	w = httptest.NewRecorder()
@@ -116,8 +115,7 @@ func TestOwnershipClaimWriteProtectionAndMemberHubRefusal(t *testing.T) {
 
 	// 3. Valid POST succeeds before revocation.
 	r = httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"verification_id":"v","verification_version":"v","confirmed":true}`))
-	r.Header.Set("Authorization", "Bearer "+rawTok)
-	r.Header.Set("Content-Type", "application/json")
+	r.Header = http.Header{"Authorization": {"Bearer " + rawTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	r.Header.Set(ManagerHeader, devicesOwner)
 	w = httptest.NewRecorder()
 	routes.ServeHTTP(w, r)

@@ -8,6 +8,7 @@
 
 import { defaultManager, itemHeaders, otherManager, sameManager, stampedHeaders } from "./manager-choice";
 import { scoped, useScope } from "./current-assistant";
+import { currentRoster, initialRosterRead, useRoster } from "./managers";
 import { t } from "../i18n";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { api, ApiError, enc, errorText } from "./api";
@@ -23,11 +24,11 @@ import { toast } from "../ui/atoms";
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
 import { supervisorHeld } from "./supervisor-held";
-import { inFolderFilter } from "./inbox-folder-filter";
 import type { ChainEntry, InboxHandling, InboxRelated, InboxStatus, InboxSuggestion, InboxSuggestionAttempt, SuggestionAction } from "./inbox-events";
 import { actedText, actOnSuggestion, statusOf, type AgentConfirmOptions } from "./inbox-suggestion"; // not inbox-events.ts: that one is the Inbox page's
 import { plainMarkdown } from "./plain-markdown";
 import type { MailAccount } from "./agent-settings";
+import type { OutboxImage } from "./outbox";
 import type { ExternalRef } from "../features/external-sources/api";
 import type { CoreTaskPhase, TaskID, TaskTitle } from "./task-core-wire";
 import type { InboxStoredSources } from "./inbox-sources-wire";
@@ -333,13 +334,6 @@ export type InboxChannelKind = "direct" | "group" | "topic" | "mail" | "webhook"
 export type Tier = "action" | "fyi" | "noise";
 /** A section of open items: the tiers, and "In progress" (an event the AI or an Agent works on, or waiting for the other side). */
 export type SectionKey = Tier | "working";
-export const TIERS: { key: SectionKey; title: string }[] = [
-  { key: "action", title: t("lib-inbox.tier_action") },
-  { key: "working", title: t("lib-inbox.tier_working") },
-  { key: "fyi", title: t("lib-inbox.tier_fyi") },
-  { key: "noise", title: t("lib-inbox.tier_noise") },
-];
-
 /** Items not triaged yet count as "Needs you" until the AI says otherwise. */
 export function triage(it: InboxItem): Tier {
   return it.tier === "fyi" || it.tier === "noise" ? it.tier : "action";
@@ -392,27 +386,6 @@ export function connectorReference(it: InboxItem): string | undefined {
   return t && t.includes("#") ? t : undefined;
 }
 
-const AT_ME = t("lib-inbox.kind_at_me");
-
-/** The short tag next to the title. */
-export function kindLabel(it: InboxItem): string | undefined {
-  if (it.connector) return it.connector.label || undefined;
-  switch (it.kind) {
-    case "dm":
-      return t("lib-inbox.kind_dm");
-    case "mention":
-      return it.lark?.at_all ? t("lib-inbox.kind_at_all") : AT_ME;
-    case "bot":
-      return t("lib-inbox.kind_bot");
-    case "doc":
-      return it.doc?.notice === "comment" || it.doc?.notice === "reply" ? t("lib-inbox.kind_comment") : AT_ME;
-    case "moment":
-      return it.moment?.notice?.startsWith("atIn") ? AT_ME : t("lib-inbox.moments");
-    default:
-      return undefined;
-  }
-}
-
 export function docTypeName(type?: string): string {
   switch (type) {
     case "sheet":
@@ -454,7 +427,7 @@ export function sameItem(a: { id: string; manager?: string }, b: { id: string; m
 }
 
 /** A by-id read can be unstamped even when the full list stamps the default manager. */
-function inboxLookupKey({ id, manager }: { id: string; manager?: string }): string {
+export function inboxLookupKey({ id, manager }: { id: string; manager?: string }): string {
   return `${manager || defaultManager()}\u0000${id}`;
 }
 
@@ -472,51 +445,14 @@ export interface InboxFilter {
   folder?: string;
 }
 
-function hasText(fields: (string | undefined)[], query: string): boolean {
-  const q = query.trim().toLowerCase();
-  return !q || fields.some((f) => f?.toLowerCase().includes(q));
-}
-
-export function matches(it: InboxItem, f: InboxFilter): boolean {
-  const label = inboxSourceLabelFilter(f.source);
-  if (label) {
-    if (it.source_label !== label) return false;
-  } else if (f.source === "feishu") {
-    if (!isLarkSource(it)) return false;
-  } else if (f.source && it.source !== f.source && it.account !== f.source && it.mail?.account_id !== f.source) return false;
-  if (f.kind === "agent") return false; // only the waiting agents
-  if (f.folder && !inFolderFilter(it, f.folder)) return false;
-  if (f.kind) {
-    const ok = it.kind === f.kind || (f.kind === "mention" && (it.kind === "doc" || (it.kind === "moment" && kindLabel(it) === AT_ME)));
-    if (!ok) return false;
-  }
-  return hasText([it.title, it.sender, it.preview, it.summary, it.where], f.query);
-}
-
-export function inboxSourceLabelFilter(source: string): string {
-  return source.startsWith("label:") ? source.slice("label:".length) : "";
-}
-
-const byUpdated = (a: InboxItem, b: InboxItem) => byTime(b.updated_at, a.updated_at) || a.id.localeCompare(b.id);
-const byDoneAt = (a: InboxItem, b: InboxItem) => byTime(b.done_at, a.done_at) || a.id.localeCompare(b.id);
-
 export interface InboxSections {
   tiers: Record<SectionKey, InboxItem[]>;
   done: InboxItem[];
 }
 
-/** The open items by section (the hub's `status`, else the triage tier; newest first) and the done ones (most
- * recently done first). */
-export function sections(items: InboxItem[], f: InboxFilter): InboxSections {
-  const out: InboxSections = { tiers: { action: [], working: [], fyi: [], noise: [] }, done: [] };
-  for (const it of items) {
-    if (!matches(it, f)) continue;
-    if (isDone(it)) out.done.push(it);
-    else out.tiers[statusOf(it)].push(it);
-  }
-  for (const t of TIERS) out.tiers[t.key].sort(byUpdated);
-  out.done.sort(byDoneAt);
-  return out;
+export function hasText(fields: (string | undefined)[], query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return !q || fields.some((f) => f?.toLowerCase().includes(q));
 }
 
 /** The sidebar badge: unread open items in Needs you; reading never completes them. */
@@ -525,6 +461,26 @@ export function badgeCount(items: InboxItem[]): number {
 }
 
 // ── agents waiting on the user (they head "Needs you") ────────
+
+export function waitingAgents(interactions: Interaction[], sessions: Record<string, Session[]>, mutes: AgentMutes, f: InboxFilter): Interaction[] {
+  if (f.source || f.folder || (f.kind && f.kind !== "agent")) return [];
+  // a card a task's supervisor holds is not the user's yet (lib/supervisor-held.ts)
+  const shown = interactions
+    .filter((ix) => !ix.mirror_of && !supervisorHeld(ix) && !interactionMuted(ix, sessions, mutes) && hasText([ix.session_title, ix.summary, interactionTitle(ix), interactionAsk(ix)], f.query))
+    .sort((a, b) => byTime(a.created_at, b.created_at) || a.id.localeCompare(b.id));
+  return withChildCardsUnderParents(shown);
+}
+
+/** A child session's cards come with its parent's (#5120), where the parent's oldest card (or its first child card) is;
+ *  the rest keep their order. The same list when no card is a child's. */
+function withChildCardsUnderParents(cards: Interaction[]): Interaction[] {
+  if (!cards.some((ix) => ix.folded_under)) return cards;
+  const homes = new Set(cards.filter((ix) => ix.folded_under).map(homeKey));
+  const group = (ix: Interaction) => (ix.session_id && homes.has(homeKey(ix)) ? homeKey(ix) : `card:${ix.id}`);
+  const at = new Map<string, number>();
+  for (const ix of cards) if (!at.has(group(ix))) at.set(group(ix), at.size);
+  return [...cards].sort((a, b) => at.get(group(a))! - at.get(group(b))!);
+}
 
 /** Muted: the agent itself, or its space unless the agent was turned back on there (the hub's rule). A child session's
  *  card goes by its parent's (#5120): the child has no row of its own to mute it from, and the switcher's count
@@ -597,39 +553,31 @@ export function interactionAskLine(ix: Interaction): string {
   return (LITERAL_ASKS.has(ix.kind) ? ask : plainMarkdown(ask)).replace(/\s+/g, " ").trim();
 }
 
-export function waitingAgents(interactions: Interaction[], sessions: Record<string, Session[]>, mutes: AgentMutes, f: InboxFilter): Interaction[] {
-  if (f.source || f.folder || (f.kind && f.kind !== "agent")) return [];
-  // a card a task's supervisor holds is not the user's yet (lib/supervisor-held.ts)
-  const shown = interactions
-    .filter((ix) => !ix.mirror_of && !supervisorHeld(ix) && !interactionMuted(ix, sessions, mutes) && hasText([ix.session_title, ix.summary, interactionTitle(ix), interactionAsk(ix)], f.query))
-    .sort((a, b) => byTime(a.created_at, b.created_at) || a.id.localeCompare(b.id));
-  return withChildCardsUnderParents(shown);
-}
-
-/** A child session's cards come with its parent's (#5120), where the parent's oldest card (or its first child card) is;
- *  the rest keep their order. The same list when no card is a child's. */
-function withChildCardsUnderParents(cards: Interaction[]): Interaction[] {
-  if (!cards.some((ix) => ix.folded_under)) return cards;
-  const homes = new Set(cards.filter((ix) => ix.folded_under).map(homeKey));
-  const group = (ix: Interaction) => (ix.session_id && homes.has(homeKey(ix)) ? homeKey(ix) : `card:${ix.id}`);
-  const at = new Map<string, number>();
-  for (const ix of cards) if (!at.has(group(ix))) at.set(group(ix), at.size);
-  return [...cards].sort((a, b) => at.get(group(a))! - at.get(group(b))!);
-}
-
 /** "Hand to AI" to Persona's main conversation (docs/assistant/inbox.md "Item actions"): the item's manager sends text there
  *  after a block naming the item, or starts the conversation with it, and the conversation may write back to the item.
  *  The same clientID again sends nothing more. Resolves to the conversation it went to. */
 const pendingHandoffs = new Map<string, Promise<InboxHandoff>>();
+const handoffImageIds = new WeakMap<OutboxImage, number>();
+let nextHandoffImageId = 0;
+function handoffImageKey(image: OutboxImage): [string, number, number] {
+  let id = handoffImageIds.get(image);
+  if (id === undefined) {
+    id = ++nextHandoffImageId;
+    handoffImageIds.set(image, id);
+  }
+  return [image.mime, image.data.length, id];
+}
 
-export function handOffToMain(item: InboxItem, text: string, clientID: string, reusePending = false): Promise<InboxHandoff> {
+export function handOffToMain(item: InboxItem, text: string, clientID: string, reusePending = false, images?: OutboxImage[]): Promise<InboxHandoff> {
   const snapshot = suggestionSnapshot(item);
   const observed = state.uncertainReplies;
-  const key = JSON.stringify([itemKey(snapshot), text, reusePending ? true : clientID]);
+  const key = JSON.stringify([itemKey(snapshot), text, reusePending ? true : clientID, ...(images?.length ? [images.map(handoffImageKey)] : [])]);
   const pending = pendingHandoffs.get(key);
   if (pending) return pending;
   const request = api<{ session: InboxHandoff; item?: InboxItem }>(`${itemPath(item.id)}/handoff`, {
-    method: "POST", json: { text, client_id: clientID, ...(reusePending ? { reuse_pending: true } : {}) }, headers: itemRequest(item),
+    method: "POST",
+    json: { text, client_id: clientID, ...(reusePending ? { reuse_pending: true } : {}), ...(images?.length ? { images } : {}) },
+    headers: itemRequest(item),
   }).then((r) => {
     if (r.item?.id === item.id) reconcileSuggestionItem(snapshot, r.item, observed);
     return r.session;
@@ -733,7 +681,7 @@ interface InboxState {
   storedSources: InboxStoredSources | null;
   loaded: boolean;
   loading: boolean;
-  /** The full list is due and the displayed rows may still be from attention. */
+  /** The full list is due. Visible items can be from attention or the first page. */
   fullPending: boolean;
   error: string;
   /** Items whose reply is being sent (the row shows a spinner, a second tap does nothing). */
@@ -967,11 +915,21 @@ let hinted = false;
 const hidden = () => globalThis.document?.visibilityState === "hidden";
 const readDue = () => again || (hinted && !hidden());
 let fullInbox = false;
+let firstPage = false;
+let activeList: AbortController | undefined;
+
+/** The latest transition of each kind, bounded even on a long-running desktop. Resource Timing supplies the
+ *  request/first-byte/body end split. No query, item, credential, or cursor in the marks. */
+export function markInbox(phase: "route" | "mounted" | "request" | "parsed" | "fill-request" | "fill-parsed" | "rows" | "complete") {
+  const name = `persona.inbox.${phase}`;
+  globalThis.performance?.clearMarks?.(name);
+  globalThis.performance?.mark?.(name);
+}
 
 /** The hub's last list as it came (before the marks were laid over it) and what names it: its cursor, so a reload asks
  * only for what changed since (docs/protocol/protocol.md "Inbox delta"), and its validator, sent as If-None-Match: a
- * 304 says the list is still this one ("Inbox validator"). Memory only: a page's first list is whole. */
-let lastList: { etag: string; cursor: string; items: InboxItem[]; triage: InboxTriage | null; storedSources: InboxStoredSources | null } | null = null;
+ * 304 says the list is still this one ("Inbox validator"). Memory only. A preview supplies a cursor for catch-up, never a validator. */
+let lastList: { partial: boolean; etag: string; cursor: string; items: InboxItem[]; triage: InboxTriage | null; storedSources: InboxStoredSources | null } | null = null;
 /** What a reload sends before it has a validator: a tag no list has, which asks the hub for its own. */
 const NO_LIST_TAG = 'W/"i1-"';
 /** Without a cursor, use the validator between probes. Retry soon after a transient manager failure and back off
@@ -1013,10 +971,22 @@ function start() {
   void afterFirstMessages().then(launch);
 }
 
+/** The route announces demand before the lazy view mounts, even on a direct cold open. A search still asks
+ *  for every row immediately. Never replace an already usable list with a smaller preview. */
+export function needInboxPage() {
+  if (!fullInbox) {
+    markInbox("route");
+    firstPage = !state.loaded;
+    needFullInbox();
+  }
+}
+
 /** Keep the full list once a surface needs folded rows. */
 export function needFullInbox() {
   if (fullInbox) return;
   fullInbox = true;
+  // The shared GET detaches just this reader. A late result still has to pass the shape check below.
+  activeList?.abort();
   lastList = null;
   deltaRetry = undefined;
   set({ fullPending: true });
@@ -1054,29 +1024,45 @@ export function reloadInbox(): Promise<void> {
         again = hinted = false;
         const seq = beginList();
         const full = fullInbox;
+        const controller = new AbortController();
+        activeList = controller;
         try {
           let status = 0;
           let etag = "";
           const held = lastList;
           const observed = state.uncertainReplies;
-          // "0" until a list is held: one no list has, so the hub answers the whole list and its cursor
+          // "0" until a list is held, so the hub answers a baseline and its cursor
           const since = deltaRetry && Date.now() < deltaRetry.at ? "" : held?.cursor || "0";
+          const first = firstPage && full && !held && since === "0";
+          const filling = held?.partial;
+          if (full && !state.loaded) markInbox("request");
+          if (filling) markInbox("fill-request");
           // If-None-Match too: a hub that knows no `since` still answers a list it has with a 304
-          const r = await api<{ items?: InboxItem[]; triage?: InboxTriage; stored_sources?: InboxStoredSources | null; cursor?: string; delta?: boolean; removed?: { id: string; manager?: string }[] }>(`/inbox?sources=all${full ? "" : "&folded=omit"}${since && `&since=${enc(since)}`}`, {
+          const r = await api<{ items?: InboxItem[]; triage?: InboxTriage; stored_sources?: InboxStoredSources | null; partial?: boolean; cursor?: string; delta?: boolean; removed?: { id: string; manager?: string }[] }>(`/inbox?sources=all${full ? "" : "&folded=omit"}${since && `&since=${enc(since)}`}${first ? "&first=50" : ""}`, {
+            signal: controller.signal,
             headers: { "If-None-Match": held?.etag || NO_LIST_TAG },
             onResponse: (headers, code) => {
               status = code;
               etag = headers?.get("ETag") ?? "";
             },
           });
-          if (full !== fullInbox) continue;
+          if (full !== fullInbox || controller.signal.aborted) continue;
+          if (full && !state.loaded) markInbox("parsed");
+          if (filling) markInbox("fill-parsed");
+          // A preview is not a validator for a complete list. A stray partial/304 must never enable bulk actions.
+          if ((status === 304 && (!held || filling)) || (r?.partial && !first)) throw new Error(t("lib-api.hub_no_response"));
           // 304: the list is still the one kept, and the marks are laid over it again as over any list of this seq
           let list = held;
           if (status !== 304) {
             const cursor = r.cursor ?? "";
             // a delta answers only the cursor sent, so the list it changes is the one held
-            list = { etag, cursor, items: r.delta && held ? applyInboxDelta(held.items, r.items ?? [], r.removed ?? []) : r.items ?? [], triage: r.triage ?? null, storedSources: r.stored_sources ?? null };
-            lastList = etag || cursor ? list : null;
+            firstPage = false;
+            const partial = r.partial === true;
+            list = { partial, etag: partial ? "" : etag, cursor, items: r.delta && held ? applyInboxDelta(held.items, r.items ?? [], r.removed ?? []) : r.items ?? [], triage: r.triage ?? null, storedSources: r.stored_sources ?? null };
+            lastList = list.etag || cursor ? list : null;
+            // The cursor covers exactly these rows. A normal delta adds the rest and repairs intervening changes.
+            // No cursor (mixed peers): fall back once to a complete read, never loop on the preview request.
+            if (partial) again = true;
           }
           if (list?.cursor) {
             deltaRetry = undefined;
@@ -1084,13 +1070,15 @@ export function reloadInbox(): Promise<void> {
             const delay = deltaRetry ? Math.min(deltaRetry.delay * 2, DELTA_RETRY_MAX_MS) : DELTA_RETRY_MIN_MS;
             deltaRetry = { at: Date.now() + delay, delay };
           }
-          if (list) set({ items: keepSameItems(state.items, withPending(list.items, seq)), triage: list.triage, storedSources: list.storedSources, loaded: true, fullPending: false, error: "",
+          if (list) set({ items: keepSameItems(state.items, withPending(list.items, seq)), triage: list.triage, storedSources: list.storedSources, loaded: true, fullPending: list.partial, error: "",
             uncertainReplies: replyHintsAfterRead(status === 304 ? [] : r.items ?? [], observed) });
         } catch (e) {
+          if (controller.signal.aborted) continue;
           // A failed GET cannot cover a hidden hint or a push that arrived during the read.
           if (coveringHiddenHint) hinted = true;
           if (full === fullInbox) set({ error: errorText(e), loaded: true });
         } finally {
+          if (activeList === controller) activeList = undefined;
           endList(seq);
         }
       } while (readDue());
@@ -1165,11 +1153,11 @@ export async function setDone(item: InboxItem, done: boolean): Promise<boolean> 
 // ── Done's history (#2200) ───
 
 /** Where a manager's next page of done history starts: (done_at, id) of the last item it gave. */
-type DoneCursor = { before: string; before_id: string };
+export type DoneCursor = { before: string; before_id: string };
 /** Each manager's next page ("" for the only one): undefined not asked yet, null at its end or on a hub without it. */
 const historyNext = new Map<string, DoneCursor | null>();
 
-function appendDoneHistory(got: InboxItem[]): InboxItem[] {
+export function appendDoneHistory(got: InboxItem[]): InboxItem[] {
   const seen = new Set(state.history.filter(isDone).map(inboxLookupKey));
   const fresh = got.filter((it) => !seen.has(inboxLookupKey(it)));
   const replaced = new Set(fresh.map(inboxLookupKey));
@@ -1221,70 +1209,13 @@ export async function loadOlderDone(managers: (string | undefined)[]): Promise<v
   });
 }
 
+/** Only the Inbox view reads day counts and pages of a group. Keep its updates confined to Done. */
+export function updateDoneHistory(patch: Partial<Pick<InboxState, "doneDays" | "history" | "historyError" | "groupLoading" | "groupComplete">>) {
+  set(patch);
+}
+
 /** Where each Done group's next page starts, once one of its pages has come and the group isn't complete. */
-const groupNext = new Map<string, DoneCursor>();
-
-/**
- * Each manager's done items per day (GET /api/v1/inbox/done/days, #2967) in this device's zone, so Done lists every
- * day's group with its count before any of its items load. A hub without them (404 / 405, or 400 for a zone it doesn't
- * know) gets null: Done pages its history from the newest, as before. An offline manager stays unknown and is asked
- * again next time. Returns the managers that have no counts.
- */
-export async function loadDoneDays(managers: (string | undefined)[]): Promise<(string | undefined)[]> {
-  const q = new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone, sources: "all" });
-  const got = await Promise.allSettled(managers.map(async (m) => {
-    try {
-      const r = await api<{ days?: { day: string; count: number }[] }>(`/inbox/done/days?${q}`, { headers: itemHeaders(m) });
-      return Object.fromEntries((r.days ?? []).map((d) => [d.day, d.count]));
-    } catch (e) {
-      if (e instanceof ApiError && (e.status === 404 || e.status === 405 || e.status === 400)) return null;
-      throw e;
-    }
-  }));
-  const doneDays = { ...state.doneDays };
-  got.forEach((p, i) => {
-    if (p.status === "fulfilled") doneDays[managers[i] ?? ""] = p.value;
-  });
-  set({ doneDays });
-  return managers.filter((m) => doneDays[m ?? ""] === null);
-}
-
-/**
- * One page of a Done group's own items (#2969): from the group's end (`before` alone is a moment: the items done before
- * it), then from where its last page ended. The group is complete when a page reaches its start or the history ends.
- * The items join `history`; those of older groups a page also brings stay there for theirs.
- */
-export async function loadDoneGroup(manager: string | undefined, key: string, range: { start: number; end: number }): Promise<void> {
-  const id = `${manager ?? ""}|${key}`;
-  if (state.groupLoading.includes(id) || state.groupComplete.includes(id)) return;
-  set({ groupLoading: [...state.groupLoading, id] });
-  const q = new URLSearchParams({ sources: "all", limit: "100" });
-  const cur = groupNext.get(id) ?? pastListed(manager, range);
-  if (cur) {
-    q.set("before", cur.before);
-    q.set("before_id", cur.before_id);
-  } else if (Number.isFinite(range.end)) q.set("before", new Date(range.end).toISOString());
-  const m = manager ?? "";
-  try {
-    const r = await api<{ items?: InboxItem[]; next?: DoneCursor }>(`/inbox/done?${q}`, { headers: itemHeaders(manager) });
-    const got = (r.items ?? []).map((it) => (manager && !it.manager ? { ...it, manager } : it));
-    const last = got.at(-1)?.done_at;
-    const complete = !r.next || !last || Date.parse(last) < range.start;
-    if (complete) groupNext.delete(id);
-    else groupNext.set(id, r.next!);
-    const { [m]: _, ...errors } = state.historyError;
-    set({
-      history: appendDoneHistory(got),
-      groupLoading: state.groupLoading.filter((x) => x !== id),
-      groupComplete: complete ? [...state.groupComplete, id] : state.groupComplete,
-      historyError: errors,
-    });
-  } catch (e) {
-    // a manager offline (503) or gone (404) is asked again when the group opens again, without a word
-    const quiet = e instanceof ApiError && (e.status === 503 || e.status === 404);
-    set({ groupLoading: state.groupLoading.filter((x) => x !== id), historyError: quiet ? state.historyError : { ...state.historyError, [m]: errorText(e) } });
-  }
-}
+export const groupNext = new Map<string, DoneCursor>();
 
 /**
  * Where a group's first page starts when the list already holds its newest done items: just past the oldest one the
@@ -1292,7 +1223,7 @@ export async function loadDoneGroup(manager: string | undefined, key: string, ra
  * open item and the newest 200 done within three days, #5549), so a page from the group's end would bring only rows
  * the list has, and its Show older would seem to do nothing.
  */
-function pastListed(manager: string | undefined, range: { start: number; end: number }): DoneCursor | undefined {
+export function pastListed(manager: string | undefined, range: { start: number; end: number }): DoneCursor | undefined {
   // the history's order is done_at, then id, both descending; a mark of this app's is not the hub's done_at
   let oldest: InboxItem | undefined;
   let at = Infinity;
@@ -1302,14 +1233,6 @@ function pastListed(manager: string | undefined, range: { start: number; end: nu
     if (t < at || (t === at && oldest && it.id < oldest.id)) [oldest, at] = [it, t];
   }
   return oldest && at >= range.start && at < range.end ? { before: oldest.done_at!, before_id: oldest.id } : undefined;
-}
-
-/** Done as the list shows it: the list's done items, then the history's it doesn't have (the list's copy is newer). */
-export function doneWithHistory(done: InboxItem[], history: InboxItem[], f: InboxFilter, items: InboxItem[]): InboxItem[] {
-  if (!history.length) return done;
-  const listedKeys = new Set(items.map(inboxLookupKey));
-  const older = history.filter((it) => isDone(it) && matches(it, f) && !listedKeys.has(inboxLookupKey(it)));
-  return older.length ? [...done, ...older].sort(byDoneAt) : done;
 }
 
 /** Share reads for the same reference, including one already in flight. */
@@ -1324,9 +1247,13 @@ export function loadRoutedItem(id: string, manager: string | undefined): Promise
   const read = api<InboxItem>(itemPath(id), { headers: stampedHeaders(manager), skipManagerSelection: true })
     .then((r) => {
       const it = r?.id === id ? (manager && !r.manager ? { ...r, manager } : r) : undefined;
-      if (it && !state.history.some((x) => sameItem(x, it)) && !listed(it)) set({ history: [...state.history, it] });
+      if (!it || (manager && !sameManager(manager, it.manager))) {
+        routesAsked.delete(key);
+        return;
+      }
+      if (!state.history.some((x) => sameItem(x, it)) && !listed(it)) set({ history: [...state.history, it] });
     })
-    .catch(() => undefined)
+    .catch(() => { routesAsked.delete(key); })
     .finally(() => set({ routing: state.routing.filter((x) => x !== key) }));
   routesAsked.set(key, read);
   return read;
@@ -1776,8 +1703,8 @@ const subscribe = (l: () => void) => {
   };
 };
 
-export function useInbox<T>(select: (s: InboxState) => T): T {
-  useEffect(start, []);
+export function useInbox<T>(select: (s: InboxState) => T, readList = true): T {
+  useEffect(() => { if (readList) start(); }, [readList]);
   const last = useRef<{ v: T } | null>(null);
   const read = () => {
     const v = select(state);
@@ -1789,11 +1716,32 @@ export function useInbox<T>(select: (s: InboxState) => T): T {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+/** Join startup's roster read before asking for an attention list. A known zero badge or an explicit
+ *  absence of open handoffs avoids that read. Existing list and routed-item subscriptions stay live. */
+export function useInboxRoster(id: string, need?: "badge" | "handoffs") {
+  const roster = useRoster();
+  const manager = roster?.managers.find((m) => m.id === id && m.online && !m.installing);
+  const read = need === "badge" ? manager?.inbox_unread_needs_you === undefined
+    : need === "handoffs" && manager?.inbox_has_open_handoffs !== false;
+  useEffect(() => {
+    if (!read || roster !== currentRoster()) return;
+    const pending = initialRosterRead();
+    if (!pending) return start();
+    let live = true;
+    void pending.then(() => {
+      if (live && !currentRoster()) start();
+    });
+    return () => { live = false; };
+  }, [read, roster]);
+  return manager;
+}
+
 /** How many unread open items the inbox has (the sidebar's badge). */
-export function useInboxBadge(): number {
-  // the current assistant's, with several (docs/assistant/managers.md "Clients")
+export function useInboxBadge(readBadge = true): number | undefined {
   const scope = useScope("installed");
-  return useInbox((s) => badgeCount(scoped(s.items, scope)));
+  const unread = useInboxRoster(scope.id, readBadge ? "badge" : undefined)?.inbox_unread_needs_you;
+  // A loaded list also carries local optimistic marks. A partial page cannot stand in for the count.
+  return useInbox((s) => s.loaded && !s.fullPending && !s.error ? badgeCount(scoped(s.items, scope)) : unread, false);
 }
 
 /** Tests only: back to an empty, unstarted list. */
@@ -1805,7 +1753,9 @@ export function resetInboxForTests() {
   stopWatching?.();
   stopWatching = undefined;
   deferredRead = undefined;
-  fullInbox = false;
+  fullInbox = firstPage = false;
+  activeList?.abort();
+  activeList = undefined;
   inFlight = null;
   again = hinted = false;
   lastList = null;
