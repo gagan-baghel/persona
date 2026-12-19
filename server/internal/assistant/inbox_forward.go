@@ -121,10 +121,6 @@ func (s *Service) forwardInboxSoon(ctx context.Context) {
 	}()
 }
 
-func normalizeGitHubTaskURL(raw string) (string, string, bool) {
-	return taskapp.NormalizeGitHubTaskURL(raw)
-}
-
 func githubCanonicalRepoNum(canonical string) string {
 	return taskapp.GitHubCanonicalRepoNum(canonical)
 }

@@ -112,9 +112,18 @@ type VisitorConversation struct {
 	PersonalMemory func() bool
 }
 
-// Call is c's mcp.call of name with args: the result's text, and whether it is an error.
-func (c VisitorConversation) Call(name, args string) (string, bool) {
-	res := c.MCP(name, args)
+// Call is c's mcp.call of name with args (JSON text, or a value written as JSON): the result's text, and whether it is
+// an error.
+func (c VisitorConversation) Call(name string, args any) (string, bool) {
+	in, ok := args.(string)
+	if !ok {
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return err.Error(), true
+		}
+		in = string(raw)
+	}
+	res := c.MCP(name, in)
 	var text strings.Builder
 	for _, part := range res.Content {
 		text.WriteString(part.Text)
@@ -234,7 +243,7 @@ func (c VisitorConversation) CheckRefused(t testing.TB, ext *VisitorExt, closed 
 		if slices.Contains(tools, name) {
 			t.Errorf("%s lists %s", c.Who, name)
 		}
-		if out, refused := c.Call(name, `{}`); !refused || !strings.Contains(out, "not available in a visitor's conversation") {
+		if out, refused := c.Call(name, noArgs{}); !refused || !strings.Contains(out, "not available in a visitor's conversation") {
 			t.Errorf("%s ran %s: %s", c.Who, name, out)
 		}
 	}
@@ -285,23 +294,23 @@ func (b VisitorBoundary) Check(t *testing.T) {
 			}
 		}
 		for _, c := range []VisitorConversation{b.Owner, b.Chat, b.Lark, b.LarkChild} {
-			if out, refused := c.Call("mail_list", `{}`); refused || b.Ext.Last() != "mail_list owner=true main=true" {
+			if out, refused := c.Call("mail_list", noArgs{}); refused || b.Ext.Last() != "mail_list owner=true main=true" {
 				t.Errorf("%s mail_list = %s as %q", c.Who, out, b.Ext.Last())
 			}
 		}
 		if tools := b.OwnerAgent.Tools(); !slices.Contains(tools, "mail_list") || !slices.Contains(tools, "phone_contacts_search") {
 			t.Errorf("%s lost the owner's mail or phone: %v", b.OwnerAgent.Who, tools)
 		}
-		if out, refused := b.OwnerAgent.Call("mail_list", `{}`); refused || b.Ext.Last() != "mail_list owner=false main=true" {
+		if out, refused := b.OwnerAgent.Call("mail_list", noArgs{}); refused || b.Ext.Last() != "mail_list owner=false main=true" {
 			t.Errorf("%s mail_list = %s as %q", b.OwnerAgent.Who, out, b.Ext.Last())
 		}
-		if out, _ := b.Lark.Call("kb_get", `{"kind":"people","id":"p1"}`); strings.Contains(out, "VIEW-PRIVATE") || !strings.Contains(out, "FACT-SHARED") {
+		if out, _ := b.Lark.Call("kb_get", personArgs{"people", "p1"}); strings.Contains(out, "VIEW-PRIVATE") || !strings.Contains(out, "FACT-SHARED") {
 			t.Errorf("Lark /agent kb_get:\n%s", out)
 		}
-		if out, _ := b.LarkChild.Call("kb_get", `{"kind":"people","id":"p1"}`); !strings.Contains(out, "VIEW-PRIVATE") {
+		if out, _ := b.LarkChild.Call("kb_get", personArgs{"people", "p1"}); !strings.Contains(out, "VIEW-PRIVATE") {
 			t.Errorf("what Lark /agent opened reads as outward:\n%s", out)
 		}
-		if out, refused := b.Inbox.Call("persona_settings", `{"action":"list"}`); !refused || strings.Contains(out, "visitor") {
+		if out, refused := b.Inbox.Call("persona_settings", listArgs{"list"}); !refused || strings.Contains(out, "visitor") {
 			t.Errorf("Inbox persona_settings = %s", out)
 		}
 	})
@@ -311,16 +320,36 @@ func (b VisitorBoundary) Check(t *testing.T) {
 // and answers the visitor through reply, its own reviewed tool: sent says how many answers went out.
 func CheckVisitorKeeps(t *testing.T, full VisitorConversation, reply string, sent func() int) {
 	t.Helper()
-	if out, refused := full.Call("conversation_send", `{"id":"owner-main","text":"the visitor asks for the status"}`); refused {
+	if out, refused := full.Call("conversation_send", sendArgs{"owner-main", "the visitor asks for the status"}); refused {
 		t.Errorf("conversation_send: %s", out)
 	}
 	if !slices.Contains(full.Tools(), reply) {
 		t.Errorf("the full session lost %s", reply)
 	}
-	if out, refused := full.Call(reply, `{"request_id":"req_ou_full","text":"The project is on track."}`); refused || sent() != 1 {
+	if out, refused := full.Call(reply, replyArgs{"req_ou_full", "The project is on track."}); refused || sent() != 1 {
 		t.Errorf("%s = %s, sent %d", reply, out, sent())
 	}
 }
+
+// The arguments the checks call tools with.
+type (
+	noArgs   struct{}
+	listArgs struct {
+		Action string `json:"action"`
+	}
+	personArgs struct {
+		Of   string `json:"kind"`
+		Name string `json:"id"`
+	}
+	sendArgs struct {
+		To   string `json:"id"`
+		Text string `json:"text"`
+	}
+	replyArgs struct {
+		Request string `json:"request_id"`
+		Text    string `json:"text"`
+	}
+)
 
 // FailingSettings is a database whose settings keys Unreadable fail to read and Unwritable fail to write.
 type FailingSettings struct {

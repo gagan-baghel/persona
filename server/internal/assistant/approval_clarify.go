@@ -595,10 +595,6 @@ func (s *Service) refreshPreparedStaleness(p *pending) {
 	s.show(ix)
 }
 
-func approvalDraftAgeNotice(lang i18n.Lang, createdAt, now time.Time) string {
-	return cardpolicy.DraftAgeNotice(lang, createdAt, now)
-}
-
 func applyPreparedStalenessNotice(ix proto.Interaction, lang i18n.Lang, now time.Time) proto.Interaction {
 	return cardpolicy.ApplyStalenessNotice(ix, lang, now)
 }

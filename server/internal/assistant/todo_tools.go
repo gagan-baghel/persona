@@ -150,7 +150,7 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 		if a.WithAgents != nil && *a.WithAgents != todoHasAgents(t) {
 			return true
 		}
-		if project != "" && t.Project != project {
+		if project != "" && t.Project != project || t.ItemType == db.ItemTypePersonal && isOutwardReader(ctx) { // the owner's own: not a visitor's to read
 			return true
 		}
 		if kind == db.KindConcern && !t.isConcern() || kind == "todo" && t.isConcern() {

@@ -33,17 +33,20 @@ import (
 // from then on and answer; the owner's notes and knowledge base in its hello; the apps' answers the tests give.
 type visitorHub struct {
 	*fleetTestHub
-	vmu    sync.Mutex
-	at     time.Time
-	n      int
-	apps   map[[2]string]func(json.RawMessage) (any, error)
-	starts []map[string]any // the Agents' session.start params
-	sent   int              // answers to the visitor (channels.send)
+	vmu     sync.Mutex
+	at      time.Time
+	n       int
+	apps    map[[2]string]func(json.RawMessage) (any, error)
+	starts  []map[string]any // the Agents' session.start params
+	stopped []string         // the sessions it was asked to stop
+	sent    int              // answers to the visitor (channels.send)
 	// during is what happens on a computer while a start (method) of session is under way, before it answers;
 	// answer is its answer then (nil: the session); pick is the id it gives a start that asked for id.
 	during func(method, session string)
 	answer func(method, session string) error
 	pick   func(id string) string
+	// extra are launchers the hub's settings add to server's (Settings › Models).
+	extra []assistantwire.ConfiguredLauncher
 }
 
 func newVisitorHub(at time.Time) *visitorHub {
@@ -96,6 +99,11 @@ func (h *visitorHub) Hello(ctx context.Context) (assistant.Hello, error) {
 	dispatch := true // Agents may hand work to another computer
 	hello.KB, hello.OwnerNotes, hello.Agents.Dispatch.Enabled = &assistant.KBSettings{RemoteFolders: []assistantwire.KBRemoteFolder{{Name: "notes",
 		Machine: "server", KnowledgeFolder: devicewire.KnowledgeFolder{Path: "/home/u/notes"}}}}, "OWNER-NOTES-PRIVATE", &dispatch // a folder of the owner's
+	h.vmu.Lock()
+	if len(h.extra) > 0 {
+		hello.Models.Launchers = map[string][]assistantwire.ConfiguredLauncher{"server": slices.Clone(h.extra)}
+	}
+	h.vmu.Unlock()
 	return hello, err
 }
 
@@ -130,6 +138,11 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 		return json.RawMessage(`{"cwd":"/home/u/.persona/guest"}`), nil
 	case call.Method == devicewire.KnowledgeRead: // what the owner's folder has
 		return json.Marshal(devicewire.KnowledgeReadResult{Text: "FOLDER-PRIVATE plans"})
+	case call.Method == "session.stop":
+		h.vmu.Lock()
+		h.stopped = append(h.stopped, fmt.Sprint(p["session_id"]))
+		h.vmu.Unlock()
+		return json.RawMessage(`{}`), nil
 	default:
 		return h.fleetTestHub.DeviceCall(ctx, call)
 	}
@@ -195,6 +208,10 @@ type visitorWorld struct {
 	at                                                                   time.Time
 	s                                                                    *assistant.Service
 	full, readOnly, child, lark, larkChild, inbox, chat, agent, ownAgent string
+	// devices are the manager's connections to the computers when not the fleet's own (nil: fleetTestDevices); bus is
+	// the hub when the assistant reaches it over the bus (nil: hub).
+	devices func() assistant.Devices
+	bus     assistant.Hub
 }
 
 func newVisitorWorld(t *testing.T) *visitorWorld {
@@ -274,8 +291,16 @@ func (w *visitorWorld) service(store assistant.Store) *assistant.Service {
 	platformtest.SeedVisitorAgentNotes(w.t, dir)
 	must(w.t, st.PutProject(&kb.Project{Slug: "visitor-proj", Name: "Visitor project", Status: "active", Dirs: []string{"server:/home/u/work"}}))
 	var ended atomic.Bool // its background work may log once the test is over
-	s := assistant.New(assistant.Options{Hub: w.hub, Store: func() assistant.Store { return store }, KB: &knowledge.Options{Dir: dir},
-		Devices: &fleetTestDevices{hub: w.hub.fleetTestHub}, Trust: &fleetTestTrust{}, Logf: func(format string, args ...any) {
+	var hub assistant.Hub = w.hub
+	var devices assistant.Devices = &fleetTestDevices{hub: w.hub.fleetTestHub}
+	if w.bus != nil {
+		hub = w.bus
+	}
+	if w.devices != nil {
+		devices = w.devices()
+	}
+	s := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, KB: &knowledge.Options{Dir: dir},
+		Devices: devices, Trust: &fleetTestTrust{}, Logf: func(format string, args ...any) {
 			if !ended.Load() {
 				w.t.Logf(format, args...)
 			}

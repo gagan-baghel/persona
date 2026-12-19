@@ -340,10 +340,6 @@ func (svc *Service) archiveStore() Store {
 	return svc.store()
 }
 
-func appendRuntimeListID(dst []byte, machine, session string) ([]byte, bool) {
-	return archiveread.AppendRuntimeListID(dst, machine, session)
-}
-
 func lookupRuntimeListID[V any](m map[string]V, machine, session string) (V, bool) {
 	return archiveread.LookupRuntimeListID(m, machine, session)
 }

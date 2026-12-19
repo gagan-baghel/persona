@@ -64,14 +64,18 @@ const Unsure = "?"
 // VisitorOf is whose tree session on canonical machine is: the root (the visitor's full session or guest) that its own
 // record, or that of a session it came from however far back, names; Unsure; "" when it is none of theirs. step tells
 // of each session the root its record names (a guest: itself; one noted a visitor's: its root), whether what tells
-// could not be read, and the sessions it came from (canonical machine and id); kept is what larkx's books keep of it
-// (Service.VisitorKept). A session nothing tells the origin of is the owner's (one they started by hand). A cycle is
-// walked once.
+// could not be read, and the sessions it came from (machine and id); kept is what larkx's books keep of it
+// (Service.VisitorKept). A session named machine/session (a task leader's Agent as a to-do's origin, where a start came
+// from) is that session, by its bare id. A session nothing tells the origin of is the owner's (one they started by
+// hand). A cycle is walked once.
 func VisitorOf(ctx context.Context, machine, session string, step func(machine, session string) (root string, unknown bool, from [][2]string),
 	kept func(ctx context.Context, session string) (string, error)) string {
 	next, seen, unsure := [][2]string{{machine, session}}, map[string]bool{}, false
 	for ; len(next) > 0 && len(seen) < visitorDepth; next = next[1:] {
 		m, id := next[0][0], next[0][1]
+		if lm, lid, ok := strings.Cut(id, "/"); ok && lid != "" {
+			m, id = cmp.Or(lm, m), lid
+		}
 		if id == "" || seen[id] {
 			continue
 		}

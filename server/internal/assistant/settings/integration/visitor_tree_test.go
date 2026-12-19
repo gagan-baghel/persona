@@ -327,59 +327,6 @@ func (outage) PutCustody(context.Context, db.CustodyRow) error {
 	return errors.New("custody cannot be written")
 }
 
-// While the origins and larkx's book cannot be read, the owner's Start of a visitor's planned task goes on, as the owner's own does; the
-// visitor's Agent is kept as come from the visitor's conversation, so once they read it is the visitor's, also with its
-// custody unwritten and its to-do done, and the owner's is the owner's.
-func TestVisitorPlansStartedDuringAnOutageStayTheirs(t *testing.T) {
-	w := newVisitorWorld(t)
-	plan := func(session, title string) string {
-		out, refused := w.on(session, session, true).Call("task_plan", `{"tasks":[{"title":"`+title+`","prompt":"Read the report","machine":"server",`+
-			`"cwd":"/home/u/work/`+title+`","role":"worker","why":"the repository is there","goal":"the report is read","done_when":["the report is summarised"]}]}`)
-		for _, word := range strings.Fields(out) {
-			if word = strings.Trim(word, ".,;:()"); strings.HasPrefix(word, "plan_") && !refused {
-				return word
-			}
-		}
-		t.Fatalf("task_plan: %s", out)
-		return ""
-	}
-	theirs, owners := plan(w.full, "visitor-report"), plan("owner-main", "owner-report")
-	down := outage{&toggled{DB: w.db, keys: []string{"assistant.origins", "assistant.larkx_dm_sessions"}}}
-	w.restart(down)
-	down.down.Store(true)
-	agents := map[string]string{}
-	for who, id := range map[string]string{"visitor": theirs, "owner": owners} {
-		w.serve("POST", "/api/v1/task-plans/"+id+"/start", nil)
-		if !pollGuidedUntil(time.Minute, func() bool {
-			for _, p := range w.hub.agentStarts() { // the Agent its plan started, by its directory
-				if cwd, _ := p["cwd"].(string); strings.HasSuffix(cwd, who+"-report") {
-					agents[who], _ = p["session_id"].(string)
-				}
-			}
-			return agents[who] != ""
-		}) {
-			t.Fatalf("the %s's plan did not start while whose it is could not be told", who)
-		}
-	}
-	down.down.Store(false)
-	todos, err := w.db.ListTodos(t.Context())
-	must(t, err)
-	for _, row := range todos {
-		if row.Origin == w.full {
-			done := true
-			_, err := w.db.UpdateTodo(t.Context(), row.ID, nil, nil, &done, time.Now().UTC())
-			must(t, err)
-		}
-	}
-	w.restart(w.db)
-	if c := w.on("the visitor's Agent started during the outage", agents["visitor"], false); agents["visitor"] == "" || !refusedMail(w, c) {
-		t.Errorf("%s %q ran mail_list", c.Who, agents["visitor"])
-	}
-	if out, refused := w.on("the owner's Agent started during the outage", agents["owner"], false).Call("mail_list", `{}`); refused {
-		t.Errorf("the owner's Agent started during the outage: %s", out)
-	}
-}
-
 // A visitor's full session whose origin could not be saved is not started, and starting it again under the same id
 // once the origins save notes it as the visitor's, in the database too: a failed save is not taken for one that held.
 func TestVisitorStartsNoteTheirOriginOrDoNotStart(t *testing.T) {
@@ -626,7 +573,8 @@ func TestVisitorKeptToolsReachNothingOfTheOwners(t *testing.T) {
 }
 
 // A visitor's scheduled run gets a context of its own: none of the owner's personal to-dos, others' tasks, notes or
-// life; the owner's own scheduled run still gets them.
+// life; the owner's own scheduled run still gets them. Nor does todo_list give a visitor's conversation, or the read-only
+// guest, the owner's personal to-dos.
 func TestVisitorScheduledRunContextIsItsOwn(t *testing.T) {
 	w := newVisitorWorld(t)
 	must(t, w.db.CreateTodo(t.Context(), db.TodoRow{ID: "todo_personal", Title: "PERSONAL-TODO-PRIVATE", ItemType: db.ItemTypePersonal,
@@ -637,6 +585,11 @@ func TestVisitorScheduledRunContextIsItsOwn(t *testing.T) {
 		t.Fatalf("follow-ups: %s", out)
 	}
 	w.restart(w.db)
+	for _, c := range []platformtest.VisitorConversation{w.on("full session", w.full, true), w.on("read-only guest", w.readOnly, true), w.on("owner", "owner-main", true)} {
+		if out, _ := c.Call("todo_list", `{}`); strings.Contains(out, "PERSONAL-TODO-PRIVATE") != (c.Who == "owner") {
+			t.Errorf("%s todo_list:\n%s", c.Who, out)
+		}
+	}
 	if got := w.context(w.run(theirs)); strings.Contains(got, "PERSONAL-TODO-PRIVATE") || strings.Contains(got, "OWNER-NOTES-PRIVATE") ||
 		strings.Contains(got, "LARK-UNREAD-PRIVATE") || strings.Contains(got, "CAL-PRIVATE") {
 		t.Errorf("the visitor's scheduled run's context:\n%s", got)

@@ -578,10 +578,6 @@ func nodeMatchTokens(machineID, machineName, hostname string) []string {
 	return taskapp.NodeMatchTokens(machineID, machineName, hostname)
 }
 
-func matchesNodeTokens(text string, tokens []string) bool {
-	return taskapp.MatchesNodeTokens(text, tokens)
-}
-
 func waitingOnNodeStep(c proto.Session, tokens []string) (string, bool) {
 	return taskapp.WaitingOnNodeStep(c, tokens)
 }

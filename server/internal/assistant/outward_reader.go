@@ -29,18 +29,15 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 // visitor is whose visitor's tree conversation or Agent session is, as its own record (a guest; convOrigin.DM, or its
 // task's for a run; larkx's books) or what it came from says (larkxdm.VisitorOf); larkxdm.Unsure: it cannot be told.
 func (s *Service) visitor(ctx context.Context, machine, session string) string {
-	return larkxdm.VisitorOf(ctx, s.canonical(machine), session, func(m, id string) (root string, unknown bool, from [][2]string) {
-		if lm, lid, leader := parseLeaderRef(id); leader { // a to-do's origin: a task leader's Agent (leaderRef)
-			m, id = s.canonical(lm), lid
-		}
+	return larkxdm.VisitorOf(ctx, machine, session, func(m, id string) (root string, unknown bool, from [][2]string) {
 		o, known := s.originOf(ctx, id)
-		m = cmp.Or(m, s.canonical(cmp.Or(o, &convOrigin{}).MachineID)) // a to-do's origin: a conversation, on its own machine
+		m = s.canonical(cmp.Or(m, cmp.Or(o, &convOrigin{}).MachineID)) // a to-do's origin: a conversation, on its own machine
 		_, guest, err := larkxDMGuestOf(s, ctx, m, id)
 		if root = cmp.Or(o, &convOrigin{}).DM; guest {
 			root = id
-		} else if o != nil && o.Origin == OriginTask && root == "" { // a run whose own record lost it: its task's
+		} else if o != nil && o.Origin == OriginTask && root == "" { // a run whose own record lost it: its task's (told once the schedule reads)
 			t, _ := s.schedule().ScheduledTask(ctx, o.Ref)
-			root = t.DMVisitor
+			root, err = t.DMVisitor, cmp.Or(err, s.schedule().ScheduleReadable(ctx))
 		}
 		if unknown = !known || err != nil; o != nil && o.Origin == OriginSpawned {
 			from = append(from, [2]string{s.canonical(o.MachineID), o.Ref})

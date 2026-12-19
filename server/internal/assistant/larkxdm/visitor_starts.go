@@ -3,17 +3,21 @@ package larkxdm
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A start a visitor's tree makes (a conversation, an Agent, a scheduled run, a child of any of them) runs under the
 // session id the hub gives it, kept in a book of its own as that visitor's before its computer is asked; a start that
-// cannot be kept so is not made (KeepStart). The book keeps each id for good: an id the hub gives names no other
-// session, so nothing is guessed of the sessions a computer lists, and none of the owner's is ever read as a visitor's.
+// cannot be kept so is not made (KeepStart), and one a node answers under another id is kept under that one too, or
+// stopped (KeepAnswer). The book keeps each id for good: an id the hub gives names no other session, so nothing is
+// guessed of the sessions a computer lists, and none of the owner's is ever read as a visitor's.
 
 const startsKey = "assistant.larkx_dm_visitor_starts"
 
@@ -25,29 +29,37 @@ type visitorStarts struct {
 
 // KeepStart readies p, the request of method starting a session on machine (session.start; assistant.send of a new
 // conversation), when root's tree makes it ("" none): it names the id the hub gives the session (session_id,
-// new_session_id), kept as root's before the computer is asked. It refuses the start when its runtime picks its own id
-// (Claude alone takes the one it is given; agent is the agent a launcher on machine runs) or when the book cannot be
-// saved. Nothing a computer answers is kept: a session it names under another id is not one the hub gave. A resume
-// makes no session, and a guest's start is held by the guest's own record.
+// new_session_id), kept as root's before the computer is asked, and answers the root it is kept under ("" none: no
+// visitor's start). Only a start that runs under that id is made: Claude Code in a terminal or a headless
+// conversation, on a node that says it takes the id (runs: the agent launcher runs on machine, the machine's engine,
+// and whether the launch picks its own id there: Claude's desktop app, an external or a runtime's launcher, a node
+// from before nodeproto.StartSessionID), never in a runtime engine. Another, or one whose record cannot be saved, is
+// refused with nothing started. A resume makes no session, and a guest's start is held by the guest's own record.
 //
-// While whose tree it is cannot be told (root Unsure: the books cannot be read), a start for a to-do whose origin is
-// from (a conversation, or a task leader's Agent) goes on as the owner's would: a Claude one is kept as come from there
-// (VisitorOf walks on to it once the books read), another is told by its to-do and custody as before. One for no
-// to-do waits: it is refused, nothing started.
+// While whose tree it is cannot be told (root Unsure: the books cannot be read), a start that comes from somewhere
+// (from: its to-do's origin, or the session that started it, machine/session) is kept as come from there, and
+// VisitorOf walks on to it once the books read; one from nowhere waits, refused with nothing started, as does one that
+// would not run under the id it is given: an owner's too, until the books read again.
 func (s *Service) KeepStart(ctx context.Context, root, from, machine, method string, p map[string]any,
-	agent func(ctx context.Context, machine, launcher string) string) error {
+	runs func(ctx context.Context, machine, launcher string) (agent, engine string, ownID bool)) (string, error) {
 	if resume, _ := p["resume_session_id"].(string); root == "" || resume != "" || p["guest"] != nil {
-		return nil
+		return "", nil
 	} else if p == nil || root == Unsure && from == "" {
-		return errors.New("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
+		return "", refused("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
 	}
 	launcher, _ := p["launcher"].(string)
 	kind, _ := p["agent_type"].(string)
-	if kind = cmp.Or(kind, agent(ctx, machine, launcher), launcher, "claude"); kind != "claude" && root == Unsure {
-		return nil
-	} else if kind != "claude" {
-		return fmt.Errorf("a visitor's conversations and Agents start on Claude alone, which takes the session id the hub gives it; %s "+
-			"picks its own, so nothing was started", cmp.Or(launcher, kind))
+	agent, engine, ownID := runs(ctx, machine, launcher)
+	if host, _ := p["host"].(string); method == assistantwire.DeviceSessionStart && proto.RuntimeEngine(cmp.Or(host, engine)) {
+		launcher, ownID = cmp.Or(host, engine), true
+	}
+	if kind = cmp.Or(kind, agent, launcher, "claude"); (kind != "claude" || ownID) && root == Unsure {
+		return "", refused("whose conversation this start is for cannot be told yet (what says so cannot be read), and %s "+
+			"picks its own session id, so it could not be kept before it starts; nothing was started, try again shortly", cmp.Or(launcher, kind))
+	} else if kind != "claude" || ownID {
+		return "", refused("a visitor's conversations and Agents start only where they run under the session id the hub gives "+
+			"them (Claude Code in a terminal, or a conversation, on a computer whose Persona takes it); %s picks its own, so "+
+			"nothing was started", cmp.Or(launcher, kind))
 	}
 	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
 	id, _ := p[key].(string)
@@ -59,9 +71,40 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		root = startedFrom + from
 	}
 	if err := s.keepStart(ctx, root, id); err != nil {
-		return fmt.Errorf("a visitor's start is kept as theirs before it is made, and it could not be (%w); nothing was started", err)
+		return "", refused("a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
+	}
+	return root, nil
+}
+
+// KeepAnswer keeps the session a start kept under root (KeepStart; "" none) answered (res) under another id than the
+// one p gave it as root's too, before the start's caller hears of it: a node should not answer so, and the session is
+// the visitor's whatever its id. When that cannot be saved the session is stopped and the start fails.
+func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, params any, res json.RawMessage) error {
+	p, _ := params.(map[string]any)
+	var a struct {
+		ID      string `json:"session_id"`
+		Session struct {
+			ID string `json:"session_id"`
+		} `json:"session"`
+	}
+	given, _ := p[map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]].(string)
+	if root == "" || json.Unmarshal(res, &a) != nil || cmp.Or(a.Session.ID, a.ID, given) == given {
+		return nil
+	}
+	id := cmp.Or(a.Session.ID, a.ID)
+	if err := s.keepStart(ctx, root, id); err != nil {
+		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(ctx, machine, id) {
+			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be kept or stopped: %v", id, machine, err)
+		}
+		return refused("a visitor's start was answered under another session id than the one it was given, which could not be kept as theirs (%v); its computer was asked to stop it", err)
 	}
 	return nil
+}
+
+// refused is a start this book does not let be made: the request's fault, not its launcher's (startfailure counts a
+// bad_request as the one attempt's).
+func refused(format string, a ...any) error {
+	return &rpc.Error{Code: "bad_request", Message: fmt.Sprintf(format, a...)}
 }
 
 // startedFrom marks a kept start whose tree could not be told when it was made: the rest is the session it came from.

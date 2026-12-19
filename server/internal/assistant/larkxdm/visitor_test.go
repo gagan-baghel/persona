@@ -54,8 +54,10 @@ func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
 // session nothing tells the origin of is the owner's; what cannot be read, or a chain too long to walk, fails closed.
 func TestVisitorOfWalksBack(t *testing.T) {
 	from := map[string][]string{"agent": {"child"}, "child": {"full"}, "loop": {"loop2"}, "loop2": {"loop"}, "owners": {"main"},
-		"blind": {"unreadable"}, "started": {"main"}}
-	step := func(_, id string) (root string, unknown bool, came [][2]string) {
+		"blind": {"unreadable"}, "started": {"main"}, "worker": {"m2/leader"}}
+	machines := map[string]string{}
+	step := func(m, id string) (root string, unknown bool, came [][2]string) {
+		machines[id] = m
 		for _, f := range from[id] {
 			came = append(came, [2]string{"m", f})
 		}
@@ -65,13 +67,19 @@ func TestVisitorOfWalksBack(t *testing.T) {
 		return root, id == "unreadable", came
 	}
 	books := func(_ context.Context, id string) (string, error) {
-		return map[string]string{"started": "full", "kept": "full", "made-unsure": startedFrom + "agent", "owners-unsure": startedFrom + "owners"}[id], nil
+		return map[string]string{"started": "full", "kept": "full", "made-unsure": startedFrom + "agent", "owners-unsure": startedFrom + "owners",
+			"leader": "full", "made-from-leader": startedFrom + "m2/leader"}[id], nil
 	}
+	// A task leader's Agent named machine/session (a to-do's origin, where a start came from) is looked up by its bare
+	// id, on its machine.
 	for session, want := range map[string]string{"agent": "full", "owners": "", "loop": "", "blind": Unsure, "by hand": "", "": "",
-		"started": "full", "kept": "full", "made-unsure": "full", "owners-unsure": ""} {
+		"started": "full", "kept": "full", "made-unsure": "full", "owners-unsure": "", "worker": "full", "made-from-leader": "full", "m2/leader": "full"} {
 		if got := VisitorOf(context.Background(), "m", session, step, books); got != want {
 			t.Errorf("VisitorOf(%q) = %q, want %q", session, got, want)
 		}
+	}
+	if machines["leader"] != "m2" || machines["m2/leader"] != "" {
+		t.Errorf("a task leader's Agent was looked up as %v", machines)
 	}
 	deep := func(_, id string) (string, bool, [][2]string) { return "", false, [][2]string{{"m", id + "+"}} }
 	if VisitorOf(context.Background(), "m", "x", deep, books) != Unsure {
