@@ -17,11 +17,11 @@ feature still exists and wins over the channel.
 | Keeping the previous behavior when a `replaces` feature reaches `stable` | In place |
 | Labs on the web | In place |
 | Persona's settings tool: the `features.channel` key | In place |
-| Labs on the iPhone | Not yet |
+| Labs on the iPhone | In place |
 | Features decided by `manager.json` or the environment, those kept under their own settings key (`stored: {setting: …}`), and those stored only in a browser | Not yet. They behave as before |
 
-A manager stays on `stable` until someone chooses another channel in Labs on the web, through Persona's settings tool or
-through the API. Each later
+A manager stays on `stable` until someone chooses another channel in Labs on the web or the iPhone, through Persona's
+settings tool or through the API. Each later
 change says which part of this page it puts in place.
 
 ## Channels
