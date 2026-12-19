@@ -7,13 +7,23 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/featurechannel/featurechanneladapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // FeatureChannelKey is the settings tool's key for the assistant's feature channel.
 const FeatureChannelKey = "features.channel"
+
+// toolChannels is the channels the settings tool may set, oldest first (docs/architecture/feature-channels.md, "Where
+// people choose"): dev is chosen in Labs, on a device where Developing Persona is on.
+func toolChannels() []string { return []string{"stable", "beta"} }
+
+// movesBack says whether moving from channel from to channel to (wire names; anything else is stable, as the
+// manager reads it) goes to an older channel, which turns features off and none on.
+func movesBack(from, to string) bool {
+	rank := func(c string) int { return max(0, slices.Index([]string{"stable", "beta", "dev"}, c)) }
+	return rank(to) < rank(from)
+}
 
 // Channel builds features.channel (docs/architecture/feature-channels.md, "Where people choose"): the channel in
 // effect, which set moves to "stable" or "beta" (dev is chosen in Labs). labs reaches the owner's Labs choices, view
@@ -23,7 +33,7 @@ const FeatureChannelKey = "features.channel"
 func (c LabCatalog[P, C]) Channel(labs func(*P) *assistantwire.UILabs, view func(P, assistantwire.UILabs, bool) assistantwire.FeatureChannels,
 	move func(*P, assistantwire.UILabs, string), health func() bool) Lab[P, C] {
 	title := labSettingTitle(FeatureChannelKey)
-	offered := `"` + strings.Join(featurechanneladapt.ToolChannels(), `" or "`) + `"`
+	offered := `"` + strings.Join(toolChannels(), `" or "`) + `"`
 	now := func(v P) assistantwire.FeatureChannels { return view(v, *labs(&v), health()) }
 	current := func(v P) json.RawMessage { return SettingJSON(now(v).FeatureChannel) }
 	info := func(v P) string {
@@ -44,7 +54,7 @@ func (c LabCatalog[P, C]) Channel(labs func(*P) *assistantwire.UILabs, view func
 		},
 		set: func(ctx context.Context, raw json.RawMessage) (C, error) {
 			var next string
-			if err := json.Unmarshal(raw, &next); err != nil || !slices.Contains(featurechanneladapt.ToolChannels(), next) {
+			if err := json.Unmarshal(raw, &next); err != nil || !slices.Contains(toolChannels(), next) {
 				var zero C
 				return zero, fmt.Errorf("value must be %s; In development is chosen in Labs, on a device where Developing Persona is on", offered)
 			}
@@ -55,7 +65,7 @@ func (c LabCatalog[P, C]) Channel(labs func(*P) *assistantwire.UILabs, view func
 			}
 			before := now(v)
 			change := newLabChange(FeatureChannelKey, current, v, next, func(p *P) { move(p, *labs(p), next) },
-				before.FeatureChannel, next, featurechanneladapt.MovesBack(before.FeatureChannel, next), title)
+				before.FeatureChannel, next, movesBack(before.FeatureChannel, next), title)
 			change.label = channelLabel
 			change.note = channelNote(before, next)
 			return c.prepare(change)

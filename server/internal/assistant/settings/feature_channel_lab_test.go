@@ -19,9 +19,25 @@ func TestEveryChannelFeatureHasACardTitle(t *testing.T) {
 			t.Errorf("no card title for %s", d.Feature)
 		}
 	}
-	for _, c := range append(featurechanneladapt.ToolChannels(), view.FeatureChannel) {
+	for _, c := range append(toolChannels(), view.FeatureChannel) {
 		if !i18n.Has("assistant-settings_tool.features_channel_" + c) {
 			t.Errorf("no name for channel %s", c)
+		}
+	}
+}
+
+// The tool offers stable and beta, and only a move to an older channel goes back.
+func TestTheToolMovesBetweenStableAndBeta(t *testing.T) {
+	if got := toolChannels(); len(got) != 2 || got[0] != "stable" || got[1] != "beta" {
+		t.Fatalf("toolChannels() = %v", got)
+	}
+	for _, tc := range []struct {
+		from, to string
+		back     bool
+	}{{"beta", "stable", true}, {"dev", "beta", true}, {"", "beta", false}, {"stable", "beta", false}, {"beta", "beta", false},
+		{"future", "beta", false}, {"beta", "future", true}} {
+		if got := movesBack(tc.from, tc.to); got != tc.back {
+			t.Errorf("movesBack(%q, %q) = %v, want %v", tc.from, tc.to, got, tc.back)
 		}
 	}
 }

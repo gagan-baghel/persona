@@ -393,7 +393,11 @@ func requireLabApproval(t *testing.T, s *assistant.Service, hub *labsTestHub, ke
 // A newer feature channel always asks in person, its card naming what it turns on; moving back follows the
 // owner's switch, and the tool never sets In development.
 func TestFeatureChannelAsksBeforeANewerChannel(t *testing.T) {
-	s, hub, _ := newLabsService(t, true)
+	s, hub, st := newLabsService(t, false)
+	seedGuidedOwner(t, st, "conv1")
+	if w := labsProfileRequest(t, s, http.MethodPut, assistantwire.AssistantID, "full", `{"auto_approve_reversible_settings":true}`); w.Code != http.StatusOK {
+		t.Fatalf("enable reversible settings: %s", w.Body)
+	}
 	card := requireLabApproval(t, s, hub, settings.FeatureChannelKey, `"beta"`, true)
 	if card.DecisionClass != proto.DecisionInPerson {
 		t.Fatalf("a newer channel's confirmation class = %s", card.DecisionClass)

@@ -1,25 +1,6 @@
 package featurechanneladapt
 
-import (
-	"slices"
-	"testing"
-)
-
-// The settings tool offers stable and beta, and only a move to an older channel goes back.
-func TestTheToolMovesBetweenStableAndBeta(t *testing.T) {
-	if got := ToolChannels(); !slices.Equal(got, []string{"stable", "beta"}) {
-		t.Fatalf("ToolChannels() = %v", got)
-	}
-	for _, tc := range []struct {
-		from, to string
-		back     bool
-	}{{"beta", "stable", true}, {"dev", "beta", true}, {"", "beta", false}, {"stable", "beta", false}, {"beta", "beta", false},
-		{"future", "beta", false}, {"beta", "future", true}} {
-		if got := MovesBack(tc.from, tc.to); got != tc.back {
-			t.Errorf("MovesBack(%q, %q) = %v, want %v", tc.from, tc.to, got, tc.back)
-		}
-	}
-}
+import "testing"
 
 // Moving a record's channel is the PUT's edit: the channel changes, a choice stays, and the view follows.
 func TestMoveToChannelEditsAsAPutDoes(t *testing.T) {
