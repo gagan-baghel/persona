@@ -87,6 +87,11 @@ def manager_fields(doc):
             and "lock" not in f]
 
 
+def locked_features(doc):
+    """The id of every live feature manager.json or the environment may lock, in the yaml's order."""
+    return [f["id"] for f in doc["features"] if f["stage"] != "removed" and "lock" in f]
+
+
 def channel_joined(doc):
     """The id of every live feature with channel_since, in the yaml's order."""
     return [f["id"] for f in doc["features"] if f["stage"] != "removed" and "channel_since" in f]
@@ -147,6 +152,12 @@ def render_fields(doc):
             "func modelCallers() []featurechannel.Feature {"]
     callers = [f"\t\tfeaturechannel.Feature{camel(fid)}()," for fid in model_callers(doc)]
     out += ["\treturn []featurechannel.Feature{", *callers, "\t}"] if callers else ["\treturn []featurechannel.Feature{}"]
+    out += ["}", "",
+            comment("lockedFeatures is every feature manager.json or the environment may lock: Channels lists one "
+                    "once its caller adds the lock (Record.WithLock)."),
+            "func lockedFeatures() []featurechannel.Feature {"]
+    locked = [f"\t\tfeaturechannel.Feature{camel(fid)}()," for fid in locked_features(doc)]
+    out += ["\treturn []featurechannel.Feature{", *locked, "\t}"] if locked else ["\treturn []featurechannel.Feature{}"]
     out += ["}", "",
             comment("channelJoined is every feature the channel began to decide after it existed (channel_since): Channels "
                     "lists it, and a manager already on a channel that turns one on keeps its previous behavior "

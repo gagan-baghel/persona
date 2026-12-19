@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"errors"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -406,7 +406,7 @@ func (s *Service) recallExtensionMemoryFor(ctx context.Context, session string, 
 	}
 	candidates := memoryapp.RecallCandidates(b.Entries, a.Entries)
 	picked := q.InSpace(f.Space, f.SpaceKnown, candidates).Select(
-		memrecall.RecallSNREnabled(os.Getenv), candidates, projectSlug, projectName,
+		settings.RecallSNROn(), candidates, projectSlug, projectName,
 		&s.live.turnRecall, session, memoryRecallMax, normalizeMemoryLine,
 	)
 	var out []recalledMemory

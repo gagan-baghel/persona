@@ -345,6 +345,12 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("func channelJoined() []featurechannel.Feature {\n\treturn []featurechannel.Feature{}\n}",
                       generator.render_fields(_doc(_beta("plain"))))
 
+    def test_locked_features_are_listed_apart(self):
+        doc = _doc(_beta("plain"), _dev("locked"), _removed())
+        self.assertEqual(generator.locked_features(doc), ["locked"])
+        self.assertIn("func lockedFeatures() []featurechannel.Feature {\n\treturn []featurechannel.Feature{\n"
+                      "\t\tfeaturechannel.FeatureLocked(),\n\t}\n}", generator.render_fields(doc))
+
     def test_channel_since_is_a_date_on_a_manager_feature(self):
         good = _doc(_beta("joined", channel_since=datetime.date(2026, 12, 20)))
         self.assertEqual(registry.validate(good), [])

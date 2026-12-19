@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel/featurechanneladapt"
+	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -157,6 +159,31 @@ func TestToolSurfaceChannelDefault(t *testing.T) {
 	for _, d := range view.Features {
 		if d.Feature == "sota_tool_surface" && (!d.Effective || d.Source != "lock") {
 			t.Errorf("with the file compact over a saved legacy: %+v", d)
+		}
+	}
+}
+
+// memrecall_snr follows PERSONA_MEMRECALL_SNR exactly as memrecall reads it, unset being off, through the registry's
+// lock; attention_decay follows what manager.json says (#35758).
+func TestServerLocksFollowTheFileAndTheEnvironment(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "0": false, "off": false, "1": true, "on": true, "YES": true} {
+		t.Setenv(memrecall.EnvRecallSNR, value)
+		if got := RecallSNROn(); got != want || got != memrecall.RecallSNREnabled(os.Getenv) {
+			t.Errorf("%q: %v, want %v", value, got, want)
+		}
+	}
+	t.Setenv(memrecall.EnvRecallSNR, "")
+	view := featurechanneladapt.Channels(assistantwire.UILabs{}, ServerLocks(featurechanneladapt.Record{FeatureChannel: "dev"}, true), true)
+	for _, d := range view.Features {
+		switch d.Feature {
+		case "attention_decay":
+			if !d.Effective || d.Source != "lock" {
+				t.Errorf("attention_decay with the file on: %+v", d)
+			}
+		case "memrecall_snr":
+			if d.Effective || d.Source != "lock" {
+				t.Errorf("memrecall_snr unset on dev: %+v", d)
+			}
 		}
 	}
 }

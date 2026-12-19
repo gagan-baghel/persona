@@ -83,6 +83,16 @@ func modelCallers() []featurechannel.Feature {
 	}
 }
 
+// lockedFeatures is every feature manager.json or the environment may lock: Channels lists one once its caller adds
+// the lock (Record.WithLock).
+func lockedFeatures() []featurechannel.Feature {
+	return []featurechannel.Feature{
+		featurechannel.FeatureSotaToolSurface(),
+		featurechannel.FeatureAttentionDecay(),
+		featurechannel.FeatureMemrecallSNR(),
+	}
+}
+
 // channelJoined is every feature the channel began to decide after it existed (channel_since): Channels lists it,
 // and a manager already on a channel that turns one on keeps its previous behavior (SeeStages).
 func channelJoined() []featurechannel.Feature {

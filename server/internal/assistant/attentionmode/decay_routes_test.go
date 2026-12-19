@@ -251,3 +251,28 @@ func TestAttentionDecayRoutesValidate(t *testing.T) {
 		t.Fatalf("invalid requests wrote manager.json: %v", err)
 	}
 }
+
+// DecayOn reads manager.json's assistant.attention_decay as the policy does, and only reads it: off with no file or no
+// key, on only when the file turns it on (#35758).
+func TestDecayOnReadsTheFileOnly(t *testing.T) {
+	c, _ := newMode(t, &platformtest.MemStore{}, time.Now)
+	config := filepath.Join(t.TempDir(), "manager.json")
+	c.clock.mu.Lock()
+	c.clock.decayConfig = config
+	c.clock.mu.Unlock()
+	if c.DecayOn() {
+		t.Fatal("on with no file")
+	}
+	for doc, want := range map[string]bool{`{"assistant":{}}`: false, `{"assistant":{"attention_decay":false}}`: false,
+		`{"assistant":{"attention_decay":true}}`: true} {
+		if err := os.WriteFile(config, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.DecayOn(); got != want {
+			t.Errorf("%s: %v, want %v", doc, got, want)
+		}
+		if after, _ := os.ReadFile(config); string(after) != doc {
+			t.Errorf("DecayOn wrote %s", after)
+		}
+	}
+}

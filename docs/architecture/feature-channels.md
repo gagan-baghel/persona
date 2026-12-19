@@ -17,8 +17,8 @@ feature still exists and wins over the channel.
 | Keeping the previous behavior when a `replaces` feature reaches `stable` | In place |
 | Labs on the web | In place |
 | Labs on the iPhone, Persona's settings tool | Not yet |
-| `memory_dreaming` and `sota_tool_surface`, which `manager.json` still defaults or locks (#35758) | In place |
-| `attention_decay` and `memrecall_snr`, which `manager.json` or the environment decide alone, those kept under their own settings key (`stored: {setting: …}`), and those stored only in a browser | Not yet. They behave as before |
+| Features `manager.json` or the environment default or lock (`memory_dreaming`, `sota_tool_surface`, `attention_decay`, `memrecall_snr`, #35758) | In place. `attention_decay` and `memrecall_snr` are locked to the file's or the environment's value, unset being off, so they behave as before |
+| Features kept under their own settings key (`stored: {setting: …}`), and those stored only in a browser | Not yet. They behave as before |
 
 A manager stays on `stable` until someone chooses another channel in Labs on the web or through the API. Each later
 change says which part of this page it puts in place.
@@ -122,7 +122,7 @@ This window controls **where the entry is shown and nothing else**:
 | Field | Meaning |
 | --- | --- |
 | `feature_channel` | The channel in effect: `stable`, `beta` or `dev`. A stored channel this version does not know reads as `stable` |
-| `features` | Each feature the manager decides, in the registry's order: `id`, `stage`, `effective`, `source`, the rule that decided it (`lock`, `dependency`, `override`, `file_default`, `kept_previous` or `channel`), `cost`: `model` when turning it on makes model calls (`cost: model` in the registry), else `none`, and optionally `display_placement` (`labs` or `advanced`) and `settings_target` when the entry declares `labs_window`. A device feature stops at the channel. Removed features, those `manager.json` or the environment still decide alone, those their own settings key decides, and those needing a module the manager does not run are not listed |
+| `features` | Each feature the manager decides, in the registry's order: `id`, `stage`, `effective`, `source`, the rule that decided it (`lock`, `dependency`, `override`, `file_default`, `kept_previous` or `channel`), `cost`: `model` when turning it on makes model calls (`cost: model` in the registry), else `none`, and optionally `display_placement` (`labs` or `advanced`) and `settings_target` when the entry declares `labs_window`. A device feature stops at the channel. A feature `manager.json` or the environment locks is listed with its lock. Removed features, those their own settings key decides, and those needing a module the manager does not run are not listed |
 | `feature_channel_changes` | For each other channel, `on` and `off`: the features moving there would turn on and off |
 
 A full-role `PUT /api/v1/assistant` that names its manager may send:

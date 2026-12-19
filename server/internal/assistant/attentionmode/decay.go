@@ -229,3 +229,11 @@ func writeDecayError(w http.ResponseWriter, err error) {
 	}
 	attentionErr(w, http.StatusServiceUnavailable, "store")
 }
+
+// DecayOn says whether manager.json's assistant.attention_decay turns outcome recording on, read the way the policy
+// reads it (attentiondecay.Enabled) and only read: the feature channel shows it as the feature's lock (#35758). A
+// file it cannot read is off.
+func (c *Component) DecayOn() bool {
+	on, err := attentiondecay.Enabled(c.decayConfigFile())
+	return err == nil && on
+}

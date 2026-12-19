@@ -11,9 +11,9 @@ import (
 // Channels is what GET /api/v1/assistant says about the feature channel of a manager whose owner chose labs and r,
 // health saying whether it runs the Health module. It lists the features the manager decides: those whose choice is a
 // manager setting, those the channel began to decide alongside manager.json (channel_since, with what the caller added to
-// r), and those scoped to a device, up to the channel. Removed features, those manager.json or the environment still
-// decide alone, those still decided under their own settings key, and those needing a module the manager does not run
-// are not listed. Display windows are projected for the current UTC calendar day; tests and other
+// r), those manager.json or the environment lock once the caller adds the lock, and those scoped to a device, up to
+// the channel. Removed features, those still decided under their own settings key, and those needing a module the
+// manager does not run are not listed. Display windows are projected for the current UTC calendar day; tests and other
 // in-package callers that need a fixed day use channelsAt.
 func Channels(labs assistantwire.UILabs, r Record, health bool) assistantwire.FeatureChannels {
 	return channelsAt(time.Now().UTC(), labs, r, health)
@@ -28,7 +28,7 @@ func channelsAt(now time.Time, labs assistantwire.UILabs, r Record, health bool)
 		modules = append(modules, featurechannel.ModuleHealth())
 	}
 	decide := func(c featurechannel.Channel) []assistantwire.FeatureDecision {
-		listed := decisions{modules: modules, today: now}
+		listed := decisions{modules: modules, today: now, outside: r.outside}
 		FromSettings(c, labs, r, modules...).Accept(&listed)
 		return listed.out
 	}
@@ -87,12 +87,13 @@ func listed(f featurechannel.Feature) bool {
 type decisions struct {
 	modules []featurechannel.Module
 	today   time.Time
+	outside outside
 	out     []assistantwire.FeatureDecision
 }
 
 func (d *decisions) VisitFeature(f featurechannel.Feature, stage featurechannel.Stage, on featurechannel.Toggle,
 	from featurechannel.Source) {
-	if !listed(f) || !runs(f, d.modules) {
+	if !(listed(f) || slices.Contains(lockedFeatures(), f) && d.outside.decides(f)) || !runs(f, d.modules) {
 		return
 	}
 	var s stageWire

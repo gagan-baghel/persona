@@ -122,3 +122,28 @@ func TestAChannelMoveEndsWhatItChooses(t *testing.T) {
 		}
 	}
 }
+
+// attention_decay and memrecall_snr are decided by their lock alone, on every channel: listed once the caller adds it,
+// off where it says off (unset included) even on dev, so nothing changes (#35758).
+func TestLockedFeaturesFollowTheirLockOnEveryChannel(t *testing.T) {
+	for _, id := range []string{"attention_decay", "memrecall_snr"} {
+		for _, d := range Channels(assistantwire.UILabs{}, Record{FeatureChannel: "dev"}, true).Features {
+			if d.Feature == id {
+				t.Errorf("%s listed without its lock", id)
+			}
+		}
+	}
+	decay, snr := featurechannel.FeatureAttentionDecay(), featurechannel.FeatureMemrecallSNR()
+	for _, channel := range []string{"stable", "beta", "dev"} {
+		off := Record{}.WithLock(decay, false).WithLock(snr, false)
+		onBoth := Record{}.WithLock(decay, true).WithLock(snr, true)
+		for _, id := range []string{"attention_decay", "memrecall_snr"} {
+			if got, source := on(t, channel, off, id); got || source != "lock" {
+				t.Errorf("%s on %s locked off: %v by %s", id, channel, got, source)
+			}
+			if got, source := on(t, channel, onBoth, id); !got || source != "lock" {
+				t.Errorf("%s on %s locked on: %v by %s", id, channel, got, source)
+			}
+		}
+	}
+}
