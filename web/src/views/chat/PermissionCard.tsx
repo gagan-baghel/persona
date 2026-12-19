@@ -28,9 +28,10 @@ import { CommandInputCard } from "./CommandInputCard";
 import { RowConfirm } from "../settings/SettingsParts";
 import { Card, permissionFrom, resolve, useCardKeys } from "./Interactions";
 import { CardDetails, CardFold, CardText, WholeText } from "./CardDetails";
-import { SettingsApprovalDiff, settingsApprovalDiff } from "./SettingsApprovalDiff";
+import { SettingsApprovalDiff, SettingsChangeApprovalList, settingsApprovalDiff, type SettingsChangeSelection } from "./SettingsApprovalDiff";
 import { useOutboundToneAdapt } from "./outbound-sender";
 import { usePermissionSender } from "./permission-sender";
+import { selectableSettingChanges } from "../../lib/setting-changes";
 import { permissionActionKeys } from "./permission-action-keys";
 import { usePermissionText } from "./permission-text";
 import { useApprovalExplanation } from "./approval-explanation";
@@ -55,6 +56,10 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   const autoPick = useRef<AutoAllowOption | null>(null);
   const [ackHardBlocks, setAckHardBlocks] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
+  const settingChanges = useMemo(() => selectableSettingChanges(ix), [ix]);
+  const allChangeIds = useMemo(() => settingChanges?.map((change) => change.changeId) ?? [], [settingChanges]);
+  const [uncheckedChangeIds, setUncheckedChangeIds] = useState<Set<string>>(() => new Set());
+  const changeIdKey = allChangeIds.join("\u0000");
   const fieldIme = useComposition();
   const fieldInputs = useRef(new Map<string, HTMLInputElement>());
   useLayoutEffect(() => {
@@ -63,6 +68,21 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
     setAckHardBlocks(false);
     return () => { for (const input of inputs.values()) input.value = ""; };
   }, [ix.id, ix.created_at]);
+  useLayoutEffect(() => {
+    setUncheckedChangeIds(new Set());
+  }, [ix.id, ix.created_at, changeIdKey]);
+  const selectedChangeIds = allChangeIds.filter((id) => !uncheckedChangeIds.has(id));
+  const toggleChange = (changeId: string, selected: boolean) => {
+    setUncheckedChangeIds((current) => {
+      const next = new Set(current);
+      if (selected) next.delete(changeId);
+      else next.add(changeId);
+      return next;
+    });
+  };
+  const toggleAllChanges = (selected: boolean) => {
+    setUncheckedChangeIds(selected ? new Set() : new Set(allChangeIds));
+  };
   const question = useDecisionEditor(ix.created_at ?? "");
   const questionOpen = Boolean(ix.can_clarify && question.value.open);
   const closeQuestion = () => question.change();
@@ -127,7 +147,9 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
     disabled: anyBusy || confirming,
   });
   const hardBlockSatisfied = !hasHardBlocks || editable.changed || ackHardBlocks;
-  const canAllow = hardBlockSatisfied && editable.canAllow && sender.canAllow && !tone.converting && !(ix.fields ?? []).some((field) => !field.optional && !(values[field.key] ?? "").trim());
+  const canAllow = hardBlockSatisfied && editable.canAllow && sender.canAllow && !tone.converting &&
+    !(ix.fields ?? []).some((field) => !field.optional && !(values[field.key] ?? "").trim()) &&
+    (!settingChanges || selectedChangeIds.length > 0);
   const { cancel: cancelReview } = review;
   useEffect(() => {
     if (confirming && !canAllow) cancelReview();
@@ -137,10 +159,16 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
     const body = editable.allow();
     const senderBody = sender.payload();
     if (!body || !senderBody) return null;
-    return { ...body, ...senderBody, ...(ix.fields?.length ? { values: Object.fromEntries(ix.fields.map((field) => [field.key, values[field.key] ?? ""])) } : {}) };
+    const resolution: Record<string, unknown> = {
+      ...body,
+      ...senderBody,
+      ...(ix.fields?.length ? { values: Object.fromEntries(ix.fields.map((field) => [field.key, values[field.key] ?? ""])) } : {}),
+    };
+    if (settingChanges) resolution.selected_change_ids = selectedChangeIds;
+    return resolution;
   };
   const replyPhrase = ix.owner_proposal ? ix.owner_approval_phrases?.[0] : undefined;
-  const canReply = Boolean(replyPhrase) && canAllow && (!sender.hasOptions || sender.selectedKey === ix.default_sender);
+  const canReply = Boolean(replyPhrase) && canAllow && !settingChanges && (!sender.hasOptions || sender.selectedKey === ix.default_sender);
   const reply = async () => {
     if (!replyPhrase || !canReply || sending.current) return;
     sending.current = true;
@@ -230,11 +258,11 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   if (gated?.local_files) subtitleParts.push(t("chat-interactions.gated_local_files"));
   if (ix.read_paths_unconfirmed) subtitleParts.push(t("chat-interactions.read_paths_unconfirmed"));
   const dangerousConfirm = isDangerousConfirmImpact(review.impact);
-  const canOfferAlways = !dangerousConfirm && !hasHardBlocks && !ix.fields?.length && !sender.hasOptions && offersAlways(ix) && !editable.changed;
+  const canOfferAlways = !settingChanges && !dangerousConfirm && !hasHardBlocks && !ix.fields?.length && !sender.hasOptions && offersAlways(ix) && !editable.changed;
   // The hub's own choices: offered also for outward actions, since each one is scoped, expires or is revocable, and
   // money, credentials and deletions never get any (server-side).
   const autoOptions = ix.auto_allow_options ?? [];
-  const canOfferAuto = autoOptions.length > 0 && !hasHardBlocks && !ix.fields?.length && !sender.hasOptions && !editable.changed;
+  const canOfferAuto = !settingChanges && autoOptions.length > 0 && !hasHardBlocks && !ix.fields?.length && !sender.hasOptions && !editable.changed;
   const dotTone = impactLine === "local_read" || impactLine === "local_change" && !review.impact ? "needs" : "warm";
   return (
     <Card
@@ -288,7 +316,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
                   {t("chat-interactions.auto_allow")}
                 </Button>
               )}
-              {replyPhrase && (
+              {replyPhrase && !settingChanges && (
                 <Button data-permission-action="reply" tone="secondary" busy={replyBusy} disabled={anyBusy || !canReply} onClick={() => approve(true)} className="rounded-control">
                   {t("chat-interactions.owner_reply", { phrase: replyPhrase })}
                 </Button>
@@ -310,7 +338,20 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
         edited={editable.changed}
         disabled={anyBusy || confirming}
       />
-      <PermissionBody ix={ix} complex={action.complex} sourceLabel={sourceLabel} sourceHref={sourceHref} onOpenSource={onOpenSource} />
+      <PermissionBody
+        ix={ix}
+        complex={action.complex}
+        sourceLabel={sourceLabel}
+        sourceHref={sourceHref}
+        onOpenSource={onOpenSource}
+        changeSelection={settingChanges ? {
+          changes: settingChanges,
+          selectedIds: new Set(selectedChangeIds),
+          disabled: anyBusy || confirming,
+          onToggle: toggleChange,
+          onToggleAll: toggleAllChanges,
+        } : undefined}
+      />
       {sender.renderPicker(tone)}
       {ix.fields?.map((field) => (
         <label key={field.key} className="mt-2 flex flex-col gap-1 text-meta font-medium text-ink">
@@ -390,7 +431,7 @@ function settingsTextChange(ix: Interaction): SettingsTextChange | null {
 }
 
 /** The card's source and original evidence. */
-export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource, complex = approvalAction(ix).complex }: { ix: Interaction; complex?: boolean } & SourceLink) {
+export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource, complex = approvalAction(ix).complex, changeSelection }: { ix: Interaction; complex?: boolean; changeSelection?: SettingsChangeSelection } & SourceLink) {
   // a subagent's call (Claude Code sends its parent's session with agent_id and agent_type): say which one asks
   // (#4376); the main session's own cards (agent_type alone, as `claude --agent x` sets it, or "main") say nothing
   const from = sourceLabel ?? permissionFrom(ix);
@@ -420,7 +461,7 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource, comp
       <MessagePreviewBlock ix={ix} />
       {ix.gated_command || (ix.tool_name !== "persona_settings" && ix.tool_input && Object.keys(ix.tool_input).length > 0)
         ? <ApprovalDetails ix={ix} complex={complex} />
-        : <ToolPermissionDetails ix={ix} />}
+        : <ToolPermissionDetails ix={ix} changeSelection={changeSelection} />}
     </div>
   );
 }
@@ -658,12 +699,12 @@ function ApprovalCommandPreview({ commandText }: { commandText: string }) {
 const COMMAND_WELL = "rounded-control bg-inset px-2.5 py-2 font-mono text-label leading-relaxed whitespace-pre-wrap break-words text-ink-2 shadow-hairline";
 
 /** Regular tools keep their field-by-field preview; their raw parameters are the Original under Details. */
-function ToolPermissionDetails({ ix }: { ix: Interaction }) {
+function ToolPermissionDetails({ ix, changeSelection }: { ix: Interaction; changeSelection?: SettingsChangeSelection }) {
   const input = ix.tool_input ?? {};
   const hasInput = Object.keys(input).length > 0;
   const detail = permissionDetail(ix.tool_name, input);
   const approvalDiff = settingsApprovalDiff(ix);
-  const settingsChange = approvalDiff ? null : settingsTextChange(ix);
+  const settingsChange = approvalDiff || changeSelection ? null : settingsTextChange(ix);
   const settingsDiffs = useMemo(
     () => (settingsChange ? [lineDiff(settingsChange.before, settingsChange.after)] : null),
     [settingsChange?.before, settingsChange?.after],
@@ -673,8 +714,8 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
   const summary = summaryForPermissionBody(ix);
   const extra = detail ? summaryExtra(summary, detail.fields) : "";
   const extraShown = extra && extra !== detail?.note && extra !== reason && !detail?.fields.some((f) => f.value === extra);
-  const lead = detail || approvalDiff || settingsChange ? undefined : summary?.trim();
-  const hasPreview = Boolean(detail || approvalDiff || settingsChange || lead);
+  const lead = detail || approvalDiff || settingsChange || changeSelection ? undefined : summary?.trim();
+  const hasPreview = Boolean(detail || approvalDiff || settingsChange || changeSelection || lead);
   const look = ix.format === "markdown" ? "markdown" : "text";
   const outward = ix.outward_write === true;
   const title = detailsTitle(ix);
@@ -685,10 +726,12 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
   const inputText = hasInput ? JSON.stringify(originalInput, null, 2) : "";
   // the card's Details hold the whole lead with the raw input: the lead offers none of its own then
   const leadInDetails = Boolean(lead) && (hasInput || look === "markdown");
-  const structuredPreview = approvalDiff && <SettingsApprovalDiff diff={approvalDiff} />;
+  const structuredPreview = approvalDiff ? <SettingsApprovalDiff diff={approvalDiff} /> : null;
+  const foldedStructuredPreview = structuredPreview && !changeSelection;
   return (
     <>
       {reason && <p className="text-meta leading-relaxed whitespace-pre-wrap text-ink-2">{reason}</p>}
+      {changeSelection && <SettingsChangeApprovalList selection={changeSelection} />}
       {detail?.note && <p className="text-meta leading-relaxed whitespace-pre-wrap text-ink">{detail.note}</p>}
       {detail?.fields.map((f) => (
         <div key={f.label}>
@@ -696,14 +739,14 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
           <CardText id={`${ix.id}:field:${f.label}`} title={title} text={f.value} look="code" lines={4} />
         </div>
       ))}
-      {structuredPreview && (
+      {foldedStructuredPreview && (
         <CardFold id={`${ix.id}:structured-settings`} title={title} always whole={
           <>
-            {structuredPreview}
+            {foldedStructuredPreview}
             <Original text={inputText} testId="permission-input-original" />
           </>
         }>
-          {structuredPreview}
+          {foldedStructuredPreview}
         </CardFold>
       )}
       {settingsChange && settingsDiffs && (
@@ -750,8 +793,9 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
       {/* nothing else says what it asks: its parameters, a few lines of them */}
       {!hasPreview && hasInput && <CardText id={`${ix.id}:input`} title={title} text={inputText} look="code" lines={4} data-permission-input="" />}
       {/* the raw parameters (and a Markdown text's source) under Details, where there is something to say beside them */}
-      {hasPreview && !approvalDiff && !settingsChange && (hasInput || (lead && look === "markdown")) && (
+      {hasPreview && (!approvalDiff || changeSelection) && !settingsChange && (hasInput || (lead && look === "markdown")) && (
         <CardDetails id={`${ix.id}:details`} title={title} testId="permission-details-toggle">
+          {changeSelection && structuredPreview}
           {lead && <WholeText text={lead} look={look} outward={outward} />}
           {hasInput && <Original text={inputText} testId="permission-input-original" />}
           {lead && look === "markdown" && <Original text={lead} testId="permission-lead-original" />}

@@ -6,6 +6,7 @@ import { fields, type Field } from "./elicitation";
 import { optionDisplay, pickedOption } from "./tool-detail";
 import type { Interaction, Question } from "./types";
 
+/** Settings approvals additionally send selected_change_ids: string[]; other card kinds never add it. */
 export type Resolution = Record<string, unknown>;
 
 /** The hub's answer to POST /interactions/{id}/resolve: {ok}, or {ok, already, status, resolution} for a card that

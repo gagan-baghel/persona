@@ -9,6 +9,7 @@ import { fields } from "./elicitation";
 import { interactionCanAnswer } from "./format";
 import { apiOp } from "./ops";
 import { endInteraction, markCardAnswerQueued, getSession, keepDelegated, useStore } from "./store";
+import { withDefaultSelectedChanges } from "./setting-changes";
 import { isSecretHandoff, isSecretRun, secretRunInput } from "./tool-detail";
 import { isSessionReview } from "./types";
 import { supervisorHeld } from "./supervisor-held";
@@ -119,13 +120,14 @@ export function answerCard(ix: Interaction, body: Resolution, from: AnswerFrom =
   if (handoff && !from.handoffCard) return Promise.resolve({ ok: false, error: t("chat-interactions.secret_handoff_card_only") });
   const env = isSecretRun(ix) && secretRunInput(ix.tool_input).delivery === "env" && body.allow === true;
   if (env && !from.handoffCard) return Promise.resolve({ ok: false, error: t("chat-interactions.secret_run_card_only") });
+  const answer = withDefaultSelectedChanges(ix, body);
   const key = pendingKey(ix);
   const cur = pending.get(key);
-  if (cur) return sameAnswer(cur.body, body) ? cur.done : Promise.resolve({ ok: false, error: t("chat-interactions.answer_pending") });
+  if (cur) return sameAnswer(cur.body, answer) ? cur.done : Promise.resolve({ ok: false, error: t("chat-interactions.answer_pending") });
   const entry: Pending = {
-    body,
-    shown: redacted(ix, body),
-    done: send(ix, body, handoff ? HANDOFF_HEADERS : env ? ENV_HEADERS : undefined).finally(() => {
+    body: answer,
+    shown: redacted(ix, answer),
+    done: send(ix, answer, handoff ? HANDOFF_HEADERS : env ? ENV_HEADERS : undefined).finally(() => {
       if (pending.get(key) !== entry) return;
       pending.delete(key);
       changed();

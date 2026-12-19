@@ -14,6 +14,7 @@ import { PageBoundary } from "../PageBoundary";
 import { LocalApprovalSettings } from "../settings/LocalApprovalSettings";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { SafetyApprovalsSettings } from "../settings/SafetyApprovalsSettings";
+import { SettingChangesPanel } from "../settings/SettingChangesPanel";
 import { Group, Row, settingsFieldClass, Switch } from "../settings/SettingsParts";
 
 const OutboundMessages = lazyPage(() => import("../settings/OutboundMessages").then((m) => m.OutboundMessages));
@@ -311,6 +312,9 @@ function PermissionsPageInner({ manager }: { manager: string }) {
           </>
         )}
       </Group>
+
+      {/* Setting-change ledger and single-item revert, on the existing permissions page. */}
+      <SettingChangesPanel manager={manager} />
 
       {/* 3. Device-local outward action confirmation */}
       <LocalApprovalSettings />

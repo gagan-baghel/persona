@@ -1,5 +1,7 @@
+import { t } from "../../i18n";
+import { settingValueText, type ApprovalSettingChange } from "../../lib/setting-changes";
 import type { Interaction } from "../../lib/types";
-import { cx } from "../../ui/atoms";
+import { cx, Pill } from "../../ui/atoms";
 import { DisclosureSection } from "../../ui/DisclosureSection";
 
 type CandidateChange = "added" | "removed" | "unchanged" | "moved";
@@ -149,5 +151,112 @@ export function SettingsApprovalDiff({ diff }: { diff: SettingsDiff }) {
       ))}
       {diff.context && <p className="whitespace-pre-wrap text-label text-ink-2 [overflow-wrap:anywhere]">{diff.context}</p>}
     </div>
+  );
+}
+
+
+/** Controlled checkboxes for the individually addressable entries of a new settings card. Selection state lives in
+ *  PermissionCard so the resolution and every rendered copy of the list share it. */
+export interface SettingsChangeSelection {
+  changes: ApprovalSettingChange[];
+  selectedIds: ReadonlySet<string>;
+  disabled?: boolean;
+  onToggle: (changeId: string, selected: boolean) => void;
+  onToggleAll: (selected: boolean) => void;
+}
+
+export function SettingsChangeApprovalList({ selection }: { selection: SettingsChangeSelection }) {
+  const { changes, selectedIds, disabled, onToggle, onToggleAll } = selection;
+  const selected = changes.filter((change) => selectedIds.has(change.changeId)).length;
+  const total = changes.length;
+  const allSelected = selected === total;
+  const someSelected = selected > 0 && !allSelected;
+  const selectAllRef = (input: HTMLInputElement | null) => {
+    if (input) input.indeterminate = someSelected;
+  };
+  return (
+    <section
+      className="my-2 flex min-w-0 flex-col gap-2 rounded-control bg-inset px-2.5 py-2 shadow-hairline"
+      aria-label={t("assistant-changes.approval_label")}
+      data-settings-change-list=""
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <label className="flex cursor-pointer items-center gap-1.5 text-label font-medium text-ink-2">
+          <input
+            ref={selectAllRef}
+            type="checkbox"
+            className="shrink-0 accent-[var(--accent)]"
+            checked={allSelected}
+            disabled={disabled}
+            onChange={(event) => onToggleAll(event.target.checked)}
+          />
+          {t(allSelected ? "assistant-changes.deselect_all" : "assistant-changes.select_all")}
+        </label>
+        <span className="text-submeta text-ink-3">
+          {t("assistant-changes.selected_count", { selected, total })}
+        </span>
+      </div>
+      <p className="text-submeta leading-relaxed text-ink-3">{t("assistant-changes.approval_hint")}</p>
+      {selected === 0 && (
+        <p role="status" className="text-label text-orange">{t("assistant-changes.select_none")}</p>
+      )}
+      <ul className="m-0 list-none divide-y divide-line p-0">
+        {changes.map((change, index) => {
+          const checked = selectedIds.has(change.changeId);
+          const title = change.title || change.key || t("assistant-changes.untitled");
+          const showKey = Boolean(change.key) && change.key !== title;
+          const hasValues = change.before !== undefined || change.after !== undefined;
+          return (
+            <li
+              key={`${change.changeId}:${index}`}
+              className="py-2 first:pt-1 last:pb-0"
+              data-settings-change-option=""
+              data-change-id={change.changeId}
+            >
+              <label className="flex cursor-pointer items-start gap-2">
+                <input
+                  type="checkbox"
+                  className="mt-1 shrink-0 accent-[var(--accent)]"
+                  checked={checked}
+                  disabled={disabled}
+                  onChange={(event) => onToggle(change.changeId, event.target.checked)}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span className="min-w-0 break-words text-meta font-medium text-ink">{title}</span>
+                    {change.scope && (
+                      <Pill tone="outline" size="sm" wrap>
+                        <span className="sr-only">{t("assistant-changes.scope")}: </span>
+                        {change.scope}
+                      </Pill>
+                    )}
+                    {change.sensitive && <Pill tone="orange" size="sm">{t("assistant-changes.sensitive")}</Pill>}
+                    {change.revertible === false && (
+                      <Pill tone="outline" size="sm">{t("assistant-changes.not_revertible")}</Pill>
+                    )}
+                  </span>
+                  {showKey && <code className="mt-0.5 block break-all text-submeta text-ink-3">{change.key}</code>}
+                  {change.sensitive ? (
+                    <span className="mt-1 block text-label text-ink-3">{t("assistant-changes.values_redacted")}</span>
+                  ) : hasValues ? (
+                    <span className="mt-1 grid min-w-0 gap-1 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-center">
+                      <span className="min-w-0 break-words text-label text-ink-2">
+                        <span className="me-1 text-submeta text-ink-3">{t("assistant-changes.before")}</span>
+                        <span className="line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{settingValueText(change.before) || t("assistant-changes.empty_value")}</span>
+                      </span>
+                      <span aria-hidden="true" className="hidden text-ink-3 sm:inline">→</span>
+                      <span className="min-w-0 break-words text-label text-ink-2">
+                        <span className="me-1 text-submeta text-ink-3">{t("assistant-changes.after")}</span>
+                        <span className="line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{settingValueText(change.after) || t("assistant-changes.empty_value")}</span>
+                      </span>
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
