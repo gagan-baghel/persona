@@ -353,3 +353,5 @@ func takeKey(s, key string) string {
 	}
 	return s
 }
+
+const _ = "未本地化中文字符串测试"
