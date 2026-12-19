@@ -880,7 +880,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 // id (Claude's desktop app, an external or a runtime's launcher, a node before nodeproto.StartSessionID): larkxdm KeepStart.
 func (s *Service) startRuns(ctx context.Context, machine, launcher string) (string, string, bool) {
 	m, _ := s.device(ctx, machine)
-	nodes, announces := s.physicalDevices().(nodeAnnouncer)
+	nodes, announces := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return s.models().LauncherAgent(ctx, machine, launcher), m.Engine, launcher == models.ClaudeDesktopLauncher || proto.IsExternalLauncher(launcher) ||
 		s.models().LauncherRuntimeSource(ctx, machine, launcher) != "" || announces && s.devs.Has(machine) && !nodes.NodeAnnounced(machine, nodeproto.StartSessionID)
 }
