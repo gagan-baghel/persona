@@ -181,6 +181,7 @@ type messageSendDurableMeta struct {
 	DraftRendererVersion  string                              `json:"draft_renderer_version,omitempty"`
 	FrozenEditableText    string                              `json:"frozen_editable_text,omitempty"`
 	FrozenDraftMentions   []connectorwire.OutboundMention     `json:"frozen_draft_mentions,omitempty"`
+	BaselineDraftHash     string                              `json:"baseline_draft_hash,omitempty"`
 	DraftPayloadHash      string                              `json:"draft_payload_hash,omitempty"`
 	ApprovedPayloadHash   string                              `json:"approved_payload_hash,omitempty"`
 	ApprovedOptions       []outboundvoice.FrozenOptionPayload `json:"approved_options,omitempty"`

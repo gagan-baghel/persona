@@ -64,14 +64,13 @@ func TestPersonalTodosModuleSwitch(t *testing.T) {
 			if slices.Contains(patterns, pattern) != enabled {
 				t.Errorf("%s registration: want enabled = %v", pattern, enabled)
 			}
-			want := http.StatusNotFound
-			if enabled {
-				want = http.StatusForbidden
-			}
+			want := map[bool]int{false: http.StatusNotFound, true: http.StatusForbidden}[enabled]
 			path = strings.ReplaceAll(path, "{id}", "todo_example")
 			for _, role := range []string{"answer", roleExtension} {
-				if w := e.doAs(role, method, path, "{}"); w.Code != want {
-					t.Errorf("%s as %s with enabled %v: %d %s, want %d", pattern, role, enabled, w.Code, w.Body, want)
+				// The items read is the one checklist GET opened to a scoped extension; the hub attests todos.read (#34745).
+				expect := map[bool]int{true: http.StatusOK, false: want}[role == roleExtension && enabled && method == http.MethodGet && path == personalItems]
+				if w := e.doAs(role, method, path, "{}"); w.Code != expect {
+					t.Errorf("%s as %s with enabled %v: %d %s, want %d", pattern, role, enabled, w.Code, w.Body, expect)
 				}
 			}
 		}

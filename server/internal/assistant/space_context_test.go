@@ -8,27 +8,47 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofileadapt/spacetest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A track conversation's context (#13499): the time, the track and the owner's language, in each language.
-func TestGoldenSpaceContext(t *testing.T) {
-	now := time.Date(2026, 11, 22, 21, 30, 0, 0, time.UTC)
-	for _, tc := range []struct{ name, language string }{{"zh-Hans", ""}, {"en", "English"}, {"ja", "日本語"}} {
-		c := prompts.SpaceContext{Now: now, Zone: "UTC", Owner: "Example user", Title: "qa-plain", Language: tc.language}
-		golden(t, "space_context."+tc.name, prompts.RenderSpaceContext(c))
-		c.Title, c.Role = "example-space", prompts.SpaceRoleSupervisor
-		golden(t, "space_context.supervisor."+tc.name, prompts.RenderSpaceContext(c))
-		c.Role = prompts.SpaceRoleMember
-		golden(t, "space_context.unassigned."+tc.name, prompts.RenderSpaceContext(c))
-		c.SpaceSupervisorID, c.SpaceSupervisorTitle = "example-lead", "Example supervisor"
-		golden(t, "space_context.member."+tc.name, prompts.RenderSpaceContext(c))
+func TestAnchorTodoSpaceChecksConversationSources(t *testing.T) {
+	s := newTestService(t, newFakeHub())
+	s.convSpaces.learnLocked("a", "space-a")
+	s.convSpaces.learnLocked("b", "space-b")
+	check := func(id string, todo Todo, want string, wantOK bool) {
+		t.Helper()
+		putTodo(s, todo)
+		if got, ok := s.anchorTodoSpace(context.Background(), id); got != want || ok != wantOK {
+			t.Errorf("%s: got %q,%v want %q,%v", id, got, ok, want, wantOK)
+		}
 	}
-	golden(t, "space_context.health", prompts.RenderSpaceContext(prompts.SpaceContext{Now: now, Zone: "UTC", Health: true}))
+	check("t1", Todo{ID: "t1", ConversationID: "a", Origin: "a", Supervision: &Supervision{Supervisor: "a"}, Spaces: []TodoSpace{{Space: "space-b"}}}, "space-a", true)
+	check("t2", Todo{ID: "t2", ConversationID: "a", Origin: "b"}, "", false)
+	check("t3", Todo{ID: "t3", Supervision: &Supervision{Supervisor: "a"}}, "space-a", true)
+	check("t4", Todo{ID: "t4", ConversationID: "a", Supervision: &Supervision{Supervisor: "b"}}, "", false)
+	check("t5", Todo{ID: "t5", Origin: "missing"}, "", false)
+}
+
+func TestContextInjectsAnchorOnlyInMatchingSpace(t *testing.T) {
+	s, _, _ := documentService(t)
+	repo := s.store().(spaceanchor.Repository)
+	if _, err := spaceanchor.Save(context.Background(), repo, "qa-plain", spaceanchor.Card{
+		ID: "anchor", Title: "Anchor title", Goal: "Anchor goal", Active: true}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.convSpaces.learnLocked("space-session", "qa-plain")
+	got := s.Context(context.Background(), ContextParams{SessionID: "space-session", MachineID: "server"}).Text
+	if !strings.Contains(got, "<discussion-anchor>") || !strings.Contains(got, "Anchor title") {
+		t.Fatalf("matching space lacks anchor:\n%s", got)
+	}
+	s.convSpaces.learnLocked("other-session", "qa-elsewhere")
+	got = s.Context(context.Background(), ContextParams{SessionID: "other-session", MachineID: "server"}).Text
+	if strings.Contains(got, "<discussion-anchor>") {
+		t.Fatalf("other/unknown space received anchor:\n%s", got)
+	}
 }
 
 // Track conversations stay isolated while the main space keeps its snapshot.
@@ -49,7 +69,7 @@ func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
 		if !strings.HasPrefix(got, head) || !strings.Contains(got, "\n- 现在：") || !strings.Contains(got, "- 回答语言：简体中文") {
 			t.Errorf("%s: not its track's context:\n%s", id, got)
 		}
-		assertSpaceContextIsolation(t, id, got)
+		spacetest.Isolation(t, id, got, spaceContextMax)
 	}
 	if got := text("m1"); !strings.HasPrefix(got, "**这是主对话**") || !strings.Contains(got, "- Agents：") {
 		t.Errorf("the main conversation lost its snapshot:\n%s", got)
@@ -62,34 +82,14 @@ func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
 func assertSpaceContextOutput(t *testing.T, label, space, got string) {
 	t.Helper()
 	if space == "" {
-		if !strings.Contains(got, "- 在线的电脑：") || strings.Contains(got, "空间的对话") {
-			t.Fatalf("%s: expected main snapshot, got:\n%s", label, got)
-		}
+		spacetest.MainOutput(t, label, got)
 		return
 	}
-	wantHead := "**这是「" + space + "」空间的对话**"
-	switch space {
-	case SpaceHealth:
-		wantHead = "**这是健康空间的对话**"
-	case "qa-plain":
-		wantHead = "**这是「QA plain」空间的对话**"
+	wantHead := map[string]string{SpaceHealth: "**这是健康空间的对话**", "qa-plain": "**这是「QA plain」空间的对话**"}[space]
+	if wantHead == "" {
+		wantHead = "**这是「" + space + "」空间的对话**"
 	}
-	if !strings.HasPrefix(got, wantHead) || !strings.Contains(got, "\n- 现在：") {
-		t.Fatalf("%s: expected space %q context, got:\n%s", label, space, got)
-	}
-	assertSpaceContextIsolation(t, label, got)
-}
-
-func assertSpaceContextIsolation(t *testing.T, label, got string) {
-	t.Helper()
-	if n := utf8.RuneCountInString(got); n > spaceContextMax {
-		t.Fatalf("%s: %d characters exceeds %d", label, n, spaceContextMax)
-	}
-	for _, leak := range []string{"Agents", "在线的电脑", "飞书", "待办", "知识库", "模型档位", "iPhone", "主对话"} {
-		if strings.Contains(got, leak) {
-			t.Fatalf("%s: space context leaked %q:\n%s", label, leak, got)
-		}
-	}
+	spacetest.SpaceOutput(t, label, space, wantHead, got, spaceContextMax)
 }
 
 func nodeContextAnswer(t *testing.T, s *Service, machine string, body map[string]any) ContextResult {

@@ -74,6 +74,9 @@ test('extractComposerQueue aligns with Hub queued_relayed, capabilities.queue_se
       items: [],
       ownCount: 0,
       relayedCount: 0,
+      unconfirmedCount: 0,
+      sendableOwnCount: 0,
+      awaitingProjectionCount: 0,
       preview: '',
       steersQueue: false,
       editableQueue: true,
@@ -257,7 +260,7 @@ test('ComposerTopStrip, Conversation, MarkdownText, WorkStepsCard, and localized
   assert.ok(strip.includes("id('composer.queue.strip')"));
   assert.ok(strip.includes("id('composer.queue.toggle')"));
   assert.ok(strip.includes("id('composer.queue.send_now')"));
-  assert.ok(strip.includes('this.queue.steersQueue && this.queue.ownCount > 0'));
+  assert.ok(strip.includes('canSendQueueNow(this.queue)'));
   assert.ok(strip.includes("id('composer.queue.list')"));
   assert.ok(strip.includes('Colors.divider'));
   assert.ok(strip.includes('Motion.state'));
@@ -537,4 +540,70 @@ test('the delivery button stays on one line and the waiting count stays with its
     const copy = JSON.parse(readFileSync(file, 'utf8')).string.find(row => row.name === 'relay_waiting');
     assert.ok(!copy.value.endsWith('{count}'));
   }
+});
+
+test('DemoRepository new-segment replay preserves nextEpoch, validates machine_id, and isolates op kind', async () => {
+  const repo = new DemoRepository();
+  const roster = repo.roster();
+  const target = roster.conversations.find((c) => c.id !== 'demo-main') || roster.conversations[0];
+  assert.ok(target);
+  const cid = target.session || target.id;
+  const machine = target.machine || 'demo-mac';
+  await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/segments?manager=demo&machine_id=${encodeURIComponent(machine)}`, 'GET');
+  await repo.call('/api/v1/assistant/segments?manager=demo', 'PUT', { enabled: true });
+
+  // Wrong machine_id rejected with 400
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: 'wrong-machine', operation_id: 'seg-op-bad', expected_epoch: 1, carry: 'summary'
+    }),
+    (err) => err.status === 400 && err.code === 'invalid_machine_id'
+  );
+
+  const first = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+    machine_id: machine, operation_id: 'seg-op-1', expected_epoch: 1, carry: 'summary'
+  });
+  assert.equal(first.phase, 'active');
+  assert.equal(first.epoch, 2);
+
+  // Idempotent replay returns resulting epoch 2 (not stale expected_epoch 1)
+  const replay = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+    machine_id: machine, operation_id: 'seg-op-1', expected_epoch: 1, carry: 'summary'
+  });
+  assert.equal(replay.phase, 'active');
+  assert.equal(replay.epoch, 2);
+
+  // Mismatched carry on same opId rejected with 409 operation_conflict
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: machine, operation_id: 'seg-op-1', expected_epoch: 1, carry: 'none'
+    }),
+    (err) => err.status === 409 && err.code === 'operation_conflict'
+  );
+
+  // Next independent segment succeeds using recovered epoch 2
+  const second = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+    machine_id: machine, operation_id: 'seg-op-2', expected_epoch: 2, carry: 'none'
+  });
+  assert.equal(second.epoch, 3);
+
+  // Stale epoch on a fresh operation ID rejected with 409
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: machine, operation_id: 'seg-op-stale', expected_epoch: 2, carry: 'summary'
+    }),
+    (err) => err.status === 409
+  );
+
+  // Model-switch operation ID cannot replay as a new-segment operation (op_kind isolation)
+  const swOp = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/switch`, 'POST', {
+    machine_id: machine, operation_id: 'switch-op-iso', expected_epoch: 3, launcher: 'claude-team'
+  });
+  assert.ok(swOp.operation_id);
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: machine, operation_id: 'switch-op-iso', expected_epoch: 3, carry: 'summary'
+    }),
+    (err) => err.status === 409 && err.code === 'operation_conflict'
+  );
 });

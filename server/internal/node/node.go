@@ -63,6 +63,7 @@ import (
 	"github.com/nwverse/persona/server/internal/streams"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -851,6 +852,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	n.mu.Unlock()
 	n.peer = rpc.New("n", w)
 	n.peer.ReadLimit = nodeproto.RPCReadLimit
+	n.peer.AcceptTrace = true // the hub's trace, passed on by the manager: a send's span starts under it (assistantSend)
 	// Every outbound line hides values handed to Agent starts (secretenv.go).
 	// Terminal frames have already been scrubbed for both output paths.
 	n.peer.LineFilter = n.scrubRPCLine
@@ -3077,6 +3079,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 		}
 		ctx = context.WithValue(ctx, sendTraceKey{}, opts.ClientMsgID)
+		ctx = telemetry.WithNodeSend(ctx, telemetry.BeginNodeSend(n.logf, proto.SendTraceID(opts.ClientMsgID), rpc.CallerTrace(ctx))) // message.node, whichever way it goes
 		ctx = withSupervisionDelivery(ctx, p.MessageSource)
 		// claudepeer.go: who wrote it, for the relay head of an outside Claude's inbox and the card of a message it holds
 		ctx = withRelayFrom(ctx, dialogwire.HeldSend{From: opts.RelayFrom, FromRuntime: opts.RelayFromRuntime, FromSession: opts.RelayFromSession}, opts.RelayFromMachine)
@@ -3094,7 +3097,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		syntheticSegment := isSyntheticSegmentMsgID(opts.ClientMsgID)
 		err := n.execution().Deliveries().OnceReplacing(opts.ClientMsgID, previous, func() error {
 			if retry != nil {
-				return n.sendUnseen(ctx, p.SessionID, p.Text, p.Images, opts, *retry)
+				return telemetry.NodeSendOf(ctx).Handed(n.sendUnseen(ctx, p.SessionID, p.Text, p.Images, opts, *retry))
 			}
 			sendFn := func() error {
 				if err := n.awaitStateLoaded(ctx); err != nil {
@@ -3125,9 +3128,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 					callOpts.ClientMsgID = ""
 				}
 				if callOpts.CompactIfFull { // compact_before_send.go (#11137)
-					return n.sendCompacting(ctx, p.SessionID, p.Text, p.Images, callOpts)
+					return telemetry.NodeSendOf(ctx).Handed(n.sendCompacting(ctx, p.SessionID, p.Text, p.Images, callOpts))
 				}
-				return n.send(ctx, p.SessionID, p.Text, p.Images, callOpts)
+				return telemetry.NodeSendOf(ctx).Handed(n.send(ctx, p.SessionID, p.Text, p.Images, callOpts))
 			}
 			if syntheticSegment {
 				err := sendFn()
@@ -3142,6 +3145,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 			return n.sendWithEcho(p.SessionID, opts.ClientMsgID, p.Text, len(p.Images), after, p.MessageSource, nil, sendFn) // echo.go
 		})
+		telemetry.NodeSendOf(ctx).End(err) // message.node unless input_written ended it: a refusal, a send already had
 		if err != nil {
 			return ok(withOwnerRoute(err, owner)) // ccplugin.go: an unconfirmed relay still says why it was relayed
 		}
@@ -4083,7 +4087,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			n.assistantPrepared = map[string]assistantPrepareState{}
 		}
 		var guidedReference string
-		if a.Space == nil && a.PromptProfile == "" {
+		if a.Space == nil {
 			guidedReference = a.SupervisionReference
 		}
 		n.assistantPrepared[key] = assistantPrepareState{connectors: a.Connectors, clis: a.CLIs, workGuide: a.WorkGuideMD != "", workGuideFeatures: a.WorkGuideFeatures,

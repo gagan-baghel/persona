@@ -11,7 +11,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
-import kotlin.math.roundToInt
 
 /** Where a follow-up's due day stands against today, as the web Overview's `dueOf` (web/src/lib/morning.ts). */
 enum class GlanceDue { Overdue, Today, Soon, Later }
@@ -20,8 +19,23 @@ data class GlanceDone(val id: String, val title: String, val at: Instant?)
 
 data class GlanceFollow(val id: String, val title: String, val due: GlanceDue?, val dueDay: LocalDate?, val waiting: Boolean)
 
-/** One computer: online, and its latest CPU and memory in percent (null until the hub reports a sample). */
-data class GlanceComputer(val id: String, val name: String, val online: Boolean, val cpuPercent: Int?, val memoryPercent: Int?)
+/** One computer: online status plus rich live telemetry from the Persona server (null until reported). */
+data class GlanceComputer(
+    val id: String,
+    val name: String,
+    val online: Boolean,
+    val cpuPercent: Int?,
+    val memoryPercent: Int?,
+    val diskPercent: Int? = null,
+    val tempCelsius: Int? = null,
+    val loadAverage: Double? = null,
+    val sparkline: List<Float?> = emptyList(),
+    val highestProblem: persona.core.contracts.MachineProblemSeverity? = null,
+    val problemCount: Int = 0,
+    val criticalProblemCount: Int = 0,
+    val warningProblemCount: Int = 0,
+    val todayTokens: Long = 0L,
+)
 
 /**
  * The Overview glance window's content (#21529): the web Overview's morning glance in a compact form. Done yesterday,
@@ -71,7 +85,11 @@ data class OverviewGlance(
                 doneYesterdayCount = done.size,
                 followUps = follow.rows,
                 moreOverdueCount = follow.moreOverdue,
-                computers = computers(slice.machines, slice.machineLoads),
+                computers = computers(
+                    machines = slice.machines,
+                    machineLoads = if (slice.metricsUnsupported) emptyMap() else slice.machineLoads,
+                    machineMetrics = if (slice.metricsUnsupported) emptyMap() else slice.machineMetrics,
+                ),
                 tokensToday = slice.tokenUsage.recentDays.firstOrNull { it.date == today.toString() }?.total ?: 0L,
                 tokensYesterday = slice.tokenUsage.recentDays.firstOrNull { it.date == today.minusDays(1).toString() }?.total ?: 0L,
                 needsYouCount = slice.needsYouCount,
@@ -147,28 +165,39 @@ data class OverviewGlance(
             }
         }
 
-        /** Online computers first, by name; each with its latest CPU and memory. */
+        /** Online computers first, by name; each with its latest CPU, memory, disk, health problems, and sparkline. */
         fun computers(machines: List<Machine>, parity: HubParitySnapshot): List<GlanceComputer> =
-            computers(machines, parity.machineLoads)
+            computers(machines, parity.machineLoads, parity.machineMetrics)
 
         internal fun computers(
             machines: List<Machine>,
             machineLoads: Map<String, persona.core.contracts.MetricSample>,
+            machineMetrics: Map<String, persona.core.contracts.MachineMetrics> = emptyMap(),
         ): List<GlanceComputer> = machines
             .sortedWith(compareBy<Machine>({ !it.online }, { it.displayName.lowercase() }))
             .map { m ->
-                val sample = machineLoads[m.id]?.takeIf { m.online }
+                val full = machineMetrics[m.id]?.takeIf { m.online }
+                val sample = (full?.latest ?: machineLoads[m.id])?.takeIf { m.online }
+                val problems = SpatialMachineTelemetryModel.activeProblems(sample)
+                val criticalCount = problems.count { it.severity == persona.core.contracts.MachineProblemSeverity.Critical }
+                val warningCount = problems.count { it.severity == persona.core.contracts.MachineProblemSeverity.Warning }
                 GlanceComputer(
                     id = m.id,
                     name = m.displayName,
                     online = m.online,
-                    cpuPercent = sample?.cpu?.roundToInt()?.coerceIn(0, 100),
-                    memoryPercent = percent(sample?.memUsed, sample?.memTotal),
+                    cpuPercent = SpatialMachineTelemetryModel.cpuPercent(sample),
+                    memoryPercent = SpatialMachineTelemetryModel.memoryPercent(sample),
+                    diskPercent = SpatialMachineTelemetryModel.diskPercent(sample),
+                    tempCelsius = SpatialMachineTelemetryModel.tempCelsius(sample),
+                    loadAverage = SpatialMachineTelemetryModel.loadAverage(sample),
+                    sparkline = full?.let { SpatialMachineTelemetryModel.cpuSparklineValues(it.points, maxPoints = 18) }.orEmpty(),
+                    highestProblem = problems.firstOrNull()?.severity,
+                    problemCount = problems.size,
+                    criticalProblemCount = criticalCount,
+                    warningProblemCount = warningCount,
+                    todayTokens = full?.usage?.today?.total ?: 0L,
                 )
             }
-
-        private fun percent(used: Long?, total: Long?): Int? =
-            if (used == null || total == null || total <= 0L) null else ((used * 100.0) / total).roundToInt().coerceIn(0, 100)
     }
 }
 

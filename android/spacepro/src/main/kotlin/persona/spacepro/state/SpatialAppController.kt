@@ -5,11 +5,13 @@ import android.view.View
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import persona.core.contracts.CoreText
@@ -120,7 +122,11 @@ class SpatialAppController(
     /** Settings › Connection › SSH tunnel, with the tunnel's status. */
     val sshTunnelView: Flow<SshTunnelForm> get() = sshTunnel.view
 
-    private val parityCoordinator = SpatialParityCoordinator(
+    private var workspaceLayoutVersion: Long = 0L
+    /** Monotonic preset/restore layout version (distinct from Overview recall) fencing companion window ownership. */
+    private var presetLayoutVersion: Long = 0L
+
+    private val parityCoordinator: SpatialParityCoordinator = SpatialParityCoordinator(
         hubStorageLock = runtime.hubStorageLock,
         state = _state,
         defaultScope = scope,
@@ -136,7 +142,45 @@ class SpatialAppController(
         activeHubUrlLocked = { runtime.activeHubUrl },
         isCurrentHubGen = runtime::isCurrentHubGen,
         isCurrentLiveConnection = runtime::isCurrentLiveConnection,
-        onSelectAssistantSession = ::selectAssistantSession,
+        onSelectAssistantSession = { key, expectedHubGen, departedKey ->
+            sessionStreamCoordinator.selectAssistantSession(key, expectedHubGen, departedKey)
+        },
+        onInvalidateMetricsHistoryLocked = { machineMetricsCoordinator.clearLocked() },
+        onNextTelemetryOrderSeqLocked = { machineMetricsCoordinator.nextTelemetryOrderSeqLocked() },
+        onCanApplyGlobalMetricsUnsupportedLocked = { dashboardOrderSeq ->
+            machineMetricsCoordinator.canApplyGlobalMetricsUnsupportedLocked(dashboardOrderSeq)
+        },
+        onDeferGlobalMetricsUnsupportedLocked = { dashboardOrderSeq ->
+            machineMetricsCoordinator.deferGlobalMetricsUnsupportedLocked(dashboardOrderSeq)
+        },
+        onCanApplyDashboardHourForMachineLocked = { machineId, dashboardOrderSeq ->
+            machineMetricsCoordinator.canApplyDashboardHourForMachineLocked(machineId, dashboardOrderSeq)
+        },
+        onCanApplyDashboardSampleForMachineLocked = { machineId, dashboardOrderSeq ->
+            machineMetricsCoordinator.canApplyDashboardSampleForMachineLocked(machineId, dashboardOrderSeq)
+        },
+        onCanApplyDashboardUsageForMachineLocked = { machineId, dashboardOrderSeq ->
+            machineMetricsCoordinator.canApplyDashboardUsageForMachineLocked(machineId, dashboardOrderSeq)
+        },
+        onCanOmitMachineInDashboardLocked = { machineId, dashboardOrderSeq ->
+            machineMetricsCoordinator.canOmitMachineInDashboardLocked(machineId, dashboardOrderSeq)
+        },
+        onHasNewerInFlightHourHistoryForMachineLocked = { machineId, dashboardOrderSeq ->
+            machineMetricsCoordinator.hasNewerInFlightHourHistoryForMachineLocked(machineId, dashboardOrderSeq)
+        },
+        onDashboardMetricsAppliedLocked = { presentIds, authoritativeHourIds, authoritativeSampleIds, authoritativeUsageIds, dashboardOrderSeq, invalidateOmitted, deferredEmptyHourClearIds, nonEmptyHourUpdatedIds, omittedKnownIds ->
+            machineMetricsCoordinator.recordDashboardMetricsAppliedLocked(
+                presentMachineIds = presentIds,
+                authoritativeHourIds = authoritativeHourIds,
+                authoritativeSampleIds = authoritativeSampleIds,
+                authoritativeUsageIds = authoritativeUsageIds,
+                dashboardOrderSeq = dashboardOrderSeq,
+                invalidateOmitted = invalidateOmitted,
+                deferredEmptyHourClearIds = deferredEmptyHourClearIds,
+                nonEmptyHourUpdatedIds = nonEmptyHourUpdatedIds,
+                omittedKnownIds = omittedKnownIds,
+            )
+        },
     )
 
     private val knowledgeAndFilesCoordinator = SpatialKnowledgeAndFilesCoordinator(
@@ -177,16 +221,20 @@ class SpatialAppController(
             if (!runtime.isCurrentHubGen(hubGen)) return@SpatialStarredMessagesCoordinator
             val key = snapshot.source.sessionKey
             if (snapshot.conversation == persona.core.contracts.api.StarredConversation.Assistant) {
-                val known = _state.value.sessions.any { it.key == key }
+                val known = synchronized(runtime.hubStorageLock) {
+                    if (runtime.lifecycleGen != hubGen) return@SpatialStarredMessagesCoordinator
+                    _state.value.sessions.any { it.key == key }
+                }
                 if (known) {
-                    selectPrimaryDestination(PrimaryDestination.Assistant)
-                    selectAssistantSession(key)
+                    selectPrimaryDestination(PrimaryDestination.Assistant, expectedHubGen = hubGen)
+                    selectAssistantSession(key, expectedHubGen = hubGen)
                 } else {
                     openAssistantSearchResult(
                         sessionKey = key,
                         title = snapshot.title.ifBlank { snapshot.speaker },
                         updatedAt = snapshot.writtenAt,
                         manager = snapshot.sourceManager,
+                        expectedHubGen = hubGen,
                     )
                 }
             } else {
@@ -194,9 +242,13 @@ class SpatialAppController(
                     sessionKey = key,
                     title = snapshot.title.ifBlank { snapshot.speaker },
                     updatedAt = snapshot.writtenAt,
+                    expectedHubGen = hubGen,
                 )
-                openAgentInSubwindow(key, SubwindowTab.Chat)
+                sessionStreamCoordinator.openAgentInSubwindow(key, SubwindowTab.Chat, expectedHubGen = hubGen)
             }
+        },
+        onItemsMergedLocked = { key, items ->
+            sessionStreamCoordinator.reconcileEchoedItemsLocked(key, items)
         },
     )
 
@@ -240,6 +292,15 @@ class SpatialAppController(
             }
         },
         stubGenerationLocked = { key -> runtime.readOnlyStubGenerationLocked(key) },
+        onPromotedStubRestored = { hubGen, key ->
+            if (runtime.isCurrentHubGen(hubGen)) {
+                terminalCoordinator.ensureTerminalPreview(
+                    sessionKey = key,
+                    expectedHubGen = hubGen,
+                    requireMountedConsumer = true,
+                )
+            }
+        },
     )
 
     private val agentModesCoordinator: SpatialAgentModesCoordinator = SpatialAgentModesCoordinator(
@@ -263,6 +324,21 @@ class SpatialAppController(
             }
         },
         isPreservedStubLocked = { key -> key in runtime.searchOpenedSessions },
+    )
+
+    private val machineMetricsCoordinator: SpatialMachineMetricsCoordinator = SpatialMachineMetricsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        isCurrentHubGen = runtime::isCurrentHubGen,
+        isCurrentLiveConnection = runtime::isCurrentLiveConnection,
+        onResetDashboardMetricsCacheLocked = { parityCoordinator.resetMetricsHttpCacheLocked() },
     )
 
     private val terminalPanesCoordinator: SpatialTerminalPanesCoordinator = SpatialTerminalPanesCoordinator(
@@ -311,7 +387,7 @@ class SpatialAppController(
         activeLiveConnectionLocked = { runtime.activeLiveConnection },
         activeDemoHubLocked = { runtime.activeDemoHub },
         isCurrentHubGen = runtime::isCurrentHubGen,
-        attachedDetachedWindowKeysLocked = { sessionStreamCoordinator.attachedDetachedWindowKeysLocked() },
+        attachedDetachedWindowKeysLocked = { sessionStreamCoordinator.saveableDetachedWindowKeysLocked() },
         onOpenWorkerSession = { hubGen, workerKey, title ->
             sessionStreamCoordinator.openAgentWorkerSession(
                 sessionKey = workerKey,
@@ -322,7 +398,19 @@ class SpatialAppController(
         },
     )
 
-    private val dictationCoordinator = SpatialDictationCoordinator(
+    private val serverSettingsCoordinator = SpatialServerSettingsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        isCurrentHubGen = runtime::isCurrentHubGen,
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeTokenLocked = { runtime.activeToken },
+        activeDeviceIdLocked = { runtime.activeDeviceId },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+    )
+
+    private val dictationCoordinator: SpatialDictationCoordinator = SpatialDictationCoordinator(
         scope = scope,
         state = _state,
         getAppContext = { runtime.appContext },
@@ -330,27 +418,53 @@ class SpatialAppController(
         hubDictationConfigProvider = {
             runtime.currentHubDictationConfig { _state.value.dictationSettings.shouldUseHub }
         },
-        onSendMessage = ::sendMessage,
-        onDispatchVoicePrompt = ::dispatchVoicePrompt,
+        currentHubGen = { synchronized(runtime.hubStorageLock) { runtime.lifecycleGen } },
+        runIfCurrentHubGen = { expectedHubGen, block ->
+            synchronized(runtime.hubStorageLock) {
+                if (runtime.lifecycleGen != expectedHubGen) {
+                    false
+                } else {
+                    block()
+                    true
+                }
+            }
+        },
+        onSendMessage = { key, text, expectedHubGen, allowedPhotoIds ->
+            messageSendCoordinator.sendMessage(key, text, expectedHubGen, allowedPhotoIds)
+        },
+        onDispatchVoicePrompt = { prompt, expectedHubGen -> dispatchVoicePrompt(prompt, expectedHubGen) },
         onInterruptSession = ::interruptSession,
+        onDictationReleasedLocked = { key -> messageSendCoordinator.flushDeferredRestoresLocked(key) },
+        onComposerDraftMutatedLocked = { key, draft -> messageSendCoordinator.onComposerEditedLocked(key, draft) },
     )
 
     /** High-frequency (~30 Hz) microphone meter stream isolated from [state] to avoid full-tree recompositions. */
     val voiceMeter: StateFlow<VoiceMeterFrame> get() = dictationCoordinator.voiceMeter
 
-    private val photoCoordinator = SpatialPhotoCoordinator(
+    private val photoCoordinator: SpatialPhotoCoordinator = SpatialPhotoCoordinator(
         state = _state,
         defaultScope = scope,
         activeScopeProvider = { runtime.hubCoroutineScope },
         activeHubScopeProvider = { runtime.activeHubScope },
         activeComposerProvider = { runtime.activeComposerService },
         activeImageLimitsProvider = { runtime.activeImageLimits() },
+        hubStorageLock = runtime.hubStorageLock,
+        currentGenLocked = { runtime.lifecycleGen },
+        deferredRestorePhotosProvider = { messageSendCoordinator.deferredRestorePhotosSnapshot() },
+        onPendingPhotosRemovedLocked = { key -> messageSendCoordinator.flushDeferredRestoresLocked(key) },
+        onComposerPhotosMutatedLocked = { key -> messageSendCoordinator.onComposerEditedLocked(key) },
+        onComposerGenerationBumpedLocked = { key -> messageSendCoordinator.bumpComposerGenerationLocked(key) },
     )
 
     /** Turns a capture into the JPEG that goes up; replaced in tests, which cannot decode images. */
     internal var photoStager: suspend (File, ImageLimits) -> File
         get() = photoCoordinator.photoStager
         set(value) { photoCoordinator.photoStager = value }
+
+    /** Exposes localized photo-only stand-in text for language-switch retry tests. */
+    internal var photoOnlyWordsForTest: String
+        get() = photoCoordinator.photoOnlyWords
+        set(value) { photoCoordinator.photoOnlyWords = value }
 
     private val approvalCoordinator = SpatialApprovalAndReviewCoordinator(
         hubStorageLock = runtime.hubStorageLock,
@@ -443,7 +557,6 @@ class SpatialAppController(
         },
         onRefreshSessionFiles = { key -> knowledgeAndFilesCoordinator.refreshSessionFiles(key) },
         onRefreshSessionReview = { key -> approvalCoordinator.refreshSessionReview(key) },
-        onRecordWorkspaceUpdate = { ctx, transform -> recordWorkspaceUpdate(ctx ?: runtime.appContext, transform) },
         onRefreshLiveSnapshot = { hubGen, connection, hubScope, childScope, chatTransport, messageTransport, terminalTransport, inboxTransport ->
             connectionCoordinator.refreshLiveSnapshot(
                 hubGen = hubGen,
@@ -466,6 +579,7 @@ class SpatialAppController(
         },
         onSavedPromptsEvent = { manager, hubGen -> savedPromptsCoordinator.onSavedPromptsEvent(manager, hubGen) },
         onStarredMessagesEvent = { manager, hubGen -> starredMessagesCoordinator.onStarredMessagesEvent(manager, hubGen) },
+        onHubUpdateEvent = { update, redacted, hubGen -> serverSettingsCoordinator.onHubUpdateEvent(update, redacted, hubGen) },
         onReconcileSessionsLocked = { incoming, complete, machineId ->
             agentModesCoordinator.reconcileSessionsLocked(incoming, complete, machineId)
             agentLifecycleCoordinator.reconcileSessionsLocked(incoming, complete, machineId)
@@ -473,9 +587,20 @@ class SpatialAppController(
         onVisibilityChanged = { swarmBoardCoordinator.reconcileVisibility() },
         onLiveSessionActivity = { hubGen -> swarmBoardCoordinator.reprobeVisibleSessions(hubGen, force = false) },
         onInvalidateReadOnlyStubLocked = { key -> terminalCoordinator.invalidateReadOnlyStubLocked(key) },
+        onStopInlineDictationForSession = { key, hubGen ->
+            dictationCoordinator.stopInlineDictation(
+                sendNow = false,
+                expectedSessionKey = key,
+                expectedHubGen = hubGen,
+            )
+        },
+        onMessageDeliveredOrKeptLocked = { key, clientMsgId ->
+            messageSendCoordinator.onMessageDeliveredOrKeptLocked(key, clientMsgId)
+        },
+        currentLayoutVersionLocked = { presetLayoutVersion },
     )
 
-    private val messageSendCoordinator = SpatialMessageSendCoordinator(
+    private val messageSendCoordinator: SpatialMessageSendCoordinator = SpatialMessageSendCoordinator(
         runtime = runtime,
         state = _state,
         defaultScope = scope,
@@ -489,9 +614,14 @@ class SpatialAppController(
                 activeScope = activeScope,
             )
         },
-        onOpenAgentInSubwindow = ::openAgentInSubwindow,
-        onSendTerminalKeys = { key, keys, text -> val _ = sendTerminalKeys(key, keys, text) },
-        onNavigateToAssistantForVoice = { sessionStreamCoordinator.navigateToAssistantForVoice() },
+        onOpenAgentInSubwindow = { key, tab, expectedHubGen ->
+            openAgentInSubwindow(key, tab, expectedHubGen = expectedHubGen)
+        },
+        onSendTerminalKeys = { key, keys, text, expectedHubGen -> val _ = sendTerminalKeys(key, keys, text, expectedHubGen) },
+        onNavigateToAssistantForVoice = { gen -> sessionStreamCoordinator.navigateToAssistantForVoice(gen) },
+        onRestoredDraftClearedLocked = { key, clearedWords ->
+            dictationCoordinator.onRestoredDraftClearedByReceiptLocked(key, clearedWords)
+        },
     )
 
     private val connectionCoordinator: SpatialConnectionCoordinator = SpatialConnectionCoordinator(
@@ -510,9 +640,12 @@ class SpatialAppController(
         agentModesCoordinator = agentModesCoordinator,
         terminalPanesCoordinator = terminalPanesCoordinator,
         swarmBoardCoordinator = swarmBoardCoordinator,
+        machineMetricsCoordinator = machineMetricsCoordinator,
+        serverSettingsCoordinator = serverSettingsCoordinator,
         messageSendCoordinator = messageSendCoordinator,
         sessionStreamCoordinator = sessionStreamCoordinator,
-        onCancelVoiceListening = ::cancelVoiceListening,
+        onPrepareCancelVoiceLocked = dictationCoordinator::prepareCancelVoiceLocked,
+        onFinalizeCancelVoice = dictationCoordinator::finalizeCancelVoice,
         onEnsureTerminalPreview = { key, expectedHubGen, requireMountedConsumer ->
             terminalCoordinator.ensureTerminalPreview(
                 sessionKey = key,
@@ -549,32 +682,63 @@ class SpatialAppController(
         }
     }
 
-    fun selectPrimaryDestination(destination: PrimaryDestination) {
-        sessionStreamCoordinator.bumpTerminalNavigationToken()
-        if (_state.value.subwindowMode is SubwindowMode.AgentInspector ||
-            _state.value.subwindowMode is SubwindowMode.TerminalPane
-        ) closeSubwindow()
-        _state.update {
-            it.copy(
-                primaryDestination = destination,
-                settingsOpen = false,
-                activeWebDestination = null,
-                forceWebParity = false,
-            )
+    fun selectPrimaryDestination(destination: PrimaryDestination, expectedHubGen: Long? = null) {
+        val capturedHubGen: Long
+        val hadSubwindow: Boolean
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            capturedHubGen = runtime.lifecycleGen
+            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
+            hadSubwindow = _state.value.subwindowMode is SubwindowMode.AgentInspector ||
+                _state.value.subwindowMode is SubwindowMode.TerminalPane
+            _state.update {
+                it.copy(
+                    primaryDestination = destination,
+                    settingsOpen = false,
+                    activeWebDestination = null,
+                    forceWebParity = false,
+                )
+            }
         }
-        swarmBoardCoordinator.reconcileVisibility()
+        if (hadSubwindow && runtime.isCurrentHubGen(capturedHubGen)) {
+            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
+        }
+        if (runtime.isCurrentHubGen(capturedHubGen)) {
+            serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen = capturedHubGen)
+            swarmBoardCoordinator.reconcileVisibility()
+        }
     }
 
-    fun openHubWebDestination(destination: HubWebDestination?, forceWeb: Boolean = false) {
-        sessionStreamCoordinator.bumpTerminalNavigationToken()
-        if (_state.value.subwindowMode is SubwindowMode.TerminalPane) closeSubwindow()
-        _state.update {
-            it.copy(
-                activeWebDestination = destination,
-                forceWebParity = forceWeb,
-                settingsOpen = false,
-            )
+    fun openHubWebDestination(
+        destination: HubWebDestination?,
+        forceWeb: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) {
+        val capturedHubGen: Long
+        val hadTerminalPane: Boolean
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            capturedHubGen = runtime.lifecycleGen
+            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
+            hadTerminalPane = _state.value.subwindowMode is SubwindowMode.TerminalPane
+            _state.update {
+                it.copy(
+                    activeWebDestination = destination,
+                    forceWebParity = forceWeb,
+                    settingsOpen = false,
+                )
+            }
         }
+        if (hadTerminalPane && runtime.isCurrentHubGen(capturedHubGen)) {
+            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
+        }
+        if (!runtime.isCurrentHubGen(capturedHubGen)) return
+        synchronized(runtime.hubStorageLock) {
+            if (runtime.lifecycleGen == capturedHubGen) {
+                reconcileMachinesPeriodicRefreshLocked()
+            }
+        }
+        serverSettingsCoordinator.stopActiveUpdateCheck()
         swarmBoardCoordinator.reconcileVisibility()
         if (destination != null && !forceWeb && destination in NativeSpatialWorkbenchDestinations) {
             if (destination == HubWebDestination.Knowledge) {
@@ -596,7 +760,10 @@ class SpatialAppController(
     fun toggleSessionFileDiff(sessionKey: SessionKey, path: String, staged: Boolean) =
         knowledgeAndFilesCoordinator.toggleSessionFileDiff(sessionKey, path, staged)
 
-    fun refreshHubParity() = parityCoordinator.refreshHubParity()
+    fun refreshHubParity(automatic: Boolean = false) {
+        parityCoordinator.refreshHubParity(coalesceIfActive = automatic)
+        machineMetricsCoordinator.refreshNonHourHistories(coalesceIfActive = automatic)
+    }
     fun setInboxItemDone(itemId: String, done: Boolean) = parityCoordinator.setInboxItemDone(itemId, done)
     fun loadInboxThread(itemId: String, feedId: String? = null) = parityCoordinator.loadInboxThread(itemId, feedId)
     fun replyToInboxItem(itemId: String, feedId: String? = null, text: String) =
@@ -620,33 +787,50 @@ class SpatialAppController(
         request: persona.core.contracts.SecondOpinionRequest,
         manager: String? = null,
     ) = approvalCoordinator.requestSecondOpinion(targetKey, request, manager)
-    fun refreshSavedPrompts() = savedPromptsCoordinator.refreshSavedPrompts()
-    fun saveSavedPrompt(id: String?, name: String, text: String) =
-        savedPromptsCoordinator.saveSavedPrompt(id = id, rawName = name, rawText = text)
+    fun refreshSavedPrompts(expectedHubGen: Long? = null) = savedPromptsCoordinator.refreshSavedPrompts(expectedHubGen)
+    fun saveSavedPrompt(id: String?, name: String, text: String, expectedHubGen: Long? = null) =
+        savedPromptsCoordinator.saveSavedPrompt(id = id, rawName = name, rawText = text, expectedHubGen = expectedHubGen)
     fun deleteSavedPrompt(
         id: String,
         expectedName: String? = null,
         expectedText: String? = null,
-    ) = savedPromptsCoordinator.deleteSavedPrompt(id, expectedName, expectedText)
-    fun moveSavedPrompt(id: String, delta: Int) = savedPromptsCoordinator.moveSavedPrompt(id, delta)
-    fun refreshStarredIndex() = starredMessagesCoordinator.refreshStarredIndex()
-    fun refreshStarredList(clearMutationError: Boolean = false) =
-        starredMessagesCoordinator.refreshStarredList(clearMutationError)
-    fun retryStarredMutationOrRefresh() = starredMessagesCoordinator.retryFailedMutationOrRefresh()
-    fun toggleMessageStar(session: Session, row: TranscriptRow.MessageRow, speakerFallback: String) =
-        starredMessagesCoordinator.toggleStar(session, row, speakerFallback)
-    fun unstarSnapshot(snapshot: persona.core.contracts.api.StarredSnapshot) =
-        starredMessagesCoordinator.unstarSnapshot(snapshot)
-    fun openStarredSnapshot(snapshot: persona.core.contracts.api.StarredSnapshot) =
-        starredMessagesCoordinator.openStarredSnapshot(snapshot)
+        expectedHubGen: Long? = null,
+    ) = savedPromptsCoordinator.deleteSavedPrompt(id, expectedName, expectedText, expectedHubGen)
+    fun moveSavedPrompt(id: String, delta: Int, expectedHubGen: Long? = null) =
+        savedPromptsCoordinator.moveSavedPrompt(id, delta, expectedHubGen)
+    fun refreshStarredIndex(expectedHubGen: Long? = null) = starredMessagesCoordinator.refreshStarredIndex(expectedHubGen)
+    fun refreshStarredList(clearMutationError: Boolean = false, expectedHubGen: Long? = null) =
+        starredMessagesCoordinator.refreshStarredList(clearMutationError, expectedHubGen)
+    fun retryStarredMutationOrRefresh(expectedHubGen: Long? = null) =
+        starredMessagesCoordinator.retryFailedMutationOrRefresh(expectedHubGen)
+    fun toggleMessageStar(
+        session: Session,
+        row: TranscriptRow.MessageRow,
+        speakerFallback: String,
+        expectedHubGen: Long? = null,
+    ) = starredMessagesCoordinator.toggleStar(session, row, speakerFallback, expectedHubGen)
+    fun unstarSnapshot(
+        snapshot: persona.core.contracts.api.StarredSnapshot,
+        expectedHubGen: Long? = null,
+    ) = starredMessagesCoordinator.unstarSnapshot(snapshot, expectedHubGen)
+    fun openStarredSnapshot(
+        snapshot: persona.core.contracts.api.StarredSnapshot,
+        expectedHubGen: Long? = null,
+    ) = starredMessagesCoordinator.openStarredSnapshot(snapshot, expectedHubGen)
     fun clearHighlightedMessage() {
         _state.update { if (it.highlightedMessageTarget != null) it.copy(highlightedMessageTarget = null) else it }
     }
     fun createNewAssistantChat() = parityCoordinator.createNewAssistantChat()
-    suspend fun loadChatImage(sessionKey: SessionKey, itemId: String): ByteArray? =
-        parityCoordinator.loadChatImage(sessionKey, itemId)
-    suspend fun searchAssistantChats(query: String, limit: Int = 20): List<AssistantSearchResult> =
-        parityCoordinator.searchAssistantChats(query, limit)
+    suspend fun loadChatImage(
+        sessionKey: SessionKey,
+        itemId: String,
+        expectedHubGen: Long? = null,
+    ): ByteArray? = parityCoordinator.loadChatImage(sessionKey, itemId, expectedHubGen)
+    suspend fun searchAssistantChats(
+        query: String,
+        limit: Int = 20,
+        expectedHubGen: Long? = null,
+    ): List<AssistantSearchResult> = parityCoordinator.searchAssistantChats(query, limit, expectedHubGen)
 
     // ---- Settings, Quick Switcher, Workspace Restore & Back Navigation ----
 
@@ -655,12 +839,22 @@ class SpatialAppController(
         if (_state.value.subwindowMode is SubwindowMode.AgentInspector ||
             _state.value.subwindowMode is SubwindowMode.TerminalPane
         ) closeSubwindow()
-        _state.update { it.copy(settingsOpen = true, settingsSection = section, activeWebDestination = null) }
+        synchronized(runtime.hubStorageLock) {
+            _state.update { it.copy(settingsOpen = true, settingsSection = section, activeWebDestination = null) }
+            reconcileMachinesPeriodicRefreshLocked()
+        }
+        if (section != SettingsSection.Connection) {
+            serverSettingsCoordinator.stopActiveUpdateCheck()
+        }
         swarmBoardCoordinator.reconcileVisibility()
     }
 
     fun closeSettings() {
-        _state.update { it.copy(settingsOpen = false) }
+        synchronized(runtime.hubStorageLock) {
+            _state.update { it.copy(settingsOpen = false) }
+            reconcileMachinesPeriodicRefreshLocked()
+        }
+        serverSettingsCoordinator.stopActiveUpdateCheck()
         swarmBoardCoordinator.reconcileVisibility()
     }
 
@@ -677,26 +871,30 @@ class SpatialAppController(
     fun prepareAgentModes(sessionKey: SessionKey, forceRefresh: Boolean = false) =
         agentModesCoordinator.prepareForSession(sessionKey, forceRefresh)
 
-    fun setAgentPermissionMode(sessionKey: SessionKey, mode: String) =
-        agentModesCoordinator.setPermissionMode(sessionKey, mode)
+    fun setAgentPermissionMode(sessionKey: SessionKey, mode: String, expectedHubGen: Long? = null) =
+        agentModesCoordinator.setPermissionMode(sessionKey, mode, expectedHubGen)
 
-    fun setAgentModelAndEffort(sessionKey: SessionKey, modelId: String, effort: String?) =
-        agentModesCoordinator.setModelAndEffort(sessionKey, modelId, effort)
+    fun setAgentModelAndEffort(
+        sessionKey: SessionKey,
+        modelId: String,
+        effort: String?,
+        expectedHubGen: Long? = null,
+    ) = agentModesCoordinator.setModelAndEffort(sessionKey, modelId, effort, expectedHubGen)
 
-    fun setAgentEffortOnly(sessionKey: SessionKey, effort: String) =
-        agentModesCoordinator.setEffortOnly(sessionKey, effort)
+    fun setAgentEffortOnly(sessionKey: SessionKey, effort: String, expectedHubGen: Long? = null) =
+        agentModesCoordinator.setEffortOnly(sessionKey, effort, expectedHubGen)
 
-    fun setAgentSpeedTier(sessionKey: SessionKey, speedId: String) =
-        agentModesCoordinator.setSpeedTier(sessionKey, speedId)
+    fun setAgentSpeedTier(sessionKey: SessionKey, speedId: String, expectedHubGen: Long? = null) =
+        agentModesCoordinator.setSpeedTier(sessionKey, speedId, expectedHubGen)
 
-    fun setAgentUltracode(sessionKey: SessionKey, enabled: Boolean) =
-        agentModesCoordinator.setUltracode(sessionKey, enabled)
+    fun setAgentUltracode(sessionKey: SessionKey, enabled: Boolean, expectedHubGen: Long? = null) =
+        agentModesCoordinator.setUltracode(sessionKey, enabled, expectedHubGen)
 
-    fun dismissAgentUltracodeLost(sessionKey: SessionKey) =
-        agentModesCoordinator.dismissUltracodeLost(sessionKey)
+    fun dismissAgentUltracodeLost(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        agentModesCoordinator.dismissUltracodeLost(sessionKey, expectedHubGen)
 
-    fun attachAgentSession(sessionKey: SessionKey) =
-        agentModesCoordinator.attachSession(sessionKey)
+    fun attachAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        agentModesCoordinator.attachSession(sessionKey, expectedHubGen)
 
     fun verifyUncertainAgentMode(sessionKey: SessionKey) =
         agentModesCoordinator.verifyUncertainModeChange(sessionKey)
@@ -777,6 +975,90 @@ class SpatialAppController(
         expectedOpenGeneration: Long? = null,
     ): Boolean = swarmBoardCoordinator.openMemberSession(member, expectedOpenGeneration)
 
+    // ---- Wave 19: Native Server Updates, Paired Devices & Notification Quiet Hours ----
+
+    internal var hubUpdatesOverrideForTest: persona.core.contracts.api.HubUpdates?
+        get() = serverSettingsCoordinator.hubUpdatesOverride
+        set(value) { serverSettingsCoordinator.hubUpdatesOverride = value }
+
+    internal var deviceSettingsOverrideForTest: persona.core.contracts.api.DeviceSettings?
+        get() = serverSettingsCoordinator.deviceSettingsOverride
+        set(value) { serverSettingsCoordinator.deviceSettingsOverride = value }
+
+    fun refreshServerUpdates(expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.refreshUpdates(expectedHubGen)
+
+    fun checkServerUpdates(expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.checkForUpdates(expectedHubGen)
+
+    fun stopServerUpdateCheck(expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen)
+
+    fun startServerUpdate(
+        now: Boolean = false,
+        expectedHubGen: Long? = null,
+        expectedCandidate: UpdateCandidateFingerprint? = null,
+    ) = serverSettingsCoordinator.startServerUpdate(now, expectedHubGen, expectedCandidate)
+
+    fun confirmClientCompatUpdate(
+        expectedConfirmToken: String,
+        expectedHubGen: Long? = null,
+        expectedCandidate: UpdateCandidateFingerprint? = null,
+    ) = serverSettingsCoordinator.confirmClientCompatUpdate(expectedConfirmToken, expectedHubGen, expectedCandidate)
+
+    fun dismissClientCompatConfirmation(
+        expectedHubGen: Long? = null,
+        expectedConfirmToken: String? = null,
+        expectedCandidate: UpdateCandidateFingerprint? = null,
+    ) = serverSettingsCoordinator.dismissClientCompatConfirmation(expectedHubGen, expectedConfirmToken, expectedCandidate)
+
+    fun setServerAutoUpdate(
+        enabled: Boolean,
+        expectedHubGen: Long? = null,
+        expectedSource: String? = null,
+    ) = serverSettingsCoordinator.setAutoUpdateEnabled(enabled, expectedHubGen, expectedSource)
+
+    fun cancelServerUpdate(
+        expectedHubGen: Long? = null,
+        expectedTarget: UpdateCancelTarget? = null,
+    ) = serverSettingsCoordinator.cancelServerUpdate(expectedHubGen, expectedTarget)
+
+    fun refreshPairedDevices(expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.refreshPairedDevices(expectedHubGen)
+
+    fun requestRevokePairedDevice(deviceId: String, expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.requestRevokeDevice(deviceId, expectedHubGen)
+
+    fun confirmRevokePairedDevice(deviceId: String, expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.confirmRevokeDevice(deviceId, expectedHubGen)
+
+    fun dismissRevokePairedDevice(expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.dismissRevokeDeviceConfirmation(expectedHubGen)
+
+    fun refreshServerNotifications(expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.refreshNotifications(expectedHubGen)
+
+    fun setLowDistractionMode(enabled: Boolean, expectedHubGen: Long? = null) =
+        serverSettingsCoordinator.setLowDistraction(enabled, expectedHubGen)
+
+    fun updateQuietHoursDraft(
+        draft: QuietHoursDraft?,
+        expectedHubGen: Long? = null,
+    ) = serverSettingsCoordinator.updateQuietHoursDraft(draft, expectedHubGen)
+
+    fun saveQuietHours(
+        enabled: Boolean,
+        start: String,
+        end: String,
+        expectedHubGen: Long? = null,
+    ): QuietHoursValidation = serverSettingsCoordinator.saveQuietHours(enabled, start, end, expectedHubGen)
+
+    fun updateServerNotificationPrefs(
+        input: Boolean? = null,
+        done: persona.core.contracts.api.DoneNotification? = null,
+        expectedHubGen: Long? = null,
+    ) = serverSettingsCoordinator.updateNotificationPrefs(input, done, expectedHubGen)
+
     fun openQuickSwitcher() {
         var opened = false
         _state.update {
@@ -808,60 +1090,506 @@ class SpatialAppController(
         }
     }
 
-    fun focusComputerAgents(machineId: String) {
-        if (machineId.isBlank()) return
-        sessionStreamCoordinator.bumpTerminalNavigationToken()
-        if (_state.value.subwindowMode != SubwindowMode.None) closeSubwindow()
-        _state.update {
-            it.copy(
-                primaryDestination = PrimaryDestination.Agents,
-                selectedMachineFilterId = machineId,
-                settingsOpen = false,
-                activeWebDestination = null,
-                forceWebParity = false,
-                quickSwitcherOpen = false,
-            )
+    fun focusComputerAgents(machineId: String, expectedHubGen: Long? = null) {
+        if (machineId.isNotBlank() && _state.value.settingsOpen) {
+            serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen = expectedHubGen)
         }
-        swarmBoardCoordinator.reconcileVisibility()
+        sessionStreamCoordinator.focusComputerAgents(machineId, expectedHubGen)
     }
 
-    fun restoreSavedWorkspace(context: Context): Boolean {
-        val current = _state.value
-        val resolved = SpatialWorkspacePrefs.resolveAvailable(current.savedWorkspace, current) ?: return false
-        resolved.normalizedDetachedKeys.forEach { key -> popOutAgentWindow(context, key) }
-        resolved.remoteScreenMachineId?.let { id ->
-            current.machines.firstOrNull { it.id == id && it.online }?.let { machine ->
-                openRemoteScreenWindow(context, machine)
+    fun restoreSavedWorkspace(
+        context: Context?,
+        expectedHubGen: Long? = null,
+        requireCompanionTarget: Boolean = false,
+    ): Boolean {
+        val capturedHubGen: Long
+        val capturedLayoutVersion: Long
+        val capturedPresetVersion: Long
+        val resolved: SpatialWorkspaceSnapshot
+        val screenMachine: Machine?
+        val overviewAlreadyOpen: Boolean
+        val hadSubwindow: Boolean
+        val isFocusRestore: Boolean
+        val detachedToClose: Set<SessionKey>
+        val screensToClose: Set<String>
+        var focusCleanupDelta: SubscriptionWireDelta? = null
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return false
+            val current = _state.value
+            if (current.workspaceMode == WorkspaceMode.Unpaired) return false
+            resolved = SpatialWorkspacePrefs.resolveAvailable(
+                snapshot = current.savedWorkspace,
+                state = current,
+                requireCompanionTarget = requireCompanionTarget,
+            ) ?: return false
+            capturedHubGen = runtime.lifecycleGen
+            workspaceLayoutVersion += 1L
+            capturedLayoutVersion = workspaceLayoutVersion
+            presetLayoutVersion += 1L
+            capturedPresetVersion = presetLayoutVersion
+            overviewAlreadyOpen = current.overviewWindowOpen
+            hadSubwindow = current.subwindowMode != SubwindowMode.None
+            screenMachine = resolved.remoteScreenMachineId?.let { id ->
+                current.machines.firstOrNull { it.id == id && it.online }
+            }
+            val restoredDestination = resolved.primaryDestination ?: when (resolved.activePreset) {
+                SpatialDeskPresetKind.Focus -> PrimaryDestination.Assistant
+                SpatialDeskPresetKind.MultiAgentCommand -> PrimaryDestination.Agents
+                SpatialDeskPresetKind.DualReview ->
+                    if (current.agentSessions.any(current::isSessionNeedsYou)) PrimaryDestination.Agents else PrimaryDestination.Assistant
+                null -> null
+            }
+            isFocusRestore = resolved.activePreset == SpatialDeskPresetKind.Focus && !resolved.hasCompanionTarget
+            val prunedPresetDetached: Set<SessionKey>
+            val prunedPresetScreens: Set<String>
+            if (isFocusRestore) {
+                prunedPresetDetached = emptySet()
+                prunedPresetScreens = emptySet()
+                detachedToClose = buildSet {
+                    addAll(sessionStreamCoordinator.collectAndMarkDetachedExcludedForFocusLocked())
+                    current.poppedAgentWindowKey?.let(::add)
+                }
+                screensToClose = buildSet {
+                    runtime.attachedRemoteScreens.forEach { add(it.machineId) }
+                    current.activeRemoteScreenMachineId?.let(::add)
+                    addAll(current.remoteScreenTargets.keys)
+                }
+                runtime.overviewExcludedByFocus = true
+                runtime.overviewFocusEpoch += 1L
+                runtime.pendingOverviewLaunch = null
+                runtime.remoteScreenFocusEpoch += 1L
+                runtime.pendingRemoteScreenLaunches.clear()
+                runtime.activeRemoteScreenLaunchToken = null
+                runtime.relocalizedMountedRemoteScreens.clear()
+            } else {
+                detachedToClose = emptySet()
+                screensToClose = emptySet()
+                prunedPresetDetached = sessionStreamCoordinator.pruneSupersededPresetLaunchesLocked(capturedPresetVersion)
+                prunedPresetScreens = pruneSupersededPresetRemoteScreensLocked(capturedPresetVersion)
+                if (resolved.overviewOpen) {
+                    runtime.overviewExcludedByFocus = false
+                } else {
+                    runtime.pendingOverviewLaunch = null
+                }
+            }
+            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
+            _state.update {
+                val nextActiveRemoteScreenId = when {
+                    isFocusRestore -> null
+                    it.activeRemoteScreenMachineId != null && it.activeRemoteScreenMachineId in prunedPresetScreens ->
+                        fallbackOnlineRemoteScreenIdLocked(it, markPromoted = true)
+                    else -> it.activeRemoteScreenMachineId
+                }
+                val nextPoppedAgentKey = when {
+                    isFocusRestore -> null
+                    it.poppedAgentWindowKey != null && it.poppedAgentWindowKey in prunedPresetDetached -> null
+                    else -> it.poppedAgentWindowKey
+                }
+                it.copy(
+                    primaryDestination = restoredDestination ?: it.primaryDestination,
+                    sidebarCollapsed = resolved.sidebarCollapsed ?: it.sidebarCollapsed,
+                    activeDeskPreset = resolved.activePreset ?: it.activeDeskPreset,
+                    selectedMachineFilterId = if (resolved.activePreset != null || resolved.primaryDestination != null) {
+                        resolved.selectedMachineId
+                    } else {
+                        resolved.selectedMachineId ?: it.selectedMachineFilterId
+                    },
+                    agentFilter = resolved.agentFilter ?: it.agentFilter,
+                    settingsOpen = false,
+                    activeWebDestination = null,
+                    forceWebParity = false,
+                    quickSwitcherOpen = false,
+                    poppedAgentWindowKey = nextPoppedAgentKey,
+                    detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
+                    activeRemoteScreenMachineId = nextActiveRemoteScreenId,
+                    remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
+                    overviewExcludedByFocus = runtime.overviewExcludedByFocus,
+                    overviewFocusEpoch = runtime.overviewFocusEpoch,
+                )
+            }
+            reconcileMachinesPeriodicRefreshLocked()
+            if (isFocusRestore) {
+                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(detachedToClose)
+            } else if (prunedPresetDetached.isNotEmpty()) {
+                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(prunedPresetDetached)
             }
         }
-        if (resolved.overviewOpen) {
-            if (current.overviewWindowOpen) PicoOsHooks.recallOverviewWindow(context)
-            else PicoOsHooks.openOverviewWindow(context)
+        focusCleanupDelta?.let(sessionStreamCoordinator::dispatchWireDelta)
+        if (hadSubwindow && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
         }
-        resolved.activeAssistantSessionKey?.let(::selectAssistantSession)
-        resolved.selectedMachineId?.let(::selectMachineFilter)
-        resolved.agentFilter?.let(::selectAgentFilter)
-        resolved.sidebarCollapsed?.let { collapsed ->
-            _state.update { it.copy(sidebarCollapsed = collapsed) }
+        resolved.activeAssistantSessionKey?.let { key ->
+            if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                selectAssistantSession(key, expectedHubGen = capturedHubGen)
+            }
         }
-        closeQuickSwitcher()
+        if (context != null) {
+            resolved.normalizedDetachedKeys.forEach { key ->
+                if (!isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) return true
+                popOutAgentWindow(
+                    context = context,
+                    sessionKey = key,
+                    expectedHubGen = capturedHubGen,
+                    expectedLayoutVersion = capturedPresetVersion,
+                )
+            }
+            if (screenMachine != null && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                openRemoteScreenWindow(
+                    context = context,
+                    machine = screenMachine,
+                    expectedHubGen = capturedHubGen,
+                    expectedLayoutVersion = capturedPresetVersion,
+                )
+            }
+            if (isFocusRestore && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                val (staleDetachedEpoch, staleScreenEpoch) = synchronized(runtime.hubStorageLock) {
+                    (sessionStreamCoordinator.detachedFocusEpochLocked() - 1L).coerceAtLeast(0L) to
+                        (runtime.remoteScreenFocusEpoch - 1L).coerceAtLeast(0L)
+                }
+                closeExcludedOverviewWindowIfStale(context)
+                detachedToClose.forEach { key ->
+                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                        closeExcludedDetachedAgentWindowIfStale(context, key, excludedFocusEpoch = staleDetachedEpoch)
+                    }
+                }
+                screensToClose.forEach { machineId ->
+                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                        closeExcludedRemoteScreenWindowIfStale(context, machineId, excludedFocusEpoch = staleScreenEpoch)
+                    }
+                }
+            } else if (resolved.overviewOpen && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                triggerOverviewOpenOrRecall(
+                    context = context,
+                    alreadyOpen = overviewAlreadyOpen,
+                    capturedHubGen = capturedHubGen,
+                    capturedLayoutVersion = capturedLayoutVersion,
+                )
+            }
+        }
+        if (runtime.isCurrentHubGen(capturedHubGen)) {
+            swarmBoardCoordinator.reconcileVisibility()
+        }
         return true
     }
 
-    private fun recordWorkspaceUpdate(
-        context: Context? = runtime.appContext,
-        transform: (SpatialWorkspaceSnapshot) -> SpatialWorkspaceSnapshot,
-    ) {
-        val hubId = synchronized(runtime.hubStorageLock) { runtime.currentWorkspaceHubIdLocked() }
-        var nextSnapshot: SpatialWorkspaceSnapshot? = null
-        _state.update { current ->
-            val updated = transform(current.savedWorkspace ?: SpatialWorkspaceSnapshot())
-                .takeIf { it.hasAnyPreference }
-            nextSnapshot = updated
-            current.copy(savedWorkspace = updated)
+    private fun isCurrentWorkspaceLayout(expectedHubGen: Long, expectedLayoutVersion: Long): Boolean =
+        synchronized(runtime.hubStorageLock) {
+            runtime.lifecycleGen == expectedHubGen && workspaceLayoutVersion == expectedLayoutVersion
         }
-        val targetContext = context ?: return
-        SpatialWorkspacePrefs.save(targetContext, nextSnapshot ?: SpatialWorkspaceSnapshot(), hubId = hubId)
+
+    // ---- Wave 18: Overview Glance v2 Telemetry & Spatial Desk Workspace Presets ----
+
+    internal var machineMetricsApiOverrideForTest: persona.core.contracts.api.MachineMetricsApi?
+        get() = machineMetricsCoordinator.metricsApiOverride
+        set(value) { machineMetricsCoordinator.metricsApiOverride = value }
+
+    fun loadMachineMetricsHistory(
+        machineId: String,
+        range: persona.core.contracts.MetricRange,
+        expectedHubGen: Long? = null,
+        coalesceIfActive: Boolean = false,
+    ) = machineMetricsCoordinator.loadMachineHistory(
+        machineId = machineId,
+        range = range,
+        expectedHubGen = expectedHubGen,
+        coalesceIfActive = coalesceIfActive,
+    )
+
+    fun attachMachineHistoryTrendConsumer(machineId: String): Long =
+        machineMetricsCoordinator.attachHistoryTrendConsumer(machineId)
+
+    fun detachMachineHistoryTrendConsumer(machineId: String, consumerId: Long) =
+        machineMetricsCoordinator.detachHistoryTrendConsumer(machineId, consumerId)
+
+    fun attachMachinesWorkbench(expectedHubGen: Long? = null): Long? = synchronized(runtime.hubStorageLock) {
+        if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
+        val id = ++runtime.nextMachinesWorkbenchAttachmentId
+        runtime.attachedMachinesWorkbenches += id
+        reconcileMachinesPeriodicRefreshLocked()
+        id
+    }
+
+    fun detachMachinesWorkbench(attachmentId: Long) {
+        synchronized(runtime.hubStorageLock) {
+            if (!runtime.attachedMachinesWorkbenches.remove(attachmentId)) return
+            reconcileMachinesPeriodicRefreshLocked()
+        }
+    }
+
+    /** Caller MUST hold [runtime.hubStorageLock]. */
+    private fun shouldRunMachinesPeriodicRefreshLocked(): Boolean {
+        val current = _state.value
+        val mode = current.workspaceMode
+        val liveEligible = mode is WorkspaceMode.Live &&
+            mode.connectionState != ConnectionState.Revoked
+        if (!liveEligible) return false
+        if (runtime.attachedMachinesWorkbenches.isEmpty()) return false
+        if (current.activeWebDestination != HubWebDestination.Machines || current.settingsOpen || current.forceWebParity) {
+            return false
+        }
+        val overviewDriving = !runtime.overviewExcludedByFocus &&
+            runtime.attachedOverviews.any { it.focusEpoch >= runtime.overviewFocusEpoch }
+        return !overviewDriving
+    }
+
+    /** Caller MUST hold [runtime.hubStorageLock]. */
+    private fun reconcileMachinesPeriodicRefreshLocked() {
+        if (!shouldRunMachinesPeriodicRefreshLocked()) {
+            runtime.machinesPeriodicRefreshJob?.cancel()
+            runtime.machinesPeriodicRefreshJob = null
+            return
+        }
+        if (runtime.machinesPeriodicRefreshJob?.isActive == true) return
+        val capturedHubGen = runtime.lifecycleGen
+        val activeScope = runtime.hubCoroutineScope ?: scope
+        runtime.machinesPeriodicRefreshJob = activeScope.launch {
+            while (isActive) {
+                delay(MACHINES_PERIODIC_REFRESH_MS)
+                val stillEligible = synchronized(runtime.hubStorageLock) {
+                    runtime.lifecycleGen == capturedHubGen && shouldRunMachinesPeriodicRefreshLocked()
+                }
+                if (!stillEligible) break
+                refreshHubParity(automatic = true)
+            }
+        }
+    }
+
+    fun applyDeskPreset(
+        context: Context?,
+        preset: SpatialDeskPresetKind,
+        expectedHubGen: Long? = null,
+    ): SpatialDeskPresetPlan? {
+        val capturedHubGen: Long
+        val capturedLayoutVersion: Long
+        val capturedPresetVersion: Long
+        val capturedHubId: String?
+        val plan: SpatialDeskPresetPlan
+        val hadSubwindow: Boolean
+        val overviewAlreadyOpen: Boolean
+        val isFocusPreset: Boolean
+        val detachedToClose: Set<SessionKey>
+        val screensToClose: Set<String>
+        var focusCleanupDelta: SubscriptionWireDelta? = null
+        var nextSavedSnapshot: SpatialWorkspaceSnapshot? = null
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
+            val current = _state.value
+            if (current.workspaceMode == WorkspaceMode.Unpaired) return null
+            capturedHubGen = runtime.lifecycleGen
+            workspaceLayoutVersion += 1L
+            capturedLayoutVersion = workspaceLayoutVersion
+            presetLayoutVersion += 1L
+            capturedPresetVersion = presetLayoutVersion
+            capturedHubId = runtime.currentWorkspaceHubIdLocked()
+            plan = SpatialDeskPresetsModel.planFor(preset, current)
+            hadSubwindow = current.subwindowMode != SubwindowMode.None
+            overviewAlreadyOpen = current.overviewWindowOpen
+            isFocusPreset = preset == SpatialDeskPresetKind.Focus
+            val prunedPresetDetached: Set<SessionKey>
+            val prunedPresetScreens: Set<String>
+            if (isFocusPreset) {
+                prunedPresetDetached = emptySet()
+                prunedPresetScreens = emptySet()
+                detachedToClose = buildSet {
+                    addAll(sessionStreamCoordinator.collectAndMarkDetachedExcludedForFocusLocked())
+                    current.poppedAgentWindowKey?.let(::add)
+                }
+                screensToClose = buildSet {
+                    runtime.attachedRemoteScreens.forEach { add(it.machineId) }
+                    current.activeRemoteScreenMachineId?.let(::add)
+                    addAll(current.remoteScreenTargets.keys)
+                }
+                runtime.overviewExcludedByFocus = true
+                runtime.overviewFocusEpoch += 1L
+                runtime.pendingOverviewLaunch = null
+                runtime.remoteScreenFocusEpoch += 1L
+                runtime.pendingRemoteScreenLaunches.clear()
+                runtime.activeRemoteScreenLaunchToken = null
+                runtime.relocalizedMountedRemoteScreens.clear()
+            } else {
+                detachedToClose = emptySet()
+                screensToClose = emptySet()
+                prunedPresetDetached = sessionStreamCoordinator.pruneSupersededPresetLaunchesLocked(capturedPresetVersion)
+                prunedPresetScreens = pruneSupersededPresetRemoteScreensLocked(capturedPresetVersion)
+                if (plan.openOverviewWindow) {
+                    runtime.overviewExcludedByFocus = false
+                } else {
+                    runtime.pendingOverviewLaunch = null
+                }
+            }
+            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
+            _state.update { ui ->
+                val updatedSnapshot = SpatialWorkspaceSnapshot(
+                    detachedAgentKey = plan.detachedAgentKeys.firstOrNull(),
+                    detachedAgentKeys = plan.detachedAgentKeys,
+                    remoteScreenMachineId = plan.remoteScreenMachine?.id,
+                    overviewOpen = plan.openOverviewWindow,
+                    sidebarCollapsed = plan.sidebarCollapsed,
+                    activeAssistantSessionKey = plan.focusAssistantKey,
+                    selectedMachineId = plan.selectedMachineFilterId,
+                    agentFilter = plan.agentFilter ?: ui.agentFilter,
+                    activePreset = preset,
+                    primaryDestination = plan.primaryDestination,
+                ).takeIf { it.hasAnyPreference }
+                nextSavedSnapshot = updatedSnapshot
+                val nextActiveRemoteScreenId = when {
+                    isFocusPreset -> null
+                    ui.activeRemoteScreenMachineId != null && ui.activeRemoteScreenMachineId in prunedPresetScreens ->
+                        fallbackOnlineRemoteScreenIdLocked(ui, markPromoted = true)
+                    else -> ui.activeRemoteScreenMachineId
+                }
+                val nextPoppedAgentKey = when {
+                    isFocusPreset -> null
+                    ui.poppedAgentWindowKey != null && ui.poppedAgentWindowKey in prunedPresetDetached -> null
+                    else -> ui.poppedAgentWindowKey
+                }
+                ui.copy(
+                    primaryDestination = plan.primaryDestination,
+                    sidebarCollapsed = plan.sidebarCollapsed,
+                    settingsOpen = false,
+                    activeWebDestination = null,
+                    forceWebParity = false,
+                    quickSwitcherOpen = false,
+                    selectedMachineFilterId = plan.selectedMachineFilterId,
+                    agentFilter = plan.agentFilter ?: ui.agentFilter,
+                    activeDeskPreset = preset,
+                    savedWorkspace = updatedSnapshot,
+                    poppedAgentWindowKey = nextPoppedAgentKey,
+                    detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
+                    activeRemoteScreenMachineId = nextActiveRemoteScreenId,
+                    remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
+                    overviewExcludedByFocus = runtime.overviewExcludedByFocus,
+                    overviewFocusEpoch = runtime.overviewFocusEpoch,
+                )
+            }
+            reconcileMachinesPeriodicRefreshLocked()
+            if (isFocusPreset) {
+                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(detachedToClose)
+            } else if (prunedPresetDetached.isNotEmpty()) {
+                focusCleanupDelta = sessionStreamCoordinator.cleanupFocusExcludedDetachedLocked(prunedPresetDetached)
+            }
+        }
+        focusCleanupDelta?.let(sessionStreamCoordinator::dispatchWireDelta)
+        if (hadSubwindow && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
+        }
+        plan.focusAssistantKey?.let { key ->
+            if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                selectAssistantSession(key, expectedHubGen = capturedHubGen)
+            }
+        }
+        if (context != null && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+            if (isFocusPreset) {
+                val (staleDetachedEpoch, staleScreenEpoch) = synchronized(runtime.hubStorageLock) {
+                    (sessionStreamCoordinator.detachedFocusEpochLocked() - 1L).coerceAtLeast(0L) to
+                        (runtime.remoteScreenFocusEpoch - 1L).coerceAtLeast(0L)
+                }
+                closeExcludedOverviewWindowIfStale(context)
+                detachedToClose.forEach { key ->
+                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                        closeExcludedDetachedAgentWindowIfStale(context, key, excludedFocusEpoch = staleDetachedEpoch)
+                    }
+                }
+                screensToClose.forEach { machineId ->
+                    if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                        closeExcludedRemoteScreenWindowIfStale(context, machineId, excludedFocusEpoch = staleScreenEpoch)
+                    }
+                }
+            } else if (plan.openOverviewWindow) {
+                triggerOverviewOpenOrRecall(
+                    context = context,
+                    alreadyOpen = overviewAlreadyOpen,
+                    capturedHubGen = capturedHubGen,
+                    capturedLayoutVersion = capturedLayoutVersion,
+                )
+            }
+            plan.detachedAgentKeys.forEach { key ->
+                if (!isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) return plan
+                popOutAgentWindow(
+                    context = context,
+                    sessionKey = key,
+                    expectedHubGen = capturedHubGen,
+                    expectedLayoutVersion = capturedPresetVersion,
+                )
+            }
+            plan.remoteScreenMachine?.let { machine ->
+                if (isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+                    openRemoteScreenWindow(
+                        context = context,
+                        machine = machine,
+                        expectedHubGen = capturedHubGen,
+                        expectedLayoutVersion = capturedPresetVersion,
+                    )
+                }
+            }
+        }
+        val targetContext = context ?: runtime.appContext
+        if (targetContext != null && isCurrentWorkspaceLayout(capturedHubGen, capturedLayoutVersion)) {
+            SpatialWorkspacePrefs.save(targetContext, nextSavedSnapshot ?: SpatialWorkspaceSnapshot(), hubId = capturedHubId)
+        }
+        if (runtime.isCurrentHubGen(capturedHubGen)) {
+            swarmBoardCoordinator.reconcileVisibility()
+        }
+        return plan
+    }
+
+    fun saveCurrentDeskLayout(
+        context: Context?,
+        expectedHubGen: Long? = null,
+    ): SpatialWorkspaceSnapshot? {
+        val capturedHubGen: Long
+        val capturedHubId: String?
+        val captured: SpatialWorkspaceSnapshot
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
+            val current = _state.value
+            if (current.workspaceMode == WorkspaceMode.Unpaired) return null
+            capturedHubGen = runtime.lifecycleGen
+            capturedHubId = runtime.currentWorkspaceHubIdLocked()
+            val detachedKeys = sessionStreamCoordinator.saveableDetachedWindowKeysLocked(includePendingLaunches = true)
+            val hasValidPendingOverview = runtime.pendingOverviewLaunch?.let { pending ->
+                !runtime.overviewExcludedByFocus &&
+                    pending.hubGen == capturedHubGen &&
+                    pending.layoutVersion == workspaceLayoutVersion &&
+                    pending.focusEpoch >= runtime.overviewFocusEpoch
+            } == true
+            val saveableOverviewOpen = !runtime.overviewExcludedByFocus &&
+                (current.overviewWindowOpen || hasValidPendingOverview)
+            val effectiveActiveScreenId = current.activeRemoteScreenMachineId?.takeIf { id ->
+                current.machines.any { it.id == id && it.online }
+            } ?: fallbackOnlineRemoteScreenIdLocked(current)
+            captured = SpatialDeskPresetsModel.captureCurrentSnapshot(
+                state = current.copy(activeRemoteScreenMachineId = effectiveActiveScreenId),
+                attachedDetachedKeys = detachedKeys,
+                overviewOpen = saveableOverviewOpen,
+            )
+            _state.update { ui ->
+                ui.copy(savedWorkspace = captured.takeIf { it.hasAnyPreference })
+            }
+        }
+        val targetContext = context ?: runtime.appContext
+        if (targetContext != null && runtime.isCurrentHubGen(capturedHubGen)) {
+            SpatialWorkspacePrefs.save(targetContext, captured, hubId = capturedHubId)
+        }
+        return captured
+    }
+
+    fun clearSavedDeskLayout(
+        context: Context?,
+        expectedHubGen: Long? = null,
+    ) {
+        val capturedHubGen: Long
+        val capturedHubId: String?
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            capturedHubGen = runtime.lifecycleGen
+            capturedHubId = runtime.currentWorkspaceHubIdLocked()
+            _state.update { it.copy(savedWorkspace = null, activeDeskPreset = null) }
+        }
+        val targetContext = context ?: runtime.appContext ?: return
+        if (runtime.isCurrentHubGen(capturedHubGen)) {
+            SpatialWorkspacePrefs.save(targetContext, SpatialWorkspaceSnapshot(), hubId = capturedHubId)
+        }
     }
 
     fun handleBackNavigation(): Boolean {
@@ -891,6 +1619,9 @@ class SpatialAppController(
 
     fun selectSettingsSection(section: SettingsSection) {
         _state.update { it.copy(settingsSection = section) }
+        if (section != SettingsSection.Connection) {
+            serverSettingsCoordinator.stopActiveUpdateCheck()
+        }
     }
 
     fun openManualPairingSettings() {
@@ -909,9 +1640,12 @@ class SpatialAppController(
 
     fun setLanguageSelection(context: Context, tag: String) {
         SpatialLocale.saveSelection(context, tag)
-        _state.update { it.copy(selectedLanguageTag = tag) }
-        if (_state.value.workspaceMode == WorkspaceMode.Demo) {
-            enterDemo(SpatialLocale.wrapContext(context, tag))
+        val inDemo = synchronized(runtime.hubStorageLock) {
+            _state.update { it.copy(selectedLanguageTag = tag) }
+            _state.value.workspaceMode == WorkspaceMode.Demo || runtime.activeDemoSessionGens.isNotEmpty()
+        }
+        if (inDemo) {
+            enterDemo(SpatialLocale.wrapContext(context, tag), relocalizingDemo = true)
         }
     }
 
@@ -938,31 +1672,92 @@ class SpatialAppController(
 
     // ---- Session Selection, Companion Windows, and Multi-Window Lifecycle ----
 
-    fun selectAssistantSession(sessionKey: SessionKey) =
-        sessionStreamCoordinator.selectAssistantSession(sessionKey)
+    fun selectAssistantSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        if (_state.value.settingsOpen) serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen = expectedHubGen)
+        sessionStreamCoordinator.selectAssistantSession(sessionKey, expectedHubGen)
+    }
     fun openAssistantSearchResult(
         sessionKey: SessionKey,
         title: String,
         updatedAt: String? = null,
         manager: String? = null,
-    ) = sessionStreamCoordinator.openAssistantSearchResult(sessionKey, title, updatedAt, manager)
+        expectedHubGen: Long? = null,
+    ) {
+        if (_state.value.settingsOpen) serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen = expectedHubGen)
+        sessionStreamCoordinator.openAssistantSearchResult(sessionKey, title, updatedAt, manager, expectedHubGen)
+    }
 
-    fun selectMachineFilter(machineId: String?) {
-        sessionStreamCoordinator.bumpTerminalNavigationToken()
-        if (_state.value.subwindowMode is SubwindowMode.AgentInspector ||
-            _state.value.subwindowMode is SubwindowMode.TerminalPane
-        ) closeSubwindow()
-        _state.update { it.copy(selectedMachineFilterId = machineId) }
-        recordWorkspaceUpdate { it.copy(selectedMachineId = machineId) }
+    fun openComputerSessions(machineId: String, expectedHubGen: Long? = null) {
+        val capturedHubGen: Long
+        val hadSubwindow: Boolean
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            capturedHubGen = runtime.lifecycleGen
+            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
+            hadSubwindow = _state.value.subwindowMode is SubwindowMode.AgentInspector ||
+                _state.value.subwindowMode is SubwindowMode.TerminalPane
+            _state.update {
+                it.copy(
+                    primaryDestination = PrimaryDestination.Agents,
+                    selectedMachineFilterId = machineId,
+                    settingsOpen = false,
+                    activeWebDestination = null,
+                    forceWebParity = false,
+                )
+            }
+        }
+        if (hadSubwindow && runtime.isCurrentHubGen(capturedHubGen)) {
+            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
+        }
+        if (runtime.isCurrentHubGen(capturedHubGen)) {
+            serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen = capturedHubGen)
+            swarmBoardCoordinator.reconcileVisibility()
+        }
+    }
+
+    fun selectMachineFilter(machineId: String?, expectedHubGen: Long? = null) {
+        val capturedHubGen: Long
+        val hadSubwindow: Boolean
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            capturedHubGen = runtime.lifecycleGen
+            sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
+            hadSubwindow = _state.value.subwindowMode is SubwindowMode.AgentInspector ||
+                _state.value.subwindowMode is SubwindowMode.TerminalPane
+            _state.update { it.copy(selectedMachineFilterId = machineId) }
+        }
+        if (hadSubwindow && runtime.isCurrentHubGen(capturedHubGen)) {
+            closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
+        }
     }
 
     fun selectAgentFilter(filter: AgentQuickFilter) {
         _state.update { it.copy(agentFilter = filter) }
-        recordWorkspaceUpdate { it.copy(agentFilter = filter) }
     }
 
-    fun updateDraft(sessionKey: SessionKey, draft: String) {
-        _state.update { current -> current.copy(drafts = current.drafts + (sessionKey to draft)) }
+    fun updateDraft(sessionKey: SessionKey, draft: String, expectedHubGen: Long? = null) {
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            // Never allow out-of-band manual draft mutations while inline dictation owns this session,
+            // ensuring visible composer text and finalized dictated text can never diverge.
+            if (_state.value.activeDictationSessionKey == sessionKey) return
+            if (_state.value.drafts[sessionKey].orEmpty() == draft) {
+                if (draft.isBlank()) {
+                    messageSendCoordinator.flushDeferredRestoresLocked(sessionKey)
+                }
+                return
+            }
+            messageSendCoordinator.onComposerEditedLocked(sessionKey, draft, bumpComposerGen = false)
+            _state.update { current ->
+                current.copy(
+                    drafts = current.drafts + (sessionKey to draft),
+                    composerGenerations = current.composerGenerations + (sessionKey to ((current.composerGenerations[sessionKey] ?: 0L) + 1L)),
+                )
+            }
+            if (draft.isBlank()) {
+                messageSendCoordinator.flushDeferredRestoresLocked(sessionKey)
+            }
+        }
     }
 
     fun toggleToolGroupExpanded(groupId: String) {
@@ -976,69 +1771,753 @@ class SpatialAppController(
         }
     }
 
-    fun markPlanReviewed(interactionId: String) {
-        _state.update { it.copy(reviewedPlanIds = it.reviewedPlanIds + interactionId) }
+    fun markPlanReviewed(interactionId: String, expectedHubGen: Long? = null) {
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            _state.update { it.copy(reviewedPlanIds = it.reviewedPlanIds + interactionId) }
+        }
     }
 
-    fun openAgentInSubwindow(sessionKey: SessionKey, tab: SubwindowTab = SubwindowTab.Chat) =
-        sessionStreamCoordinator.openAgentInSubwindow(sessionKey, tab)
+    fun openAgentInSubwindow(
+        sessionKey: SessionKey,
+        tab: SubwindowTab = SubwindowTab.Chat,
+        expectedHubGen: Long? = null,
+    ) {
+        if (_state.value.settingsOpen) serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen = expectedHubGen)
+        sessionStreamCoordinator.openAgentInSubwindow(sessionKey, tab, expectedHubGen = expectedHubGen)
+    }
     fun switchSubwindowTab(tab: SubwindowTab) = sessionStreamCoordinator.switchSubwindowTab(tab)
-    fun closeSubwindow() = sessionStreamCoordinator.closeSubwindow()
-    fun reviewNextNeedsYou() = sessionStreamCoordinator.reviewNextNeedsYou()
-    fun popOutAgentWindow(context: Context, sessionKey: SessionKey) =
-        sessionStreamCoordinator.popOutAgentWindow(context, sessionKey)
-    fun attachDetachedAgentWindow(sessionKey: SessionKey) =
-        sessionStreamCoordinator.attachDetachedAgentWindow(sessionKey)
-    fun detachAgentWindow(sessionKey: SessionKey) = sessionStreamCoordinator.detachAgentWindow(sessionKey)
+    fun closeSubwindow(expectedHubGen: Long? = null, restoreReturnDestination: Boolean = true) =
+        sessionStreamCoordinator.closeSubwindow(expectedHubGen, restoreReturnDestination)
+    fun reviewNextNeedsYou() {
+        if (_state.value.settingsOpen) serverSettingsCoordinator.stopActiveUpdateCheck()
+        sessionStreamCoordinator.reviewNextNeedsYou()
+    }
+    fun popOutAgentWindow(
+        context: Context,
+        sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
+        expectedLayoutVersion: Long? = null,
+    ) = sessionStreamCoordinator.popOutAgentWindow(
+        context = context,
+        sessionKey = sessionKey,
+        expectedHubGen = expectedHubGen,
+        expectedLayoutVersion = expectedLayoutVersion,
+    )
+    fun attachDetachedAgentWindow(
+        sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
+        launchFocusEpoch: Long? = null,
+        launchLayoutVersion: Long? = null,
+        launchToken: Long? = null,
+    ): Long? = sessionStreamCoordinator.attachDetachedAgentWindow(
+        sessionKey = sessionKey,
+        expectedHubGen = expectedHubGen,
+        launchFocusEpoch = launchFocusEpoch,
+        launchLayoutVersion = launchLayoutVersion,
+        launchToken = launchToken,
+    )
+    fun detachAgentWindow(
+        sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
+        attachmentId: Long? = null,
+        finalContainerDispose: Boolean = false,
+    ) = sessionStreamCoordinator.detachAgentWindow(
+        sessionKey = sessionKey,
+        expectedHubGen = expectedHubGen,
+        attachmentId = attachmentId,
+        finalContainerDispose = finalContainerDispose,
+    )
 
-    fun openRemoteScreenWindow(context: Context, machine: Machine) {
+    fun retireUnattachedAgentLaunch(sessionKey: SessionKey, launchToken: Long) =
+        sessionStreamCoordinator.retireUnattachedLaunch(sessionKey, launchToken)
+
+    fun retireUnattachedRemoteScreenLaunch(machineId: String, launchToken: Long) {
+        val cleanId = machineId.trim()
+        if (cleanId.isEmpty()) return
         synchronized(runtime.hubStorageLock) {
+            val removed = runtime.removePendingRemoteScreenLaunchByTokenLocked(cleanId, launchToken) ?: return
+            reconcileActiveRemoteScreenAfterRollbackLocked(cleanId, removed)
+        }
+    }
+
+    private fun triggerOverviewOpenOrRecall(
+        context: Context,
+        alreadyOpen: Boolean,
+        capturedHubGen: Long,
+        capturedLayoutVersion: Long,
+    ) {
+        val capturedFocusEpoch: Long
+        val launchToken: Long
+        synchronized(runtime.hubStorageLock) {
+            if (runtime.lifecycleGen != capturedHubGen || workspaceLayoutVersion != capturedLayoutVersion) return
+            capturedFocusEpoch = runtime.overviewFocusEpoch
+            launchToken = ++runtime.nextOverviewLaunchToken
+            runtime.pendingOverviewLaunch = SpatialHubRuntime.PendingOverviewLaunch(
+                token = launchToken,
+                hubGen = capturedHubGen,
+                layoutVersion = capturedLayoutVersion,
+                focusEpoch = capturedFocusEpoch,
+                isRecall = alreadyOpen,
+            )
+        }
+        if (alreadyOpen) {
+            PicoOsHooks.recallOverviewWindow(
+                context = context,
+                focusEpoch = capturedFocusEpoch,
+                shouldReopen = {
+                    synchronized(runtime.hubStorageLock) {
+                        val pending = runtime.pendingOverviewLaunch
+                        pending != null &&
+                            pending.token == launchToken &&
+                            !runtime.overviewExcludedByFocus &&
+                            pending.hubGen == runtime.lifecycleGen &&
+                            workspaceLayoutVersion == capturedLayoutVersion &&
+                            runtime.overviewFocusEpoch == capturedFocusEpoch
+                    }
+                },
+                onReopenFinished = { opened ->
+                    if (!opened) {
+                        synchronized(runtime.hubStorageLock) {
+                            if (runtime.pendingOverviewLaunch?.token == launchToken) {
+                                runtime.pendingOverviewLaunch = null
+                            }
+                        }
+                    }
+                },
+            )
+        } else {
+            val opened = PicoOsHooks.openOverviewWindow(context, focusEpoch = capturedFocusEpoch)
+            if (!opened) {
+                synchronized(runtime.hubStorageLock) {
+                    if (runtime.pendingOverviewLaunch?.token == launchToken) {
+                        runtime.pendingOverviewLaunch = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun openOrRecallOverviewWindow(context: Context) {
+        val capturedHubGen: Long
+        val capturedLayoutVersion: Long
+        val capturedFocusEpoch: Long
+        val alreadyOpen: Boolean
+        synchronized(runtime.hubStorageLock) {
+            runtime.overviewExcludedByFocus = false
+            capturedHubGen = runtime.lifecycleGen
+            workspaceLayoutVersion += 1L
+            capturedLayoutVersion = workspaceLayoutVersion
+            capturedFocusEpoch = runtime.overviewFocusEpoch
+            alreadyOpen = _state.value.overviewWindowOpen || runtime.pendingOverviewLaunch?.isRecall == true
+            _state.update {
+                if (!it.overviewExcludedByFocus && it.overviewFocusEpoch == capturedFocusEpoch) {
+                    it
+                } else {
+                    it.copy(overviewExcludedByFocus = false, overviewFocusEpoch = capturedFocusEpoch)
+                }
+            }
+        }
+        triggerOverviewOpenOrRecall(
+            context = context,
+            alreadyOpen = alreadyOpen,
+            capturedHubGen = capturedHubGen,
+            capturedLayoutVersion = capturedLayoutVersion,
+        )
+    }
+
+    /** Caller MUST hold [runtime.hubStorageLock]. Invalidates unattached preset/restore Remote Screen launches older than [newPresetVersion]. */
+    private fun pruneSupersededPresetRemoteScreensLocked(newPresetVersion: Long): Set<String> {
+        val pruned = LinkedHashSet<String>()
+        val minEpoch = runtime.remoteScreenFocusEpoch
+        val activeToken = runtime.activeRemoteScreenLaunchToken
+        val iter = runtime.pendingRemoteScreenLaunches.entries.iterator()
+        while (iter.hasNext()) {
+            val (machineId, owners) = iter.next()
+            var removedActiveOwner = false
+            owners.removeAll { owner ->
+                val remove = owner.fromPreset && owner.layoutVersion < newPresetVersion
+                if (remove && activeToken != null && owner.launchToken == activeToken) {
+                    removedActiveOwner = true
+                }
+                remove
+            }
+            if (removedActiveOwner) {
+                runtime.activeRemoteScreenLaunchToken = null
+            }
+            val listEmpty = owners.isEmpty()
+            if (listEmpty) {
+                iter.remove()
+            }
+            if (listEmpty || removedActiveOwner) {
+                val hasMounted = runtime.attachedRemoteScreens.any {
+                    it.machineId == machineId && it.focusEpoch >= minEpoch
+                }
+                val hasRelocalized = runtime.relocalizedMountedRemoteScreens.any { it.machineId == machineId }
+                if (!hasMounted && !hasRelocalized) {
+                    pruned += machineId
+                }
+            }
+        }
+        return pruned
+    }
+
+    /** Caller MUST hold [runtime.hubStorageLock]. Returns the most recent online mounted or direct-launched Remote Screen machine ID. */
+    private fun fallbackOnlineRemoteScreenIdLocked(
+        current: SpatialUiState,
+        markPromoted: Boolean = false,
+    ): String? {
+        val onlineIds = current.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+        return runtime.fallbackOnlineRemoteScreenIdLocked(onlineIds, markPromoted = markPromoted)
+    }
+
+    /** Caller MUST hold [runtime.hubStorageLock]. Reconciles activeRemoteScreenMachineId after a failed or superseded launch rollback. */
+    private fun reconcileActiveRemoteScreenAfterRollbackLocked(
+        machineId: String,
+        rolledBackOwner: SpatialHubRuntime.RemoteScreenLaunchOwnership? = null,
+    ) {
+        val removedActiveOwner = rolledBackOwner != null &&
+            runtime.activeRemoteScreenLaunchToken == rolledBackOwner.launchToken
+        if (removedActiveOwner) {
+            runtime.activeRemoteScreenLaunchToken = null
+        }
+        val minEpoch = runtime.remoteScreenFocusEpoch
+        val stillMounted = runtime.attachedRemoteScreens.any {
+            it.machineId == machineId && it.focusEpoch >= minEpoch
+        }
+        val stillRelocalized = runtime.relocalizedMountedRemoteScreens.any { it.machineId == machineId }
+        if (stillMounted || stillRelocalized) return
+        if (!removedActiveOwner && runtime.hasPendingRemoteScreenLaunchLocked(machineId)) return
+        _state.update { current ->
+            if (current.activeRemoteScreenMachineId != machineId) {
+                current
+            } else {
+                current.copy(activeRemoteScreenMachineId = fallbackOnlineRemoteScreenIdLocked(current, markPromoted = true))
+            }
+        }
+    }
+
+    fun openRemoteScreenWindow(
+        context: Context?,
+        machine: Machine,
+        expectedHubGen: Long? = null,
+        expectedLayoutVersion: Long? = null,
+    ) {
+        val capturedHubGen: Long
+        val capturedFocusEpoch: Long
+        val capturedLayoutVersion: Long
+        val launchOwner: SpatialHubRuntime.RemoteScreenLaunchOwnership
+        val target: RemoteScreenTarget
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            if (expectedLayoutVersion != null && presetLayoutVersion != expectedLayoutVersion) return
             val currentState = _state.value
             val isDemo = currentState.workspaceMode == WorkspaceMode.Demo
+            val currentMachine = currentState.machines.firstOrNull { it.id == machine.id } ?: machine
+            if (!isDemo && currentState.machines.none { it.id == machine.id && it.online }) return
+            capturedHubGen = runtime.lifecycleGen
+            capturedFocusEpoch = runtime.remoteScreenFocusEpoch
+            capturedLayoutVersion = presetLayoutVersion
+            val alreadyMounted = runtime.attachedRemoteScreens.any {
+                it.machineId == machine.id && it.focusEpoch >= capturedFocusEpoch
+            }
+            val token = ++runtime.nextRemoteScreenLaunchToken
+            launchOwner = SpatialHubRuntime.RemoteScreenLaunchOwnership(
+                layoutVersion = capturedLayoutVersion,
+                fromPreset = expectedLayoutVersion != null,
+                launchToken = token,
+                hasBundleToken = context != null,
+            )
+            if (context != null || !alreadyMounted) {
+                runtime.recordPendingRemoteScreenLaunchLocked(machine.id, launchOwner)
+            }
             val existing = currentState.remoteScreenTargets[machine.id]
             val webAccess = runtime.resolveHubWebAccessLocked()
             val liveUrl = webAccess?.hubUrl ?: runtime.activeLiveConnection?.route?.value?.endpoint?.url ?: runtime.activeHubUrl
-            val isSystemTrusted = webAccess?.systemTrusted
-                ?: RemoteScreenTargets.systemTrusted(runtime.activeFingerprint, liveUrl, runtime.activeSystemOrigins)
-            val target = RemoteScreenTarget(
-                machineId = machine.id,
-                machineName = machine.displayName,
-                hubUrl = liveUrl,
-                bearerToken = runtime.activeToken,
-                hubFingerprint = webAccess?.hubFingerprint ?: runtime.activeFingerprint,
-                systemTrusted = isSystemTrusted,
-                demoMode = isDemo,
-                viewOnly = existing?.viewOnly ?: true,
-                phase = existing?.phase ?: ScreenPhase.Unknown,
-                os = RemoteScreenTargets.osOf(machine),
-            )
-            _state.update { current ->
-                current.copy(
-                    remoteScreenTargets = current.remoteScreenTargets + (machine.id to target),
-                    activeRemoteScreenMachineId = machine.id,
+            val creds = if (isDemo) {
+                RemoteScreenTargets.demoCredentials
+            } else {
+                RemoteScreenTargets.credentialsFor(
+                    webAccess = webAccess,
+                    fallbackUrl = liveUrl,
+                    token = runtime.activeToken,
+                    fingerprint = runtime.activeFingerprint,
+                    systemOrigins = runtime.activeSystemOrigins,
                 )
             }
+            target = RemoteScreenTarget(
+                machineId = machine.id,
+                machineName = currentMachine.displayName,
+                hubUrl = creds.hubUrl,
+                bearerToken = creds.bearerToken,
+                hubFingerprint = creds.hubFingerprint,
+                systemTrusted = creds.systemTrusted,
+                demoMode = isDemo,
+                viewOnly = existing?.viewOnly ?: true,
+                phase = if (alreadyMounted && existing != null) existing.phase else ScreenPhase.Unknown,
+                os = RemoteScreenTargets.osOf(currentMachine) ?: existing?.os,
+            )
+            if (context == null) {
+                runtime.activeRemoteScreenLaunchToken = if (alreadyMounted) null else launchOwner.launchToken
+                _state.update { current ->
+                    current.copy(
+                        remoteScreenTargets = current.remoteScreenTargets + (machine.id to target),
+                        activeRemoteScreenMachineId = machine.id,
+                    )
+                }
+            }
         }
-        recordWorkspaceUpdate(context) { it.copy(remoteScreenMachineId = machine.id) }
-        PicoOsHooks.openDetachedRemoteScreenWindow(context, machine.id)
-    }
-
-    fun toggleRemoteScreenViewOnly(machineId: String? = null) {
-        _state.update { current ->
-            val target = if (machineId == null) current.remoteScreenTarget else current.remoteScreenTargetFor(machineId)
-            if (target == null) return@update current
-            val updated = target.copy(viewOnly = !target.viewOnly)
-            current.copy(remoteScreenTargets = current.remoteScreenTargets + (target.machineId to updated))
+        if (context != null && runtime.isCurrentHubGen(capturedHubGen)) {
+            val launched = PicoOsHooks.openDetachedRemoteScreenWindow(
+                context = context,
+                machineId = machine.id,
+                expectedHubGen = capturedHubGen,
+                focusEpoch = capturedFocusEpoch,
+                expectedLayoutVersion = expectedLayoutVersion,
+                launchToken = launchOwner.launchToken,
+            )
+            if (launched) {
+                var closeStaleLaunch = false
+                synchronized(runtime.hubStorageLock) {
+                    val layoutMatches = expectedLayoutVersion == null || presetLayoutVersion == expectedLayoutVersion
+                    if (runtime.lifecycleGen == capturedHubGen &&
+                        runtime.remoteScreenFocusEpoch == capturedFocusEpoch &&
+                        layoutMatches
+                    ) {
+                        val latestWebAccess = runtime.resolveHubWebAccessLocked()
+                        val latestLiveUrl = latestWebAccess?.hubUrl
+                            ?: runtime.activeLiveConnection?.route?.value?.endpoint?.url
+                            ?: runtime.activeHubUrl
+                        val latestCreds = RemoteScreenTargets.credentialsFor(
+                            webAccess = latestWebAccess,
+                            fallbackUrl = latestLiveUrl,
+                            token = runtime.activeToken,
+                            fingerprint = runtime.activeFingerprint,
+                            systemOrigins = runtime.activeSystemOrigins,
+                        )
+                        _state.update { current ->
+                            // Revalidate online eligibility under lock so a concurrent MachinesEvent taking this
+                            // computer offline while the OS window was launching never overwrites the online fallback.
+                            val stillEligible = if (current.workspaceMode == WorkspaceMode.Demo) {
+                                current.machines.isEmpty() || current.machines.any { it.id == machine.id && it.online }
+                            } else {
+                                current.machines.any { it.id == machine.id && it.online }
+                            }
+                            if (!stillEligible) {
+                                current
+                            } else {
+                                // Rehydrate against the latest active credentials under lock so a same-generation
+                                // route switch during openDetachedRemoteScreenWindow() is never overwritten by a stale target.
+                                val currentCreds = if (current.workspaceMode == WorkspaceMode.Demo) {
+                                    RemoteScreenTargets.demoCredentials
+                                } else {
+                                    current.remoteScreenCredentials ?: latestCreds
+                                }
+                                val existingNow = current.remoteScreenTargets[machine.id]
+                                val latestMachine = current.machines.firstOrNull { it.id == machine.id }
+                                val freshName = latestMachine?.displayName ?: existingNow?.machineName ?: target.machineName
+                                val freshOs = latestMachine?.let(RemoteScreenTargets::osOf) ?: existingNow?.os ?: target.os
+                                val freshTarget = RemoteScreenTargets.rehydrateTargetForRoute(
+                                    target = target.copy(
+                                        machineName = freshName,
+                                        os = freshOs,
+                                        viewOnly = existingNow?.viewOnly ?: target.viewOnly,
+                                    ),
+                                    credentials = currentCreds,
+                                )
+                                runtime.activeRemoteScreenLaunchToken = launchOwner.launchToken
+                                current.copy(
+                                    remoteScreenTargets = current.remoteScreenTargets + (machine.id to freshTarget),
+                                    activeRemoteScreenMachineId = machine.id,
+                                )
+                            }
+                        }
+                    } else {
+                        // Preserve a successful direct launch that survived an in-place Demo language relocalization
+                        // within the same Focus epoch; only remove invalidated/preset owners.
+                        val preservedDirectDemoLaunch = expectedLayoutVersion == null &&
+                            runtime.remoteScreenFocusEpoch == capturedFocusEpoch &&
+                            runtime.hasPendingRemoteScreenLaunchTokenLocked(machine.id, launchOwner.launchToken)
+                        if (!preservedDirectDemoLaunch) {
+                            val removed = runtime.removePendingRemoteScreenLaunchLocked(machine.id, launchOwner)
+                            if (removed) {
+                                reconcileActiveRemoteScreenAfterRollbackLocked(machine.id, launchOwner)
+                            }
+                            closeStaleLaunch = if (runtime.remoteScreenFocusEpoch != capturedFocusEpoch) {
+                                canSafelyCloseExcludedRemoteScreenLocked(machine.id, capturedFocusEpoch)
+                            } else {
+                                runtime.lifecycleGen == capturedHubGen &&
+                                    !runtime.hasPendingRemoteScreenLaunchLocked(machine.id) &&
+                                    runtime.relocalizedMountedRemoteScreens.none { it.machineId == machine.id } &&
+                                    runtime.attachedRemoteScreens.none {
+                                        it.machineId == machine.id && it.focusEpoch >= runtime.remoteScreenFocusEpoch
+                                    }
+                            }
+                        }
+                    }
+                }
+                if (closeStaleLaunch) {
+                    PicoOsHooks.closeDetachedRemoteScreenWindow(context, machine.id)
+                }
+            } else {
+                synchronized(runtime.hubStorageLock) {
+                    val removed = runtime.removePendingRemoteScreenLaunchLocked(machine.id, launchOwner)
+                    if (removed) {
+                        reconcileActiveRemoteScreenAfterRollbackLocked(machine.id, launchOwner)
+                    }
+                }
+            }
         }
     }
 
-    fun setRemoteScreenPhase(machineId: String, phase: ScreenPhase) {
-        _state.update { current -> RemoteScreenTargets.withPhase(current, machineId, phase) }
+    fun toggleRemoteScreenViewOnly(machineId: String? = null, expectedHubGen: Long? = null) {
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            _state.update { current ->
+                val target = if (machineId == null) current.remoteScreenTarget else current.remoteScreenTargetFor(machineId)
+                if (target == null) return@update current
+                val updated = target.copy(viewOnly = !target.viewOnly)
+                current.copy(remoteScreenTargets = current.remoteScreenTargets + (target.machineId to updated))
+            }
+        }
     }
 
-    fun setOverviewWindowOpen(open: Boolean) {
-        _state.update { if (it.overviewWindowOpen == open) it else it.copy(overviewWindowOpen = open) }
-        recordWorkspaceUpdate { it.copy(overviewOpen = open) }
+    fun setRemoteScreenPhase(
+        machineId: String,
+        phase: ScreenPhase,
+        expectedHubGen: Long? = null,
+        expectedFocusEpoch: Long? = null,
+        attachmentId: Long? = null,
+        expectedRouteEpoch: Long? = null,
+    ) {
+        val cleanId = machineId.trim()
+        if (cleanId.isEmpty()) return
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            val minEpoch = runtime.remoteScreenFocusEpoch
+            if (expectedFocusEpoch != null && expectedFocusEpoch < minEpoch) return
+            if (expectedRouteEpoch != null && expectedRouteEpoch != runtime.remoteScreenRouteEpoch) return
+            val effectivePhase = if (attachmentId != null) {
+                val att = runtime.attachedRemoteScreens.firstOrNull {
+                    it.id == attachmentId && it.machineId == cleanId && it.focusEpoch >= minEpoch
+                } ?: return
+                att.phase = phase
+                runtime.effectiveRemoteScreenPhaseLocked(cleanId)
+            } else {
+                runtime.attachedRemoteScreens
+                    .lastOrNull { it.machineId == cleanId && it.focusEpoch >= minEpoch }
+                    ?.let { it.phase = phase }
+                phase
+            }
+            _state.update { current -> RemoteScreenTargets.withPhase(current, cleanId, effectivePhase) }
+        }
+    }
+
+    fun resetRemoteScreenPhase(
+        machineId: String,
+        expectedHubGen: Long? = null,
+        expectedFocusEpoch: Long? = null,
+        attachmentId: Long? = null,
+        expectedRouteEpoch: Long? = null,
+    ) {
+        val cleanId = machineId.trim()
+        if (cleanId.isEmpty()) return
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            val minEpoch = runtime.remoteScreenFocusEpoch
+            if (expectedFocusEpoch != null && expectedFocusEpoch < minEpoch) return
+            if (expectedRouteEpoch != null && expectedRouteEpoch != runtime.remoteScreenRouteEpoch) return
+            val effectivePhase = if (attachmentId != null) {
+                val att = runtime.attachedRemoteScreens.firstOrNull {
+                    it.id == attachmentId && it.machineId == cleanId && it.focusEpoch >= minEpoch
+                } ?: return
+                att.phase = ScreenPhase.Unknown
+                runtime.effectiveRemoteScreenPhaseLocked(cleanId)
+            } else {
+                runtime.attachedRemoteScreens
+                    .filter { it.machineId == cleanId && it.focusEpoch >= minEpoch }
+                    .forEach { it.phase = ScreenPhase.Unknown }
+                ScreenPhase.Unknown
+            }
+            _state.update { current ->
+                val existing = current.remoteScreenTargets[cleanId] ?: return@update current
+                if (existing.phase == effectivePhase) current
+                else current.copy(remoteScreenTargets = current.remoteScreenTargets + (cleanId to existing.copy(phase = effectivePhase)))
+            }
+        }
+    }
+
+    fun attachRemoteScreenWindow(
+        machineId: String,
+        expectedHubGen: Long? = null,
+        launchFocusEpoch: Long? = null,
+        launchLayoutVersion: Long? = null,
+        launchToken: Long? = null,
+    ): Long? {
+        val cleanId = machineId.trim()
+        if (cleanId.isEmpty()) return null
+        return synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return null
+            val matchesPendingToken = launchToken != null &&
+                runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, launchToken)
+            val relocIdx = if (matchesPendingToken) {
+                -1
+            } else {
+                runtime.relocalizedMountedRemoteScreens.indexOfFirst { entry ->
+                    entry.machineId == cleanId &&
+                        entry.launchLayoutVersion == launchLayoutVersion &&
+                        entry.launchToken == launchToken
+                }
+            }
+            val allowedByRelocalization = relocIdx >= 0
+            if (launchLayoutVersion != null && launchLayoutVersion != presetLayoutVersion && !allowedByRelocalization) {
+                return null
+            }
+            if (allowedByRelocalization) {
+                runtime.relocalizedMountedRemoteScreens.removeAt(relocIdx)
+            }
+            val id = ++runtime.nextRemoteScreenAttachmentId
+            val epoch = launchFocusEpoch ?: runtime.remoteScreenFocusEpoch
+            if (epoch >= runtime.remoteScreenFocusEpoch && !allowedByRelocalization) {
+                runtime.consumePendingRemoteScreenLaunchLocked(
+                    machineId = cleanId,
+                    launchToken = launchToken,
+                    launchLayoutVersion = launchLayoutVersion,
+                )
+            }
+            runtime.attachedRemoteScreens.add(
+                SpatialHubRuntime.RemoteScreenAttachment(
+                    id = id,
+                    hubGen = runtime.lifecycleGen,
+                    machineId = cleanId,
+                    focusEpoch = epoch,
+                    launchLayoutVersion = launchLayoutVersion,
+                    launchToken = launchToken,
+                ),
+            )
+            if (epoch >= runtime.remoteScreenFocusEpoch) {
+                _state.update { current ->
+                    val isOnline = current.machines.any { it.id == cleanId && it.online }
+                    when {
+                        current.activeRemoteScreenMachineId == null && isOnline -> {
+                            runtime.activeRemoteScreenLaunchToken = null
+                            current.copy(activeRemoteScreenMachineId = cleanId)
+                        }
+                        current.activeRemoteScreenMachineId == cleanId -> {
+                            val activeTok = runtime.activeRemoteScreenLaunchToken
+                            if (activeTok != null && !runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, activeTok)) {
+                                runtime.activeRemoteScreenLaunchToken = null
+                            }
+                            current
+                        }
+                        else -> current
+                    }
+                }
+            }
+            id
+        }
+    }
+
+    fun detachRemoteScreenWindow(
+        machineId: String,
+        expectedHubGen: Long? = null,
+        attachmentId: Long? = null,
+        finalContainerDispose: Boolean = false,
+    ) {
+        val cleanId = machineId.trim()
+        if (cleanId.isEmpty()) return
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) {
+                if (!finalContainerDispose) return
+                val relocIdx = if (attachmentId != null) {
+                    runtime.relocalizedMountedRemoteScreens.indexOfFirst {
+                        it.machineId == cleanId && it.hubGen == expectedHubGen && it.id == attachmentId
+                    }
+                } else {
+                    runtime.relocalizedMountedRemoteScreens.indexOfLast {
+                        it.machineId == cleanId && it.hubGen == expectedHubGen
+                    }
+                }
+                if (relocIdx < 0) return
+                runtime.relocalizedMountedRemoteScreens.removeAt(relocIdx)
+                val minEpoch = runtime.remoteScreenFocusEpoch
+                val hasSaveable = runtime.attachedRemoteScreens.any {
+                    it.machineId == cleanId && it.focusEpoch >= minEpoch
+                }
+                val hasReloc = runtime.relocalizedMountedRemoteScreens.any { it.machineId == cleanId }
+                val hasActivePendingOwner = runtime.activeRemoteScreenLaunchToken?.let {
+                    runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, it)
+                } == true
+                if (!hasSaveable && !hasReloc && !hasActivePendingOwner) {
+                    _state.update { current ->
+                        if (current.activeRemoteScreenMachineId != cleanId) {
+                            current
+                        } else {
+                            current.copy(activeRemoteScreenMachineId = fallbackOnlineRemoteScreenIdLocked(current, markPromoted = true))
+                        }
+                    }
+                }
+                return
+            }
+            val idx = if (attachmentId != null) {
+                runtime.attachedRemoteScreens.indexOfFirst { it.id == attachmentId }
+            } else {
+                runtime.attachedRemoteScreens.indexOfLast { it.machineId == cleanId }
+            }
+            if (idx >= 0) {
+                runtime.attachedRemoteScreens.removeAt(idx)
+            }
+            val minEpoch = runtime.remoteScreenFocusEpoch
+            val hasSaveableForMachine = runtime.attachedRemoteScreens.any {
+                it.machineId == cleanId && it.focusEpoch >= minEpoch
+            }
+            // Preserve an explicit active pending launch token (e.g., newer direct A3 launched while older A2
+            // was mounted), but recompute fallback if no valid active pending owner remains for this machine.
+            val hasActivePendingOwner = runtime.activeRemoteScreenLaunchToken?.let {
+                runtime.hasPendingRemoteScreenLaunchTokenLocked(cleanId, it)
+            } == true
+            val hasRelocalizedForMachine = runtime.relocalizedMountedRemoteScreens.any { it.machineId == cleanId }
+            _state.update { current ->
+                var next = current
+                if (!hasSaveableForMachine && !hasActivePendingOwner && !hasRelocalizedForMachine && next.activeRemoteScreenMachineId == cleanId) {
+                    val onlineIds = current.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+                    val fallbackId = runtime.fallbackOnlineRemoteScreenIdLocked(onlineIds, markPromoted = true)
+                    next = next.copy(activeRemoteScreenMachineId = fallbackId)
+                }
+                val existingTarget = next.remoteScreenTargets[cleanId]
+                if (existingTarget != null) {
+                    val nextPhase = runtime.effectiveRemoteScreenPhaseLocked(cleanId)
+                    if (existingTarget.phase != nextPhase) {
+                        next = next.copy(
+                            remoteScreenTargets = next.remoteScreenTargets + (cleanId to existingTarget.copy(phase = nextPhase)),
+                        )
+                    }
+                }
+                next
+            }
+        }
+    }
+
+    /** Caller MUST hold [runtime.hubStorageLock]. */
+    private fun canSafelyCloseExcludedOverviewLocked(): Boolean =
+        runtime.overviewExcludedByFocus &&
+            runtime.attachedOverviews.none { it.focusEpoch >= runtime.overviewFocusEpoch }
+
+    /** Caller MUST hold [runtime.hubStorageLock]. */
+    private fun canSafelyCloseExcludedRemoteScreenLocked(
+        machineId: String,
+        excludedFocusEpoch: Long?,
+    ): Boolean {
+        val staleEpoch = excludedFocusEpoch == null || excludedFocusEpoch < runtime.remoteScreenFocusEpoch
+        if (!staleEpoch) return false
+        if (runtime.hasPendingRemoteScreenLaunchLocked(machineId)) return false
+        if (runtime.relocalizedMountedRemoteScreens.any { it.machineId == machineId }) return false
+        return runtime.attachedRemoteScreens.none {
+            it.machineId == machineId && it.focusEpoch >= runtime.remoteScreenFocusEpoch
+        }
+    }
+
+    fun closeExcludedOverviewWindowIfStale(context: Context) {
+        val shouldClose = synchronized(runtime.hubStorageLock) { canSafelyCloseExcludedOverviewLocked() }
+        if (shouldClose) PicoOsHooks.closeOverviewWindow(context)
+    }
+
+    fun closeExcludedDetachedAgentWindowIfStale(
+        context: Context,
+        sessionKey: SessionKey,
+        excludedFocusEpoch: Long?,
+    ) {
+        val shouldClose = synchronized(runtime.hubStorageLock) {
+            sessionStreamCoordinator.canSafelyCloseExcludedDetachedLocked(sessionKey, excludedFocusEpoch)
+        }
+        if (shouldClose) PicoOsHooks.closeDetachedAgentWindow(context, sessionKey.machineId, sessionKey.sessionId)
+    }
+
+    fun closeExcludedRemoteScreenWindowIfStale(
+        context: Context,
+        machineId: String,
+        excludedFocusEpoch: Long?,
+    ) {
+        val shouldClose = synchronized(runtime.hubStorageLock) {
+            canSafelyCloseExcludedRemoteScreenLocked(machineId, excludedFocusEpoch)
+        }
+        if (shouldClose) PicoOsHooks.closeDetachedRemoteScreenWindow(context, machineId)
+    }
+
+    fun closeRevokedDetachedAgentWindowIfStale(
+        context: Context,
+        sessionKey: SessionKey,
+    ) {
+        val shouldClose = synchronized(runtime.hubStorageLock) {
+            sessionStreamCoordinator.canSafelyCloseRevokedDetachedLocked(sessionKey)
+        }
+        if (shouldClose) PicoOsHooks.closeDetachedAgentWindow(context, sessionKey.machineId, sessionKey.sessionId)
+    }
+
+    fun closeRevokedRemoteScreenWindowIfStale(
+        context: Context,
+        machineId: String,
+    ) {
+        val shouldClose = synchronized(runtime.hubStorageLock) {
+            !runtime.hasPendingRemoteScreenLaunchLocked(machineId) &&
+                runtime.relocalizedMountedRemoteScreens.none { it.machineId == machineId } &&
+                runtime.attachedRemoteScreens.none {
+                    it.machineId == machineId && it.focusEpoch >= runtime.remoteScreenFocusEpoch
+                }
+        }
+        if (shouldClose) PicoOsHooks.closeDetachedRemoteScreenWindow(context, machineId)
+    }
+
+    fun attachOverviewWindow(
+        launchFocusEpoch: Long? = null,
+        context: Context? = null,
+    ): Long? {
+        var closeStale = false
+        val attachmentId = synchronized(runtime.hubStorageLock) {
+            val focusExcluded = runtime.overviewExcludedByFocus ||
+                (launchFocusEpoch != null && launchFocusEpoch < runtime.overviewFocusEpoch)
+            if (focusExcluded) {
+                closeStale = canSafelyCloseExcludedOverviewLocked()
+                return@synchronized null
+            }
+            runtime.nextOverviewAttachmentId += 1L
+            val id = runtime.nextOverviewAttachmentId
+            val effectiveEpoch = launchFocusEpoch ?: runtime.overviewFocusEpoch
+            runtime.attachedOverviews += SpatialHubRuntime.OverviewAttachment(id = id, focusEpoch = effectiveEpoch)
+            runtime.pendingOverviewLaunch = null
+            _state.update { if (it.overviewWindowOpen) it else it.copy(overviewWindowOpen = true) }
+            reconcileMachinesPeriodicRefreshLocked()
+            id
+        }
+        if (closeStale && context != null) {
+            PicoOsHooks.closeOverviewWindow(context)
+        }
+        return attachmentId
+    }
+
+    fun detachOverviewWindow(attachmentId: Long? = null) {
+        synchronized(runtime.hubStorageLock) {
+            if (attachmentId != null) {
+                val removed = runtime.attachedOverviews.removeAll { it.id == attachmentId }
+                if (!removed) return
+            } else {
+                runtime.attachedOverviews.clear()
+            }
+            val stillOpen = runtime.attachedOverviews.any { it.focusEpoch >= runtime.overviewFocusEpoch }
+            _state.update { if (it.overviewWindowOpen == stillOpen) it else it.copy(overviewWindowOpen = stillOpen) }
+            reconcileMachinesPeriodicRefreshLocked()
+        }
+    }
+
+    fun setOverviewWindowOpen(
+        open: Boolean,
+        launchFocusEpoch: Long? = null,
+        context: Context? = null,
+    ): Boolean = if (open) {
+        attachOverviewWindow(launchFocusEpoch = launchFocusEpoch, context = context) != null
+    } else {
+        detachOverviewWindow(attachmentId = null)
+        true
     }
 
     fun toggleSidebarCollapsed(context: Context? = null) {
@@ -1048,7 +2527,6 @@ class SpatialAppController(
         if (app != null) {
             SpatialLocale.saveSidebarCollapsed(app, nextCollapsed)
         }
-        recordWorkspaceUpdate(app) { it.copy(sidebarCollapsed = nextCollapsed) }
     }
 
     fun setSpatialAppearance(context: Context, appearance: SpatialAppearance) {
@@ -1058,10 +2536,37 @@ class SpatialAppController(
 
     // ---- Voice Dictation & 3D Voice Orb ----
 
-    fun startInlineDictation(context: Context, sessionKey: SessionKey, hostView: View? = null) =
-        dictationCoordinator.startInlineDictation(context, sessionKey, hostView)
-    fun stopInlineDictation(sendNow: Boolean = false) = dictationCoordinator.stopInlineDictation(sendNow)
-    fun cancelInlineDictation() = dictationCoordinator.cancelInlineDictation()
+    fun startInlineDictation(
+        context: Context,
+        sessionKey: SessionKey,
+        hostView: View? = null,
+        expectedHubGen: Long? = null,
+        owner: SpatialDictationOwner = SpatialDictationOwner.Cockpit,
+    ): Long = dictationCoordinator.startInlineDictation(context, sessionKey, hostView, expectedHubGen, owner)
+    fun stopInlineDictation(
+        sendNow: Boolean = false,
+        expectedSessionKey: SessionKey? = null,
+        expectedHubGen: Long? = null,
+        expectedCaptureToken: Long? = null,
+        expectedOwner: SpatialDictationOwner? = null,
+    ) = dictationCoordinator.stopInlineDictation(
+        sendNow = sendNow,
+        expectedSessionKey = expectedSessionKey,
+        expectedHubGen = expectedHubGen,
+        expectedCaptureToken = expectedCaptureToken,
+        expectedOwner = expectedOwner,
+    )
+    fun cancelInlineDictation(
+        expectedSessionKey: SessionKey? = null,
+        expectedHubGen: Long? = null,
+        expectedCaptureToken: Long? = null,
+        expectedOwner: SpatialDictationOwner? = null,
+    ) = dictationCoordinator.cancelInlineDictation(
+        expectedSessionKey = expectedSessionKey,
+        expectedHubGen = expectedHubGen,
+        expectedCaptureToken = expectedCaptureToken,
+        expectedOwner = expectedOwner,
+    )
     fun startVoiceListening(context: Context) = dictationCoordinator.startVoiceListening(context)
     fun stopVoiceListening(autoSend: Boolean = false) = dictationCoordinator.stopVoiceListening(autoSend)
     fun toggleVoiceListening(context: Context) = dictationCoordinator.toggleVoiceListening(context)
@@ -1069,10 +2574,16 @@ class SpatialAppController(
     fun cancelVoiceListening() = dictationCoordinator.cancelVoiceListening()
     fun clearVoiceTranscript() = dictationCoordinator.clearVoiceTranscript()
     fun requestRecordAudioPermission(context: Context) = dictationCoordinator.requestRecordAudioPermission(context)
-    fun onRecordAudioPermissionResult(context: Context, granted: Boolean) =
-        dictationCoordinator.onRecordAudioPermissionResult(context, granted)
-    fun onVoicePermissionResult(context: Context, granted: Boolean) =
-        dictationCoordinator.onRecordAudioPermissionResult(context, granted)
+    fun onRecordAudioPermissionResult(
+        context: Context,
+        granted: Boolean,
+        requestId: Long? = null,
+    ) = dictationCoordinator.onRecordAudioPermissionResult(context, granted, requestId)
+    fun onVoicePermissionResult(
+        context: Context,
+        granted: Boolean,
+        requestId: Long? = null,
+    ) = dictationCoordinator.onRecordAudioPermissionResult(context, granted, requestId)
     fun sendVoiceTranscript() = dictationCoordinator.sendVoiceTranscript()
     fun interruptVoiceOrAssistant() = dictationCoordinator.interruptVoiceOrAssistant()
     fun dispatchQuickVoicePrompt(context: Context, prompt: String) =
@@ -1082,11 +2593,47 @@ class SpatialAppController(
 
     internal enum class SubmitResult { Sent, NoHub, NothingToSend, PhotosNotReady }
 
-    fun sendMessage(sessionKey: SessionKey, rawText: String) = messageSendCoordinator.sendMessage(sessionKey, rawText)
-    fun sendQuickPrompt(sessionKey: SessionKey, prompt: String) = messageSendCoordinator.sendQuickPrompt(sessionKey, prompt)
+    fun sendMessage(
+        sessionKey: SessionKey,
+        rawText: String,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+        allowedPhotoIds: Set<String>? = null,
+        expectedComposerGen: Long? = null,
+    ) {
+        if (expectedComposerGen != null || allowedPhotoIds != null) {
+            val stale = synchronized(runtime.hubStorageLock) {
+                if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+                val ui = _state.value
+                val genMismatch = expectedComposerGen != null &&
+                    expectedComposerGen != (ui.composerGenerations[sessionKey] ?: 0L)
+                val photoMismatch = allowedPhotoIds != null &&
+                    ui.pendingPhotos[sessionKey].orEmpty().any { it.id !in allowedPhotoIds }
+                genMismatch || photoMismatch
+            }
+            if (stale) return
+        }
+        if (dictationCoordinator.interceptActiveInlineSend(sessionKey, expectedHubGen, expectedDictationOwner)) return
+        messageSendCoordinator.sendMessage(
+            sessionKey = sessionKey,
+            rawText = rawText,
+            expectedHubGen = expectedHubGen,
+            allowedPhotoIds = allowedPhotoIds,
+            expectedComposerGen = expectedComposerGen,
+        )
+    }
+    fun sendQuickPrompt(sessionKey: SessionKey, prompt: String, expectedHubGen: Long? = null) =
+        messageSendCoordinator.sendQuickPrompt(sessionKey, prompt, expectedHubGen)
     internal fun submitMessage(sessionKey: SessionKey, rawText: String, withComposer: Boolean = true): SubmitResult =
         messageSendCoordinator.submitMessage(sessionKey, rawText, withComposer)
-    fun dispatchVoicePrompt(prompt: String): Boolean = messageSendCoordinator.dispatchVoicePrompt(prompt)
+    internal fun sendMessageForTestWithAllowedPhotos(
+        sessionKey: SessionKey,
+        rawText: String,
+        expectedHubGen: Long? = null,
+        allowedPhotoIds: Set<String>?,
+    ) = messageSendCoordinator.sendMessage(sessionKey, rawText, expectedHubGen, allowedPhotoIds)
+    fun dispatchVoicePrompt(prompt: String, expectedHubGen: Long? = null): Boolean =
+        messageSendCoordinator.dispatchVoicePrompt(prompt, expectedHubGen)
     suspend fun quickAgentLaunchers(machineId: String): List<AgentLauncher> =
         messageSendCoordinator.quickAgentLaunchers(machineId)
     fun startQuickAgentSession(
@@ -1094,29 +2641,34 @@ class SpatialAppController(
         agent: String = "claude",
         cwd: String? = null,
         launcherName: String? = null,
-    ) = messageSendCoordinator.startQuickAgentSession(machineId, agent, cwd, launcherName)
-    fun interruptSession(sessionKey: SessionKey) = messageSendCoordinator.interruptSession(sessionKey)
+        expectedHubGen: Long? = null,
+    ) = messageSendCoordinator.startQuickAgentSession(machineId, agent, cwd, launcherName, expectedHubGen)
+    fun interruptSession(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        messageSendCoordinator.interruptSession(sessionKey, expectedHubGen)
 
     // ---- Native Agent Session Lifecycle Operations (Wave 14) ----
 
     fun refreshAgentLifecyclePreferences() = agentLifecycleCoordinator.refreshPreferences()
     fun refreshArchivedAgentSessions(machineId: String? = null) =
         agentLifecycleCoordinator.refreshArchivedSessions(machineId)
-    fun toggleAgentPin(sessionKey: SessionKey) = agentLifecycleCoordinator.togglePin(sessionKey)
-    fun toggleAgentMute(sessionKey: SessionKey) = agentLifecycleCoordinator.toggleMute(sessionKey)
-    fun renameAgentSession(sessionKey: SessionKey, title: String) =
-        agentLifecycleCoordinator.renameAgentSession(sessionKey, title)
-    fun forkAgentSession(sessionKey: SessionKey) = agentLifecycleCoordinator.forkAgentSession(sessionKey)
-    fun closeAgentSession(sessionKey: SessionKey) {
-        agentLifecycleCoordinator.closeAgentSession(sessionKey)
+    fun toggleAgentPin(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        agentLifecycleCoordinator.togglePin(sessionKey, expectedHubGen)
+    fun toggleAgentMute(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        agentLifecycleCoordinator.toggleMute(sessionKey, expectedHubGen)
+    fun renameAgentSession(sessionKey: SessionKey, title: String, expectedHubGen: Long? = null) =
+        agentLifecycleCoordinator.renameAgentSession(sessionKey, title, expectedHubGen)
+    fun forkAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        agentLifecycleCoordinator.forkAgentSession(sessionKey, expectedHubGen)
+    fun closeAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        agentLifecycleCoordinator.closeAgentSession(sessionKey, expectedHubGen)
         swarmBoardCoordinator.reconcileVisibility()
     }
-    fun deleteAgentSession(sessionKey: SessionKey) {
-        agentLifecycleCoordinator.deleteAgentSession(sessionKey)
+    fun deleteAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        agentLifecycleCoordinator.deleteAgentSession(sessionKey, expectedHubGen)
         swarmBoardCoordinator.reconcileVisibility()
     }
-    fun archiveAgentSession(sessionKey: SessionKey) {
-        agentLifecycleCoordinator.archiveAgentSession(sessionKey)
+    fun archiveAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        agentLifecycleCoordinator.archiveAgentSession(sessionKey, expectedHubGen)
         swarmBoardCoordinator.reconcileVisibility()
     }
     fun restoreArchivedAgentSession(sessionKey: SessionKey) =
@@ -1132,57 +2684,74 @@ class SpatialAppController(
         get() = terminalPanesCoordinator.terminalPanesOverride
         set(value) { terminalPanesCoordinator.terminalPanesOverride = value }
 
-    fun refreshMachineTerminalPanes(machineId: String) =
-        terminalPanesCoordinator.refreshMachinePanes(machineId)
+    fun refreshMachineTerminalPanes(machineId: String, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.refreshMachinePanes(machineId, expectedHubGen)
 
-    fun openMachineHomeShell(machineId: String, reuse: Boolean = true, hostKind: String? = null) =
-        terminalPanesCoordinator.openHomeShell(machineId, reuse = reuse, kind = hostKind)
+    fun openMachineHomeShell(
+        machineId: String,
+        reuse: Boolean = true,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.openHomeShell(machineId, reuse = reuse, kind = hostKind, expectedHubGen = expectedHubGen)
 
-    fun openTerminalPaneItem(machineId: String, pane: persona.core.contracts.api.PaneItem, hostKind: String? = null) =
-        terminalPanesCoordinator.openPane(machineId, pane, hostKind = hostKind)
+    fun openTerminalPaneItem(
+        machineId: String,
+        pane: persona.core.contracts.api.PaneItem,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.openPane(machineId, pane, hostKind = hostKind, expectedHubGen = expectedHubGen)
 
-    fun openNewTerminalTab(machineId: String, workspaceId: String, hostKind: String? = null, cwd: String? = null) =
-        terminalPanesCoordinator.openNewTab(machineId, workspaceId, kind = hostKind, cwd = cwd)
+    fun openNewTerminalTab(
+        machineId: String,
+        workspaceId: String,
+        hostKind: String? = null,
+        cwd: String? = null,
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.openNewTab(machineId, workspaceId, kind = hostKind, cwd = cwd, expectedHubGen = expectedHubGen)
 
     fun splitTerminalPane(
         machineId: String,
         pane: String,
         direction: persona.core.contracts.api.PaneSplitDirection,
         hostKind: String? = null,
-    ) = terminalPanesCoordinator.splitPane(machineId, pane, direction, hostKind = hostKind)
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.splitPane(machineId, pane, direction, hostKind = hostKind, expectedHubGen = expectedHubGen)
 
-    fun renameTerminalTab(machineId: String, tabId: String, label: String, hostKind: String? = null) =
-        terminalPanesCoordinator.renameTab(machineId, tabId, label, hostKind = hostKind)
+    fun renameTerminalTab(
+        machineId: String,
+        tabId: String,
+        label: String,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.renameTab(machineId, tabId, label, hostKind = hostKind, expectedHubGen = expectedHubGen)
 
-    fun closeTerminalPane(machineId: String, pane: String, terminalAddress: String? = null, hostKind: String? = null) =
-        terminalPanesCoordinator.closePane(machineId, pane, terminalAddress = terminalAddress, hostKind = hostKind)
+    fun closeTerminalPane(
+        machineId: String,
+        pane: String,
+        terminalAddress: String? = null,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.closePane(machineId, pane, terminalAddress = terminalAddress, hostKind = hostKind, expectedHubGen = expectedHubGen)
 
     fun closeTerminalTab(
         machineId: String,
         tabId: String,
         hostKind: String? = null,
         paneTerminals: List<String> = emptyList(),
-    ) = terminalPanesCoordinator.closeTab(machineId, tabId, hostKind = hostKind, paneTerminalsInTab = paneTerminals)
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.closeTab(machineId, tabId, hostKind = hostKind, paneTerminalsInTab = paneTerminals, expectedHubGen = expectedHubGen)
 
-    fun previewCloseFinishedPanes(machineId: String) =
-        terminalPanesCoordinator.previewCloseFinished(machineId)
+    fun previewCloseFinishedPanes(machineId: String, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.previewCloseFinished(machineId, expectedHubGen)
 
-    fun confirmCloseFinishedPanes(machineId: String, paneIds: List<String>) =
-        terminalPanesCoordinator.confirmCloseFinished(machineId, paneIds)
+    fun confirmCloseFinishedPanes(machineId: String, paneIds: List<String>, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.confirmCloseFinished(machineId, paneIds, expectedHubGen)
 
-    fun dismissCloseFinishedPreview(machineId: String) =
-        terminalPanesCoordinator.dismissFinishedPreview(machineId)
+    fun dismissCloseFinishedPreview(machineId: String, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.dismissFinishedPreview(machineId, expectedHubGen)
 
-    fun dismissTerminalPanesError(machineId: String) =
-        terminalPanesCoordinator.dismissMachineError(machineId)
-
-    internal fun simulateHubFeaturesForTest(features: Set<String>) {
-        val hubGen = synchronized(runtime.hubStorageLock) {
-            _state.update { it.copy(hubFeatures = features) }
-            runtime.lifecycleGen
-        }
-        terminalPanesCoordinator.onHubFeaturesChanged(features, hubGen)
-    }
+    fun dismissTerminalPanesError(machineId: String, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.dismissMachineError(machineId, expectedHubGen)
 
     // ---- Connection, Pairing, Demo, SSH Tunnel & WebView Auth ----
 
@@ -1194,7 +2763,8 @@ class SpatialAppController(
         connectionCoordinator.pairFromPrivateHandoff(context, link)
     fun startPasswordLogin(context: Context, hubAddress: String) =
         connectionCoordinator.startPasswordLogin(context, hubAddress)
-    fun enterDemo(context: Context) = connectionCoordinator.enterDemo(context)
+    fun enterDemo(context: Context, relocalizingDemo: Boolean = false) =
+        connectionCoordinator.enterDemo(context, relocalizingDemo = relocalizingDemo)
     fun exitDemo() = connectionCoordinator.exitDemo()
     fun onQrPairingScanned(context: Context, scannedText: String) =
         connectionCoordinator.onQrPairingScanned(context, scannedText)
@@ -1232,43 +2802,80 @@ class SpatialAppController(
 
     // ---- Photos, Approvals, Reviews, Terminals & Session Streaming ----
 
-    fun attachPhoto(context: Context, sessionKey: SessionKey) = photoCoordinator.attachPhoto(context, sessionKey)
-    internal fun beginPhotoCapture(sessionKey: SessionKey): String? = photoCoordinator.beginPhotoCapture(sessionKey)
+    fun attachPhoto(
+        context: Context,
+        sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ) = photoCoordinator.attachPhoto(context, sessionKey, expectedHubGen, expectedDictationOwner)
+    internal fun beginPhotoCapture(
+        sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ): String? = photoCoordinator.beginPhotoCapture(sessionKey, expectedHubGen, expectedDictationOwner)
     fun onPhotoCaptured(sessionKey: SessionKey, photoId: String, file: File) =
         photoCoordinator.onPhotoCaptured(sessionKey, photoId, file)
     internal suspend fun uploadStagedPhoto(sessionKey: SessionKey, photoId: String, staged: File) =
         photoCoordinator.uploadStagedPhoto(sessionKey, photoId, staged)
     fun onPhotoCaptureFailed(sessionKey: SessionKey, photoId: String, reason: PhotoFailure) =
         photoCoordinator.onPhotoCaptureFailed(sessionKey, photoId, reason)
-    fun removePendingPhoto(sessionKey: SessionKey, photoId: String) =
-        photoCoordinator.removePendingPhoto(sessionKey, photoId)
-    fun retryPendingPhoto(context: Context, sessionKey: SessionKey, photoId: String) =
-        photoCoordinator.retryPendingPhoto(context, sessionKey, photoId)
+    fun removePendingPhoto(
+        sessionKey: SessionKey,
+        photoId: String,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ) = photoCoordinator.removePendingPhoto(sessionKey, photoId, expectedHubGen, expectedDictationOwner)
+    fun retryPendingPhoto(
+        context: Context,
+        sessionKey: SessionKey,
+        photoId: String,
+        expectedHubGen: Long? = null,
+        expectedDictationOwner: SpatialDictationOwner? = null,
+    ) = photoCoordinator.retryPendingPhoto(context, sessionKey, photoId, expectedHubGen, expectedDictationOwner)
     internal fun sweepPhotoCaptures(
         directory: File,
         sweptBefore: Long = System.currentTimeMillis() - SpatialPhotoCoordinator.CAPTURE_SWEEP_GRACE_MILLIS,
     ) = photoCoordinator.sweepPhotoCaptures(directory, sweptBefore)
 
-    fun toggleSessionReviewPicker(sessionKey: SessionKey) = approvalCoordinator.toggleSessionReviewPicker(sessionKey)
-    fun openSessionReviewPicker(sessionKey: SessionKey) = approvalCoordinator.openSessionReviewPicker(sessionKey)
-    fun closeSessionReviewPicker(sessionKey: SessionKey) = approvalCoordinator.closeSessionReviewPicker(sessionKey)
-    fun refreshSessionReview(sessionKey: SessionKey) = approvalCoordinator.refreshSessionReview(sessionKey)
-    fun startSessionReview(sessionKey: SessionKey, request: SessionReviewRequest = SessionReviewRequest()) =
-        approvalCoordinator.startSessionReview(sessionKey, request)
+    fun toggleSessionReviewPicker(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        approvalCoordinator.toggleSessionReviewPicker(sessionKey, expectedHubGen)
+    fun openSessionReviewPicker(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        approvalCoordinator.openSessionReviewPicker(sessionKey, expectedHubGen)
+    fun closeSessionReviewPicker(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        approvalCoordinator.closeSessionReviewPicker(sessionKey, expectedHubGen)
+    fun refreshSessionReview(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        approvalCoordinator.refreshSessionReview(sessionKey, expectedHubGen)
+    fun startSessionReview(
+        sessionKey: SessionKey,
+        request: SessionReviewRequest = SessionReviewRequest(),
+        expectedHubGen: Long? = null,
+    ) = approvalCoordinator.startSessionReview(sessionKey, request, expectedHubGen)
     fun resolveInteraction(
         interaction: Interaction,
         action: AnswerAction,
         draft: AnswerDraft = AnswerDraft(),
-    ) = approvalCoordinator.resolveInteraction(interaction, action, draft)
+        expectedHubGen: Long? = null,
+    ) = approvalCoordinator.resolveInteraction(interaction, action, draft, expectedHubGen)
 
-    fun sendTerminalKeys(sessionKey: SessionKey, keys: List<String>, text: String = ""): Boolean =
-        terminalCoordinator.sendTerminalKeys(sessionKey, keys, text)
-    fun takeOverTerminal(sessionKey: SessionKey): Boolean =
-        terminalCoordinator.takeOverTerminal(sessionKey)
-    fun setTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole, size: TerminalSize) =
-        terminalCoordinator.setTerminalViewport(sessionKey, role, size)
-    fun releaseTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole) =
-        terminalCoordinator.releaseTerminalViewport(sessionKey, role)
+    fun sendTerminalKeys(
+        sessionKey: SessionKey,
+        keys: List<String>,
+        text: String = "",
+        expectedHubGen: Long? = null,
+    ): Boolean = terminalCoordinator.sendTerminalKeys(sessionKey, keys, text, expectedHubGen)
+    fun takeOverTerminal(sessionKey: SessionKey, expectedHubGen: Long? = null): Boolean =
+        terminalCoordinator.takeOverTerminal(sessionKey, expectedHubGen)
+    fun setTerminalViewport(
+        sessionKey: SessionKey,
+        role: TerminalPanelRole,
+        size: TerminalSize,
+        expectedHubGen: Long? = null,
+    ) = terminalCoordinator.setTerminalViewport(sessionKey, role, size, expectedHubGen)
+    fun releaseTerminalViewport(
+        sessionKey: SessionKey,
+        role: TerminalPanelRole,
+        expectedHubGen: Long? = null,
+    ) = terminalCoordinator.releaseTerminalViewport(sessionKey, role, expectedHubGen)
     internal fun applyTerminalEvent(event: TerminalEvent, expectedHubGen: Long? = null) =
         terminalCoordinator.applyTerminalEvent(event, expectedHubGen)
     internal fun applyTerminalControlEvent(event: TerminalControlEvent, expectedHubGen: Long? = null) =
@@ -1298,7 +2905,8 @@ class SpatialAppController(
     }
 
     fun loadSessionItems(sessionKey: SessionKey) = sessionStreamCoordinator.loadSessionItems(sessionKey)
-    fun retrySessionItems(sessionKey: SessionKey) = sessionStreamCoordinator.retrySessionItems(sessionKey)
+    fun retrySessionItems(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionStreamCoordinator.retrySessionItems(sessionKey, expectedHubGen)
     internal fun buildSessionSubscribePayload(sessionKey: SessionKey): JsonObject =
         sessionStreamCoordinator.buildSessionSubscribePayload(sessionKey)
 
@@ -1324,11 +2932,69 @@ class SpatialAppController(
             }
             is PicoOsHooks.ResolvedIntentCommand.OpenRemoteScreen -> {
                 val requestedId = command.machineId?.trim()?.takeIf(String::isNotEmpty)
-                val machine = RemoteScreenTargets.machineForRequest(_state.value, requestedId)
-                val boundId = requestedId ?: _state.value.activeRemoteScreenMachineId
+                var resolvedMachine: Machine? = null
+                var fallbackTargetId: String? = null
+                var capturedGen: Long? = null
+                var capturedFocusEpoch: Long? = null
+                var fallbackHubGen = 0L
+                var fallbackEpoch = 0L
+                var fallbackLaunchOwner: SpatialHubRuntime.RemoteScreenLaunchOwnership? = null
+                synchronized(runtime.hubStorageLock) {
+                    val current = _state.value
+                    val machine = RemoteScreenTargets.machineForRequest(current, requestedId)
+                    val boundId = requestedId ?: machine?.id ?: current.activeRemoteScreenMachineId
+                    val isDemo = current.workspaceMode == WorkspaceMode.Demo
+                    val isUnpaired = current.workspaceMode == WorkspaceMode.Unpaired
+                    when {
+                        machine != null && (isDemo || machine.online) -> {
+                            resolvedMachine = machine
+                            capturedGen = runtime.lifecycleGen
+                        }
+                        boundId != null -> {
+                            fallbackTargetId = boundId
+                            fallbackHubGen = runtime.lifecycleGen
+                            fallbackEpoch = runtime.remoteScreenFocusEpoch
+                            val owner = SpatialHubRuntime.RemoteScreenLaunchOwnership(
+                                layoutVersion = presetLayoutVersion,
+                                fromPreset = false,
+                                launchToken = ++runtime.nextRemoteScreenLaunchToken,
+                            )
+                            fallbackLaunchOwner = owner
+                            capturedGen = if (isUnpaired) null else fallbackHubGen
+                            capturedFocusEpoch = if (isUnpaired) null else fallbackEpoch
+                            runtime.recordPendingRemoteScreenLaunchLocked(boundId, owner)
+                        }
+                    }
+                }
+                val machineToOpen = resolvedMachine
+                val fallbackId = fallbackTargetId
                 when {
-                    machine != null -> openRemoteScreenWindow(context, machine)
-                    boundId != null -> PicoOsHooks.openDetachedRemoteScreenWindow(context, boundId)
+                    machineToOpen != null -> openRemoteScreenWindow(context, machineToOpen, expectedHubGen = capturedGen)
+                    fallbackId != null -> {
+                        val launched = PicoOsHooks.openDetachedRemoteScreenWindow(
+                            context = context,
+                            machineId = fallbackId,
+                            expectedHubGen = capturedGen,
+                            focusEpoch = capturedFocusEpoch,
+                            launchToken = fallbackLaunchOwner?.launchToken,
+                        )
+                        var closeStaleFallback = false
+                        synchronized(runtime.hubStorageLock) {
+                            if (!launched) {
+                                val owner = fallbackLaunchOwner
+                                if (owner != null && runtime.removePendingRemoteScreenLaunchLocked(fallbackId, owner)) {
+                                    reconcileActiveRemoteScreenAfterRollbackLocked(fallbackId, owner)
+                                }
+                            } else if (capturedFocusEpoch != null &&
+                                (runtime.lifecycleGen != fallbackHubGen || runtime.remoteScreenFocusEpoch != fallbackEpoch)
+                            ) {
+                                closeStaleFallback = canSafelyCloseExcludedRemoteScreenLocked(fallbackId, capturedFocusEpoch)
+                            }
+                        }
+                        if (closeStaleFallback) {
+                            PicoOsHooks.closeDetachedRemoteScreenWindow(context, fallbackId)
+                        }
+                    }
                 }
             }
         }
@@ -1348,9 +3014,19 @@ class SpatialAppController(
         tasksApi: TasksApi? = null,
         hubParity: HubParitySnapshot? = null,
         terminalTransport: TerminalTransport? = null,
+        hubUrl: String? = null,
+        candidates: List<String> = emptyList(),
+        token: String? = null,
+        fingerprint: String? = null,
     ) {
+        val switchedHubScope: Boolean
         synchronized(runtime.hubStorageLock) {
+            switchedHubScope = runtime.activeHubScope != null && runtime.activeHubScope != hubScope
             runtime.activeHubScope = hubScope
+            if (hubUrl != null) runtime.activeHubUrl = hubUrl
+            if (candidates.isNotEmpty()) runtime.activeCandidates = candidates
+            if (token != null) runtime.activeToken = token
+            if (fingerprint != null) runtime.activeFingerprint = fingerprint
             runtime.activeMessageTransport = transport
             runtime.activeComposerService = composer
             if (terminalTransport != null) {
@@ -1362,11 +3038,18 @@ class SpatialAppController(
             runtime.activeImageLimits = { imageLimits }
             sessionStreamCoordinator.clearAutoRetryLocked()
             approvalCoordinator.clearResolvingCountsLocked()
+            messageSendCoordinator.clearDeferredRestoresLocked()
+            synchronized(runtime.terminalGridsLock) { messageSendCoordinator.clearRetryOpIdsLocked() }
         }
         _state.update { current ->
             current.copy(
                 workspaceMode = workspaceMode,
                 sessions = sessions,
+                drafts = if (switchedHubScope) emptyMap() else current.drafts,
+                composerGenerations = if (switchedHubScope) emptyMap() else current.composerGenerations,
+                pendingPhotos = if (switchedHubScope) emptyMap() else current.pendingPhotos,
+                sendingPhotos = if (switchedHubScope) emptyMap() else current.sendingPhotos,
+                optimisticMessages = if (switchedHubScope) emptyMap() else current.optimisticMessages,
                 resolvingInteractionIds = emptySet(),
                 interactionAckResetGenerations = emptyMap(),
                 hubParity = hubParity ?: current.hubParity,
@@ -1380,11 +3063,80 @@ class SpatialAppController(
     internal fun subscribedSessionsSnapshot(): Set<SessionKey> = sessionStreamCoordinator.subscribedSessionsSnapshot()
     internal fun currentLifecycleGenForTest(): Long = synchronized(runtime.hubStorageLock) { runtime.lifecycleGen }
 
-    internal fun teardownActiveHubForTest() {
-        val prev = synchronized(runtime.hubStorageLock) { connectionCoordinator.teardownActiveHubLocked() }
-        prev.first?.close()
-        prev.second?.close()
+    internal var beforeServerUpdateStartDispatchForTest: (() -> Unit)?
+        get() = serverSettingsCoordinator.beforeStartDispatchHookForTest
+        set(value) {
+            serverSettingsCoordinator.beforeStartDispatchHookForTest = value
+        }
+
+    internal var beforeServerUpdateCancelDispatchForTest: (() -> Unit)?
+        get() = serverSettingsCoordinator.beforeCancelDispatchHookForTest
+        set(value) {
+            serverSettingsCoordinator.beforeCancelDispatchHookForTest = value
+        }
+
+    internal var beforeServerUpdateAutoDispatchForTest: (() -> Unit)?
+        get() = serverSettingsCoordinator.beforeAutoDispatchHookForTest
+        set(value) {
+            serverSettingsCoordinator.beforeAutoDispatchHookForTest = value
+        }
+
+    internal var savePartialNotificationPrefsOverrideForTest: (suspend (input: Boolean?, done: persona.core.contracts.api.DoneNotification?) -> persona.core.contracts.api.DeviceNotificationPreferences)?
+        get() = serverSettingsCoordinator.partialDevicePrefsSaveOverride
+        set(value) {
+            serverSettingsCoordinator.partialDevicePrefsSaveOverride = value
+        }
+
+    internal var beforeServerUpdateRefreshCommitLockForTest: (() -> Unit)?
+        get() = serverSettingsCoordinator.beforeRefreshCommitLockHookForTest
+        set(value) {
+            serverSettingsCoordinator.beforeRefreshCommitLockHookForTest = value
+        }
+
+    internal var updatesRouteCurrentOverrideForTest: (() -> Boolean)?
+        get() = serverSettingsCoordinator.updatesRouteCurrentOverrideForTest
+        set(value) {
+            serverSettingsCoordinator.updatesRouteCurrentOverrideForTest = value
+        }
+
+    internal fun simulateServerSettingsRouteChangeForTest(hubGen: Long) {
+        synchronized(runtime.hubStorageLock) {
+            serverSettingsCoordinator.onHubRouteChangedLocked(hubGen)
+        }
     }
+
+    internal fun teardownActiveHubForTest(preserveFocusEpochs: Boolean = false) {
+        val prev = synchronized(runtime.hubStorageLock) {
+            connectionCoordinator.teardownActiveHubLocked(preserveFocusEpochs = preserveFocusEpochs)
+        }
+        dictationCoordinator.finalizeCancelVoice(prev.voiceCutoffToken)
+        prev.demoHub?.close()
+        prev.liveConnection?.close()
+    }
+
+    internal fun simulateDemoRelocalizationStateRestoreForTest(
+        machines: List<Machine>,
+        sessions: List<Session>,
+    ) {
+        synchronized(runtime.hubStorageLock) {
+            val onlineIds = machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+            val restoredActiveScreen = runtime.restoreActiveRemoteScreenAfterRelocalizationLocked(onlineIds)
+            _state.update { current ->
+                current.copy(
+                    workspaceMode = WorkspaceMode.Demo,
+                    machines = machines,
+                    sessions = sessions,
+                    activeRemoteScreenMachineId = restoredActiveScreen,
+                )
+            }
+        }
+    }
+
+    internal fun trackedSubscribedSessionsForTest(): Set<SessionKey> =
+        sessionStreamCoordinator.trackedSubscribedSessionsSnapshotForTest()
+
+    internal fun trackedActiveTerminalsForTest(): Set<SessionKey> =
+        sessionStreamCoordinator.trackedTerminalsSnapshot().toSet()
 
     internal fun seedTestStateForTest(
         state: SpatialUiState,
@@ -1399,8 +3151,20 @@ class SpatialAppController(
         }
     }
 
-    internal fun simulateInlineDictationForTest(sessionKey: SessionKey, baseDraft: String, voice: VoiceOrbState) =
-        dictationCoordinator.simulateInlineDictationForTest(sessionKey, baseDraft, voice)
+    internal fun simulateInlineDictationForTest(
+        sessionKey: SessionKey,
+        baseDraft: String,
+        voice: VoiceOrbState,
+        expectedHubGen: Long? = null,
+        owner: SpatialDictationOwner = SpatialDictationOwner.Cockpit,
+    ) = dictationCoordinator.simulateInlineDictationForTest(sessionKey, baseDraft, voice, expectedHubGen, owner)
+
+    internal fun simulateOrbDictationForTest(
+        voice: VoiceOrbState,
+        expectedHubGen: Long? = null,
+    ) = dictationCoordinator.simulateOrbDictationForTest(voice, expectedHubGen)
+
+    internal fun emitVoiceStateForTest(voice: VoiceOrbState) = dictationCoordinator.emitVoiceStateForTest(voice)
 
     internal fun applyInteractionResolvedForTest(interactionId: String) =
         sessionStreamCoordinator.updatePendingInteraction(interactionId = interactionId)
@@ -1408,15 +3172,53 @@ class SpatialAppController(
     internal fun applyServerEventForTest(event: ServerEvent, expectedHubGen: Long? = null) =
         sessionStreamCoordinator.applyServerEventForTest(event, expectedHubGen)
 
+    internal fun startDashboardMetricsOrderSeqForTest(): Long = synchronized(runtime.hubStorageLock) {
+        machineMetricsCoordinator.nextTelemetryOrderSeqLocked()
+    }
+
+    internal fun recordCanceledDashboardFetchForTest(
+        fullMetrics: Map<String, persona.core.contracts.MachineMetrics>,
+    ) {
+        synchronized(runtime.hubStorageLock) {
+            val _ = parityCoordinator.classifyAndRecordDashboardFetchLocked(runtime.lifecycleGen, fullMetrics)
+        }
+    }
+
+    internal fun currentMachinesEventSeqForTest(): Long = synchronized(runtime.hubStorageLock) {
+        runtime.machinesEventSeq
+    }
+
+    internal fun applyDashboardMetricsForTest(
+        fullMetrics: Map<String, persona.core.contracts.MachineMetrics>?,
+        dashboardOrderSeq: Long? = null,
+        metricsUnsupported: Boolean = false,
+    ) {
+        synchronized(runtime.hubStorageLock) {
+            val orderSeq = dashboardOrderSeq ?: machineMetricsCoordinator.nextTelemetryOrderSeqLocked()
+            parityCoordinator.applyParityResultLocked(
+                hubGen = runtime.lifecycleGen,
+                dashboardOrderSeq = orderSeq,
+                fullMetrics = fullMetrics,
+                metricsUnsupported = metricsUnsupported,
+            )
+        }
+    }
+
     internal fun reconcileLiveSnapshotForTest(
         machines: List<Machine>? = null,
         sessions: List<Session>? = null,
         interactions: List<Interaction>? = null,
         mainAssistantId: String? = null,
+        startMachinesEventSeq: Long? = null,
     ) {
         val (hubGen, confirmedRemovals, promotedTerminals) = synchronized(runtime.hubStorageLock) {
+            val authoritativeMachines = if (startMachinesEventSeq == null || runtime.machinesEventSeq == startMachinesEventSeq) {
+                machines
+            } else {
+                null
+            }
             val res = connectionCoordinator.reconcileLiveSnapshotLocked(
-                machines = machines,
+                machines = authoritativeMachines,
                 sessions = sessions,
                 interactions = interactions,
                 mainAssistantId = mainAssistantId,
@@ -1492,6 +3294,31 @@ class SpatialAppController(
     internal fun simulateHubRouteChangeForTest(newUrl: String) {
         synchronized(runtime.hubStorageLock) {
             agentModesCoordinator.onHubRouteChangedLocked(runtime.lifecycleGen, newUrl)
+            _state.update { current ->
+                val mode = current.workspaceMode as? WorkspaceMode.Live ?: return@update current
+                val existingCreds = current.remoteScreenCredentials
+                val updatedCreds = if (existingCreds != null) {
+                    existingCreds.copy(hubUrl = newUrl)
+                } else {
+                    RemoteScreenCredentials(hubUrl = newUrl)
+                }
+                val updatedTargets = RemoteScreenTargets.rehydrateForRoute(
+                    targets = current.remoteScreenTargets,
+                    credentials = updatedCreds,
+                )
+                runtime.invalidateRemoteScreenPhasesForRouteChangeLocked(
+                    previousTargets = current.remoteScreenTargets,
+                    updatedTargets = updatedTargets,
+                    previousCredentials = existingCreds,
+                    updatedCredentials = updatedCreds,
+                )
+                current.copy(
+                    workspaceMode = mode.copy(hubAddress = newUrl),
+                    remoteScreenCredentials = updatedCreds,
+                    remoteScreenTargets = updatedTargets,
+                    remoteScreenRouteEpoch = runtime.remoteScreenRouteEpoch,
+                )
+            }
         }
     }
 
@@ -1551,6 +3378,8 @@ class SpatialAppController(
             SpatialErrorFormatting.formatPairingFailure(error, languageTag)
         internal fun formatUserFacingError(error: Throwable, languageTag: String = ""): String =
             SpatialErrorFormatting.formatUserFacingError(error, languageTag)
+        internal const val MACHINES_PERIODIC_REFRESH_MS: Long = 60_000L
+
         internal fun classifySpatialItemsError(error: Throwable): Pair<ItemsErrorKind, Boolean> =
             SpatialErrorFormatting.classifySpatialItemsError(error)
     }

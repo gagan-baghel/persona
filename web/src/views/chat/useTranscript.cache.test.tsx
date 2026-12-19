@@ -40,14 +40,15 @@ const item = (id: string, seq: number, text = id, role: Item["role"] = "assistan
 const saved = (patch: Partial<FeedCache> = {}): FeedCache => ({
   machineID: "m", sessionID: "main", items: [item("question", 10, "Question", "user"), item("answer", 11, "Cached answer")], hasMore: true, history: "v1", ...patch,
 });
-function Probe({ sid = "main", main = true, manager = "", isFollowing, readOnly, updatedAt, rev, clearFloorSeq, cachedAssistant, cacheMain }: {
+function Probe({ sid = "main", main = true, manager = "", isFollowing, readOnly, updatedAt, rev, clearFloorSeq, cachedAssistant, cacheMain, foldBackground, skipCacheSave }: {
   sid?: string; main?: boolean; manager?: string; isFollowing?: () => boolean; readOnly?: boolean;
   updatedAt?: string; rev?: number; clearFloorSeq?: number; cachedAssistant?: boolean; cacheMain?: boolean;
+  foldBackground?: boolean; skipCacheSave?: boolean;
 }) {
   const cache = cachedAssistant ? { scope, manager, main: false }
     : cacheMain !== undefined ? { scope, manager, main: cacheMain }
     : main ? { scope, manager } : undefined;
-  shown = useTranscript("m", sid, { cache, isFollowing, readOnly, updatedAt, rev, clearFloorSeq });
+  shown = useTranscript("m", sid, { cache, isFollowing, readOnly, updatedAt, rev, clearFloorSeq, foldBackground, skipCacheSave });
   renders.push({ loading: shown.loading, ids: shown.items.map((row) => row.id) });
   return <div>{shown.items.map((row) => row.text).join("|")}</div>;
 }
@@ -104,7 +105,7 @@ describe("main conversation first-screen cache", () => {
     expect(shown.items.at(-1)?.id).toBe("next");
   });
 
-  it("bounds a single oversized turn and restores it before caching", async () => {
+  it("bounds a single oversized turn in DOM while keeping the full continuous cache intact", async () => {
     vi.useFakeTimers();
     let following = true;
     render({ isFollowing: () => following });
@@ -115,8 +116,9 @@ describe("main conversation first-screen cache", () => {
     expect(shown.items.at(-1)?.id).toBe("long-139#139");
     expect(shown.hasMore).toBe(true);
     await act(async () => void vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100));
-    // A partial sequence never replaces the last complete cache page.
-    expect(readFeedCache(scope)?.items.map(row => row.id)).toEqual(["first"]);
+    // trimVisible shrinks only the DOM array; the continuous cache retains the full untrimmed sequence.
+    expect(readMemoryPage(scope, "m", "main")?.items).toHaveLength(141);
+    expect(readFeedCache(scope)?.items).toHaveLength(141);
 
     push({ history: "v1", items: [item("after-gap", 6)], from_seq: 5, to_seq: 6 });
     await act(async () => void vi.advanceTimersByTime(1500));
@@ -135,9 +137,9 @@ describe("main conversation first-screen cache", () => {
     expect(shown.items.at(-1)?.id).toBe("after-gap");
     expect(shown.hasMore).toBe(false);
     await act(async () => void vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100));
-    expect(readFeedCache(scope)?.items).toHaveLength(141);
-    expect(readFeedCache(scope)?.items[0].id).toBe("long-0#0");
-    expect(readFeedCache(scope)?.hasMore).toBe(true);
+    expect(readFeedCache(scope)?.items).toHaveLength(142);
+    expect(readFeedCache(scope)?.items[0].id).toBe("first");
+    expect(readFeedCache(scope)?.hasMore).toBe(false);
   });
 
   it("resumes cache writes when a full page restores a cut sequence", async () => {
@@ -412,21 +414,24 @@ describe("main conversation first-screen cache", () => {
     expect(readFeedCache(scope)?.items).toEqual(page.items);
   });
 
-  it("does not persist older pages or expanded folds", async () => {
+  it("merges older pages into continuous memory cache without persisting expanded folds", async () => {
     vi.useFakeTimers();
     const fold: Item = { id: "fold", seq: 11, role: "assistant", kind: "fold", fold: { through_seq: 15, items: 4, tools: 4, thoughts: 0 } };
     render();
-    await answer({ items: [item("question", 10, "Question", "user"), fold, item("answer", 16)], has_more: true, history: "v1" });
-    const before = readFeedCache(scope);
+    await answer({ items: [item("question", 10, "Question", "user"), fold, item("answer", 16)], has_more: true, history: "v1", to_seq: 16 });
     act(() => { void shown.loadEarlier(); });
-    await answer({ items: [item("older", 1, "Older question", "user")], has_more: false });
+    await answer({ items: [item("older", 1, "Older question", "user")], has_more: false, history: "v1" });
     act(() => { void shown.expandFold(fold); });
     await answer({ items: [{ ...item("tool", 12), kind: "tool_use", tool_name: "Read" }] });
     expect(ids()).toEqual(["older", "question", "tool", "answer"]);
-    expect(readFeedCache(scope)).toEqual(before);
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    // Continuous memory cache keeps the earlier page while keeping expanded fold details unpersisted.
+    expect(readMemoryPage(scope, "m", "main")?.items.map((row) => row.id)).toEqual(["older", "question", "fold", "answer"]);
+    expect(readMemoryPage(scope, "m", "main")?.hasMore).toBe(false);
     push({ items: [item("later", 17)], history: "v1", to_seq: 17 });
-    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS); });
-    expect(readFeedCache(scope)?.items.map((row) => row.id)).toEqual(["question", "fold", "answer", "later"]);
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    expect(readMemoryPage(scope, "m", "main")?.items.map((row) => row.id)).toEqual(["older", "question", "fold", "answer", "later"]);
+    expect(readFeedCache(scope)?.items.map((row) => row.id)).not.toContain("tool");
   });
 
   it("preserves fetched history, exhausted pagination and a manually expanded fold on a newest-page replay", async () => {
@@ -1515,5 +1520,147 @@ describe("Batch 2 cached continuation and reconcile fencing", () => {
     await answer({ history: "v1", items: [item("late-12", 12)], to_seq: 12, more_after: true });
     await settle();
     expect(ids()).toEqual([]);
+  });
+});
+
+describe("Phase 2 fold_background=1, background fold lazy expansion, and continuous history window (#35466)", () => {
+  it("attaches fold_background=1 only on turns/before_seq reads and omits it on after_seq and fold range reads", async () => {
+    const bgFold: Item = {
+      id: "bg:10:15", seq: 10, role: "assistant", kind: "fold",
+      fold: { through_seq: 15, items: 6, tools: 1, thoughts: 0, scope: "background", rounds: 2, categories: [{ kind: "patrol", count: 2 }] },
+    };
+    render({ sid: "leader", main: false, cachedAssistant: true, foldBackground: true });
+    expect(calls[0].path).toContain("turns=2");
+    expect(calls[0].path).toContain("fold_background=1");
+    await answer({ items: [bgFold, item("q20", 20, "Owner", "user"), item("a21", 21, "Reply")], has_more: true, history: "v1", to_seq: 21 });
+
+    // loadEarlier carries fold_background=1
+    act(() => { void shown.loadEarlier(); });
+    expect(calls[0].path).toContain("before_seq=10");
+    expect(calls[0].path).toContain("fold_background=1");
+    await answer({ items: [item("q5", 5, "Earlier", "user"), item("a6", 6, "Earlier reply")], has_more: false, history: "v1" });
+
+    // expandBackgroundFold fetches from_seq..through_seq&fold_work=1&lazy_images=1 WITHOUT fold_background=1
+    let detail!: Promise<unknown>;
+    await act(async () => {
+      detail = shown.expandBackgroundFold!(bgFold);
+      await vi.dynamicImportSettled();
+    });
+    expect(calls[0].path).toContain("from_seq=10&through_seq=15&fold_work=1&lazy_images=1");
+    expect(calls[0].path).not.toContain("fold_background=1");
+    await answer({ items: [item("bg-10", 10, "Patrol 1", "user"), item("bg-12", 12, "Clear 1")], more: true, to_seq: 12, history: "v1" });
+    await detail;
+    expect(shown.backgroundFoldCache?.get("bg:10:15")?.items.map((r) => r.id)).toEqual(["bg-10", "bg-12"]);
+    expect(shown.backgroundFoldCache?.get("bg:10:15")?.more).toBe(true);
+
+    // Re-calling expandBackgroundFold without continueFrom serves from session memory cache (0 HTTP calls)
+    await act(async () => { await shown.expandBackgroundFold!(bgFold); });
+    expect(calls).toHaveLength(0);
+
+    // Calling with continueFrom fetches remaining range and appends to session cache
+    await act(async () => {
+      void shown.expandBackgroundFold!(bgFold, { continueFrom: 13 });
+      await vi.dynamicImportSettled();
+    });
+    expect(calls[0].path).toContain("from_seq=13&through_seq=15&fold_work=1&lazy_images=1");
+    expect(calls[0].path).not.toContain("fold_background=1");
+    await answer({ items: [item("bg-13", 13, "Patrol 2", "user"), item("bg-15", 15, "Clear 2")], more: false, to_seq: 15, history: "v1" });
+    expect(shown.backgroundFoldCache?.get("bg:10:15")?.items.map((r) => r.id)).toEqual(["bg-10", "bg-12", "bg-13", "bg-15"]);
+    expect(shown.backgroundFoldCache?.get("bg:10:15")?.more).toBe(false);
+
+    // Expanded background detail is NOT persisted into Memory cache
+    expect(readMemoryPage(scope, "m", "leader")?.items.map((r) => r.id)).not.toContain("bg-10");
+
+    // Remounting hydrates continuous cache and sends after_seq WITHOUT fold_background=1
+    act(() => root.unmount());
+    root = createRoot(document.createElement("div"));
+    renders = [];
+    render({ sid: "leader", main: false, cachedAssistant: true, foldBackground: true });
+    expect(renders[0]).toEqual({ loading: false, ids: ["q5", "a6", "bg:10:15", "q20", "a21"] });
+    expect(calls[0].path).toContain("after_seq=21");
+    expect(calls[0].path).not.toContain("fold_background=1");
+  });
+
+  it("reloads without fold_background=1 on temporary full-log toggle and skips overwriting the folded cache", async () => {
+    vi.useFakeTimers();
+    const bgFold: Item = {
+      id: "bg:10:15", seq: 10, role: "assistant", kind: "fold",
+      fold: { through_seq: 15, items: 6, tools: 0, thoughts: 0, scope: "background", rounds: 2 },
+    };
+    render({ sid: "leader", main: false, cachedAssistant: true, foldBackground: true, skipCacheSave: false });
+    expect(calls[0].path).toContain("fold_background=1");
+    await answer({ items: [bgFold, item("q20", 20, "Owner", "user"), item("a21", 21, "Reply")], has_more: false, history: "v1", to_seq: 21 });
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    expect(readMemoryPage(scope, "m", "leader")?.items.map((r) => r.id)).toEqual(["bg:10:15", "q20", "a21"]);
+
+    // Flip to temporary full log: refetches without fold_background=1 and preserves folded cache.
+    render({ sid: "leader", main: false, cachedAssistant: true, foldBackground: false, skipCacheSave: true });
+    expect(calls[0].path).toContain("turns=2");
+    expect(calls[0].path).not.toContain("fold_background=1");
+    await answer({ items: [item("raw-10", 10, "Raw patrol", "user"), item("raw-11", 11, "Raw reply"), item("q20", 20, "Owner", "user"), item("a21", 21, "Reply")], has_more: false, history: "v1", to_seq: 21 });
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    expect(ids()).toEqual(["raw-10", "raw-11", "q20", "a21"]);
+    expect(readMemoryPage(scope, "m", "leader")?.items.map((r) => r.id)).toEqual(["bg:10:15", "q20", "a21"]);
+  });
+
+  it("forward-merges loadEarlier pages into Memory + IndexedDB continuous cache, decouples trimVisible, and trims oldest end at 2000 items with hasMore=true", async () => {
+    vi.useFakeTimers();
+    const idbWrites: FeedCache[] = [];
+    const runner = feedCacheRunner as Required<typeof feedCacheRunner>;
+    const origRun = runner.run;
+    vi.spyOn(runner, "run").mockImplementation((op: number, ...args: unknown[]) => {
+      if (op === 4) idbWrites.push(args[1] as FeedCache);
+      return origRun(op, ...args);
+    });
+
+    let following = true;
+    render({ sid: "continuous", main: false, cachedAssistant: true, isFollowing: () => following });
+    await answer({ items: [item("u300", 300, "Latest Q", "user"), item("a301", 301, "Latest A")], has_more: true, history: "v1", to_seq: 301 });
+
+    // Page back earlier history twice
+    following = false;
+    act(() => { void shown.loadEarlier(); });
+    await answer({ items: [item("u200", 200, "Mid Q", "user"), item("a201", 201, "Mid A")], has_more: true, history: "v1" });
+    act(() => { void shown.loadEarlier(); });
+    await answer({ items: [item("u100", 100, "Old Q", "user"), item("a101", 101, "Old A")], has_more: false, history: "v1" });
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+
+    const cached = readMemoryPage(scope, "m", "continuous");
+    expect(cached?.items.map((r) => r.id)).toEqual(["u100", "a101", "u200", "a201", "u300", "a301"]);
+    expect(cached?.hasMore).toBe(false);
+    expect(idbWrites.some((entry) => entry.items.map((r) => r.id).join(",") === "u100,a101,u200,a201,u300,a301")).toBe(true);
+
+    // Follow at bottom and push >128 live items so trimVisible shrinks DOM while Memory/IDB keeps continuous history
+    following = true;
+    const liveBurst = Array.from({ length: 140 }, (_, i) => item(`live-${302 + i}`, 302 + i, `Live ${i}`));
+    push({ history: "v1", items: liveBurst, from_seq: 301, to_seq: 441 });
+    expect(shown.items.length).toBeLessThanOrEqual(128);
+    expect(shown.hasMore).toBe(true);
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    const afterTrim = readMemoryPage(scope, "m", "continuous");
+    expect(afterTrim?.items[0].id).toBe("u100");
+    expect(afterTrim?.items).toHaveLength(146);
+    expect(afterTrim?.hasMore).toBe(false);
+
+    // Re-enter session: opens continuous cached history immediately and syncs only via after_seq=441
+    act(() => root.unmount());
+    root = createRoot(document.createElement("div"));
+    renders = [];
+    calls.length = 0;
+    render({ sid: "continuous", main: false, cachedAssistant: true });
+    expect(renders[0].loading).toBe(false);
+    expect(renders[0].ids[0]).toBe("u100");
+    expect(renders[0].ids).toHaveLength(146);
+    expect(calls[0].path).toContain("after_seq=441");
+
+    // Push past 2,000 items to verify oldest-end trimming preserves hasMore=true
+    await answer({ history: "v1", items: [], to_seq: 441 });
+    const huge = Array.from({ length: 1900 }, (_, i) => item(`bulk-${442 + i}`, 442 + i, `B${i}`));
+    push({ history: "v1", items: huge, from_seq: 441, to_seq: 2341 });
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    const capped = readMemoryPage(scope, "m", "continuous");
+    expect(capped?.items).toHaveLength(2000);
+    expect(capped?.items.at(-1)?.id).toBe("bulk-2341");
+    expect(capped?.hasMore).toBe(true);
   });
 });

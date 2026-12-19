@@ -65,6 +65,14 @@ type DB struct {
 	pids *pidSet
 	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
 	writerLease atomic.Pointer[ManagerWriterLease]
+	// modelUsage batches concurrent finished calls into one upsert (model_usage_batcher.go).
+	modelUsageMu       sync.Mutex
+	modelUsagePending  []modelUsageQueueBatch
+	modelUsageFlushing bool
+	modelUsageClosing  bool
+	modelUsageClose    chan struct{}
+	modelUsageDone     chan struct{}
+	modelUsageWriteFn  func(context.Context, []ModelUsageDelta) error // tests: inject write failures without a pool
 	// reconcileDecisionDial is nil in production; db tests wrap a real session to prove close-without-unlock behavior.
 	reconcileDecisionDial reconcileDecisionDialFunc
 }
@@ -360,6 +368,7 @@ func (d *DB) Close() { _ = d.CloseContext(context.Background()) }
 // CloseContext stops new acquisitions and bounds waiting for borrowed connections.
 // pgxpool has no forced close: outstanding borrowers may finish after ctx expires.
 func (d *DB) CloseContext(ctx context.Context) error {
+	d.closeModelUsage(ctx)
 	d.closeOnce.Do(func() {
 		d.closeDone = make(chan struct{})
 		go func() {

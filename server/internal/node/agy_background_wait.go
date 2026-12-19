@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -80,12 +81,12 @@ func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks
 	}
 	hasShell, intentionalWait := false, false
 	for task := range s.BlockingBackground() {
-		kind, matched := tasks.finiteShells[task.ID]
+		kind, matched := tasks.FiniteShellKind(task.ID)
 		if !matched || task.Kind != proto.BackgroundTaskKindShell || task.StartedAt.IsZero() {
 			return
 		}
 		hasShell = true
-		intentionalWait = intentionalWait || kind == procWait
+		intentionalWait = intentionalWait || kind == agy.WaitKind
 	}
 	if !hasShell {
 		return

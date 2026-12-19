@@ -3,6 +3,7 @@ package codexqueue
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -47,17 +48,36 @@ func (c *NativeCache) Has(home string) bool {
 	return ok
 }
 
-// LatestDB returns the highest-numbered queue_*.sqlite path inside home.
-func LatestDB(home string) string {
-	paths, _ := filepath.Glob(filepath.Join(home, "queue_*.sqlite"))
+// PickLatestCodexQueueDB returns the highest-numbered queue_<N>.sqlite path inside home from directory entry names.
+func PickLatestCodexQueueDB(home string, names []string) string {
 	db, version := "", -1
-	for _, path := range paths {
-		v, perr := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "queue_"), ".sqlite"))
-		if perr == nil && v > version {
-			db, version = path, v
+	for _, name := range names {
+		if !strings.HasPrefix(name, "queue_") || !strings.HasSuffix(name, ".sqlite") {
+			continue
+		}
+		v, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "queue_"), ".sqlite"))
+		if err == nil && v > version {
+			db, version = filepath.Join(home, name), v
 		}
 	}
 	return db
+}
+
+// LatestDB returns the highest-numbered queue_*.sqlite path inside home.
+func LatestDB(home string) string {
+	dir := home
+	if dir == "" {
+		dir = "." // filepath.Glob read "" as the working directory; keep that
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	return PickLatestCodexQueueDB(home, names)
 }
 
 // Read returns per-thread queued display texts and client_msg_ids from the newest queue_*.sqlite

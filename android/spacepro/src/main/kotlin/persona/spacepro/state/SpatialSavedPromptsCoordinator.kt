@@ -232,10 +232,10 @@ internal class SpatialSavedPromptsCoordinator(
 
     /** Called when the active assistant session or its authoritative manager changes. */
     fun onActiveAssistantChanged() {
-        val shouldRefresh = synchronized(hubStorageLock) {
+        val hubGenToRefresh: Long? = synchronized(hubStorageLock) {
             val nextManager = currentManagerLocked(state.value)
             if (nextManager == state.value.savedPrompts.activeManager) {
-                false
+                null
             } else {
                 invalidateInFlightLoadLocked(preserveAsPending = false)
                 cancelInFlightMutationLocked()
@@ -248,11 +248,11 @@ internal class SpatialSavedPromptsCoordinator(
                         ),
                     )
                 }
-                true
+                currentGenLocked()
             }
         }
-        if (shouldRefresh) {
-            refreshSavedPrompts()
+        if (hubGenToRefresh != null) {
+            refreshSavedPrompts(expectedHubGen = hubGenToRefresh)
         }
     }
 
@@ -271,11 +271,11 @@ internal class SpatialSavedPromptsCoordinator(
             }
         }
         if (shouldRefresh) {
-            refreshSavedPrompts()
+            refreshSavedPrompts(expectedHubGen = expectedHubGen)
         }
     }
 
-    fun refreshSavedPrompts() {
+    fun refreshSavedPrompts(expectedHubGen: Long? = null) {
         val hubGen: Long
         val manager: String?
         val api: SavedPromptsApi?
@@ -283,6 +283,7 @@ internal class SpatialSavedPromptsCoordinator(
         val activeScope: CoroutineScope
         val seq: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             manager = currentManagerLocked(state.value)
             isDemo = isDemoModeLocked()
@@ -299,7 +300,30 @@ internal class SpatialSavedPromptsCoordinator(
                 cancelInFlightMutationLocked()
                 pendingRefreshAfterMutation = false
             }
-            if (!isDemo && api != null) {
+            if (isDemo) {
+                state.update { current ->
+                    if (current.savedPrompts.prompts.isEmpty()) {
+                        current.copy(
+                            savedPrompts = SpatialSavedPromptsState(
+                                prompts = SpatialSavedPromptsModel.demoPrompts(),
+                                activeManager = manager,
+                                supported = true,
+                                loading = false,
+                            ),
+                        )
+                    } else {
+                        current.copy(
+                            savedPrompts = current.savedPrompts.copy(
+                                activeManager = manager,
+                                loading = false,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+                return
+            }
+            if (api != null) {
                 state.update { current ->
                     val base = if (managerSwitched) {
                         SpatialSavedPromptsState(activeManager = manager, supported = true)
@@ -315,29 +339,6 @@ internal class SpatialSavedPromptsCoordinator(
                     )
                 }
             }
-        }
-        if (isDemo) {
-            state.update { current ->
-                if (current.savedPrompts.prompts.isEmpty()) {
-                    current.copy(
-                        savedPrompts = SpatialSavedPromptsState(
-                            prompts = SpatialSavedPromptsModel.demoPrompts(),
-                            activeManager = manager,
-                            supported = true,
-                            loading = false,
-                        ),
-                    )
-                } else {
-                    current.copy(
-                        savedPrompts = current.savedPrompts.copy(
-                            activeManager = manager,
-                            loading = false,
-                            error = null,
-                        ),
-                    )
-                }
-            }
-            return
         }
         val liveApi = api ?: return
         val job = activeScope.launch {
@@ -394,7 +395,12 @@ internal class SpatialSavedPromptsCoordinator(
         }
     }
 
-    fun saveSavedPrompt(id: String?, rawName: String, rawText: String) {
+    fun saveSavedPrompt(
+        id: String?,
+        rawName: String,
+        rawText: String,
+        expectedHubGen: Long? = null,
+    ) {
         val hubGen: Long
         val manager: String?
         val api: SavedPromptsApi?
@@ -404,6 +410,7 @@ internal class SpatialSavedPromptsCoordinator(
         val name: String
         val text: String
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (state.value.savedPrompts.isMutating) return
             hubGen = currentGenLocked()
             manager = currentManagerLocked(state.value)
@@ -523,7 +530,7 @@ internal class SpatialSavedPromptsCoordinator(
             }
             when {
                 managerDrifted -> onActiveAssistantChanged()
-                triggerDeferredRefresh -> refreshSavedPrompts()
+                triggerDeferredRefresh -> refreshSavedPrompts(expectedHubGen = hubGen)
             }
         }
         synchronized(hubStorageLock) {
@@ -539,6 +546,7 @@ internal class SpatialSavedPromptsCoordinator(
         id: String,
         expectedName: String? = null,
         expectedText: String? = null,
+        expectedHubGen: Long? = null,
     ) {
         if (id.isBlank()) return
         val hubGen: Long
@@ -549,6 +557,7 @@ internal class SpatialSavedPromptsCoordinator(
         val previous: List<SavedPrompt>
         val opSeq: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (state.value.savedPrompts.isMutating) return
             hubGen = currentGenLocked()
             manager = currentManagerLocked(state.value)
@@ -614,7 +623,7 @@ internal class SpatialSavedPromptsCoordinator(
             }
             when {
                 managerDrifted -> onActiveAssistantChanged()
-                triggerDeferredRefresh -> refreshSavedPrompts()
+                triggerDeferredRefresh -> refreshSavedPrompts(expectedHubGen = hubGen)
             }
         }
         synchronized(hubStorageLock) {
@@ -626,7 +635,11 @@ internal class SpatialSavedPromptsCoordinator(
         }
     }
 
-    fun moveSavedPrompt(id: String, delta: Int) {
+    fun moveSavedPrompt(
+        id: String,
+        delta: Int,
+        expectedHubGen: Long? = null,
+    ) {
         if (id.isBlank() || delta == 0) return
         val hubGen: Long
         val manager: String?
@@ -637,6 +650,7 @@ internal class SpatialSavedPromptsCoordinator(
         val reordered: List<SavedPrompt>
         val opSeq: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (state.value.savedPrompts.isMutating) return
             hubGen = currentGenLocked()
             manager = currentManagerLocked(state.value)
@@ -705,7 +719,7 @@ internal class SpatialSavedPromptsCoordinator(
             }
             when {
                 managerDrifted -> onActiveAssistantChanged()
-                triggerDeferredRefresh -> refreshSavedPrompts()
+                triggerDeferredRefresh -> refreshSavedPrompts(expectedHubGen = hubGen)
             }
         }
         synchronized(hubStorageLock) {

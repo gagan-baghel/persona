@@ -100,3 +100,42 @@ func TestHealthDeliveryLegacySignalWithoutEpisode(t *testing.T) {
 		t.Fatal("legacy health signal for a fresh target must be dropped")
 	}
 }
+
+// TestEpisodeFromMarkerKeyKeepsColonsInRFC3339 is the regression for the first P2 on
+// #35386: the episode is an RFC3339Nano timestamp whose time fields contain colons, so a
+// naive split on ":" truncated it at "T16" and every marker-bearing health wake failed
+// the delivery-time episode equality and was discarded. The round trip must go through
+// the real MarkerKey grammar, not a pre-built EpisodeKey, to catch this.
+func TestEpisodeFromMarkerKeyKeepsColonsInRFC3339(t *testing.T) {
+	episode := time.Date(2026, 12, 17, 16, 14, 32, 583625000, time.UTC)
+	key := MarkerKey("todo_target0001", "todo_source0001", episode)
+	want := EpisodeKey(episode)
+	if got := EpisodeFromMarkerKey(key); got != want {
+		t.Fatalf("EpisodeFromMarkerKey() = %q, want full %q", got, want)
+	}
+}
+
+func TestEpisodeFromMarkerKeySkipsTerminalAndLegacyKeys(t *testing.T) {
+	if got := EpisodeFromMarkerKey(TerminalMarkerKey("todo_t", "done", "todo_s")); got != "" {
+		t.Fatalf("terminal key must yield no episode, got %q", got)
+	}
+	if got := EpisodeFromMarkerKey("covered_by_health:todo_t:source:todo_s"); got != "" {
+		t.Fatalf("health key without an episode segment must yield empty, got %q", got)
+	}
+}
+
+// TestHealthDeliveryViaMarkerKeyRoundTrip proves the full persisted-key path: an
+// episode parsed back from a real MarkerKey compares equal to the live episode and the
+// wake is delivered; a changed live episode still drops it.
+func TestHealthDeliveryViaMarkerKeyRoundTrip(t *testing.T) {
+	now := fixedNow()
+	episode := now.Add(-6 * time.Hour)
+	stored := EpisodeFromMarkerKey(MarkerKey("todo_t", "todo_s", episode))
+	if _, _, valid := HealthDelivery(ReasonLongPark, 5, stored, now.Add(-10*time.Hour), episode, true, false, now); !valid {
+		t.Fatal("marker-key episode must round-trip and keep the same-episode wake valid")
+	}
+	changed := EpisodeFromMarkerKey(MarkerKey("todo_t", "todo_s", now.Add(-8*time.Hour)))
+	if _, _, valid := HealthDelivery(ReasonLongPark, 7, changed, now.Add(-20*time.Minute), now.Add(-30*time.Minute), true, false, now); valid {
+		t.Fatal("a parsed marker episode from another stretch must still be dropped")
+	}
+}

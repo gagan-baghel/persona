@@ -682,6 +682,8 @@ func compactHistoryAnchors(path string, c *historyAnchorsCache) error {
 	return nil
 }
 
+var errAnchorMessageUnreadable = errors.New("history anchor message cannot be reread during compaction")
+
 // streamCompactSnapshot atomically rewrites the Format 1 snapshot by streaming each anchor
 // directly to a temporary file through a 64 KiB buffer, without materializing all anchors or
 // a monolithic JSON byte slice in memory. When c.evicted is true, pass 1 deduplicates metadata
@@ -845,7 +847,12 @@ func streamCompactSnapshot(path string, c *historyAnchorsCache) (written int64, 
 					}
 					if st.pendingMsg != nil {
 						a.Message = st.pendingMsg
-					} else if st.hasMessage && oldFile != nil && st.msgSpan.length > 0 {
+					} else if st.hasMessage {
+						if oldFile == nil || st.msgSpan.length <= 0 {
+							// Silently writing the anchor without its Message would make compaction succeed while
+							// dropping content. Fail before the temporary snapshot is renamed so the old journal stays.
+							return 0, nil, false, anchorFileStat{}, errAnchorMessageUnreadable
+						}
 						msg, err := readAnchorMessageFromSpan(oldFile, st.msgSpan, st.key, &readBuf)
 						if err != nil {
 							return 0, nil, false, anchorFileStat{}, err
@@ -927,7 +934,7 @@ func readAnchorMessageFromSpan(f *os.File, sp anchorDiskSpan, key historyAnchorK
 	} else {
 		*buf = (*buf)[:sp.length]
 	}
-	if _, err := f.ReadAt(*buf, sp.off); err != nil && !errors.Is(err, io.EOF) {
+	if err := readAnchorSpanAt(f, *buf, sp.off); err != nil {
 		return nil, err
 	}
 	if sp.isDelta {

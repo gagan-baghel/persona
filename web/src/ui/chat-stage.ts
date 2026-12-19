@@ -10,7 +10,8 @@ export interface ChatStageHost {
   /** The column beside the conversation, as tall as it (empty: no column). Default: the page's `[data-chat-stage-side]`. */
   side?: HTMLDivElement | null;
   /** The layer over the whole conversation: while it holds anything only the dock stays over it (styles.css). Default:
-   *  the page's `[data-chat-stage-cover]`. */
+   *  the page's `[data-chat-stage-cover]`. A module that draws into it watches it with `watchStageCover`
+   *  (ui/chat-stage-cover.ts), which marks the page while it is covered. */
   cover?: HTMLDivElement | null;
   visible: boolean;
   /** True on narrow screens while an open waiting card or on-screen keyboard needs vertical room above the dock. */

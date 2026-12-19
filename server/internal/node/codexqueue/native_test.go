@@ -75,3 +75,56 @@ func TestNativeCacheByFileStamp(t *testing.T) {
 		t.Fatalf("removed db = %v hasDB=%v err=%v calls=%d", texts4, hasDB4, err, calls.Load())
 	}
 }
+
+func TestPickLatestCodexQueueDB(t *testing.T) {
+	home := filepath.Join("/tmp", "codex-home")
+	got := codexqueue.PickLatestCodexQueueDB(home, []string{
+		"queue_2.sqlite",
+		"queue_10.sqlite",
+		"queue_10.sqlite-wal",
+		"queue_bad.sqlite",
+		"state_99.sqlite",
+	})
+	want := filepath.Join(home, "queue_10.sqlite")
+	if got != want {
+		t.Fatalf("PickLatestCodexQueueDB = %q, want %q", got, want)
+	}
+	if empty := codexqueue.PickLatestCodexQueueDB(home, []string{"state_5.sqlite"}); empty != "" {
+		t.Fatalf("PickLatestCodexQueueDB without queue db = %q, want empty", empty)
+	}
+}
+
+func TestLatestDBWithGlobMetacharacters(t *testing.T) {
+	base := t.TempDir()
+	sibling := filepath.Join(base, "a1")
+	bracketed := filepath.Join(base, "a[1]")
+	for _, dir := range []string{sibling, bracketed} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sibling, "queue_9.sqlite"), []byte("sibling"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := codexqueue.LatestDB(bracketed); got != "" {
+		t.Fatalf("LatestDB(%q) without local db = %q, want empty", bracketed, got)
+	}
+	want := filepath.Join(bracketed, "queue_2.sqlite")
+	if err := os.WriteFile(want, []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := codexqueue.LatestDB(bracketed); got != want {
+		t.Fatalf("LatestDB(%q) = %q, want %q", bracketed, got, want)
+	}
+}
+
+func TestLatestDBEmptyHomeKeepsWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "queue_3.sqlite"), []byte("cwd"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if got := codexqueue.LatestDB(""); got != "queue_3.sqlite" {
+		t.Fatalf("LatestDB(\"\") = %q, want %q", got, "queue_3.sqlite")
+	}
+}

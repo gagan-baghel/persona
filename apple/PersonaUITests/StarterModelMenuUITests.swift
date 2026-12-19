@@ -7,7 +7,10 @@ import XCTest
 ///   TEST_RUNNER_PERSONA_MOCK_HUB=http://127.0.0.1:18932 TEST_RUNNER_PERSONA_SHOTS=<dir> xcodebuild test …
 ///     -only-testing:PersonaUITests/StarterModelMenuUITests
 /// The test sets Main chat to the mock's `claude` launcher with `sonnet` (the launcher's own model is `opus`), so the
-/// default and the launcher's own model differ. It runs in zh-Hans.
+/// default and the launcher's own model differ. It runs in zh-Hans. With MOCK_OWN_SERVICE_SKIP=1
+/// MOCK_OWN_SERVICE_SIGNED_IN=server the mock says DeepSeek cannot run on the assistant's computer, and the launchers'
+/// menu must list it under Unavailable here as a row that cannot be picked; TEST_RUNNER_PERSONA_EXPECT_UNAVAILABLE=1
+/// then requires the mock to report at least one such provider.
 final class StarterModelMenuUITests: XCTestCase {
     private var hub = ""
     private var app: XCUIApplication!
@@ -33,6 +36,16 @@ final class StarterModelMenuUITests: XCTestCase {
             let claude = row(beginningWith: "claude · Sonnet") // the launcher it starts on says its model
             XCTAssertTrue(claude.waitForExistence(timeout: 10), "\(scheme): no claude launcher row:\n\(app.debugDescription)")
             sleep(1) // the menu has finished opening
+            let off = try unavailableHere()
+            if ProcessInfo.processInfo.environment["PERSONA_EXPECT_UNAVAILABLE"] == "1" {
+                XCTAssertFalse(off.isEmpty, "the mock reports nothing unavailable: run it with MOCK_OWN_SERVICE_SIGNED_IN=server")
+            }
+            for name in off {
+                XCTAssertTrue(row(beginningWith: name).exists, "\(scheme): \(name) is not listed as unavailable:\n\(app.debugDescription)")
+                let picks = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name))
+                XCTAssertFalse(picks.allElementsBoundByIndex.contains(where: \.isEnabled),
+                               "\(scheme): unavailable \(name) can be picked:\n\(app.debugDescription)")
+            }
             shot("\(scheme)-launchers")
 
             claude.tap()
@@ -75,6 +88,12 @@ final class StarterModelMenuUITests: XCTestCase {
         let saved = try call(patch)
         let effective = (saved["purpose"] as? [String: Any])?["effective"] as? [String: Any]
         XCTAssertEqual(effective?["model"] as? String, model, "the mock took Main chat's model: \(saved)")
+    }
+
+    /// The providers the mock says cannot run on the assistant's computer, by the name the menu shows.
+    private func unavailableHere() throws -> [String] {
+        let answer = try call(URLRequest(url: URL(string: hub + "/api/v1/machines/server/launchers?purpose=assistant")!))
+        return (answer["unavailable"] as? [[String: Any]] ?? []).compactMap { $0["display_name"] as? String ?? $0["name"] as? String }
     }
 
     private func call(_ request: URLRequest) throws -> [String: Any] {

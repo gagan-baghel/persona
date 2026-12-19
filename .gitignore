@@ -47,6 +47,8 @@ florak/
 /repos/
 /server/internal/hub/webdist/*
 !/server/internal/hub/webdist/README.md
+/server/internal/telemetry/webindex/data/*
+!/server/internal/telemetry/webindex/data/README.md
 /server/internal/runtimepkg/dist/*
 !/server/internal/runtimepkg/dist/README.md
 # A hub run from deploy/docker (docs/operations/docker.md): its secrets and data stay out of the repo.

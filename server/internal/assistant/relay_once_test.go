@@ -327,8 +327,8 @@ func TestQueuedOwnerInputSupervisionRelayRetry(t *testing.T) {
 			if got := s.supervising(session); got != tc.fresh {
 				t.Errorf("conversation-wide push hold after delivery = %t, want %t", got, tc.fresh)
 			}
-			if _, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); (err != nil) != (tc.promote && !tc.fresh) {
-				t.Errorf("silent finish of the supervision delivery = %v", err)
+			if receipt, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); err != nil || (tc.promote && !tc.fresh && (!strings.Contains(receipt, `"downgraded":true`) || !strings.Contains(receipt, `"visibility":"user"`) || strings.Contains(receipt, `"visibility":"silent"`))) || (!(tc.promote && !tc.fresh) && !strings.Contains(receipt, `"visibility":"silent"`)) {
+				t.Errorf("silent finish of the supervision delivery = %q, %v", receipt, err)
 			}
 			if tc.fresh {
 				return

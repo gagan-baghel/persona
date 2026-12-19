@@ -54,6 +54,7 @@ var CategoryTable = map[string]int{
 	"stale_todo_owner":           LedgerCatSubscribed,
 	"owner_accepted":             LedgerCatSubscribed,
 	"kb_outage":                  LedgerCatSubscribed,
+	"lark_undelivered":           LedgerCatSubscribed,
 	"confirm_outbound":           LedgerCatNone,
 	"plan_waiting":               LedgerCatNone,
 	"agent_plan":                 LedgerCatNone,

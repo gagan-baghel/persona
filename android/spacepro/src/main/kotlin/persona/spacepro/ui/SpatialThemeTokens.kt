@@ -69,6 +69,7 @@ import com.pico.spatial.ui.design.ColorScheme
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.IconButtonDefaults
+import com.pico.spatial.ui.design.LocalContentColor
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.defaultColorScheme
@@ -521,7 +522,9 @@ fun SpatialWindowTheme(
         LocalSpatialReduceMotion provides reduceMotion,
     ) {
         PicoTheme(colorScheme = palette.picoColorScheme) {
-            content()
+            CompositionLocalProvider(LocalContentColor provides palette.primaryInk) {
+                content()
+            }
         }
     }
 }
@@ -561,20 +564,17 @@ fun SpatialLeadingIcon(
     contentDescription: String? = null,
     tint: Color = Color.Unspecified,
 ) {
-    if (tint == Color.Unspecified) {
-        Icon(
-            painter = painterResource(drawableRes),
-            contentDescription = contentDescription,
-            modifier = Modifier.size(20.dp),
-        )
-    } else {
-        Icon(
-            painter = painterResource(drawableRes),
-            contentDescription = contentDescription,
-            modifier = Modifier.size(20.dp),
-            tint = tint,
-        )
+    val resolvedTint = when {
+        tint != Color.Unspecified -> tint
+        LocalContentColor.current != Color.Unspecified -> LocalContentColor.current
+        else -> LocalSpatialPalette.current.primaryInk
     }
+    Icon(
+        painter = painterResource(drawableRes),
+        contentDescription = contentDescription,
+        modifier = Modifier.size(20.dp),
+        tint = resolvedTint,
+    )
 }
 
 @Composable
@@ -813,6 +813,10 @@ internal fun coreOrHubErrorRes(lower: String): Int? = when (lower) {
     "hub_err_timeout" -> R.string.spacepro_err_hub_timeout
     "hub_err_certificate_mismatch" -> R.string.spacepro_err_hub_certificate_mismatch
     "hub_err_pairing_expired" -> R.string.spacepro_err_hub_pairing_expired
+    "settings_err_uncertain" -> R.string.spacepro_server_settings_err_uncertain
+    "server_update_candidate_changed" -> R.string.spacepro_server_updates_candidate_changed
+    "server_update_source_changed" -> R.string.spacepro_server_updates_source_changed
+    "server_update_sync_stale" -> R.string.spacepro_server_updates_err_sync_stale
     "hub_err_hub_mismatch" -> R.string.spacepro_err_hub_hub_mismatch
     "hub_err_tls_required" -> R.string.spacepro_err_hub_tls_required
     "hub_err_app_too_old" -> R.string.spacepro_connection_app_too_old_guidance

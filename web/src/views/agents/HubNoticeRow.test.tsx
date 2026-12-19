@@ -58,8 +58,33 @@ describe("the hub line", () => {
   it("shows a single-line Review button and dismiss button when auto-update is paused for incompatible clients", () => {
     const html = draw({ kind: "client_compat_paused", version: "v2", build: 2, count: 2, candidateId: "c1" });
     expect(ids(html)).toEqual(["hub-notice-review", "hub-notice-dismiss"]);
+    expect(html).toContain("text-orange");
     expect(html).toContain("自动更新已暂停 · 2 台设备需更新 App");
     expect(html).toContain("flex-nowrap");
+    expect(html.match(/<button [^>]*data-testid="hub-notice-review"[^>]*>/)?.[0]).toContain("whitespace-nowrap");
+  });
+  it("shows an orange warning, Review button (not Update), and dismiss button for manual client_compat_warning", () => {
+    const html = draw({ kind: "client_compat_warning", version: "v2", build: 2, count: 3, candidateId: "c2" });
+    expect(ids(html)).toEqual(["hub-notice-review", "hub-notice-dismiss"]);
+    expect(html).toContain('data-kind="client_compat_warning"');
+    expect(html).toContain("text-orange");
+    expect(html).not.toContain("hub-notice-update");
+    expect(html).toContain("需先更新 3 台设备 App");
+    expect(html).toContain('title="升级 Persona 服务器到 v2 前，有 3 台设备需先更新 App · 打开设置 › Persona 服务器"');
+    expect(html.match(/<button [^>]*data-testid="hub-notice-review"[^>]*>/)?.[0]).toContain("whitespace-nowrap");
+
+    const zeroHtml = draw({ kind: "client_compat_warning", version: "v2", build: 2, count: 0 });
+    expect(ids(zeroHtml)).toEqual(["hub-notice-review", "hub-notice-dismiss"]);
+    expect(zeroHtml).toContain("升级前需先更新设备 App");
+  });
+  it("shows an orange warning, Review button (not Update), and dismiss button when upgrade is hard-blocked", () => {
+    const html = draw({ kind: "upgrade_blocked", version: "v2", build: 2, candidateId: "c3" });
+    expect(ids(html)).toEqual(["hub-notice-review", "hub-notice-dismiss"]);
+    expect(html).toContain('data-kind="upgrade_blocked"');
+    expect(html).toContain("text-orange");
+    expect(html).not.toContain("hub-notice-update");
+    expect(html).toContain("服务器更新受阻");
+    expect(html).toContain('title="Persona 服务器新版本 v2 更新受阻，请在设置中查看详情 · 打开设置 › Persona 服务器"');
     expect(html.match(/<button [^>]*data-testid="hub-notice-review"[^>]*>/)?.[0]).toContain("whitespace-nowrap");
   });
 });

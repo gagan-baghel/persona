@@ -745,8 +745,7 @@ func (s *Service) overlapErrorForMatch(ctx context.Context, caller string, task 
 			ids = append(ids, string(id))
 		}
 		target, canSend := s.overlapAuthorizedAgentSendTarget(ctx, caller, todo)
-		err = dispatchmatch.ExistingTodoError(todo.ID, todo.Title, "matches this request", target, canSend,
-			dispatchmatch.Missing(ids, distinctReasonMap(task)))
+		err = dispatchmatch.ExistingTodoErrorForState(todo.ID, todo.Title, "matches this request", target, canSend, todo.DoneAt != nil, dispatchmatch.Missing(ids, distinctReasonMap(task)))
 	}
 	return dispatchOverlap{error: err, todoID: todo.ID, todoTitle: todo.Title, taskIndex: match.overlap.TaskIndex,
 		certainty: match.overlap.Certainty, todoState: match.overlap.TodoState, hardIdentity: match.hardIdentity}

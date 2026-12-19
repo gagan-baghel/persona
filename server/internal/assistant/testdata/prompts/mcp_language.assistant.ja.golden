@@ -154,7 +154,7 @@
   },
   {
     "name": "ask_user_withdraw",
-    "description": "Withdraw this conversation's pending `ask_user` or watch approval card. Other chats' and user-owned cards are rejected; ended own cards are idempotent.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Withdraw this chat's pending `ask_user`, watch, or `message_send` card (`reason` required for `message_send`). Own chat only; ended cards idempotent.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [

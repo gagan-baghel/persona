@@ -418,7 +418,7 @@ func (p *Pusher) resolveEffectiveFromSnapshot(
 	}
 	baseCfg = resolvePushGrading(base, nil, "")
 	cfg = resolvePushGrading(base, layer, layerSource)
-	if ownerExplicit && (base == nil || !base.Enabled.set || base.Enabled.null) {
+	if ownerExplicit && (base == nil || !base.Enabled.Set || base.Enabled.Null) {
 		baseCfg.Enabled = ownerEnabled
 		baseCfg.By["enabled"] = "base"
 		cfg.Enabled = ownerEnabled

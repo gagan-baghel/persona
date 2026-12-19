@@ -78,6 +78,51 @@ func TestNewSegment(t *testing.T) {
 	}
 }
 
+// A settled offline source is still a valid fresh-segment source: the rotation starts a new empty runtime and its
+// handoff already degrades to persisted history when the source process is unreachable. The carry-specific admission
+// guard must not reject offline rows (the hub projects a vanished physical segment as an offline logical row), while
+// an unknown state stays fail-closed.
+func TestNewSegmentSettledOffline(t *testing.T) {
+	for _, carry := range []string{"summary", "reference", "none"} {
+		t.Run("offline-"+carry, func(t *testing.T) {
+			s, hub, store := newHandoffFixture(t, false, assistantwire.ModelBinding{})
+			row := proto.Session{MachineID: "server", SessionID: "lead-multi", Assistant: true, Agent: "codex", Launcher: "codex",
+				Status: proto.StatusOffline, State: proto.StateOffline, Model: "example-model", Effort: "high"}
+			hub.sessions[[2]string{"server", "lead-multi"}] = row
+			body := `{"operation_id":"rotate","expected_epoch":1,"machine_id":"server","carry":"` + carry + `"}`
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/lead-multi/new-segment", strings.NewReader(body))
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("offline %s must start a fresh segment: %d %s", carry, w.Code, w.Body)
+			}
+			ops := store.startedSwitches()
+			if len(ops) != 1 {
+				t.Fatalf("expected one switch, got %d", len(ops))
+			}
+			req := decodeSwitchReq(t, ops[0])
+			if !req.FreshSegment || string(req.Carry) != carry || req.Launcher != row.Launcher {
+				t.Fatalf("lost the request: %+v", req)
+			}
+		})
+	}
+
+	t.Run("unknown-still-refused", func(t *testing.T) {
+		s, hub, store := newHandoffFixture(t, false, assistantwire.ModelBinding{})
+		hub.sessions[[2]string{"server", "lead-multi"}] = proto.Session{
+			MachineID: "server", SessionID: "lead-multi", Assistant: true, Agent: "codex", Launcher: "codex",
+			Status: proto.StatusUnknown,
+		}
+		body := `{"operation_id":"rotate","expected_epoch":1,"machine_id":"server","carry":"summary"}`
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/lead-multi/new-segment", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code < 400 || len(store.startedSwitches()) != 0 {
+			t.Fatalf("unknown state must stay refused: %d %s ops=%d", w.Code, w.Body, len(store.startedSwitches()))
+		}
+	})
+}
+
 // A lost response can be retried after preparation supplied a default permission mode.
 func TestNewSegmentReplayAfterActivation(t *testing.T) {
 	ctx := t.Context()

@@ -44,7 +44,7 @@ func builtinKindConfigs() map[string]assistantwire.TrackKindConfig {
 			Supervision: "leaders", Usage: []assistantwire.TrackUsageRule{}, Assembly: "assistant", Channels: []string{}},
 		trackKindHealth: {Schema: assistantwire.TrackKindSchema, Template: trackTemplateHealth, Context: "track",
 			DefaultCategories: []string{categoryHealth}, TagFocus: []string{categoryHealth}, Rhythms: []assistantwire.TrackRhythm{}, Attention: attention,
-			Supervision: "none", Usage: []assistantwire.TrackUsageRule{}, Assembly: "track", Channels: []string{}},
+			Supervision: "none", Usage: []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "deny"}}, Assembly: "track", Channels: []string{}},
 	}
 }
 

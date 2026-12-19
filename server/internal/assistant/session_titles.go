@@ -156,8 +156,7 @@ func (s *Service) cachedSpaceBlocked(space string) bool {
 	}
 	for _, e := range list {
 		if e.Slug == space {
-			pol := policyOf(infoUse{Categories: e.DefaultCategories, Known: true, SourceTrack: space, Rules: e.Config.Usage})
-			return interactionTrackPolicyBlocked(pol)
+			return interactionTrackPolicyBlocked(e.policy())
 		}
 	}
 	return true

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // trafficLog keeps bounded minute totals keyed by route templates and opaque identity hashes.
@@ -169,6 +171,7 @@ func (h *Hub) observeClientRequest(next http.Handler, w http.ResponseWriter, r *
 	}
 	h.recordTraffic(key, 0, 0)
 	writer := &trafficWriter{ResponseWriter: w}
+	r, traced := telemetry.Request(r, ownDevice(r, p), pattern)
 	next.ServeHTTP(writer, r)
 	key.minute = time.Now()
 	key.action = "completed"
@@ -181,6 +184,18 @@ func (h *Hub) observeClientRequest(next http.Handler, w http.ResponseWriter, r *
 		key.event = "websocket"
 	}
 	h.recordTraffic(key, writer.bytes, time.Since(start))
+	traced(key.status)
+}
+
+// ownDevice is the device r comes straight from when it is one of the user's own full devices (a credential of its
+// own: not the master token, a pairing code, an extension, a signed URL or a linked hub's request) and r ends rather
+// than stays open: the only requests whose trace the hub continues (telemetry.Request). "" for every other.
+func ownDevice(r *http.Request, p principal) string {
+	if _, forwarded := forwardedOf(r); forwarded || longLived(r) || p.Role != roleFull || !p.registeredDevice ||
+		p.PairHash != "" || p.Extension != "" || p.signed != nil {
+		return ""
+	}
+	return p.ID
 }
 
 // Rotate both single-producer buckets under one lock and wait for any in-flight frame before merging.

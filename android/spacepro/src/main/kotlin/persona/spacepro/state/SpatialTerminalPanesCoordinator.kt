@@ -136,12 +136,6 @@ object SpatialTerminalPanesModel {
 
     fun abilitiesForHost(host: PaneHost): HostAbilities = HostAbilities.of(host)
 
-    fun canNewTab(host: PaneHost, workspaceId: String, state: SpatialTerminalPanesState): Boolean {
-        if (!state.canWrite) return false
-        if (workspaceId.isNotBlank()) return host.newTab
-        return host.newTab && state.newSpaceAvailable
-    }
-
     fun paneDisplayTitle(pane: PaneItem): String =
         pane.title?.trim()?.takeIf(String::isNotEmpty)
             ?: pane.foreground?.trim()?.takeIf(String::isNotEmpty)
@@ -403,21 +397,6 @@ internal class SpatialTerminalPanesCoordinator(
         cachedPanesApi = null
     }
 
-    /** Seeds Demo capability flags when entering Demo mode. Caller MUST hold [hubStorageLock]. */
-    fun seedDemoCapabilitiesLocked() {
-        state.update { current ->
-            current.copy(
-                terminalPanes = SpatialTerminalPanesState(
-                    available = true,
-                    homeSpaceAvailable = true,
-                    openInFolderAvailable = true,
-                    newSpaceAvailable = true,
-                    canWrite = true,
-                ),
-            )
-        }
-    }
-
     /** Synchronizes server feature flags & read-only status into [SpatialUiState.terminalPanes]. */
     fun onHubFeaturesChanged(features: Set<String>, expectedHubGen: Long) {
         synchronized(hubStorageLock) {
@@ -510,7 +489,7 @@ internal class SpatialTerminalPanesCoordinator(
         }
     }
 
-    fun refreshMachinePanes(machineId: String) {
+    fun refreshMachinePanes(machineId: String, expectedHubGen: Long? = null) {
         val cleanId = machineId.trim()
         if (cleanId.isEmpty()) return
         val hubGen: Long
@@ -518,6 +497,7 @@ internal class SpatialTerminalPanesCoordinator(
         val api: TerminalPanes?
         val activeScope: CoroutineScope
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -586,10 +566,16 @@ internal class SpatialTerminalPanesCoordinator(
     }
 
     /** Opens an existing pane from a computer's terminal tree (Agent terminal if running an Agent, else standalone `pane:`). */
-    fun openPane(machineId: String, pane: PaneItem, hostKind: String? = null) {
+    fun openPane(
+        machineId: String,
+        pane: PaneItem,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
         val cleanId = machineId.trim()
         if (cleanId.isEmpty()) return
         val (hubGen, inHomeSpace) = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             val loaded = state.value.terminalPanes.panesByMachine[cleanId]
             val isHome = loaded?.hosts.orEmpty().any { h ->
                 (hostKind == null || h.kind.equals(hostKind, ignoreCase = true)) &&
@@ -617,7 +603,12 @@ internal class SpatialTerminalPanesCoordinator(
         }
     }
 
-    fun openHomeShell(machineId: String, reuse: Boolean = true, kind: String? = null) {
+    fun openHomeShell(
+        machineId: String,
+        reuse: Boolean = true,
+        kind: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
         val cleanId = machineId.trim()
         if (cleanId.isEmpty()) return
         val hubGen: Long
@@ -626,6 +617,7 @@ internal class SpatialTerminalPanesCoordinator(
         val activeScope: CoroutineScope
         var demoOpened: Pair<SessionKey, String>? = null
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -735,13 +727,19 @@ internal class SpatialTerminalPanesCoordinator(
                         expectedNavToken,
                     )
                 }
-                refreshMachinePanes(cleanId)
+                refreshMachinePanes(cleanId, expectedHubGen = hubGen)
             }
         }
         registerMutationJob(hubGen, cleanId, job)
     }
 
-    fun openNewTab(machineId: String, workspaceId: String, kind: String? = null, cwd: String? = null) {
+    fun openNewTab(
+        machineId: String,
+        workspaceId: String,
+        kind: String? = null,
+        cwd: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
         val cleanId = machineId.trim()
         val cleanWs = workspaceId.trim()
         val cleanCwd = cwd?.trim()?.takeIf(String::isNotEmpty)
@@ -754,6 +752,7 @@ internal class SpatialTerminalPanesCoordinator(
         var newSpaceAllowed = false
         var demoOpened: Triple<SessionKey, String, String?>? = null
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -880,13 +879,19 @@ internal class SpatialTerminalPanesCoordinator(
                         expectedNavToken,
                     )
                 }
-                refreshMachinePanes(cleanId)
+                refreshMachinePanes(cleanId, expectedHubGen = hubGen)
             }
         }
         registerMutationJob(hubGen, cleanId, job)
     }
 
-    fun splitPane(machineId: String, pane: String, direction: PaneSplitDirection, hostKind: String? = null) {
+    fun splitPane(
+        machineId: String,
+        pane: String,
+        direction: PaneSplitDirection,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
         val cleanId = machineId.trim()
         val cleanPane = pane.trim()
         if (cleanId.isEmpty() || cleanPane.isEmpty()) return
@@ -896,6 +901,7 @@ internal class SpatialTerminalPanesCoordinator(
         val activeScope: CoroutineScope
         var demoOpened: Triple<SessionKey, String, PaneItem>? = null
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -987,19 +993,26 @@ internal class SpatialTerminalPanesCoordinator(
             }
             openedKey?.let { key ->
                 onOpenStandaloneTerminal(hubGen, key, "zsh", hostKind, null, null, openedPaneId, false, true, expectedNavToken)
-                refreshMachinePanes(cleanId)
+                refreshMachinePanes(cleanId, expectedHubGen = hubGen)
             }
         }
         registerMutationJob(hubGen, cleanId, job)
     }
 
-    fun renameTab(machineId: String, tabId: String, label: String, hostKind: String? = null) {
+    fun renameTab(
+        machineId: String,
+        tabId: String,
+        label: String,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
         val cleanId = machineId.trim()
         val cleanTab = tabId.trim()
         val normalized = normalizeTabLabel(label)
         if (cleanId.isEmpty() || cleanTab.isEmpty()) return
         if (!SpatialTerminalPanesModel.isValidTabLabel(normalized)) {
             synchronized(hubStorageLock) {
+                if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
                 state.update { it.copy(terminalPanes = it.terminalPanes.withMachineError(cleanId, SpatialTerminalPanesModel.ERROR_INVALID_TAB_LABEL)) }
             }
             return
@@ -1008,6 +1021,7 @@ internal class SpatialTerminalPanesCoordinator(
         val api: TerminalPanes?
         val activeScope: CoroutineScope
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -1061,12 +1075,18 @@ internal class SpatialTerminalPanesCoordinator(
                     }
                 }
             }
-            if (succeeded) refreshMachinePanes(cleanId)
+            if (succeeded) refreshMachinePanes(cleanId, expectedHubGen = hubGen)
         }
         registerMutationJob(hubGen, cleanId, job)
     }
 
-    fun closePane(machineId: String, pane: String, terminalAddress: String? = null, hostKind: String? = null) {
+    fun closePane(
+        machineId: String,
+        pane: String,
+        terminalAddress: String? = null,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
         val cleanId = machineId.trim()
         val cleanPane = pane.trim()
         if (cleanId.isEmpty() || cleanPane.isEmpty()) return
@@ -1076,6 +1096,7 @@ internal class SpatialTerminalPanesCoordinator(
         val activeScope: CoroutineScope
         var demoClosed = false
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -1143,7 +1164,7 @@ internal class SpatialTerminalPanesCoordinator(
             }
             if (succeeded) {
                 onCloseStandaloneTerminals(hubGen, setOf(paneKey))
-                refreshMachinePanes(cleanId)
+                refreshMachinePanes(cleanId, expectedHubGen = hubGen)
             }
         }
         registerMutationJob(hubGen, cleanId, job)
@@ -1154,6 +1175,7 @@ internal class SpatialTerminalPanesCoordinator(
         tabId: String,
         hostKind: String? = null,
         paneTerminalsInTab: List<String> = emptyList(),
+        expectedHubGen: Long? = null,
     ) {
         val cleanId = machineId.trim()
         val cleanTab = tabId.trim()
@@ -1166,6 +1188,7 @@ internal class SpatialTerminalPanesCoordinator(
         val activeScope: CoroutineScope
         var demoClosedKeys: Set<SessionKey>? = null
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -1235,20 +1258,21 @@ internal class SpatialTerminalPanesCoordinator(
             }
             if (succeeded) {
                 if (closedKeys.isNotEmpty()) onCloseStandaloneTerminals(hubGen, closedKeys)
-                refreshMachinePanes(cleanId)
+                refreshMachinePanes(cleanId, expectedHubGen = hubGen)
             }
         }
         registerMutationJob(hubGen, cleanId, job)
     }
 
     /** Step 1 of 2-step Close Finished: previews finished candidates without closing anything. */
-    fun previewCloseFinished(machineId: String) {
+    fun previewCloseFinished(machineId: String, expectedHubGen: Long? = null) {
         val cleanId = machineId.trim()
         if (cleanId.isEmpty()) return
         val hubGen: Long
         val api: TerminalPanes?
         val activeScope: CoroutineScope
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -1337,7 +1361,7 @@ internal class SpatialTerminalPanesCoordinator(
     }
 
     /** Step 2 of 2-step Close Finished: sends ONLY the exact pane IDs from the active machine preview. */
-    fun confirmCloseFinished(machineId: String, paneIds: List<String>) {
+    fun confirmCloseFinished(machineId: String, paneIds: List<String>, expectedHubGen: Long? = null) {
         val cleanId = machineId.trim()
         val cleanPanes = paneIds.map(String::trim).filter(String::isNotEmpty).distinct()
         if (cleanId.isEmpty() || cleanPanes.isEmpty()) return
@@ -1347,6 +1371,7 @@ internal class SpatialTerminalPanesCoordinator(
         val confirmedPanes: List<String>
         var demoClosedKeys: Set<SessionKey>? = null
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
@@ -1435,14 +1460,15 @@ internal class SpatialTerminalPanesCoordinator(
             }
             if (succeeded) {
                 if (closedKeys.isNotEmpty()) onCloseStandaloneTerminals(hubGen, closedKeys)
-                refreshMachinePanes(cleanId)
+                refreshMachinePanes(cleanId, expectedHubGen = hubGen)
             }
         }
         registerMutationJob(hubGen, cleanId, job)
     }
 
-    fun dismissFinishedPreview(machineId: String) {
+    fun dismissFinishedPreview(machineId: String, expectedHubGen: Long? = null) {
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             state.update { current ->
                 current.copy(
                     terminalPanes = current.terminalPanes.copy(
@@ -1453,8 +1479,9 @@ internal class SpatialTerminalPanesCoordinator(
         }
     }
 
-    fun dismissMachineError(machineId: String) {
+    fun dismissMachineError(machineId: String, expectedHubGen: Long? = null) {
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             state.update { current ->
                 current.copy(
                     terminalPanes = current.terminalPanes.copy(

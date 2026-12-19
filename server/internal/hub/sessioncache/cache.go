@@ -394,6 +394,11 @@ func (c *Cache) pruneFencesLocked() {
 		oldest = append(oldest, aged{k, f.at})
 	}
 	slices.SortFunc(oldest, func(a, b aged) int { return a.at.Compare(b.at) })
+	// Hard-cap eviction removes records that may still be inside a bounded read's lifetime. Dropping a key's
+	// record would make fenceEpochLocked return 0 and resurrect an epoch-0 ticket minted before its invalidation.
+	// Fail closed by advancing the cache-wide generation, which invalidates every pre-overflow ticket; tickets
+	// minted afterwards carry the new generation and behave normally.
+	c.generation++
 	for _, a := range oldest[:len(oldest)-maxFenceKeys] {
 		delete(c.fences, a.key)
 	}
@@ -1168,6 +1173,12 @@ func (c *Cache) ApplyPushFrame(key Key, session Session, span Span, moreAfter, b
 		from = e.coveredTo
 	} else if span.fromSeq == nil {
 		from = 0
+	}
+	if e == nil && span.fromSeq != nil && *span.fromSeq == 0 {
+		// An explicit from_seq=0 replay is a structural reset even when no entry is live (it may have been evicted):
+		// fence every in-flight read ticket. The frame still seeds below; a nil from_seq is the ordinary initial seed
+		// and keeps the default semantics.
+		c.bumpFenceLocked(key)
 	}
 	if e != nil {
 		if e.history != span.history || !e.clear.same(clear) || from == 0 {

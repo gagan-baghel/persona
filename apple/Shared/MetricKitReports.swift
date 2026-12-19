@@ -122,26 +122,34 @@ nonisolated enum MetricKitReports {
         return r
     }
 
-    /// The attributed thread's stack (the crashed or hung one; the first when none is), the `ErrorReports.maxFrames`
-    /// nearest its top, innermost last: the image as `module`, `<image> + <offset>` as `function` (the same on every launch
-    /// of one build) and the instruction's `address`. With it, the images those frames run through, each once: its UUID
-    /// and where it was loaded (a frame's address less its offset into the image), for a backend that symbolicates.
+    /// The attributed thread's stack (the crashed or hung one; the first when none is), fitted into
+    /// `ErrorReports.maxFrames` (`ErrorReports.fit`: a recursion folded, then the top, the bottom and the app's own frames
+    /// kept), innermost last: the image as `module`, `<image> + <offset>` as `function` (the same on every launch of one
+    /// build) and the instruction's `address`. With it, the images the frames sent run through, each once: its UUID and
+    /// where it was loaded (a frame's address less its offset into the image), for a backend that symbolicates.
     static func stack(_ tree: Data, images own: Set<String>, arch: String? = nil) -> (frames: [ExtensionErrorFrame], images: [ExtensionErrorImage]) {
-        guard let threads = CallStackTree.threads(tree, limit: ErrorReports.maxFrames),
+        guard let threads = CallStackTree.threads(tree, limit: ErrorReports.maxReadFrames),
               let thread = threads.first(where: \.attributed) ?? threads.first else { return ([], []) }
+        func inApp(_ image: String) -> Bool { own.contains { image == $0 || image.hasPrefix($0 + ".") } }
+        var lines = thread.frames.filter { $0.image != nil || $0.offset != nil }.map { ErrorReports.StackLine.frame($0) }
+        if thread.unread > 0 { lines.append(.omitted(thread.unread, note: nil)) }
+        lines = ErrorReports.fit(lines, inApp: { inApp($0.image ?? "?") }, name: { "\($0.image ?? "?") + \($0.offset ?? 0)" })
         var images: [ExtensionErrorImage] = []
         var seen: Set<String> = []
-        let frames = thread.frames.compactMap { f -> ExtensionErrorFrame? in
-            guard f.image != nil || f.offset != nil else { return nil }
+        let frames = lines.map { line -> ExtensionErrorFrame in
+            let f: CallStackTree.Frame
+            switch line {
+            case .omitted(let count, let note): return ErrorReports.omittedFrame(count, note: note)
+            case .frame(let frame): f = frame
+            }
             let image = f.image ?? "?"
-            let inApp = own.contains { image == $0 || image.hasPrefix($0 + ".") }
             if let uuid = f.uuid.flatMap(ErrorReports.uuid), let address = f.address, let offset = f.offset, address >= offset,
                seen.insert(uuid).inserted {
                 images.append(ExtensionErrorImage(name: f.image.map { ErrorReports.clip($0, 256) }, uuid: uuid,
                                                   address: ErrorReports.hex(address - offset), arch: arch))
             }
             return ExtensionErrorFrame(function: ErrorReports.clip("\(image) + \(f.offset ?? 0)", 256),
-                                       module: f.image.map { ErrorReports.clip($0, 256) }, inApp: inApp,
+                                       module: f.image.map { ErrorReports.clip($0, 256) }, inApp: inApp(image),
                                        address: f.address.map(ErrorReports.hex))
         }
         return (frames.reversed(), images)
@@ -219,9 +227,9 @@ nonisolated enum MetricKitReports {
 /// MetricKit's call-stack tree (`MXCallStackTree.jsonRepresentation()`) read without recursion: a stack overflow's
 /// crash nests thousands of `subFrames`, which recursive JSON readers refuse (512 levels) or overflow on. Only the parts
 /// a report uses are kept: each call stack's `threadAttributed` and the frames down its first-child path, which on a
-/// crash or a hang (one stack a thread) is the thread's stack, innermost first.
+/// crash or a hang (one stack a thread) is the thread's stack, innermost first, and how many more that path has.
 nonisolated enum CallStackTree {
-    struct Frame: Equatable, Sendable {
+    struct Frame: Hashable, Sendable {
         var image: String?
         var uuid: String?
         var offset: UInt64?
@@ -231,6 +239,8 @@ nonisolated enum CallStackTree {
     struct Thread: Equatable, Sendable {
         var attributed = false
         var frames: [Frame] = []
+        /// The frames of the path past `limit`, not read.
+        var unread = 0
     }
 
     /// The call stacks of `json`, each with at most `limit` frames; nil when it is not JSON.
@@ -347,14 +357,21 @@ nonisolated enum CallStackTree {
             }
         }
 
+        /// A frame down the first-child path: one past `limit` is only counted (its own subFrames go on down the path).
         private mutating func frame(_ slot: Int) -> Role {
-            guard slot < limit, let t = threads.indices.last, threads[t].frames.count == slot else { return .skip }
+            guard let t = threads.indices.last else { return .skip }
+            if slot >= limit {
+                threads[t].unread = max(threads[t].unread, slot - limit + 1)
+                return .frame(slot)
+            }
+            guard threads[t].frames.count == slot else { return .skip }
             threads[t].frames.append(Frame())
             return .frame(slot)
         }
 
         private mutating func scalar(_ value: Scalar) {
             guard let top = stack.last, top.isObject, let key = top.key, let t = threads.indices.last else { return }
+            if case .frame(let s) = top.role, s >= limit { return }
             switch (top.role, key, value) {
             case (.thread, "threadAttributed", .bool(let b)): threads[t].attributed = b
             case (.frame(let s), "binaryName", .string(let v)): threads[t].frames[s].image = v

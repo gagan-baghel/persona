@@ -65,6 +65,7 @@ const switchState = vi.hoisted(() => ({
 vi.mock("../../lib/conversation-switch", async (load) => ({
   ...await load<typeof import("../../lib/conversation-switch")>(),
   conversationSwitchState: () => switchState.fn(),
+  sharedConversationSwitchState: () => switchState.fn(),
 }));
 vi.mock("./useTranscript", () => ({
   useTranscript: () => ({

@@ -226,6 +226,7 @@
     </plurals>
     <string name="settings_hub_update_compat_confirm_title">Apps need an update first</string>
     <string name="settings_hub_update_compat_confirm_body">The new hub version won\'t support these apps. Update your apps first, before upgrading the hub.</string>
+    <string name="settings_hub_update_compat_self_lockout">This device itself will be disconnected right after the upgrade and cannot roll back the hub from here. Update the app on this device first.</string>
     <string name="settings_hub_update_compat_confirm_footer">If you upgrade the hub now, these devices must update their app before they can reconnect.</string>
     <string name="settings_hub_update_compat_update_apps_first">Update apps first</string>
     <string name="settings_hub_update_compat_upgrade_anyway">Upgrade anyway</string>

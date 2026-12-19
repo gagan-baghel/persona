@@ -671,6 +671,13 @@ shell helpers could send the Chinese placeholder `默认` instead. Every client 
 empty model: the launcher's own default applies, its existing localized Default presentation is used, and no placeholder
 is sent as a model pick. Explicit model IDs are unchanged in both directions.
 
+### The main chat picker's held launcher list (#35317)
+
+After an ordinary `launchers.list` read times out, the hub asks the node again with `cache_only:true` for its last
+completed list, bounded to a tenth of the sync timeout. A node from before `cache_only` ignores the flag and runs a
+normal read, so the hub waits out that bound and falls back to its stored snapshot as before; the own-service window
+keeps its own share either way. Newer nodes answer with no shell wait. No client sees a field change.
+
 ### Managed channel bindings (#18185)
 
 A managed channel no longer binds runtimes: it declares `endpoints` (`{protocol, base_url?, api?}`) and a
@@ -1281,6 +1288,7 @@ default manager.
   capability.
 - Older client, new manager: the Labs fields still carry the stored choice, so on `beta` or `dev` an older client shows
   a feature nobody chose as off while the manager runs it. The view's per-feature booleans carry the effective value.
+- A manager from before `cost` sends no `cost` in `features`; clients read it as `none` and mark nothing.
 - An older manager that writes the settings back keeps `feature_channel`, `feature_seen_stage` and
   `feature_kept_previous`, as it keeps every field it does not know. It does not apply `feature_kept_previous`, so a
   manager downgraded past it decides those features by their channel until it is upgraded again.

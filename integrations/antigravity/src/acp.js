@@ -508,10 +508,12 @@ _mcpPreloadIssue(probe) {
 // Waits up to ms for marker to appear in the child's native log after now.
 async _awaitNativeLog(child, marker, ms, signal) {
   const from = this._nativeLogOffset(child), until = Date.now() + ms;
-  while (Date.now() < until && !this._readNativeLogDelta(child, from).includes(marker)) {
+  while (Date.now() < until) {
+    if (this._readNativeLogDelta(child, from).includes(marker)) return true;
     await new Promise(resolve => setTimeout(resolve, 200));
     if (signal?.aborted) throw abortError(signal);
   }
+  return this._readNativeLogDelta(child, from).includes(marker);
 }
 // Polls the receipt the last resume asked the proxy to write. Returns as soon as it carries a live proxy pid;
 // a proxy still mid tools/list under load is given this window instead of having its receipt unlinked by the next
@@ -560,6 +562,7 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
   // attempt 0 covers the receipt the triggering resume just created; attempts 1..maxRetries cover each retry resume.
   // Every iteration first gives that attempt's current receipt a short confirmation window before any reconnect.
   let lastResult = previousResult;
+  let googleUnreachable = reason === "google_unreachable";
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw abortError(signal);
     // The resume RPC can return before a heavily loaded mcp-proxy finishes tools/list and writes its pid into this
@@ -582,7 +585,9 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
     if (attempt === maxRetries) break;
     // A resume retried at once meets the same unreachable Google. Wait for agy's next successful settings fetch, or
     // for this attempt's share of what is left of the budget, keeping one share for the next resume itself.
-    if (reason === "google_unreachable") await this._awaitNativeLog(child, GOOGLE_REACHED_MARKER, (deadline - Date.now()) / (maxRetries - attempt + 1), signal);
+    if (reason === "google_unreachable" && await this._awaitNativeLog(child, GOOGLE_REACHED_MARKER, (deadline - Date.now()) / (maxRetries - attempt + 1), signal)) {
+      googleUnreachable = false;
+    }
     // Still unconfirmed: back off before reconnecting so a cold proxy gets a fair window instead of the old 50/100 ms
     // burst that accumulated only ~150 ms and could rip a starting proxy down.
     if (reason === "discovery_unconfirmed") {
@@ -605,7 +610,15 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
     } catch (err) {
       if (signal?.aborted) throw abortError(signal);
       if (err?.code === "cancelled" && !this._sessionSeqValid(sessionId, child, seq)) reason = "session_changed";
-      else if (err?.acpTimeout) reason = "retry_timeout";
+      else if (err?.acpTimeout) {
+        // A session/resume timeout after Google was unreachable still reflects Google outage rather than Persona
+        // MCP failure unless the native log saw Google recover. Preserve google_unreachable so the hub classifies it.
+        const logDelta = this._readNativeLogDelta(child, probe.offset);
+        const googleReached = logDelta.includes(GOOGLE_REACHED_MARKER);
+        if (googleReached) googleUnreachable = false;
+        else if (logDelta.includes(GOOGLE_UNREACHABLE_MARKER)) googleUnreachable = true;
+        reason = googleUnreachable ? "google_unreachable" : "retry_timeout";
+      }
       else throw err;
       break;
     }
@@ -622,6 +635,7 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
       this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "recovered", attempt: attempt + 1 }));
       return res;
     }
+    googleUnreachable = reason === "google_unreachable";
   }
   // A warm worker can keep agy's live MCP connection, so its proxy never rewrites the replacement receipt and the
   // pid stays unconfirmed after every bounded resume (#33248). Flag the worker; the runtime replaces it through the

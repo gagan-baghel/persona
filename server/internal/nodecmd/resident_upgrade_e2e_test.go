@@ -169,9 +169,9 @@ func w64BuildBins(t *testing.T) (v1, v2 string) {
 		w64BinDir = dir
 		build := func(version, out string) error {
 			goBin := w64GoBinary()
-			// -s -w keeps the full product binary but under the node update
-			// MaxSize (256 MiB); the unstripped link is ~340 MiB and would be
-			// rejected by the real begin validation.
+			// -s -w produces the release-sized binary, comfortably under the node
+			// update MaxSize of 512 MiB; the unstripped link is substantially larger
+			// (~340 MiB) and slower to build and transfer.
 			cmd := exec.Command(goBin, "build", "-trimpath",
 				"-ldflags", "-s -w -X main.version="+version, "-o", out, "./cmd/personad")
 			cmd.Dir = w64ServerDir()

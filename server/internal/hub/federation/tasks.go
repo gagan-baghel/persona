@@ -41,12 +41,19 @@ func List(w http.ResponseWriter, request *http.Request, page assistantwire.TaskP
 	answers := collect(request.Context(), readers)
 	result := assistantwire.TaskList{Tasks: []assistantwire.TaskSummary{}}
 	more := false
+	// Every manager must prove it honored include=owner_rows; an older peer that
+	// ignores the parameter returns the default-pure set without the marker, in
+	// which case the merged answer stays unmarked so the reader falls back.
+	ownerRowsHonored := page.OwnerRows()
 	for _, reply := range answers {
 		if reply.Status >= http.StatusMultipleChoices && reply.Status != http.StatusNotModified {
 			maps.Copy(w.Header(), reply.Header)
 			w.WriteHeader(reply.Status)
 			_, _ = w.Write(reply.Body)
 			return
+		}
+		if page.OwnerRows() && http.Header(reply.Header).Get(assistantwire.TaskOwnerRowsHeader) != "1" {
+			ownerRowsHonored = false
 		}
 		var list assistantwire.TaskList
 		if reply.Status != http.StatusOK || json.Unmarshal(reply.Body, &list) != nil || list.Tasks == nil {
@@ -60,6 +67,9 @@ func List(w http.ResponseWriter, request *http.Request, page assistantwire.TaskP
 		more = more || list.NextCursor != ""
 	}
 	result.Tasks, result.NextCursor = page.SliceFiltered(result.Tasks, more)
+	if ownerRowsHonored {
+		w.Header().Set(assistantwire.TaskOwnerRowsHeader, "1")
+	}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		apierr.Write(w, http.StatusBadGateway, err)

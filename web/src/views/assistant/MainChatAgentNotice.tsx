@@ -2,7 +2,7 @@ import { useEffect, useState, type MouseEvent } from "react";
 import { t } from "../../i18n";
 import { ASSISTANT_MODEL_PICK_FEATURE, assistantModelHost, mainChatAgentMismatch } from "../../lib/assistant-models";
 import { requestModelPicker } from "../../lib/model-switch";
-import { launcherTitle } from "../../lib/provider-names";
+import { launcherTitle } from "../../lib/provider-titles";
 import { executionMachineId } from "../../lib/mesh";
 import { assistantCatalogScope, assistantLaunchers, readAssistantLaunchers, readModels, useModelLists } from "../../lib/session-models";
 import { hubHas, useStore } from "../../lib/store";

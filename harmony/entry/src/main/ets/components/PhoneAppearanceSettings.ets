@@ -457,7 +457,7 @@ export struct PhoneAppearanceSettings {
       .margin({ top: 12 })
   }
   @Builder herdrTabSwitch() { this.displaySwitch('agents_use_herdr_tab_name', 'agents_use_herdr_tab_name_hint', this.model.useHerdrTabName, this.model.agentsDisplaySaving, true, (v: boolean) => { this.model.setUseHerdrTabName(v); }) }
-  @Builder quietAgentIntroducedSwitch() { this.displaySwitch('agents_hide_agent_introduced_unread', 'agents_hide_agent_introduced_unread_hint', this.model.hideAgentIntroducedUnread, this.model.hideAgentIntroducedUnreadSaving, false, (v: boolean) => { this.model.setHideAgentIntroducedUnread(v); }) }
+  @Builder quietAgentIntroducedSwitch() { this.displaySwitch('agents_hide_agent_introduced_unread', 'agents_hide_agent_introduced_unread_hint', this.model.broadHideAgentIntroducedUnread, this.model.hideAgentIntroducedUnreadSaving, false, (v: boolean) => { this.model.setHideAgentIntroducedUnread(v); }) }
   @Builder nextSuggestionsSwitch() {
     if (this.model.nextSuggestionsValue !== null) {
       Column({ space: Tokens.spaceXs }) {

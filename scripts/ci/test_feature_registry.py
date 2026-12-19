@@ -188,6 +188,58 @@ class FormatTest(unittest.TestCase):
         del entry["removed"]
         self.assertError(_doc(entry), "missing removed")
 
+    def test_labs_window_is_optional_and_well_formed(self):
+        self.assertEqual(registry.validate(_doc(_beta())), [])
+        window = {"owner": "agents", "labs_until": datetime.date(2026, 12, 31),
+                  "settings_target": "agents.highlights"}
+        self.assertEqual(registry.validate(_doc(_beta(labs_window=window))), [])
+        # A kebab segment and a single-segment target are both valid named destinations.
+        window["settings_target"] = "appearance.sidebar-keep-place"
+        self.assertEqual(registry.validate(_doc(_beta(labs_window=window))), [])
+        window["settings_target"] = "agents"
+        self.assertEqual(registry.validate(_doc(_beta(labs_window=window))), [])
+
+    def test_labs_window_rejects_bad_shape_and_keys(self):
+        base = {"owner": "agents", "labs_until": datetime.date(2026, 12, 31),
+                "settings_target": "agents.highlights"}
+        self.assertError(_doc(_beta(labs_window="soon")), "must be a mapping with owner")
+        bad = dict(base, extra="x")
+        self.assertError(_doc(_beta(labs_window=bad)), "unknown keys extra")
+        for missing in ("owner", "labs_until", "settings_target"):
+            bad = dict(base)
+            del bad[missing]
+            self.assertError(_doc(_beta(labs_window=bad)), f"missing {missing}")
+
+    def test_labs_window_rejects_bad_values(self):
+        def window(**changes):
+            w = {"owner": "agents", "labs_until": datetime.date(2026, 12, 31),
+                 "settings_target": "agents.highlights"}
+            w.update(changes)
+            return _beta(labs_window=w)
+        self.assertError(_doc(window(owner="Agents")), "owner must be a lowercase slug")
+        self.assertError(_doc(window(owner="team agents")), "owner must be a lowercase slug")
+        self.assertError(_doc(window(owner="")), "owner must be a lowercase slug")
+        self.assertError(_doc(window(labs_until="2026-12-31")), "labs_until must be a calendar date")
+        self.assertError(_doc(window(labs_until=datetime.datetime(2026, 12, 31, 0, 0))),
+                         "labs_until must be a calendar date")
+        self.assertError(_doc(window(labs_until=datetime.date(2026, 12, 16))), "before beta_since")
+        for target in ("Agents.highlights", "agents.Highlights", "agents highlights", ".agents", "agents.",
+                       "agents..highlights", "agents/highlights", ""):
+            self.assertError(_doc(window(settings_target=target)), "settings_target must be a dotted named destination")
+
+    def test_the_pilot_entries_carry_the_window_metadata(self):
+        doc = registry.load_text((ROOT / registry.DEFAULT_SPEC).read_text(encoding="utf-8"), "spec/features.yaml")
+        by_id = {f["id"]: f for f in doc["features"]}
+        for fid, target in (("sidebar_keep_place", "appearance.sidebar-keep-place"),
+                            ("agents_highlights", "agents.highlights")):
+            window = by_id[fid]["labs_window"]
+            self.assertEqual(window["labs_until"], datetime.date(2026, 12, 31), fid)
+            self.assertEqual(window["settings_target"], target, fid)
+            self.assertTrue(window["owner"], fid)
+        # No other entry declares the block yet, so the opt-in surface is exactly the two pilots.
+        self.assertEqual([f["id"] for f in doc["features"] if "labs_window" in f],
+                         ["sidebar_keep_place", "agents_highlights"])
+
     def test_duplicate_yaml_keys_are_refused(self):
         text = "schema_version: 1\nschema_version: 1\nfeatures: []\n"
         with self.assertRaises(ValueError):
@@ -247,6 +299,41 @@ class GeneratorTest(unittest.TestCase):
                    _beta("defaulted", file_default={"manager_json": "assistant.defaulted"}))
         self.assertEqual(generator.manager_fields(doc), [("labs_one", "labs_one")])
         self.assertIn('{name: "labs_one", feature: featurechannel.FeatureLabsOne()},', generator.render_fields(doc))
+
+    def test_model_callers_are_the_features_costing_model_calls(self):
+        doc = _doc(_beta("calls", cost="model"), _beta("quiet", cost="none"), _beta("unset"),
+                   _removed("gone", cost="model"))
+        self.assertEqual(generator.model_callers(doc), ["calls"])
+        text = generator.render_fields(doc)
+        self.assertIn("func modelCallers() []featurechannel.Feature {\n\treturn []featurechannel.Feature{\n"
+                      "\t\tfeaturechannel.FeatureCalls(),\n\t}\n}", text)
+        self.assertIn("func modelCallers() []featurechannel.Feature {\n\treturn []featurechannel.Feature{}\n}",
+                      generator.render_fields(_doc(_beta("quiet"))))
+
+    def test_labs_windows_are_listed_in_order_only_for_live_windowed_features(self):
+        window = {"owner": "agents", "labs_until": datetime.date(2026, 12, 31),
+                  "settings_target": "agents.highlights"}
+        doc = _doc(_beta("first", labs_window=window), _beta("plain"),
+                   _beta("second", labs_window=dict(window, owner="web", settings_target="appearance.sidebar")),
+                   _removed(labs_window=window))
+        self.assertEqual(generator.labs_windows(doc), [
+            ("first", "agents", datetime.date(2026, 12, 31), "agents.highlights"),
+            ("second", "web", datetime.date(2026, 12, 31), "appearance.sidebar"),
+        ])
+        text = generator.render_fields(doc)
+        self.assertIn("func labsWindows() []labsWindow {", text)
+        self.assertIn('{feature: featurechannel.FeatureFirst(), owner: "agents", until: "2026-12-31", '
+                      'target: "agents.highlights"},', text)
+        self.assertIn('target: "appearance.sidebar"', text)
+        # The ISO date is a plain string the core parses; the generated file must not import time.
+        self.assertNotIn('"time"', text)
+
+    def test_a_registry_without_windows_keeps_the_single_import(self):
+        text = generator.render_fields(_doc(_beta()))
+        # The table is always emitted (like deviceFeatures), but empty and without a time import.
+        self.assertIn("func labsWindows() []labsWindow {\n\treturn []labsWindow{\n\t}\n}", text)
+        self.assertNotIn('"time"', text)
+        self.assertIn('import "github.com/nwverse/persona/server/internal/assistant/featurechannel"', text)
 
     def test_a_cycle_of_needs_is_refused(self):
         doc = _doc(_beta("one", requires={"features": ["two"]}), _beta("two", requires={"features": ["one"]}))

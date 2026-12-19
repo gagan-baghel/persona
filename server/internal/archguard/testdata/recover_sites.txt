@@ -7,6 +7,7 @@
 cmd/password-wasm/main.go the browser's password worker answers a failed OPAQUE step with its JSON error instead of ending the WASM program
 internal/agentexec/terminal_arbitrator.go the terminal scan runs read-only family and plugin detectors as untrusted code in its own goroutines; a panic in one detector is recorded as that detector's diagnostic so one family cannot fail the scan or the sibling detectors
 internal/agents/avatar.go the SVG rasterizer panics on some malformed images, and an avatar that cannot be drawn is an error
+internal/assistant/approvaldurable/send_facts.go the bounded async send-fact subscriber worker isolates panics in caller-supplied subscriber callbacks so one misbehaving observer cannot crash the worker or starve sibling observers
 internal/botcard/diagramimage/diagram.go the oksvg/rasterx SVG rasterizer panics on some malformed model-produced path data, and a diagram that cannot be drawn is returned as an error so one card fails open instead of taking down the send
 internal/assistant/fleet.go guard answers a store that does not keep a fleet table, which panics on it, as errNoTable
 internal/assistant/knowledge/kb.go Component.guarded logs a panic with its stack, so one malformed message does not stop the knowledge-base loop

@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import shutil
@@ -9,6 +10,15 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "deployed_commits.py"
 GIT = shutil.which("git")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import fake_exe  # noqa: E402
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("deployed_commits", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class DeployedCommitsTest(unittest.TestCase):
@@ -60,6 +70,21 @@ class DeployedCommitsTest(unittest.TestCase):
         gh = self.bin / "gh"
         gh.write_text("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls\"\ncat <<'EOF'\n" + json.dumps(prs) + "\nEOF\n")
         gh.chmod(0o755)
+
+    def wrap_git(self):
+        log_path = self.base / "git-calls.jsonl"
+        fake_exe.write(
+            self.bin / "git",
+            fake_exe.PYTHON
+            + "import json, os, subprocess, sys\n"
+            + f"with open({str(log_path)!r}, 'a', encoding='utf-8') as f:\n"
+            + "    f.write(json.dumps({'args': sys.argv[1:], 'no_lazy': os.environ.get('GIT_NO_LAZY_FETCH')}) + '\\n')\n"
+            + f"sys.exit(subprocess.call([{GIT!r}, *sys.argv[1:]]))\n",
+        )
+        return log_path
+
+    def read_git_calls(self, log_path):
+        return [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
 
     def test_local_branch_with_named_prs(self):
         out = self.base / "deployed-commits.txt"
@@ -215,6 +240,92 @@ class DeployedCommitsTest(unittest.TestCase):
             bad = self.run_script("--out", str(self.base / "bad-pr.txt"), "--no-open-prs", "--pr", bad_pr)
             self.assertNotEqual(bad.returncode, 0, bad_pr)
             self.assertIn("--pr", bad.stderr)
+        self.assertFalse((self.bin / "calls").exists())
+
+    def test_missing_open_prs_skip_cat_file_and_pass_no_lazy_fetch(self):
+        # Simulate a partial clone with dozens of missing open-PR heads: none may invoke git cat-file
+        # (neither per-PR -e nor --batch-check), and every local git subprocess must set GIT_NO_LAZY_FETCH=1.
+        git_log = self.wrap_git()
+        missing = [{"number": 100 + i, "headRefOid": f"{i:040x}"} for i in range(50)]
+        self.fake_gh([{"number": 41, "headRefOid": self.head}, {"number": 42, "headRefOid": self.other}, *missing])
+        out = self.base / "missing-open.txt"
+        env = dict(self.env, GIT_NO_LAZY_FETCH="0")
+        run = subprocess.run([sys.executable, "-I", str(SCRIPT), "--out", str(out)],
+                             cwd=self.repo, env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([x for x in out.read_text().splitlines() if x.startswith("# pr:")], [f"# pr: 41 {self.head}"])
+        calls = self.read_git_calls(git_log)
+        self.assertTrue(calls)
+        self.assertTrue(all(call["no_lazy"] == "1" for call in calls), calls)
+        self.assertFalse(any("cat-file" in call["args"] for call in calls), calls)
+        self.assertFalse(any(call["args"][:2] == ["merge-base", "--is-ancestor"] for call in calls), calls)
+
+    def test_explicit_unreferenced_local_pr_uses_single_batch_check(self):
+        # A PR commit not reachable from any ref (detached/deleted branch) is still detected when passed via --pr,
+        # using one git cat-file --batch-check call rather than per-PR cat-file -e.
+        main_sha = self.git("rev-parse", "main")
+        self.git("checkout", "-q", "main")
+        self.commit("feat: main moved on (#2)")
+        advanced_main = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", self.head)
+        self.git("merge", "-q", "--no-ff", "-m", "Merge main into detached feature", advanced_main)
+        detached_merged = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", self.head)
+        detached_grown = self.commit("feat: unreferenced extra commit")
+        self.git("checkout", "-q", "local")
+        self.assertNotIn(detached_merged, self.git("rev-list", "--all").splitlines())
+        self.assertNotIn(detached_grown, self.git("rev-list", "--all").splitlines())
+        self.assertNotEqual(main_sha, advanced_main)
+
+        git_log = self.wrap_git()
+        # Include many missing open PRs alongside explicit unreferenced --pr commits: only the explicit ones
+        # may be sent to the single batch-check call.
+        missing_open = [{"number": 200 + i, "headRefOid": f"{i + 1:040x}"} for i in range(20)]
+        self.fake_gh(missing_open)
+        missing_named = "e" * 40
+        out = self.base / "detached.txt"
+        run = self.run_script("--out", str(out), "--base", advanced_main,
+                              "--pr", f"61={detached_merged}", "--pr", f"62={detached_grown}",
+                              "--pr", f"63={missing_named}")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        prs = [x for x in out.read_text().splitlines() if x.startswith("# pr:")]
+        self.assertEqual(prs, [f"# pr: 61 {self.head}"])
+        calls = self.read_git_calls(git_log)
+        cat_file_calls = [call["args"] for call in calls if "cat-file" in call["args"]]
+        self.assertEqual(len(cat_file_calls), 1, cat_file_calls)
+        self.assertTrue(any(arg.startswith("--batch-check=") for arg in cat_file_calls[0]), cat_file_calls)
+        self.assertTrue(all(call["no_lazy"] == "1" for call in calls), calls)
+
+    def test_deployed_by_direct_signature_and_cached_sets(self):
+        mod = load_module()
+        cwd = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            # Backward-compatible 3-argument calls still work directly.
+            self.assertEqual(mod.deployed_by(self.deployed, self.head, "main"), self.head)
+            self.assertEqual(mod.deployed_by(self.deployed, self.other, "main"), "")
+            self.assertEqual(mod.deployed_by(self.deployed, "f" * 40, "main"), "")
+
+            # Precomputed ancestor and known-commit sets match exact results.
+            ancestors = set(self.git("rev-list", self.deployed).splitlines())
+            known = ancestors | set(self.git("rev-list", "--all").splitlines())
+            self.assertEqual(mod.deployed_by(self.deployed, self.head, "main", ancestors, known), self.head)
+            self.assertEqual(mod.deployed_by(self.deployed, self.other, "main", ancestors, known), "")
+            self.assertEqual(mod.deployed_by(self.deployed, "f" * 40, "main", ancestors, known), "")
+        finally:
+            os.chdir(cwd)
+
+    def test_explicit_pr_overrides_open_pr_and_invalid_pr_fails_before_gh(self):
+        self.fake_gh([{"number": 71, "headRefOid": self.other}])
+        out = self.base / "override.txt"
+        run = self.run_script("--out", str(out), "--pr", f"71={self.head}")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([x for x in out.read_text().splitlines() if x.startswith("# pr:")], [f"# pr: 71 {self.head}"])
+
+        (self.bin / "calls").unlink()
+        bad = self.run_script("--out", str(self.base / "bad.txt"), "--pr", "71=not-a-sha")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("--pr", bad.stderr)
         self.assertFalse((self.bin / "calls").exists())
 
 

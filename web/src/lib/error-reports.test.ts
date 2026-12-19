@@ -153,6 +153,19 @@ describe("ErrorReporter", () => {
     expect(rep.breadcrumbs).toEqual([{ time: "2026-11-06T09:00:00.000Z", category: "navigation", message: "settings", level: "info" }]);
     expect(rep.release).toBeUndefined();
   });
+  it("tags a report with the running operation, only in its own shapes", () => {
+    let ctx: Record<string, string> | null = { op: "chat.send", trace: "4bf92f3577b34da6", page: "mac-1" };
+    const { r } = setup({ context: () => ctx });
+    r.capture(err("one"), { mechanism: "onerror" });
+    ctx = { op: "Send to Alice", trace: "4bf92f3577b34da6a3ce929d0e0e4736" };
+    r.capture(err("two"));
+    ctx = null;
+    r.capture(err("three"));
+    const [one, two, three] = r.pending();
+    expect(one.tags).toEqual({ op: "chat.send", trace: "4bf92f3577b34da6", mechanism: "onerror" });
+    expect(two.tags).toBeUndefined();
+    expect(three.tags).toBeUndefined();
+  });
   it("keeps the last 30 breadcrumbs", () => {
     const { r } = setup();
     for (let i = 0; i < 40; i++) r.breadcrumb("navigation", `p${i}`);

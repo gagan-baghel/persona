@@ -60,7 +60,95 @@ class HubUpdateContractTest {
         assertEquals(202611021500L, hello.build)
         assertEquals(1, hello.protocol)
         assertEquals(2, hello.minClientProtocol)
-        assertEquals(95, hello.minAppBuild)
+        assertEquals(95L, hello.minAppBuild)
+    }
+
+    @Test fun helloDecodesTwelveDigitMinAppBuildWithoutOverflow() {
+        val event = ServerEvent.decode(
+            """{"type":"hello","features":["x"],"channel":"release","build":202612042247,"protocol":2,"min_client_protocol":2,"min_app_build":202612042247}""",
+        )
+        val hello = event as Hello
+        assertEquals(202612042247L, hello.minAppBuild)
+        assertEquals(
+            persona.core.contracts.api.HubCompat.AppTooOld,
+            persona.core.contracts.api.HubCompat.of(hello, appBuild = 202612042246L),
+        )
+        assertEquals(
+            persona.core.contracts.api.HubCompat.Ok,
+            persona.core.contracts.api.HubCompat.of(hello, appBuild = 202612042247L),
+        )
+    }
+
+    @Test fun hubUpdateEventPreservesRedactedFlagAndMergesPrivateFields() {
+        val redactedEvent = ServerEvent.decode(
+            """{"type":"hub_update","redacted":true,"update":{"version":"0.22.0","build":202612190001,"channel":"release","can_update":true,"state":"available","latest":{"version":"0.23.0","build":202612200001,"newer":true}}}""",
+        ) as HubUpdateEvent
+        assertTrue(redactedEvent.redacted)
+        assertEquals(redactedEvent, ServerEvent.decode(JsonCodec.encodeToString(ServerEvent.serializer(), redactedEvent)))
+
+        val unredactedEvent = ServerEvent.decode(
+            """{"type":"hub_update","update":{"version":"0.22.0","build":202612190001,"channel":"release","can_update":true,"state":"available"}}""",
+        ) as HubUpdateEvent
+        assertFalse(unredactedEvent.redacted)
+
+        val epoch = persona.core.contracts.generated.HubUpgradeEpoch("11111111111111111111111111111111")
+        val candidate = persona.core.contracts.generated.HubUpgradeCandidateID("22222222222222222222222222222222")
+        val client = persona.core.contracts.generated.HubUpgradeClient(
+            name = "My Phone",
+            platform = "android",
+            version = "0.21.0",
+            online = true,
+        )
+        val authorized = HubUpdateStatus(
+            version = "0.22.0",
+            build = 202612190001L,
+            channel = "release",
+            source = "release",
+            canUpdate = true,
+            state = "available",
+            hideUpdateNotice = true,
+            latest = persona.core.contracts.api.HubRelease(
+                version = "0.23.0",
+                build = 202612200001L,
+                newer = true,
+                notes = "Important release notes",
+            ),
+            confirmClientCompat = "scoped-token-42",
+            upgrade = persona.core.contracts.generated.HubUpgradeStatus(
+                epoch = epoch,
+                revision = 3,
+                candidateId = candidate,
+                risk = persona.core.contracts.generated.HubUpgradeRisk.ClientCompatWarning,
+                newlyIncompatibleCount = 1,
+                previouslyIncompatibleCount = 0,
+                affectedClients = listOf(client),
+            ),
+        )
+        val redactedNewer = authorized.copy(
+            hideUpdateNotice = null,
+            latest = authorized.latest!!.copy(notes = null),
+            confirmClientCompat = null,
+            upgrade = authorized.upgrade!!.copy(revision = 4, affectedClients = null),
+        )
+        val merged = authorized.mergingRedactedEvent(redactedNewer)
+        assertEquals("Important release notes", merged.latest?.notes)
+        assertEquals(listOf(client), merged.upgrade?.affectedClients)
+        assertEquals("scoped-token-42", merged.confirmClientCompat)
+        assertEquals(true, merged.hideUpdateNotice)
+        assertEquals(4, merged.upgrade?.revision)
+
+        // Older revision in the same epoch is ignored.
+        val stale = redactedNewer.copy(upgrade = authorized.upgrade!!.copy(revision = 2, affectedClients = null))
+        assertEquals(merged, merged.mergingRedactedEvent(stale))
+
+        // Changed incompatible count clears stale device details and confirmation token.
+        val changedCount = redactedNewer.copy(
+            upgrade = authorized.upgrade!!.copy(revision = 5, newlyIncompatibleCount = 2, affectedClients = null),
+        )
+        val updated = merged.mergingRedactedEvent(changedCount)
+        assertNull(updated.upgrade?.affectedClients)
+        assertNull(updated.confirmClientCompat)
+        assertEquals("Important release notes", updated.latest?.notes)
     }
 
     @Test fun legacyN1HelloAndUpdateStatusDecodeWithoutNewFields() {
@@ -127,7 +215,10 @@ class HubUpdateContractTest {
         assertTrue(status.isHardBlocked)
         assertFalse(status.isClientCompatWarning)
         assertFalse(status.isAutoPausedForClientCompat)
-        assertNull(persona.core.contracts.api.HubNotice.of(status))
+        assertEquals(
+            persona.core.contracts.api.HubNotice.UpgradeBlocked("0.18.0", 180),
+            persona.core.contracts.api.HubNotice.of(status),
+        )
 
         val blankRisk = status.copy(
             upgrade = status.upgrade!!.copy(risk = persona.core.contracts.generated.HubUpgradeRisk.Unknown("")),

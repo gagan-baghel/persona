@@ -1,7 +1,7 @@
 // One conversation: an agent in herdr on one of your computers, or a Persona assistant conversation.
 import { useAssistantIdentity } from "../../../lib/assistant-identity";
 import { useRpgRoleIcons, type RpgRole } from "../../../ui/RpgRoleIcon";
-import { useAssistantTitle, useManagerOffline } from "../../ManagerParts";
+import { useAssistantTitle, useManagerOffline } from "../../manager-hooks";
 import { SessionDetailNotice } from "../../../ui/SessionDetailNotice";
 import { defaultManager, sameManager, LinkManager, MANAGER_HEADER, useShownManager } from "../../../lib/manager-choice";
 import { ReviewSourceContext } from "../../../ui/review-source-context";
@@ -63,7 +63,8 @@ import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../../lib/todos"
 import { sendDraft, type CommentImagePicker } from "../../../lib/drafts";
 import { backgroundSource, projectChatLines, emptyResponseKey, exchangeSteps, freshWords, isUserInput, openRecap, parseUserText, segments, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../../lib/turns";
 import { collectBlockedReviewIds } from "../../../lib/internal-card-review";
-import { relayNeedsAttention } from "../../../lib/background-fold";
+import { foldsBackgroundRounds, relayNeedsAttention } from "../../../lib/background-fold";
+import type { ActivePendingSignals } from "../../../lib/main-chat-fold";
 import type { BackgroundTask, BranchRef, Interaction, Item, Session, Subagent } from "../../../lib/types";
 import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../../lib/types";
 import { orcaChatRenamesSpace } from "../../../lib/host-abilities";
@@ -182,7 +183,7 @@ import { doneOverviewSubagentsAsk, doneSubagentLink, doneSubagentPanelAsk, split
 import { childCall, childCardKey, childOfCall, childPlaces, childRefOfCall, exchangeStarts, placeChildren, type ChildPlace } from "../../../lib/child-cards";
 import { useChildRow, useChildSessions } from "../../../lib/use-child-sessions";
 import { openExpanded } from "../../chat/expanded";
-import { containsInput } from "../../../lib/user-input-index";
+import { containsInput } from "../../../lib/user-input-entry";
 import type { IndexedJump } from "../../chat/ChatNavRail";
 import { useChatScrollbar } from "../../chat/useChatScrollbar";
 import { ChatLineView, closedRecap, closeRecap, dismissedError, dismissError, ErrorBanner, errorKey, OpenRecapLine } from "../../chat/Lines";
@@ -800,9 +801,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     onNewestItemsRequested?.();
     warmMarkdown();
   }, [onNewestItemsRequested]);
+  const [leaderFullLog, setLeaderFullLog] = useState(false);
+  const requestFoldBackground = Boolean((assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain)
+    && (isMain || Boolean(assistant && assistantInfo?.leaders?.includes(sid)))
+    && !leaderFullLog);
   const live = useTranscript(mid, sid, {
     starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, clearFloorSeq: session?.clear_floor_seq,
     cache: cache ?? (mainCache ? { ...mainCache, main: true } : undefined), assistant,
+    foldBackground: requestFoldBackground, skipCacheSave: leaderFullLog,
     idle: idle || state === "needs_you", pendingInput: () => previewInput.current,
     onNewestItemsRequested: isMain ? onMainNewestItemsRequested : onNewestItemsRequested, onFirstItemsRead, isFollowing,
   });
@@ -1102,10 +1108,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const viewNow = useRef(view);
   viewNow.current = view;
   useEffect(() => {
-    const hide = () => document.visibilityState === "hidden" && viewNow.current !== "term" && setTermKept(false);
+    if (!termKept || view === "term") return;
+    const drop = () => setTermKept(false);
+    const hide = () => document.visibilityState === "hidden" && drop();
     document.addEventListener("visibilitychange", hide);
-    return () => document.removeEventListener("visibilitychange", hide);
-  }, []);
+    const timer = hasCurrentTerminal ? setTimeout(drop, 30_000) : 0;
+    return () => {
+      document.removeEventListener("visibilitychange", hide);
+      clearTimeout(timer);
+    };
+  }, [termKept, view, hasCurrentTerminal]);
 
 
   // what the messages' menus, the image viewer and the @ menu read from this chat (chat-actions.ts)
@@ -2168,7 +2180,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (shift) setScrollTop(sc, sc.scrollTop + shift);
     }
   }, [holdLanding, restoreReadingAnchor, setScrollTop, sessionKey]);
-  const [chatViewportEl, setChatViewportEl] = useState<HTMLDivElement | null>(null);
+  const [topOverlayEl, setTopOverlayEl] = useState<HTMLDivElement | null>(null);
+  const autoEarlierCountRef = useRef(0);
+  useEffect(() => {
+    autoEarlierCountRef.current = 0;
+  }, [sessionKey]);
   const [showCollapseEarlierPill, setShowCollapseEarlierPill] = useState(false);
   const manualBoundaryRowIndexRef = useRef(-1);
   const collapsePillStateRef = useRef<{
@@ -2374,6 +2390,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [follow, scrollEl, cancelNavigation, detached, setScrollTop, captureReadingAnchor]);
 
   const firstPagePaint = useRef<"waiting" | "deferred">(undefined);
+  const MAX_AUTO_EARLIER_FILLS = 4;
   const loadEarlierNearTop = (scrollingUp = false) => {
     const el = scroller.current;
     // A pending return starts at scrollTop 0. Let pageToReadingLine own paging until it lands or is cancelled.
@@ -2399,7 +2416,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       firstPagePaint.current = "deferred";
       return;
     }
-    if (!atEnd.current && !jumping.current && scrollMode.current !== "landing_target" && !kept.current.place && !pendingTarget.current && fitsViewport(el)) follow(true);
+    const nonScrollable = fitsViewport(el);
+    if (scrollingUp) {
+      autoEarlierCountRef.current = 0;
+    } else if (autoEarlierCountRef.current >= MAX_AUTO_EARLIER_FILLS) {
+      return;
+    } else {
+      autoEarlierCountRef.current += 1;
+    }
+    if (!atEnd.current && !jumping.current && scrollMode.current !== "landing_target" && !kept.current.place && !pendingTarget.current && nonScrollable) follow(true);
     void loadWithScrollAnchor(earlier.loadEarlier);
   };
   loadEarlierNearTopRef.current = loadEarlierNearTop;
@@ -2438,6 +2463,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // from the rows each virtualizer commit mounts (`captureVirtualAnchor`), since this event can precede them.
     if (!virtualRef.current && (delta || scrollMode.current !== "reading" || !readingAnchor.current?.block)) captureReadingAnchor(el);
     syncCollapseEarlierPill();
+    if (el.scrollTop >= 300 && autoEarlierCountRef.current > 0) autoEarlierCountRef.current = 0;
     loadEarlierNearTop(delta < 0);
   };
 
@@ -3061,6 +3087,29 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView } = useMessageDisplayMode(sessionKey, {
     chrome: chromePlacements, assistantInfo, sid, isMain, isDirectionLeader, notFound,
   });
+  useEffect(() => {
+    setLeaderFullLog(leaderTimelineMode === "full");
+  }, [leaderTimelineMode]);
+  const assistantPlans = useFeed((s) => (assistant ? s.plans : undefined));
+  const activePending = useMemo<ActivePendingSignals | undefined>(() => {
+    if (!assistant) return undefined;
+    let activeToolUseIds: Set<string> | undefined;
+    let activeInteractionIds: Set<string> | undefined;
+    for (const ix of interactions) {
+      (activeInteractionIds ??= new Set()).add(ix.id);
+      if (ix.tool_use_id) (activeToolUseIds ??= new Set()).add(ix.tool_use_id);
+    }
+    let activePlanIds: Set<string> | undefined;
+    if (assistantPlans) {
+      for (const plan of Object.values(assistantPlans)) {
+        if (plan.conversation === sid && plan.state === "open") {
+          (activePlanIds ??= new Set()).add(plan.id);
+        }
+      }
+    }
+    if (!activeToolUseIds && !activeInteractionIds && !activePlanIds) return undefined;
+    return { activeToolUseIds, activeInteractionIds, activePlanIds };
+  }, [assistant, interactions, assistantPlans, sid]);
   const latestReplyNeedsAttention = Boolean(turnFailure || relayNeedsAttention(session));
   // A reload shows the cached page before the hub's newest page comes (a stalled hub held that read across several
   // reloads, #16214), keeps it when the read failed, shows a degraded durable fallback (`live.partial`), or holds the
@@ -3081,16 +3130,20 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const activeModelFallback = liveModelState ? session?.model_fallback : undefined;
   const liveStreamingOwner = Boolean(live.streamingInput && streaming);
   const { allLines, inlineBackgroundFold } = useMemo(() => {
-    const { lines, inlineBackgroundFold } = projectChatLines(displayItems, {
+    const { lines, inlineBackgroundFold: folded } = projectChatLines(displayItems, {
       live: !viewingHistory && lastLive && (!outgoing || liveStreamingOwner), background: foldBackground, main: isMain, leaderTimelineMode,
       collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale,
       needsYou: waitingOnUser, statusUnknown: stateUnknown, confirmingEmpty: compactingTail,
-      asked: askedModel, replyModelAgent, activeModelFallback,
+      activePending, asked: askedModel, replyModelAgent, activeModelFallback,
     });
-    return { allLines: stabilizeLines(lastLines.current, lines), inlineBackgroundFold };
+    const stabilized = stabilizeLines(lastLines.current, lines);
+    return {
+      allLines: stabilized,
+      inlineBackgroundFold: folded || stabilized.some((line) => line.kind === "background_fold"),
+    };
   }, [displayItems, viewingHistory, lastLive, outgoing, liveStreamingOwner, foldBackground, isMain, leaderTimelineMode, collaborationRoles,
     foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown,
-    compactingTail, askedModel, replyModelAgent, activeModelFallback]);
+    compactingTail, activePending, askedModel, replyModelAgent, activeModelFallback]);
   lastLines.current = allLines;
   // The timeline split and the assistant display use the same history boundary: one feed walk per items change.
   const oldestLoadedTime = useMemo(() => loadedFrom(displayItems), [displayItems]);
@@ -4560,16 +4613,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // cached content stays up when a read fails: the pill says so, the pinned load-error notice covers unanchored/empty failures
   const refreshFailed = tr.items.length > 0 && !showItemsLoadError ? tr.error || refreshError : undefined;
   const showNotLivePill = !showItemsLoadError && Boolean(tr.notLive || refreshFailed);
-  // The top-edge pills stack cleanly without overlapping (ReturnPill / ReadingPositionPill, NotLivePill, CollapseEarlierPill, cache-updating).
-  const readingPlacePill = Boolean(returnPlace && !search.open && !picked);
-  const cacheUpdatingPill = readingPlacePill || Boolean(picked && !search.open) ? 1 : 0;
-  const topEdgePills = (showNotLivePill ? 1 : 0) + cacheUpdatingPill;
-  const collapseEarlierPillTop = topEdgePills === 2 ? "top-28"
-    : topEdgePills === 1 ? (readingPlacePill ? "top-16" : "top-14") : "top-3";
-  const cacheUpdatingCount = topEdgePills + (showCollapseEarlierPill ? 1 : 0);
-  const cacheUpdatingTop = cacheUpdatingCount >= 3 ? "top-40"
-    : cacheUpdatingCount === 2 ? "top-28"
-    : cacheUpdatingCount === 1 ? (readingPlacePill ? "top-16" : "top-14") : "top-3";
   const lastItem = assistant ? live.items.at(-1) : undefined;
   const lastRole = lastItem?.role;
   const lastKind = lastItem?.kind;
@@ -5153,7 +5196,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         />
       )}
       <div ref={setStageEl} data-chat-stage className="shrink-0 empty:hidden" />
-      <div ref={setChatViewportEl} className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1">
         <ChatActionsContext.Provider value={actions}>
         <div ref={scrollRef} onScroll={onScroll} data-chat-scroll data-chat-draft-key={draftKey} data-chat-context-window={detached || undefined} className="relative h-full overflow-y-auto [overflow-anchor:none]">
           <div data-chat-content className="mx-auto flex w-full max-w-(--chat-stream-max) flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">
@@ -5167,8 +5210,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                 }}
                 onCollapse={collapse}
                 showFloatingCollapse={showCollapseEarlierPill}
-                floatingCollapseTop={collapseEarlierPillTop}
-                overlayHost={chatViewportEl} />
+                stackedOverlay
+                overlayHost={topOverlayEl} />
             </Suspense>}
             {session?.start_error && (session.start_error_code ? (
               // a refusal with a code (#1642): the hub's whole sentence in the user's language, its remedy last, under a title
@@ -5179,13 +5222,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             ) : <div role="alert" className="rounded-control bg-inset px-3 py-2 text-[13px] text-red">{t("chat-chatview.start_failed", { error: session.start_error })}</div>)}
             {session?.start_error_code === "shell_waiting" && <Suspense fallback={null}><ShellQuestion session={session} /></Suspense>}
             {starting && !tr.loading && !outgoing && <Loading label={t("chat-chatview.starting_agent")} />}
-            {/* over the content's top padding, in the scroller: starting and ending an older page move nothing on screen,
-                and nothing writes scrollTop for it (that would stop a touch fling) */}
-            {!detached && earlier.loadingEarlier && (
-              <div data-loading-earlier className="pointer-events-none absolute inset-x-0 top-1 flex justify-center">
-                <Loading label={t("chat-chatview.loading_earlier")} />
-              </div>
-            )}
             {!detached && live.firstRead && !live.replacing && live.clearFloorSeq !== undefined && !live.beforeClear && !earlier.hasMore && (
               <div hidden={collapsed}>
                 <Suspense fallback={null}>
@@ -5268,7 +5304,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                         estimate: 72,
                         node: (
                           <BackgroundFoldGroup id={d.id} lines={d.lines} entries={d.entries} feedByLine={activityFeedByLine} mid={mid} sid={sid}
-                            expandFold={viewingHistory ? NO_EXPAND_FOLD : tr.expandFold} streamingFor={viewingHistory ? undefined : wordsFor}
+                            expandFold={viewingHistory ? NO_EXPAND_FOLD : tr.expandFold}
+                            expandBackgroundFold={viewingHistory ? undefined : live.expandBackgroundFold}
+                            expandBackgroundInnerFold={viewingHistory ? undefined : live.expandBackgroundInnerFold}
+                            backgroundFoldCache={viewingHistory ? undefined : live.backgroundFoldCache}
+                            streamingFor={viewingHistory ? undefined : wordsFor}
                             latestReplyId={!viewingHistory && latestReply && d.lines.some((l) => l.id === latestReplyLine?.id) ? latestReply.id : undefined}
                             dockTurnClock={(!viewingHistory && dockTurnClock) || undefined} liveLabel={(!viewingHistory && liveLabel) || undefined} />
                         ),
@@ -5427,28 +5467,39 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         )}
         </ChatActionsContext.Provider>
         {jumpText && !jumpInDock && !jumpByDecision && <JumpPill label={jumpText} onClick={toEnd} />}
-        {returnPlace && !search.open && !picked && (
-          <ReadingPositionPill onReturn={() => void restoreReadingPlace(returnPlace)} onDismiss={dismissReturnPlace} lower={showNotLivePill} />
-        )}
-        {picked && !search.open && <ReturnPill onClick={backToOrigin} />}
-        {showNotLivePill && (
-          <NotLivePill
-            error={refreshFailed}
-            reloading={Boolean(tr.reloading)}
-            onReload={() => {
-              if (tr.reloading) return;
-              tr.reload();
-              onRefresh?.();
-            }}
-            lower={Boolean(picked && !search.open)}
-          />
-        )}
-        {live.cacheRefreshing && !viewingHistory && !embedded && (
-          <div role="status" data-testid="chat-cache-updating"
-            className={cx("pointer-events-none absolute left-1/2 z-20 -translate-x-1/2 rounded-full border border-line bg-surface px-3 py-1 text-label leading-none whitespace-nowrap text-ink-2 shadow-raised", cacheUpdatingTop)}>
-            {t("chat-chatview.updating")}
-          </div>
-        )}
+        <div
+          ref={setTopOverlayEl}
+          data-chat-top-overlays
+          className="pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-col items-center gap-1.5"
+        >
+          {!detached && earlier.loadingEarlier && (
+            <div data-loading-earlier className="pointer-events-none flex justify-center">
+              <Loading label={t("chat-chatview.loading_earlier")} />
+            </div>
+          )}
+          {picked && !search.open && <ReturnPill onClick={backToOrigin} />}
+          {showNotLivePill && (
+            <NotLivePill
+              error={refreshFailed}
+              reloading={Boolean(tr.reloading)}
+              onReload={() => {
+                if (tr.reloading) return;
+                tr.reload();
+                onRefresh?.();
+              }}
+              stacked
+            />
+          )}
+          {returnPlace && !search.open && !picked && (
+            <ReadingPositionPill onReturn={() => void restoreReadingPlace(returnPlace)} onDismiss={dismissReturnPlace} />
+          )}
+          {live.cacheRefreshing && !viewingHistory && !embedded && (
+            <div role="status" data-testid="chat-cache-updating"
+              className="pointer-events-none rounded-full border border-line bg-surface px-3 py-1 text-label leading-none whitespace-nowrap text-ink-2 shadow-raised">
+              {t("chat-chatview.updating")}
+            </div>
+          )}
+        </div>
       </div>
 
       <div
@@ -5796,9 +5847,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
 }
 
 /** Over the chat's top edge when the page keeps getting its items by asking for them, not by push (lib/stale-page.ts). */
-export function NotLivePill({ onReload, lower, error, reloading = false }: { onReload: () => void; /** The search's return pill is at the same edge: under it. */ lower?: boolean; error?: string; reloading?: boolean }) {
+export function NotLivePill({ onReload, lower, error, reloading = false, stacked = false }: { onReload: () => void; /** The search's return pill is at the same edge: under it. */ lower?: boolean; error?: string; reloading?: boolean; stacked?: boolean }) {
   return (
-    <div role="status" data-testid="chat-not-live" className={lower ? "absolute top-14 left-1/2 z-20 -translate-x-1/2" : "absolute top-3 left-1/2 z-20 -translate-x-1/2"} style={{ animation: "fade-up 150ms ease-out both" }}>
+    <div
+      role="status"
+      data-testid="chat-not-live"
+      className={stacked ? "pointer-events-auto max-w-full" : (lower ? "absolute top-14 left-1/2 z-20 -translate-x-1/2" : "absolute top-3 left-1/2 z-20 -translate-x-1/2")}
+      style={{ animation: "fade-up 150ms ease-out both" }}
+    >
       <div className="flex h-8 items-center gap-2 rounded-full border border-line bg-surface px-3 text-label leading-none whitespace-nowrap text-ink-2 shadow-raised">
         <span title={error}>{t(error ? "chat-chatview.refresh_failed" : "chat-chatview.not_live")}</span>
         <button
@@ -5815,9 +5871,9 @@ export function NotLivePill({ onReload, lower, error, reloading = false }: { onR
   );
 }
 
-function ReadingPositionPill({ onReturn, onDismiss, lower }: { onReturn: () => void; onDismiss: () => void; lower: boolean }) {
+function ReadingPositionPill({ onReturn, onDismiss }: { onReturn: () => void; onDismiss: () => void }) {
   return (
-    <div className={cx("pointer-events-none absolute inset-x-3 z-10 flex justify-center", lower ? "top-14" : "top-3")}>
+    <div className="pointer-events-none flex max-w-full justify-center">
       <div aria-live="polite" className="pointer-events-auto flex max-w-full items-center rounded-full border border-line bg-surface shadow-raised">
         <button
           type="button"
@@ -5836,7 +5892,7 @@ function ReadingPositionPill({ onReturn, onDismiss, lower }: { onReturn: () => v
 /** After going to a search hit: back to where the reader was when the search opened (Android ReturnChip). */
 function ReturnPill({ onClick }: { onClick: () => void }) {
   return (
-    <div className="absolute top-3 left-1/2 z-10 -translate-x-1/2" style={{ animation: "fade-up 150ms ease-out both" }}>
+    <div className="pointer-events-auto max-w-full" style={{ animation: "fade-up 150ms ease-out both" }}>
       <button
         type="button"
         onClick={onClick}

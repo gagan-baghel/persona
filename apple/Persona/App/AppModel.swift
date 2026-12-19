@@ -1029,7 +1029,16 @@ final class AppModel {
     nonisolated static let assistantLauncherRecheckInterval: TimeInterval = 10 * 60
     @ObservationIgnored private var lastAssistantLauncherSignature: AssistantLauncherSignature?
     @ObservationIgnored private var lastAssistantLauncherInvalidation: Date?
-    @ObservationIgnored private(set) var assistantLauncherCache: [AssistantLauncherScope: APIClient.LaunchersResponse] = [:]
+    @ObservationIgnored private(set) var assistantLauncherCache: [AssistantLauncherScope: APIClient.LaunchersResponse] = [:] {
+        didSet { if assistantLauncherCache.isEmpty { assistantLauncherCachedAt = [:] } }
+    }
+    /// When each answer in `assistantLauncherCache` came, for a caller that passes `assistantLaunchers(maxAge:)`.
+    @ObservationIgnored private var assistantLauncherCachedAt: [AssistantLauncherScope: Date] = [:]
+    /// The age past which the new conversation's model menu reads its launcher list again: the hub's own list cache lasts
+    /// as long, and a list read while a computer was slow can leave out a runtime it runs.
+    nonisolated static let assistantLaunchersFresh: TimeInterval = 60
+    /// The clock `assistantLauncherCachedAt` is read against (tests move it).
+    @ObservationIgnored var assistantLauncherClock: () -> Date = Date.init
     @ObservationIgnored private var assistantLauncherReads: [AssistantLauncherScope: Int] = [:]
     @ObservationIgnored private var assistantLauncherReadID = 0
     @ObservationIgnored let assistantStarterCache = AssistantStarterCache()
@@ -7037,31 +7046,44 @@ final class AppModel {
 
     /// The main chat's picker data (`GET …/launchers?purpose=assistant`, #5033): the launchers that can run the
     /// assistant on this machine, the effective Main chat default (`default`, what the next message runs with no pick),
-    /// and the ones that can't with why. Cached until Model Settings change or a `refresh`.
+    /// and the ones that can't with why. Cached until Model Settings change or a `refresh`. With `maxAge`, an answer older
+    /// than that is read again, and the aged answer stays when that read fails.
     func assistantLaunchers(_ machine: MachineRef, refresh: Bool = false, using catalogAPI: APIClient? = nil, main: Bool = false,
-                            purpose: String = "assistant") async throws -> APIClient.LaunchersResponse {
+                            purpose: String = "assistant", maxAge: TimeInterval? = nil) async throws -> APIClient.LaunchersResponse {
         guard let client = (catalogAPI ?? api(machine.group))?.currentAssistantSettings() else {
             return APIClient.LaunchersResponse(launchers: [], default: nil, unavailable: nil)
         }
         let scope = AssistantLauncherScope(machine: machine, manager: client.managerID, main: main, purpose: purpose)
-        if !refresh, let cached = assistantLauncherCache[scope] { return cached }
+        let cached = assistantLauncherCache[scope]
+        if !refresh, let cached {
+            guard let maxAge else { return cached }
+            if let at = assistantLauncherCachedAt[scope], assistantLauncherClock().timeIntervalSince(at) < maxAge { return cached }
+        }
         let revision = assistantLauncherRequestRevision
         assistantLauncherReadID += 1
         let read = assistantLauncherReadID
         if assistantLauncherReads[scope] == nil && assistantLauncherReads.count >= 64 { assistantLauncherReads.removeAll() }
         assistantLauncherReads[scope] = read
-        var r = try await client.launcherList(machine: machine.id, purpose: purpose)
-        if main {
-            do {
-                let own = try await client.mainAssistantLaunchers(machine: machine.id)
-                r = AssistantModelChoice.mainCatalog(shared: r, own: own)
-            } catch let error as APIError where error.status == 404 {
-                // Older hubs have only the shared default; other failures keep the last good main binding.
+        var r: APIClient.LaunchersResponse
+        do {
+            r = try await client.launcherList(machine: machine.id, purpose: purpose)
+            if main {
+                do {
+                    let own = try await client.mainAssistantLaunchers(machine: machine.id)
+                    r = AssistantModelChoice.mainCatalog(shared: r, own: own)
+                } catch let error as APIError where error.status == 404 {
+                    // Older hubs have only the shared default; other failures keep the last good main binding.
+                }
             }
+        } catch {
+            // An aged answer from the same settings still beats none while the hub cannot answer either read.
+            if !refresh, let cached, revision == assistantLauncherRequestRevision { return cached }
+            throw error
         }
         guard revision == assistantLauncherRequestRevision, assistantLauncherReads[scope] == read else { return r }
         if assistantLauncherCache[scope] == nil && assistantLauncherCache.count >= 64 { assistantLauncherCache.removeAll() }
         assistantLauncherCache[scope] = r
+        assistantLauncherCachedAt[scope] = assistantLauncherClock()
         assistantLauncherRevision += 1
         return r
     }

@@ -142,6 +142,9 @@ type searchIndex struct {
 	// purge: files were deleted on purpose (a source forgotten, retention): the next update drops their entries
 	// at once instead of within the hour.
 	purge atomic.Bool
+	// content remembers recent files' content digests and the stat that produced them, so a metadata-only rewrite
+	// can avoid tokenization and a new index entry. Only UpdateSearchIndex accesses it, under update.
+	content map[string]indexedContent
 	// hook is nil but in a test, which sets it before the store is used: it is called at the moments named below
 	// (name: the file of the archive the moment is about, if one), for the test to do there what another process or
 	// goroutine can do at such a moment and no test could otherwise time.

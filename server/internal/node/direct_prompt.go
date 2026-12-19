@@ -35,7 +35,7 @@ func (n *Node) preparedPrompt(cwd string) assistantPrepareState {
 
 // Shorten only the copy used to launch a local main conversation.
 func (n *Node) localSystemLayer(cwd string, m modelExecution) string {
-	if m.IsMain && m.Origin != originInbox && m.External == nil {
+	if m.IsMain && m.Origin != originInbox && m.External == nil && !n.preparedPrompt(cwd).direct {
 		m.SupervisionInstructions = nodekit.GuidedMainPolicy(cwd, n.preparedPrompt(cwd).guidedReference, m.SupervisionRole, m.SupervisionInstructions)
 	}
 	return m.systemLayer()

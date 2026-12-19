@@ -769,7 +769,7 @@ func EndedKey(status, reason string) string {
 // EndedToastType picks the toast kind for a non-applied resolve receipt (never "success").
 func EndedToastType(key string) string {
 	switch key {
-	case "stale", "not_applied", "caller_gone", "failed", "expired", "cancelled":
+	case "stale", "not_applied", "caller_gone", "failed", "expired", "cancelled", "withdrawn":
 		return "warning"
 	}
 	return "info"

@@ -149,3 +149,65 @@ func TestReadonlyOverlapErrorKey(t *testing.T) {
 		t.Fatalf("ReadonlyOverlapErrorKey(true) = %q", got)
 	}
 }
+
+func TestReadonlyClosedApproved(t *testing.T) {
+	reasons := map[string]string{"todo_ro": "Owner approved writable follow-up"}
+	if !ReadonlyClosedApproved("todo_ro", true, true, true, reasons) {
+		t.Fatal("closed read-only todo with plan + owner approval + distinct_from must pass")
+	}
+	for _, tc := range []struct {
+		name          string
+		todoDone      bool
+		fromPlan      bool
+		ownerApproved bool
+		reasons       map[string]string
+	}{
+		{name: "open todo stays gated", todoDone: false, fromPlan: true, ownerApproved: true, reasons: reasons},
+		{name: "direct agent_start stays gated", todoDone: true, fromPlan: false, ownerApproved: true, reasons: reasons},
+		{name: "missing owner approval stays gated", todoDone: true, fromPlan: true, ownerApproved: false, reasons: reasons},
+		{name: "missing distinct_from stays gated", todoDone: true, fromPlan: true, ownerApproved: true, reasons: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if ReadonlyClosedApproved("todo_ro", tc.todoDone, tc.fromPlan, tc.ownerApproved, tc.reasons) {
+				t.Fatal("ReadonlyClosedApproved unexpectedly passed")
+			}
+		})
+	}
+}
+
+func TestExistingTodoErrorForStateClosedOmitsTaskScopeAdvice(t *testing.T) {
+	openErr := ExistingTodoErrorForState("todo_1", "Audit", "matches this request", "its Agent", true, false, []string{"todo_1"})
+	if !strings.Contains(openErr.Error(), "use task_scope with the full expanded done_when") {
+		t.Fatalf("open error missing task_scope advice: %v", openErr)
+	}
+	closedErr := ExistingTodoErrorForState("todo_1", "Audit", "matches this request", "its Agent", true, true, []string{"todo_1"})
+	if strings.Contains(closedErr.Error(), "use task_scope") {
+		t.Fatalf("closed error must not recommend task_scope: %v", closedErr)
+	}
+	if !strings.Contains(closedErr.Error(), "brief is closed") || !strings.Contains(closedErr.Error(), "distinct_from") {
+		t.Fatalf("closed error missing closed-brief guidance: %v", closedErr)
+	}
+}
+
+func TestClosedReadonlyErrorKeysAndContractGuidance(t *testing.T) {
+	if got := ReadonlyScopeOwnerErrorKey(false); got != "assistant-tasks.readonly_scope_owner" {
+		t.Fatalf("ReadonlyScopeOwnerErrorKey(false) = %q", got)
+	}
+	if got := ReadonlyScopeOwnerErrorKey(true); got != "assistant-tasks.readonly_overlap_closed" {
+		t.Fatalf("ReadonlyScopeOwnerErrorKey(true) = %q", got)
+	}
+	if got := ReadonlyScopeWaitHintKey(false); got != "assistant-tasks.readonly_scope_wait_hint" {
+		t.Fatalf("ReadonlyScopeWaitHintKey(false) = %q", got)
+	}
+	if got := ReadonlyScopeWaitHintKey(true); got != "assistant-tasks.readonly_scope_wait_hint_closed" {
+		t.Fatalf("ReadonlyScopeWaitHintKey(true) = %q", got)
+	}
+	openErr := ContinuationContractError(1, "todo_open", true, false)
+	if !strings.Contains(openErr.Error(), "Use task_scope") {
+		t.Fatalf("open contract error = %v", openErr)
+	}
+	closedErr := ContinuationContractError(1, "todo_closed", true, true)
+	if strings.Contains(closedErr.Error(), "Use task_scope") || !strings.Contains(closedErr.Error(), "distinct_from") || !strings.Contains(closedErr.Error(), "already closed") {
+		t.Fatalf("closed contract error = %v", closedErr)
+	}
+}

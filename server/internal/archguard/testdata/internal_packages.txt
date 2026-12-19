@@ -308,11 +308,11 @@ internal/assistant/sharedelegation legacy
 internal/assistant/sharedresources legacy
 internal/assistant/sidebar legacy
 internal/assistant/skillimport legacy
+internal/assistant/spaceanchor core-capability issue-35328
 internal/assistant/spaceborrow legacy
 internal/assistant/spaceclose legacy
 internal/assistant/spaceorder legacy
 internal/assistant/spaceprofile legacy
-internal/assistant/spaceretain legacy
 internal/assistant/spacereview legacy
 internal/assistant/spacestore legacy
 internal/assistant/spacework refactor-split assistant root: shared Space placement, path and deletion aggregation moved out of the assistant root

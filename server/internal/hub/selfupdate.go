@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -112,14 +113,9 @@ const (
 	busyMachineRedeploying   = "machine_redeploying"    // a machine is being redeployed
 )
 
-// busyItem is something the restart would interrupt.
-type busyItem struct {
-	MachineID string `json:"machine_id"`
-	Machine   string `json:"machine"`
-	SessionID string `json:"session_id,omitempty"`
-	Title     string `json:"title"`
-	Code      string `json:"code"` // one of the busy codes above
-}
+// busyItem is something the restart would interrupt. It is an alias of the updateprogram wire shape so the
+// broadcast allowlist projection and the HTTP view share one JSON contract.
+type busyItem = updateprogram.BusyItem
 
 type updater struct {
 	h      *Hub
@@ -1023,69 +1019,11 @@ func (u *updater) setLocked(state, progress, errText string) {
 	}
 }
 
-// updateView is GET /api/v1/hub/update.
-type updateView struct {
-	CanCancel        bool                      `json:"can_cancel"`
-	Cancelling       bool                      `json:"cancelling"`
-	SupportsPreview  bool                      `json:"supports_preview"`
-	Source           string                    `json:"source"`
-	Development      *developmentView          `json:"development,omitempty"`
-	Backup           *update.DevelopmentBackup `json:"backup,omitempty"`
-	Version          string                    `json:"version"`
-	Build            int64                     `json:"build"`
-	Channel          string                    `json:"channel"`
-	CanUpdate        bool                      `json:"can_update"`
-	Why              string                    `json:"why_not,omitempty"`
-	BridgeVersion    *string                   `json:"bridge_version,omitempty"`
-	Latest           *latestView               `json:"latest,omitempty"`
-	State            string                    `json:"state"`
-	Progress         string                    `json:"progress,omitempty"`
-	Busy             []busyItem                `json:"busy"`
-	Error            string                    `json:"error,omitempty"`
-	Auto             bool                      `json:"auto"`
-	AutoUpdateNodes  bool                      `json:"auto_update_nodes"`
-	AutoNotice       bool                      `json:"auto_notice"`
-	HideUpdateNotice bool                      `json:"hide_update_notice"`
-	LastCheck        *time.Time                `json:"last_check,omitempty"`
-	Confirmed        bool                      `json:"confirmed"`
-	Image            *imageView                `json:"image,omitempty"` // a Docker hub's image
+// updateView is GET /api/v1/hub/update. It is an alias of the updateprogram wire shape so the broadcast
+// allowlist projection and the HTTP DTO share one JSON contract.
+type updateView = updateprogram.StatusView
 
-	DevelopmentProgress *update.DevelopmentProgress `json:"development_progress,omitempty"`
-	Upgrade             *proto.HubUpgradeStatus     `json:"upgrade,omitempty"`
-	ConfirmClientCompat string                      `json:"confirm_client_compat,omitempty"`
-	// Layers is the status of the hub, its managers and its computers, redacted: codes and counts only. The titles and
-	// refs are in GET /api/v1/hub/update/layers/{id} (selfupdate_layers.go).
-	Layers *assistantwire.RedactedUpdateLayers `json:"layers,omitempty"`
-
-	// UpdateURL is where the hub looks for releases. UpdateFrom is "hub.json" for a configured source or "build"
-	// for an embedded or built-in source. UpdateProxy shows the proxy for checks and downloads without credentials.
-	UpdateURL   string `json:"update_url,omitempty"`
-	UpdateFrom  string `json:"update_url_from,omitempty"`
-	UpdateProxy string `json:"update_proxy,omitempty"`
-	// SourceBehind: the newest release the update source has (Latest) is older than this hub and than the release its
-	// code contains (Build.Behind, #8108): the source looks stopped, and nothing newer will come from it until update.url
-	// names another. Left out otherwise.
-	SourceBehind bool `json:"source_behind,omitempty"`
-	// Process is this hub process: when it started and its errors of the last hours (process_status.go). Absent
-	// from an older hub.
-	Process processView `json:"process"`
-}
-
-type latestView struct {
-	Commit    string     `json:"commit,omitempty"`
-	UpdatedAt string     `json:"updated_at,omitempty"`
-	Branch    string     `json:"branch,omitempty"`
-	BackupID  string     `json:"backup_id,omitempty"`
-	Version   string     `json:"version"`
-	Build     int64      `json:"build"` // 0 for an image (tags have no build numbers)
-	Released  *time.Time `json:"released,omitempty"`
-	Notes     string     `json:"notes,omitempty"`
-	Newer     bool       `json:"newer"`
-	Bad       bool       `json:"bad"` // went back before: not installed automatically
-	// Held: why a newer release is not installed automatically even with auto-update on (Build.Hold, unreplaced), for
-	// people.
-	Held string `json:"held,omitempty"`
-}
+type latestView = updateprogram.LatestView
 
 func (u *updater) view() updateView { return u.viewIn(u.h.userLang()) }
 
@@ -1156,7 +1094,7 @@ func (u *updater) viewLocked(l i18n.Lang, managers []updatelayers.ManagerInput, 
 		v.LastCheck = &t
 	}
 	if r := u.release; r != nil {
-		v.Latest = &latestView{Version: r.Manifest.Version, Build: r.Manifest.Build, Notes: r.Manifest.Notes,
+		v.Latest = &latestView{Version: r.Manifest.Version, Build: r.Manifest.Build, Notes: installupgrade.ProjectReleaseNotesForHub(r.Manifest.Notes, u.h.version, u.upgradeBridge != nil),
 			Newer: u.h.build.Newer(r.Manifest.Build), Bad: slices.Contains(u.settings.Bad, r.Manifest.Build)}
 		if r.Development != nil {
 			v.Latest.Commit, v.Latest.Branch = r.Development.Commit, r.Development.Branch
@@ -1214,8 +1152,4 @@ func (u *updater) viewLocked(l i18n.Lang, managers []updatelayers.ManagerInput, 
 }
 
 // imageView is the image a Docker hub runs, for the app's instructions: a pinned tag has to be changed in .env.
-type imageView struct {
-	Name   string `json:"name"`
-	Tag    string `json:"tag"`
-	Pinned bool   `json:"pinned"`
-}
+type imageView = updateprogram.ImageView

@@ -19,7 +19,9 @@ import (
 // approval ("通过") or a card option never matches. This deliberately errs
 // toward answering the owner: a free question reaching the main conversation
 // is better than a stale "already handled" receipt.
-var newQuestionPattern = lazyre.New(`[?？]|@|有没有|是不是|能不能|可不可以|行不行|好不好|对不对|怎么|怎样|干嘛|干啥|咋|为什么|为啥|什么|啥|哪里|哪儿|哪个|哪些|哪样|哪种|多少|是否|能否|可否|难道|谁|几个|几次|几号|几点|几分|几名|几位|几种|几回|[吗呢嘛](?:[。.!！\s]|$)|(?i)\b(what|why|how|when|where|who|which|whether|whom|whose|is there|are there|can you|could you|would you|do you|does it|did you|is it|are you)\b`)
+//
+// i18n-ignore: CJK forms match owner-input question patterns, never display copy.
+var newQuestionPattern = lazyre.New(`[?？]|@|有没有|是不是|能不能|可不可以|行不行|好不好|对不对|怎么|怎样|如何|为何|干嘛|干啥|咋|为什么|为啥|什么|啥|哪里|哪儿|哪个|哪些|哪样|哪种|多少|是否|能否|可否|难道|谁|几个|几次|几号|几点|几分|几名|几位|几种|几回|[吗呢嘛](?:[。.!！\s]|$)|(?i)\b(what|why|how|when|where|who|which|whether|whom|whose|is there|are there|is this|can you|could you|would you|do you|does it|did you|is it|are you)\b`)
 
 // IsNewQuestion reports whether a free-text reply reads as a new question or
 // a summon rather than an answer to the card it is attached to.
@@ -35,7 +37,7 @@ func IsNewQuestion(text string) bool {
 // match because the regex anchors on the approval word.
 // PassPattern matches a bare approval word (an answer to a card). It is
 // exported so the root package's shared passWords matcher is the same rule.
-var PassPattern = lazyre.New(`(?i)^\s*(验收)?(通过|没问题|可以|好的?|ok|okay|lgtm|pass(ed)?|approved?|👍)(?:[了啦呀咯喽呗哒啊]{1,2})?\s*[。.!！]?\s*$`)
+var PassPattern = lazyre.New(`(?i)^\s*(验收)?(通过|没问题|可以|好的?|ok|okay|lgtm|pass(ed)?|approved?|👍)(?:[了啦呀咯喽呗哒啊]{1,2})?\s*[。.!！]?\s*$`) // i18n-ignore: matches owner approval words, not display copy
 
 // Anchor identifies the topic a stale-card receipt belongs to: the message's
 // root (the topic), else its parent, else the replied message itself. Every

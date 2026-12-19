@@ -762,9 +762,18 @@ func (s *Service) todoReport(ctx context.Context) *TodoReport {
 	if s.ensureTodosLoaded(ctx) != nil {
 		return nil
 	}
+	return s.loadedTodoReport()
+}
+
+// loadedTodoReport is todoReport without loading: nil while the to-dos are not loaded (the snapshot's, under a lock a
+// load's hooks would take again).
+func (s *Service) loadedTodoReport() *TodoReport {
 	now := time.Now()
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
+	if !s.todos.loaded {
+		return nil
+	}
 	supervisedTask := func(t *Todo) bool {
 		return t != nil && t.Origin != "" && t.Supervision != nil && t.Supervision.Supervisor != ""
 	}

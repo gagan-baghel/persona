@@ -113,12 +113,14 @@ func (s *Service) waitPreparedCard(ctx context.Context, ix proto.Interaction, op
 		return approvalops.Outcome{}, errClarifyUnavailable
 	}
 	if proto.InternalMaintenanceApproval(ix) {
+		approvaldurable.NotifyOnRegistered(ctx)
 		return s.waitOneShotPreparedCard(ctx, ix, op)
 	}
 	if out, ok, err := s.tryAutonomousPreparedCard(ctx, &ix, &op); ok {
 		return out, err
 	}
 	if !s.preparedCardHasLiveOrigin(ctx, ix.MachineID, ix.SessionID) {
+		approvaldurable.NotifyOnRegistered(ctx)
 		return s.waitOneShotPreparedCard(ctx, ix, op)
 	}
 	state := &preparedApproval{op: op, caller: ctx, release: make(chan struct{}), deliveries: map[string]clarifyDelivery{}}
@@ -191,20 +193,26 @@ func (s *Service) publishDetachedPreparedCard(ctx context.Context, ix proto.Inte
 		}
 	}
 	ix = s.bindInteractionTodo(ctx, ix)
+	var durable *approvalops.Durable
+	if op.Durable != nil {
+		defer s.approvalDurable().ClearComposing(ix.ID)
+		d, ok, promErr := s.approvalDurable().PromoteOrPersist(ctx, ix, op, s.physicalAliases)
+		if promErr != nil {
+			return promErr
+		}
+		if ok {
+			durable = d
+			ix.Resumable = true
+		}
+	}
 	if burst := s.cardBurstTracker().Observe(s.cardBurstScope(ctx, ix), ix); burst.Tripped() {
 		if res, ok := burst.FailClosedResolution(ix); ok {
+			s.approvalDurable().Finish(ctx, ix, durable, db.PreparedApprovalCancelled)
 			s.noteCardBurstTripped(ix, burst)
 			return errors.New(res.Message)
 		}
 	} else if note := burst.CoalesceNote(); note != "" {
 		ix.Reason = strings.TrimSpace(ix.Reason + " " + note)
-	}
-	var durable *approvalops.Durable
-	if op.Durable != nil {
-		if d, ok := s.approvalDurable().Persist(ctx, ix, op); ok {
-			durable = d
-			ix.Resumable = true
-		}
 	}
 	var waitingUntil time.Time
 	if ix.Resumable && durable != nil {
@@ -237,15 +245,20 @@ func (s *Service) publishDetachedPreparedCard(ctx context.Context, ix proto.Inte
 		state.decisionTimer = time.AfterFunc(max(0, time.Until(deadline)), func() { s.expirePreparedGen(p, gen) })
 		s.armPreparedStaleTimerLocked(p)
 		s.fleet.mu.Unlock()
-		releaseAdmission()
 		break
 	}
 	if replaced != nil {
 		s.finishPrepared(replaced, "cancelled")
 	}
 	s.record(ix)
-	s.announce(ix)
-	s.armPendingReminder(ix)
+	releaseAdmission()
+	s.fleet.mu.Lock()
+	stillPending := s.fleet.interactions[ix.ID] == p && !p.claimed && !p.prepared.terminal
+	s.fleet.mu.Unlock()
+	if stillPending {
+		s.announce(ix)
+		s.armPendingReminder(ix)
+	}
 	return nil
 }
 

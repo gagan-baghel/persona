@@ -235,8 +235,6 @@ type askDeadline = askround.Deadline
 // askDeadlineArgs are ask_user's deadline arguments.
 type askDeadlineArgs = askround.DeadlineArgs
 
-var readAskDeadline = askround.ReadDeadline
-
 // askRecommend and keepAskDecision live with the deadline arguments in askround.
 var askRecommend = askround.Recommend
 var keepAskDecision = askround.KeepDecision

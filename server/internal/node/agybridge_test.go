@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
@@ -1116,6 +1117,31 @@ func TestAgyChangeSettlesOnTwoProbes(t *testing.T) {
 	}
 	if c.see(bin, bin) || c.seen != nil {
 		t.Fatal("back to the companion's own agy is no change")
+	}
+}
+
+// A built-in companion an earlier node process left in its runner (that node is gone, nothing handed it over) is
+// reclaimed when the bridge starts, once it had agyYieldGrace to come back; one whose node still runs is kept (#35545).
+func TestAgyBridgeReclaimsTheCompanionAnEarlierNodeLeft(t *testing.T) {
+	data := agyCompanionTestDir(t)
+	host := NewRuntimeHost("test", data, filepath.Join(data, "runtime.sock"))
+	t.Cleanup(swapProcessAlive(func(pid int, _ string) bool { return pid == 4242 }))
+	for conv, pid := range map[string]int{"agyc-0000aaaa": 4141, "agyc-0000bbbb": 4242} {
+		state, _ := agyCompanionState{Instance: fmt.Sprintf("builtin-agy-%d-1-ab", pid)}.encode()
+		rec, _ := json.Marshal(companionRecord{Conv: conv, Runtime: agyCompanionRuntime, State: state})
+		if err := resident.WritePrivateFile(companionRecordPath(data, conv), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if wait := host.replaceLeftAgy(t.Context(), time.Now()); wait <= 0 || wait > agyYieldGrace {
+		t.Fatalf("a companion not back on runtime.sock yet waits %v, want its grace", wait)
+	}
+	if wait := host.replaceLeftAgy(t.Context(), time.Now().Add(-agyYieldGrace)); wait != 0 {
+		t.Fatalf("still waits %v once the grace is over", wait)
+	}
+	_, left := os.Stat(companionRecordPath(data, "agyc-0000aaaa"))
+	if _, kept := os.Stat(companionRecordPath(data, "agyc-0000bbbb")); !errors.Is(left, os.ErrNotExist) || kept != nil {
+		t.Fatalf("after the sweep: the left one %v, the one whose node runs %v", left, kept)
 	}
 }
 

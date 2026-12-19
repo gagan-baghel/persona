@@ -48,6 +48,7 @@ import { Button, cx, IconButton, Loading, Menu, type MenuItem } from "../../ui/a
 import { Empty } from "../../ui/Empty";
 import { Icon } from "../../ui/icons";
 import { NoComputers, useAddComputer } from "../machines/AddComputerEntry";
+import { KeptPanelShownContext, useKeptPanelShown } from "../KeptPanelShown";
 import { PaneTerminal } from "../session/TerminalPanel";
 import type { TerminalFeed } from "../session/terminal/feed";
 import { useKeptTerminals } from "./kept-terminals";
@@ -91,6 +92,7 @@ function whyNot(m: Machine, l: Listing | undefined): string | undefined {
 }
 
 export function ShellPage({ route, onToggleSidebar }: { route: ShellRoute; onToggleSidebar: () => void }) {
+  const parentShown = useKeptPanelShown();
   const loaded = useStore((s) => s.loaded);
   const hub = useHomeShells();
   const scoped = useScopedMachines();
@@ -358,22 +360,24 @@ export function ShellPage({ route, onToggleSidebar }: { route: ShellRoute; onTog
           const cwd = paneCwd(trees[item.mid] ?? [], item.id);
           return (
             <div key={`${item.mid}\n${item.id}`} inert={!on || undefined} className={cx("absolute inset-0 flex flex-col", !on && "pointer-events-none invisible")}>
-              <PaneTerminal
-                mid={item.mid}
-                sid={item.id}
-                cwd={cwd}
-                onFiles={() => openPanel({ kind: "files", mid: item.mid, sid: "", cwd })}
-                slot={on ? slot : null}
-                live={on}
-                compact
-                fullSupported={false}
-                aboveKeyBar={on ? bar : null}
-                shortcutDefaults={SHELL_SHORTCUTS}
-                shortcutsInHeader
-                tabItems={on ? currentItems : undefined}
-                omitPaneItems={on && soleCloses ? SOLE_PANE_OMIT : undefined}
-                onFeed={on ? setFeed : undefined}
-              />
+              <KeptPanelShownContext.Provider value={parentShown && on}>
+                <PaneTerminal
+                  mid={item.mid}
+                  sid={item.id}
+                  cwd={cwd}
+                  onFiles={() => openPanel({ kind: "files", mid: item.mid, sid: "", cwd })}
+                  slot={on ? slot : null}
+                  live={on}
+                  compact
+                  fullSupported={false}
+                  aboveKeyBar={on ? bar : null}
+                  shortcutDefaults={SHELL_SHORTCUTS}
+                  shortcutsInHeader
+                  tabItems={on ? currentItems : undefined}
+                  omitPaneItems={on && soleCloses ? SOLE_PANE_OMIT : undefined}
+                  onFeed={on ? setFeed : undefined}
+                />
+              </KeptPanelShownContext.Provider>
             </div>
           );
         })}

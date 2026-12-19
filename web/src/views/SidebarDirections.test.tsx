@@ -566,13 +566,136 @@ describe("pinned direction trailing-edge alignment (#25978)", () => {
 
     const plainHeaderDir = direction("plain-header")!;
     act(() => disclosure("plain-header").click());
-    await vi.waitFor(() => expect(plainHeaderDir.querySelector("[data-tree-branch-row]")).not.toBeNull());
+    await vi.waitFor(() => expect(plainHeaderDir.querySelector("[data-tree-branch-row]")!).not.toBeNull());
     // Simulate a nested descendant inside <Collapse> carrying [data-sidebar-trailing="menu"] (must never match).
     const nestedSlot = document.createElement("div");
     nestedSlot.setAttribute("data-sidebar-trailing", "menu");
     plainHeaderDir.querySelector("[data-tree-branch-row]")!.append(nestedSlot);
     expect(plainHeaderDir.matches(menuRule.selector)).toBe(false);
     expect(plainHeaderDir.matches(plainRule.selector)).toBe(false);
+  });
+
+  it("propagates sidebar-direction-end to expanded child and spawned agent rows and aligns task state slots (#35318)", async () => {
+    const updatedAt = "2026-12-18T10:00:00Z";
+    const treeWithAgents: DirectionTree = {
+      directions: [
+        {
+          id: "lead-a",
+          name: "Product",
+          counts: counts(1, 0),
+          running: true,
+          tasks: [
+            {
+              id: "t-multi",
+              title: "Ship alignment fix",
+              state: "waiting",
+              wait_kind: "external_event",
+              agents: [
+                {
+                  machine_id: "mac",
+                  session_id: "a1",
+                  title: "Worker 1",
+                  state: "idle",
+                  children: [{ machine_id: "mac", session_id: "a1-sub", title: "Spawned helper", state: "working" }],
+                },
+                { machine_id: "mac", session_id: "a2", title: "Worker 2", state: "working" },
+              ],
+            },
+            { id: "t-single", title: "Single agent task", state: "working", agents: [{ machine_id: "mac", session_id: "a3", title: "Solo", state: "working" }] },
+          ],
+        },
+      ],
+    };
+    const agentSessions: Session[] = [
+      { machine_id: "mac", session_id: "a1", title: "Worker 1", cwd: "/repo", status: "idle", state: "idle", updated_at: updatedAt },
+      { machine_id: "mac", session_id: "a1-sub", title: "Spawned helper", cwd: "/repo", status: "working", state: "working", updated_at: updatedAt },
+      { machine_id: "mac", session_id: "a2", title: "Worker 2", cwd: "/repo", status: "working", state: "working", updated_at: updatedAt },
+      { machine_id: "mac", session_id: "a3", title: "Solo", cwd: "/repo", status: "working", state: "working", updated_at: updatedAt },
+    ];
+    const leadConv = conversation("lead-a", "Product");
+
+    act(() => {
+      root.render(
+        <SidebarDirectionsSection
+          directions={[{ id: leadConv.session_id, conversation: leadConv }]}
+          nameOf={(d) => d.conversation?.title ?? d.id}
+          renderRow={(d) => (leading) => (
+            <SessionRow
+              s={d.conversation!}
+              k={`j:${d.id}`}
+              reg={() => () => {}}
+              hover={() => {}}
+              active={false}
+              to={{ name: "persona", sid: d.id }}
+              go={() => () => {}}
+              keepTrailing
+              leading={leading}
+              onMenu={() => {}}
+            />
+          )}
+          reg={() => () => {}}
+          hover={() => {}}
+          go={() => (e) => e.preventDefault()}
+          directionTree={treeWithAgents}
+          agentSessions={agentSessions}
+          features={[DIRECTION_SESSIONS_FEATURE]}
+        />,
+      );
+    });
+    await flush();
+
+    const dirA = direction("lead-a")!;
+    act(() => disclosure("lead-a").click());
+    await vi.waitFor(() => expect(dirA.querySelector('[data-tree-branch="todo:t-multi"]')).not.toBeNull());
+
+    // Task state words use the right-aligned flex-basis slot so single-agent icons and multi-agent counts align.
+    const stateBadges = [...dirA.querySelectorAll<HTMLElement>("[data-task-state]")];
+    expect(stateBadges).toHaveLength(2);
+    for (const badge of stateBadges) {
+      const classes = badge.className.split(/\s+/);
+      expect(classes).toContain("text-right");
+      expect(classes).toContain("min-w-0");
+      expect(classes).toContain("shrink");
+      expect(classes).toContain("truncate");
+      expect(classes).toContain("basis-[3.75rem]");
+    }
+
+    // Task titles keep a minimum floor, multi-agent count shrinks before the state slot, and single-agent icons align flush.
+    const multiRow = dirA.querySelector<HTMLElement>('[data-tree-branch="todo:t-multi"] [data-tree-branch-row]')!;
+    const singleRow = dirA.querySelector<HTMLElement>('[data-tree-branch="todo:t-single"] [data-tree-branch-row]')!;
+    expect(multiRow.querySelector<HTMLAnchorElement>('a[href="/todos?id=t-multi"]')!.className.split(/\s+/)).toContain("min-w-7");
+    const countSpan = [...multiRow.querySelectorAll("span")].find((el) => /Agent/.test(el.textContent ?? "") && !el.hasAttribute("data-task-state"))!;
+    expect(countSpan.className.split(/\s+/)).toContain("shrink-[100]");
+    expect(countSpan.className.split(/\s+/)).toContain("@max-[264px]:hidden");
+    const singleAgentIconLink = singleRow.querySelector<HTMLAnchorElement>('a[href="/s/mac/a3"]')!;
+    expect(singleAgentIconLink.className.split(/\s+/)).toContain("-mx-1");
+
+    // Expand the multi-agent task and its spawned child agent.
+    const multiBranch = dirA.querySelector<HTMLElement>('[data-tree-branch="todo:t-multi"]')!;
+    const taskToggle = multiBranch.querySelector<HTMLButtonElement>("[data-tree-branch-row] button[aria-expanded]")!;
+    act(() => taskToggle.click());
+    await flush();
+
+    const a1Row = multiBranch.querySelector<HTMLAnchorElement>('a[href="/s/mac/a1"]')!;
+    const a2Row = multiBranch.querySelector<HTMLAnchorElement>('a[href="/s/mac/a2"]')!;
+    for (const agentRow of [a1Row, a2Row]) {
+      const classes = agentRow.className.split(/\s+/);
+      expect(classes).toContain("sidebar-direction-end");
+      expect(classes).toContain("pl-2");
+      expect(classes).not.toContain("px-2");
+    }
+
+    // Expand spawned child agent under a1 and confirm it inherits sidebar-direction-end as well.
+    const spawnToggle = multiBranch.querySelector<HTMLButtonElement>('[data-tree-branch-list] button[aria-expanded]')!;
+    if (spawnToggle.getAttribute("aria-expanded") === "false") {
+      act(() => spawnToggle.click());
+      await flush();
+    }
+    const spawnedRow = multiBranch.querySelector<HTMLAnchorElement>('a[href="/s/mac/a1-sub"]')!;
+    const spawnedClasses = spawnedRow.className.split(/\s+/);
+    expect(spawnedClasses).toContain("sidebar-direction-end");
+    expect(spawnedClasses).toContain("pl-2");
+    expect(spawnedClasses).not.toContain("px-2");
   });
 });
 

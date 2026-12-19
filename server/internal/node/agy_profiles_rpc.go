@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const agyPoolModeFile = "pool-mode.json"
+const agyPoolModeFile = profile.PoolModeFile
 
 func init() {
 	for _, method := range []string{assistantwire.AgyProfilesListRPC, assistantwire.AgyProfilesAddRPC, assistantwire.AgyProfilesPatchRPC, assistantwire.AgyProfilesDeleteRPC} {
@@ -76,28 +76,7 @@ func (n *Node) changeAgyProfiles(method string, change assistantwire.AgyProfileC
 }
 
 func clearAgyProfileSignInAndIndex(root *os.Root, id string) error {
-	home, err := openAgyVirtualHome(root, id, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer home.Close()
-	data, err := openAgyProfileData(home, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer data.Close()
-	for _, name := range []string{agyProfileToken, agy.UnifiedTokenFile, agy.UnifiedSessionFile, "conversations", "conversation_summaries.db", "conversation_summaries.db-shm", "conversation_summaries.db-wal", "conversation_summaries.db-journal"} {
-		if err := data.RemoveAll(name); err != nil {
-			return err
-		}
-	}
-	return nil
+	return profile.ClearSignIn(root, id)
 }
 
 func patchAgyProfiles(home string, change assistantwire.AgyProfileChange, drain func(string) error) error {
@@ -177,14 +156,5 @@ func (n *Node) agyProfilesView() (assistantwire.AgyProfiles, error) {
 }
 
 func readAgyPoolMode(home string) assistantwire.AgyPoolMode {
-	if root, err := openAgyProfileRegistry(home, false); err == nil {
-		defer root.Close()
-		if info, err := root.Lstat(agyPoolModeFile); err == nil && info.Mode().IsRegular() && info.Size() <= 64 {
-			var mode assistantwire.AgyPoolMode
-			if data, err := root.ReadFile(agyPoolModeFile); err == nil && json.Unmarshal(data, &mode) == nil && mode.CrossAccount() {
-				return mode
-			}
-		}
-	}
-	return assistantwire.AgyPoolExplicit
+	return profile.ReadPoolMode(home)
 }

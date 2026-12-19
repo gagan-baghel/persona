@@ -10,13 +10,13 @@ registerHooks({
   resolve(specifier, context, next) {
     if (specifier === 'libpersona_screen_video.so') return { url: 'task-compat-test:so', shortCircuit: true };
     if (specifier === '@kit.ArkData' || specifier === '@kit.AbilityKit') return { url: 'task-compat-test:kit', shortCircuit: true };
-    if (specifier.endsWith('/core/StorageOwnership') || ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/DriverDescriptor', '../core/SurfaceStream', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/HubCompat', '../core/MeshPairing'].includes(specifier)) {
+    if (specifier.endsWith('/core/StorageOwnership') || ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/DriverDescriptor', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/HubCompat', '../core/MeshPairing'].includes(specifier)) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (specifier.endsWith('/core/ScheduleTemplates') || specifier.endsWith('/core/ScheduleTags') || specifier.endsWith('/core/ScheduledRunOutcomes')) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
-    if (specifier.endsWith('/core/PhoneSettingsPermissions')) return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+    if (specifier.endsWith('/core/PhoneSettingsPermissions') || specifier.endsWith('/core/IdleCloseSettings')) return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (specifier.endsWith('/core/ModelSpeed')) return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (specifier.endsWith('/core/IntegrationsV2') || specifier.endsWith('/core/ClientLocale')) return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'task-compat-test:arkts', shortCircuit: true };

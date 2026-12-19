@@ -12,7 +12,7 @@ import { cleanModelId, validModelId } from "./model-id";
 import type { ModelBinding } from "./model-config";
 import type { PanelPrice } from "./model-panel";
 import { CODEX_EFFORT_IDS, EFFORT_IDS } from "./session-actions";
-import { launcherTitle, type Named } from "./provider-names";
+import { launcherTitle, type Named } from "./provider-titles";
 import type { DriverDescriptorWire, Launcher, Session } from "./types";
 import { defaultModel, LAUNCHER_DEFAULT_MODEL_ID, listedModel, modelName, readModelCatalog } from "./launcher-model-reads";
 

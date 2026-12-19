@@ -70,6 +70,8 @@ type testHost struct {
 	raiseHook       func(context.Context, assistantwire.OutsideDecisionRequest) (string, error)
 	sessionReusable func(context.Context, string, string) bool
 	reusableChecks  []string
+	lang            i18n.Lang
+	locale          string
 }
 
 func (h *testHost) Store() Store                     { return h.store }
@@ -78,9 +80,17 @@ func (h *testHost) KnowledgeDir() string             { return "" }
 func (h *testHost) MemoryContents(context.Context, []string) (map[string]string, error) {
 	return map[string]string{"MEMORY.md": "PRIVATE INDEX"}, nil
 }
-func (h *testHost) Owner(context.Context) string  { return "owner" }
-func (h *testHost) Locale(context.Context) string { return "zh-CN" }
+func (h *testHost) Owner(context.Context) string { return "owner" }
+func (h *testHost) Locale(context.Context) string {
+	if h.locale != "" {
+		return h.locale
+	}
+	return "zh-CN"
+}
 func (h *testHost) Lang(context.Context) i18n.Lang {
+	if h.lang != "" {
+		return h.lang
+	}
 	return "zh-Hans"
 }
 func (h *testHost) Logf(string, ...any) {}

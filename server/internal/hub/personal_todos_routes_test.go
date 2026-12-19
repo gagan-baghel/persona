@@ -53,7 +53,7 @@ func TestPersonalTodosRelayFollowsTheSelectedManager(t *testing.T) {
 		if !strings.HasPrefix(path, assistantwire.PersonalTodosPath+"/") {
 			continue
 		}
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
+		if scope := extwire.RouteScopes[pattern]; scope != "" && pattern != http.MethodGet+" "+assistantwire.PersonalTodosPath+"/items" {
 			t.Errorf("%s opens to extension scope %q", pattern, scope)
 		}
 		path = strings.ReplaceAll(path, "{id}", "todo_example")

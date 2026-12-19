@@ -46,3 +46,27 @@ func TestFinishReceiptUserHasNoHint(t *testing.T) {
 		t.Fatalf("level = %q, want user", receipt["level"])
 	}
 }
+
+func TestPromotedSilentFinishReceiptStaysVisible(t *testing.T) {
+	raw, err := PromotedSilentFinishReceipt("Already notified the owner.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, `"visibility":"silent"`) {
+		t.Fatalf("promoted receipt must never emit visibility=silent: %s", raw)
+	}
+	var receipt map[string]any
+	if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
+		t.Fatalf("unmarshal promoted receipt: %v", err)
+	}
+	if receipt["ok"] != true || receipt["noop"] != true || receipt["downgraded"] != true {
+		t.Fatalf("expected ok/noop/downgraded=true, got %+v", receipt)
+	}
+	if receipt["visibility"] != "user" || receipt["level"] != "user" || receipt["requested_visibility"] != "silent" ||
+		receipt["reason"] != "already_visible" || receipt["summary"] != "Already notified the owner." {
+		t.Fatalf("unexpected promoted receipt fields: %+v", receipt)
+	}
+	if msg, _ := receipt["message"].(string); !strings.Contains(msg, "already visible") || !strings.Contains(msg, `visibility="user"`) {
+		t.Fatalf("unexpected promoted receipt message: %q", msg)
+	}
+}

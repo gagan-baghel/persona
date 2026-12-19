@@ -170,9 +170,9 @@ What a piece of information may do is decided where it is used, by one function,
 | 4 | Lock screen and pushes | As usual | Only that there is news |
 | 5 | Sent to other people | As usual | Confirmed on the phone each time |
 | 6 | Read by an extension | As usual | Hidden unless the extension is the user's own or was granted every category |
-| 7 | Written to the shared knowledge base | As usual | Refused |
+| 7 | Written to the shared knowledge base | As usual | Allowed for known categories (sensitive metadata preserved for use-side gates); denied when categories/track are unknown, when a track explicitly sets `kb_write: deny` (such as the Health space), or when plaintext credentials are detected (always refused with matched categories/kinds disclosed) |
 
-Information whose categories are not known yet (not tagged, tagging failed or timed out) takes the sensitive side outside its own track. `TrackPolicy` sums these rules up as the switches the call sites read until each asks `usage` for its own scene (`policyOf`); a track's policy is that of its default categories, so the health space keeps every switch on, the main space none, a slug the registry does not know every one, and only tracks with a sensitive default category have their directories denied the other conversations (`deny_dirs`). `TestUsageHealthOutbound` maps every row of the table under "Outbound" to its scene.
+Information whose categories are not known yet (not tagged, tagging failed or timed out) takes the sensitive side outside its own track, and unknown tracks or tagging timeouts fail closed on `kb_write`. `TrackPolicy` sums these rules up as the switches the call sites read until each asks `usage` for its own scene (`policyOf`); a track's policy is that of its default categories and usage rules (any track with sensitive default categories implicitly carries `kb_write: deny`), so the health space and custom sensitive-default tracks keep every switch on, the main space none, a slug the registry does not know every one, and only tracks with a sensitive default category have their directories denied the other conversations (`deny_dirs`). `TestUsageHealthOutbound` maps every row of the table under "Outbound" to its scene.
 
 Which categories a use reads depends on the scene:
 

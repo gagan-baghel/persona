@@ -3,6 +3,7 @@ import { t } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import { getReadSetting, setManualRead } from "../../lib/read-setting";
 import { navigate } from "../../lib/router";
+import { useStore } from "../../lib/store";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { DisclosureButton, DisclosurePanel } from "../../ui/Disclosure";
 import { fadeInStyle } from "../../ui/motion";
@@ -133,6 +134,7 @@ function AllChanges({ changes, preview = false }: { changes: Change[]; preview?:
 
 function Highlights({ items, close }: { items: Highlight[]; close: () => void }) {
   const preference = useAutoPopupPreference();
+  const featureDecisions = useStore((s) => s.assistant?.features);
   const [undoable, setUndoable] = useState<Partial<Record<ToggleKey, boolean>>>({});
   const [working, setWorking] = useState<{ key: ToggleKey; enabling: boolean }>();
   const pending = useRef(false);
@@ -160,7 +162,7 @@ function Highlights({ items, close }: { items: Highlight[]; close: () => void })
       {items.map((item, index) => {
         const action = item.try_it;
         const key = safeToggle(action);
-        const path = settingsPath(action);
+        const path = settingsPath(action, featureDecisions);
         let control;
         if (key && action?.action === "toggle") {
           const enabled = key === AUTO_POPUP_SETTING

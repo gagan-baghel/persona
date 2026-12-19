@@ -340,18 +340,22 @@ export function planTaskTodo(plan: TaskPlan, i: number, todos: Todo[]): string |
 
 export type BackgroundFoldLine = Extract<ChatLine, { kind: "supervision" }> & { foldCategory: BackgroundFoldCategory };
 
+/** One server-folded background activity placeholder (`KindFold(scope="background")`). */
+export type ServerBackgroundFoldLine = Extract<ChatLine, { kind: "background_fold" }>;
+
 /** One completed routed internal card-review exchange, aggregated with its consecutive peers. */
 export type InternalReviewLine = Extract<ChatLine, { kind: "segment" }>;
 
-/** A member of an inline fold group: a classified background round or an aggregated completed card review. */
-export type FoldGroupLine = BackgroundFoldLine | InternalReviewLine;
+/** A member of an inline fold group: client background round, server background fold, or completed card review. */
+export type FoldGroupLine = BackgroundFoldLine | InternalReviewLine | ServerBackgroundFoldLine;
 
 /** An automatic context-rollover divider (`AutoFreshSegmentNotice`). */
 export type AutoSectionDisplayLine = Extract<DisplayLine, { kind: "auto_section" }>;
 
-/** One chronological member inside a coalesced background fold group. */
+/** One chronological member inside a unified heterogeneous background fold group. */
 export type BackgroundFoldEntry =
-  | { kind: "chat"; id: string; line: BackgroundFoldLine }
+  | { kind: "chat"; id: string; line: BackgroundFoldLine | InternalReviewLine }
+  | { kind: "server_fold"; id: string; line: ServerBackgroundFoldLine }
   | { kind: "feed"; id: string; item: FeedItem }
   | AutoSectionDisplayLine;
 
@@ -373,8 +377,8 @@ export interface GroupAssistantOptions {
   blockedReviewIds?: ReadonlySet<string>;
 }
 
-/** A homogeneous fold-group member list: one kind per group so supervision rounds and card reviews never merge. */
-export type FoldGroupLines = readonly BackgroundFoldLine[] | readonly InternalReviewLine[];
+/** Unified heterogeneous fold-group member list across server folds, client background rounds, and internal reviews. */
+export type FoldGroupLines = readonly FoldGroupLine[];
 
 export type GroupedDisplayLine =
   | DisplayLine
@@ -384,6 +388,9 @@ export type GroupedDisplayLine =
 
 const isBackgroundFoldRound = (d: DisplayLine): d is Extract<DisplayLine, { kind: "chat" }> & { line: BackgroundFoldLine } =>
   d.kind === "chat" && d.line.kind === "supervision" && d.line.foldCategory !== undefined;
+
+const isServerBackgroundFold = (d: DisplayLine): d is Extract<DisplayLine, { kind: "chat" }> & { line: ServerBackgroundFoldLine } =>
+  d.kind === "chat" && d.line.kind === "background_fold";
 
 const isInternalReviewDisplay = (d: DisplayLine, opts: GroupAssistantOptions): d is Extract<DisplayLine, { kind: "chat" }> & { line: InternalReviewLine } =>
   opts.internalReviews === true
@@ -432,8 +439,9 @@ function withoutDuplicateInboxForwards(lines: readonly DisplayLine[]): readonly 
     || !represented.has(JSON.stringify([row.item.ref, field(row.item, "inbox_item")]))) : lines;
 }
 
-/** Coalesces consecutive background fold rounds (bridging empty day dividers), eligible internal card reviews,
- *  plan/task cards, and inbox auto-forward notices. */
+/** Coalesces consecutive background fold rounds, server KindFold(scope="background") placeholders, completed internal
+ *  card reviews, automated feed notices, and auto-section dividers (bridging empty day dividers) into one unified
+ *  heterogeneous fold row, plus plan/task cards and standalone inbox auto-forward notices. */
 export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAssistantOptions = {}): GroupedDisplayLine[] {
   const lines = withoutDuplicateInboxForwards(input);
   const out: GroupedDisplayLine[] = [];
@@ -441,6 +449,7 @@ export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAs
   // background fold's existing conditional item keeps its source condition (Core UI governance compares it).
   const isBackgroundFoldDisplay = (d: DisplayLine): boolean =>
     isBackgroundFoldRound(d)
+    || isServerBackgroundFold(d)
     || isInternalReviewDisplay(d, opts)
     || (opts.coalesceBackground === true && (isAutomatedFeedDisplay(d) || isAutoRolloverDisplay(d)));
   const skipDays = (from: number) => {
@@ -454,65 +463,60 @@ export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAs
     if (isBackgroundFoldDisplay(cur)) {
       let j = i + 1;
       let bridgedDay: DisplayLine | undefined;
-      let groupId = cur.id;
-      let groupLines: BackgroundFoldLine[] | InternalReviewLine[] = [];
-      let groupEntries: BackgroundFoldEntry[] | undefined;
-      let singletonReview = true;
-      if (isInternalReviewDisplay(cur, opts)) {
-        const grouped: InternalReviewLine[] = [cur.line];
-        while (j < lines.length) {
-          const { k, lastDay, next } = skipDays(j);
-          if (!next || !isInternalReviewDisplay(next, opts) || opts.failedAnchorIds?.has(next.line.id)) break;
-          grouped.push(next.line);
-          if (lastDay) bridgedDay = lastDay;
-          j = k + 1;
+      const entries: BackgroundFoldEntry[] = [];
+      const groupLines: FoldGroupLine[] = [];
+      let bgCount = 0;
+      let serverFoldCount = 0;
+      let reviewCount = 0;
+      let feedCount = 0;
+      let sectionCount = 0;
+      let allInboxForward = true;
+      const addEntry = (d: DisplayLine) => {
+        if (isBackgroundFoldRound(d)) {
+          entries.push({ kind: "chat", id: d.id, line: d.line });
+          groupLines.push(d.line);
+          bgCount++;
+          allInboxForward = false;
+        } else if (isServerBackgroundFold(d)) {
+          entries.push({ kind: "server_fold", id: d.id, line: d.line });
+          groupLines.push(d.line);
+          serverFoldCount++;
+          allInboxForward = false;
+        } else if (isInternalReviewDisplay(d, opts)) {
+          entries.push({ kind: "chat", id: d.id, line: d.line });
+          groupLines.push(d.line);
+          reviewCount++;
+          allInboxForward = false;
+        } else if (isAutomatedFeedDisplay(d)) {
+          entries.push(d);
+          feedCount++;
+          if (!isInboxAutoForward(d.item)) allInboxForward = false;
+        } else if (isAutoRolloverDisplay(d)) {
+          entries.push(d);
+          sectionCount++;
+          allInboxForward = false;
         }
-        // A lone card review keeps its standalone SegmentView row; only 2+ reviews become a fold group.
-        singletonReview = grouped.length < 2;
-        groupId = cur.line.id;
-        groupLines = grouped;
-      } else {
-        const entries: BackgroundFoldEntry[] = [];
-        const bgLines: BackgroundFoldLine[] = [];
-        let feedCount = 0, sectionCount = 0, allInboxForward = true;
-        const addEntry = (d: DisplayLine) => {
-          if (isBackgroundFoldRound(d)) {
-            entries.push({ kind: "chat", id: d.id, line: d.line });
-            bgLines.push(d.line);
-            allInboxForward = false;
-          } else if (isAutomatedFeedDisplay(d)) {
-            entries.push(d);
-            feedCount++;
-            if (!isInboxAutoForward(d.item)) allInboxForward = false;
-          } else if (isAutoRolloverDisplay(d)) {
-            entries.push(d);
-            sectionCount++;
-            allInboxForward = false;
-          }
-        };
-        addEntry(cur);
-        while (j < lines.length) {
-          const { k, lastDay, next } = skipDays(j);
-          const nextJoins = next && (isBackgroundFoldRound(next)
-            || (opts.coalesceBackground === true && (isAutomatedFeedDisplay(next) || isAutoRolloverDisplay(next))));
-          if (!nextJoins) break;
-          if (isBackgroundFoldRound(next) && opts.failedAnchorIds?.has(next.line.id)) break;
-          addEntry(next);
-          if (lastDay) bridgedDay = lastDay;
-          j = k + 1;
-        }
-        const pureSameDayInboxForward = allInboxForward && !bridgedDay;
-        singletonReview = !(bgLines.length > 0 || (feedCount >= 2 && !pureSameDayInboxForward));
-        groupId = bgLines[0]?.id ?? entries[0]!.id;
-        groupLines = bgLines;
-        if (feedCount > 0 || sectionCount > 0) groupEntries = entries;
+      };
+      addEntry(cur);
+      while (j < lines.length) {
+        const { k, lastDay, next } = skipDays(j);
+        if (!next || !isBackgroundFoldDisplay(next)) break;
+        if (next.kind === "chat" && opts.failedAnchorIds?.has(next.line.id)) break;
+        addEntry(next);
+        if (lastDay) bridgedDay = lastDay;
+        j = k + 1;
       }
+      const pureSameDayInboxForward = allInboxForward && !bridgedDay && bgCount === 0 && serverFoldCount === 0 && reviewCount === 0 && sectionCount === 0;
+      const singletonReview = !(bgCount > 0 || serverFoldCount > 0 || reviewCount >= 2
+        || (reviewCount > 0 && (feedCount > 0 || sectionCount > 0))
+        || (feedCount >= 2 && !pureSameDayInboxForward));
       if (!singletonReview) {
+        const needsEntries = feedCount > 0 || sectionCount > 0 || serverFoldCount > 0 || (reviewCount > 0 && bgCount > 0);
         out.push({
           kind: "background_group",
-          id: groupId,
+          id: groupLines[0]?.id ?? entries[0]!.id,
           lines: groupLines,
-          ...(groupEntries ? { entries: groupEntries } : {}),
+          ...(needsEntries ? { entries } : {}),
         });
         if (bridgedDay && j < lines.length && lines[j]!.kind !== "day") out.push(bridgedDay);
         i = j;

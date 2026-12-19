@@ -170,7 +170,8 @@ type fakeHub struct {
 	compress bool
 	mu       sync.Mutex
 	conns    []*websocket.Conn
-	exts     []string // each connection's agreed extensions (Sec-WebSocket-Extensions)
+	exts     []string    // each connection's agreed extensions (Sec-WebSocket-Extensions)
+	peers    []*rpc.Peer // each connection's, for a test to call the client
 }
 
 func (f *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +223,9 @@ func (f *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return map[string]any{"method": method}, nil
 	}
+	f.mu.Lock()
+	f.peers = append(f.peers, p)
+	f.mu.Unlock()
 	_ = p.Serve(r.Context(), conn)
 }
 
@@ -287,6 +291,32 @@ func TestClientReconnectsAndBacksOffOnRejection(t *testing.T) {
 	if err := <-ran; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run returned %v", err)
 	}
+}
+
+// A program connected to the hub takes the trace the hub's call carries (rpc.CallerTrace): the hub's is the one trace
+// it continues.
+func TestClientAcceptsTheHubsTrace(t *testing.T) {
+	f := &fakeHub{}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	c := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello", HelloParams: func() any { return nil },
+		OnHello:   func(json.RawMessage) error { return nil },
+		OnRequest: func(ctx context.Context, _ string, _ json.RawMessage) (any, error) { return rpc.CallerTrace(ctx), nil }}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ran := make(chan error, 1)
+	go func() { ran <- c.Run(ctx) }()
+	requireNoError(t, c.Wait(ctx))
+	f.mu.Lock()
+	hub := f.peers[len(f.peers)-1]
+	f.mu.Unlock()
+	const trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	var got string
+	if err := hub.Call(rpc.WithTrace(ctx, trace), "devices.call", nil, &got); err != nil || got != trace {
+		t.Errorf("the client's handler saw trace %q (%v), want %q", got, err, trace)
+	}
+	cancel()
+	<-ran
 }
 
 // The hub negotiates permessage-deflate only when offered.

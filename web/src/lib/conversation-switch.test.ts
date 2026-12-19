@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { assistantEngineId, assistantSpecSwitchNeeded, assistantSwitchNeeded, prepareConversationSwitch, submitConversationSwitch } from "./conversation-switch";
+import { assistantEngineId, assistantSpecSwitchNeeded, assistantSwitchNeeded, conversationSwitchState, forgetSharedConversationStates, prepareConversationSwitch, SHARED_STATE_MS, sharedConversationSwitchState, submitConversationSwitch } from "./conversation-switch";
 import type { Session } from "./types";
 
 const session = { machine_id: "computer", session_id: "chat", launcher: "claude", agent: "claude", permission_mode: "acceptEdits" } as Session;
@@ -114,4 +114,49 @@ it("supports an explicit targetMachineId while defaulting to session.machine_id"
   const moved = await prepareConversationSwitch(session, { launcher: "claude" }, "second-computer");
   expect(moved.source_machine_id).toBe("computer");
   expect(moved.machine_id).toBe("second-computer");
+});
+
+it("shares one state read among the readers that show it, per manager and history and for SHARED_STATE_MS", async () => {
+  forgetSharedConversationStates();
+  vi.useFakeTimers();
+  const reads: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    reads.push(String(input));
+    return new Response(JSON.stringify({ enabled: true, epoch: reads.length }), { headers: { "Content-Type": "application/json" } });
+  }));
+  try {
+    const signal = () => new AbortController().signal;
+    const [a, b] = await Promise.all([sharedConversationSwitchState(session, "h1", signal()), sharedConversationSwitchState(session, "h1", signal())]);
+    expect([a.epoch, b.epoch, reads.length]).toEqual([1, 1, 1]);
+    expect((await sharedConversationSwitchState(session, "h1", signal())).epoch).toBe(1); // after the answer, still shared
+    expect((await sharedConversationSwitchState(session, "h2", signal())).epoch).toBe(2); // another history
+    expect((await sharedConversationSwitchState(session, "h1", signal(), "work")).epoch).toBe(3); // another manager
+    expect((await conversationSwitchState(session, signal())).epoch).toBe(4); // a switch reads fresh
+    vi.advanceTimersByTime(SHARED_STATE_MS + 1);
+    expect((await sharedConversationSwitchState(session, "h1", signal())).epoch).toBe(5);
+    expect(reads).toHaveLength(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lets one reader go without cancelling the read the others wait for, and keeps no failed read", async () => {
+  forgetSharedConversationStates();
+  let answer!: (r: Response) => void;
+  let reads = 0;
+  vi.stubGlobal("fetch", vi.fn(() => {
+    reads++;
+    return reads === 1 ? new Promise<Response>((resolve) => { answer = resolve; }) : Promise.resolve(new Response("{}", { status: 503 }));
+  }));
+  const leaving = new AbortController();
+  const gone = sharedConversationSwitchState(session, "h1", leaving.signal);
+  const staying = sharedConversationSwitchState(session, "h1", new AbortController().signal);
+  leaving.abort();
+  await expect(gone).rejects.toBeDefined();
+  answer(new Response(JSON.stringify({ enabled: true, epoch: 7 }), { headers: { "Content-Type": "application/json" } }));
+  expect((await staying).epoch).toBe(7);
+  forgetSharedConversationStates();
+  await expect(sharedConversationSwitchState(session, "h1", new AbortController().signal)).rejects.toBeDefined();
+  await expect(sharedConversationSwitchState(session, "h1", new AbortController().signal)).rejects.toBeDefined();
+  expect(reads).toBe(3); // the failed read was not kept
 });

@@ -19,16 +19,8 @@ const organizationSnapshotRoute = assistantwire.OrganizationSnapshotPath
 
 type orgAvailability = organization.Availability
 type orgField[T any] = organization.Field[T]
-type orgLink = organization.Link
-type orgReviewSummary = organization.ReviewSummary
-type orgConcurrency = organization.Concurrency
 type orgNode = organization.Node
 type orgOpenTodo = organization.OpenTodo
-type orgMachine = organization.Machine
-type orgModelObservation = organization.ModelObservation
-type orgModelDay = organization.ModelDay
-type orgP0Item = organization.P0Item
-type orgP0Snapshot = organization.P0Snapshot
 type orgSnapshot = organization.Snapshot
 
 const (
@@ -44,14 +36,6 @@ var (
 	orgTime     = organization.Time
 	orgString   = organization.String
 )
-
-func orgValue[T any](v T, source string, at *time.Time) orgField[T] {
-	return organization.FieldValue(v, source, at)
-}
-
-func orgNoValue[T any](status, reason, source string) orgField[T] {
-	return organization.NoFieldValue[T](status, reason, source)
-}
 
 // Compatibility wrappers for the package-private helpers used by snapshot tests.
 func orgMainNodeID(cfg Settings) string {

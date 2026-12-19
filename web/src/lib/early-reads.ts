@@ -20,7 +20,7 @@ type EarlyContext = AssistantContext & {
   at: number;
 };
 let assistant: (EarlyContext & { answer: Promise<AssistantAnswer> }) | undefined;
-let items: (EarlyContext & { path: string; itemRoute: string; answer: Promise<ItemsPage> }) | undefined;
+let items: (EarlyContext & { path: string; itemRoute: string; foldBackground: boolean; answer: Promise<ItemsPage> }) | undefined;
 let pendingItemReads: Set<string> | undefined;
 
 function readEarly<T>(path: string, { owner, token, lang }: EarlyContext, route: string, onOK?: (headers: Headers) => void): Promise<T> {
@@ -48,14 +48,15 @@ function matches(early: EarlyContext, { owner, token, page, route }: AssistantCo
     && early.lang === lang && Date.now() - early.at <= MAX_AGE_MS;
 }
 
-function startItems(context: EarlyContext, mid: string, sid: string, readPaths?: ReadonlySet<string>): void {
+function startItems(context: EarlyContext, mid: string, sid: string, readPaths?: ReadonlySet<string>, foldBackground = false): void {
   const path = sessionPath(mid, sid);
   if (readPaths?.has(path)) return;
   const itemRoute = managerHeaderFor(path) ?? "";
   const at = Date.now();
-  const answer = readEarly<ItemsPage>(`${path}/items?${PAGE}`, context, itemRoute);
+  const query = foldBackground ? `${PAGE}&fold_background=1` : PAGE;
+  const answer = readEarly<ItemsPage>(`${path}/items?${query}`, context, itemRoute);
   void answer.catch(() => {});
-  items = { ...context, at, path, itemRoute, answer };
+  items = { ...context, at, path, itemRoute, foldBackground, answer };
 }
 
 function startupContext(): EarlyContext | undefined {
@@ -155,14 +156,14 @@ export function prefetchSessionItems(mid: string, sid: string): void {
   startItems(context, mid, sid);
 }
 
-export function takeEarlyItems(path: string, owner: string, { replacing = false } = {}): Promise<ItemsPage> | undefined {
+export function takeEarlyItems(path: string, owner: string, { replacing = false, foldBackground = false } = {}): Promise<ItemsPage> | undefined {
   const early = items;
   if (!early) return undefined;
   if (Date.now() - early.at > MAX_AGE_MS) {
     items = undefined;
     return undefined;
   }
-  if (early.path !== path || replacing) return undefined;
+  if (early.path !== path || replacing || early.foldBackground !== foldBackground) return undefined;
   items = undefined;
   if (!matches(early, currentContext(owner)) || early.itemRoute !== (managerHeaderFor(path) ?? "")) return undefined;
   return early.answer;

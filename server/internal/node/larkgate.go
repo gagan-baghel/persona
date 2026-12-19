@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
+	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/voicelint"
@@ -151,33 +152,34 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	// connector is ineligible (skipped so later deny/confirm rules still run).
 	allowEligible := mode != proto.ModePlan &&
 		!v.Unknown && !v.Dynamic && !v.Unparsed && !v.Unsure && !v.ExecutableEnv &&
-		!commandTouchesGatedConnector(cfg, v, command, analysisCommand, write)
+		!cmdrules.TouchesGatedConnector(cfg, v, command, analysisCommand, write)
 	var (
 		customRuleChecked bool
-		customVerdict     customRuleVerdict
+		customVerdict     cmdrules.Verdict
 		customRuleOK      bool
 	)
-	evalCustomRule := func() (customRuleVerdict, bool) {
+	evalCustomRule := func() (cmdrules.Verdict, bool) {
 		if !ownerLocalCustomRules {
-			return customRuleVerdict{}, false
+			return cmdrules.Verdict{}, false
 		}
 		if !customRuleChecked {
 			customRuleChecked = true
-			customVerdict, customRuleOK = matchCommandGateRules(effectivePolicy.Rules, commandGateRuleRequest{
-				rawCommand:      command,
-				analysisCommand: analysisCommand,
-				cwd:             cwd,
-				home:            n.home,
-				permissionMode:  mode,
-				allowEligible:   allowEligible,
-				secretCheck:     n.inboxSecretPathDeniedIn,
-			})
+			customVerdict, customRuleOK = cmdrules.Match(effectivePolicy.Rules, cmdrules.NewRequest(
+				command,
+				analysisCommand,
+				cwd,
+				n.home,
+				"",
+				mode,
+				allowEligible,
+				n.inboxSecretPathDeniedIn,
+			))
 		}
 		return customVerdict, customRuleOK
 	}
 	customRuleTightens := func() bool {
 		verdict, ok := evalCustomRule()
-		return ok && (verdict.action == proto.CommandGateActionDeny || verdict.action == proto.CommandGateActionConfirm)
+		return ok && (verdict.Action() == proto.CommandGateActionDeny || verdict.Action() == proto.CommandGateActionConfirm)
 	}
 	if !writeRestricted && !remote && v.Deny == "" && !v.Unparsed && !v.Unsure && len(v.Calls) == 0 && len(v.Unread) == 1 && !customRuleTightens() {
 		g := cfg.Gates[v.Unread[0]]
@@ -206,16 +208,16 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 				return larkCheckOutcome{decision: "deny", reason: i18n.T(i18n.From(ctx), "node-larkgate.runtime_denied")}, nil
 			}
 		}
-		if verdict, ok := evalCustomRule(); ok && verdict.action != proto.CommandGateActionAllow {
+		if verdict, ok := evalCustomRule(); ok && verdict.Action() != proto.CommandGateActionAllow {
 			lang := i18n.From(ctx)
-			if verdict.action == proto.CommandGateActionDeny {
+			if verdict.Action() == proto.CommandGateActionDeny {
 				return larkCheckOutcome{
 					decision:   "deny",
-					reason:     formatCustomRuleDenyReason(lang, verdict.rule),
+					reason:     cmdrules.FormatDenyReason(lang, verdict.Rule()),
 					reasonCode: "custom_rule_denied",
 				}, nil
 			}
-			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, proto.CommandGate{}, false, false, confirmWrites, verdict.rule)
+			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, proto.CommandGate{}, false, false, confirmWrites, verdict.Rule())
 		}
 		return larkCheckOutcome{}, nil
 	}
@@ -274,8 +276,8 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		}
 	}
 	if writeRestricted {
-		if verdict, ok := evalCustomRule(); ok && verdict.action == proto.CommandGateActionDeny {
-			return larkCheckOutcome{decision: "deny", reason: formatCustomRuleDenyReason(i18n.From(ctx), verdict.rule),
+		if verdict, ok := evalCustomRule(); ok && verdict.Action() == proto.CommandGateActionDeny {
+			return larkCheckOutcome{decision: "deny", reason: cmdrules.FormatDenyReason(i18n.From(ctx), verdict.Rule()),
 				reasonCode: "custom_rule_denied"}, nil
 		}
 		// Connector policy still owns outward calls. Layer 1 may tighten the
@@ -293,22 +295,22 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	// Level 0/1 hard security redlines and before Full access auto-approve and canRelaxNonGatedBypassScript.
 	if verdict, ok := evalCustomRule(); ok {
 		lang := i18n.From(ctx)
-		switch verdict.action {
+		switch verdict.Action() {
 		case proto.CommandGateActionDeny:
 			return larkCheckOutcome{
 				decision:   "deny",
-				reason:     formatCustomRuleDenyReason(lang, verdict.rule),
+				reason:     cmdrules.FormatDenyReason(lang, verdict.Rule()),
 				reasonCode: "custom_rule_denied",
 			}, nil
 		case proto.CommandGateActionConfirm:
-			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, g, write, knownGateWrite, confirmWrites, verdict.rule)
+			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, g, write, knownGateWrite, confirmWrites, verdict.Rule())
 		case proto.CommandGateActionAllow:
 			if bypass {
 				return larkCheckOutcome{}, nil
 			}
 			return larkCheckOutcome{
 				decision: "allow",
-				reason:   formatCustomRuleAllowReason(lang, verdict.rule),
+				reason:   cmdrules.FormatAllowReason(lang, verdict.Rule()),
 			}, nil
 		}
 	}
@@ -514,7 +516,7 @@ func (n *Node) confirmCustomRule(
 		title = callTitle(cfg.Gates, v.Calls[0])
 	}
 	ix.ToolName = cmp.Or(title, cmp.Or(ix.ToolName, "Bash"))
-	ix.Summary = formatCustomRuleConfirmSummary(lang, rule, command)
+	ix.Summary = cmdrules.FormatConfirmSummary(lang, rule, command)
 	if title != "" {
 		ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
 	}

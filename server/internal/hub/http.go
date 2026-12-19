@@ -1890,7 +1890,7 @@ func (h *Hub) broadcastToApprovalMirror(typ string, b []byte, elicitation, appro
 			return
 		}
 		var err error
-		b, err = envelope.redacted(h.userLang())
+		b, err = redactUpdateEnvelope(envelope, h.userLang())
 		if err != nil {
 			return
 		}

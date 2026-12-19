@@ -14,6 +14,7 @@ registerHooks({
       if (specifier === '../core/TerminalFit') return { url: new URL('../core/TerminalFit.ts', context.parentURL).href, shortCircuit: true };
       if (specifier === '../core/RemoteFileEdit') return { url: new URL('../core/RemoteFileEdit.ts', context.parentURL).href, shortCircuit: true };
       if (specifier === '../core/FileArchive') return { url: new URL('../core/FileArchive.ts', context.parentURL).href, shortCircuit: true };
+      if (specifier === '../core/WorkerWorkspaceSync') return { url: new URL('../core/WorkerWorkspaceSync.ts', context.parentURL).href, shortCircuit: true };
       if (specifier === './WorkspaceBrowser') return { url: new URL('./WorkspaceBrowser.ets', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
@@ -784,4 +785,44 @@ test('terminal_control handles Hub state "fitted" and "taken" with server error 
   } finally {
     workspace.hide();
   }
+});
+
+test('hidden terminal defers renderTerminal while advancing seq and flushes exactly once on resume', () => {
+  const workspace = new SessionWorkspace();
+  workspace.bind({
+    connected: true,
+    features: [],
+    selected: session('s-hidden', { capabilities: { files: true, git: true, terminal: true } }),
+    profile: { id: 'p1', manager: 'work' },
+    connectionGeneration: () => 1,
+    scope: () => 'p1',
+    owns: () => true,
+    target: () => 'm1/s-hidden',
+    captureView: () => ({ read: async () => '', write: async () => {}, valid: () => true }),
+    repo: () => ({ call: async () => ({}), send: () => {}, subscribe: () => () => {} })
+  });
+  let renderCalls = 0;
+  const origRender = workspace.renderTerminal.bind(workspace);
+  workspace.renderTerminal = () => { renderCalls++; return origRender(); };
+  workspace.terminalGridCols = 40;
+  workspace.terminalGridRows = 10;
+  workspace.resetTerminalGrid(40, 10);
+  workspace.setTerminalRenderVisible(false);
+
+  for (let i = 1; i <= 100; i++) {
+    workspace.receiveTerminal({
+      epoch: 'ep1',
+      seq: i,
+      full: i === 1,
+      cols: 40,
+      rows: 10,
+      data: Buffer.from(`L${i}\r\n`, 'utf8').toString('base64')
+    });
+  }
+  assert.equal(renderCalls, 0, 'hidden terminal must perform 0 renderTerminal calls');
+  assert.equal(workspace.terminalSeq, 100);
+
+  workspace.setTerminalRenderVisible(true);
+  assert.equal(renderCalls, 1, 'resume must render exactly once');
+  assert.match(workspace.terminalText, /L100/);
 });

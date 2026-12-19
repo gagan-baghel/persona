@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -13,37 +14,17 @@ type logicalPickStore interface {
 }
 
 func (s *Service) logicalExecutionMachine(ctx context.Context, machine, session string) string {
-	if st, ok := s.store().(logicalConversationStore); ok {
-		c, err := st.LogicalConversation(ctx, machine, session)
-		if err == nil && c != nil {
-			if a, ok := c.Active(); ok {
-				return a.MachineID
-			}
-		}
-	}
-	return machine
+	return convswitch.ExecutionMachine(ctx, s.store(), machine, session)
 }
 func (s *Service) logicalPickConversation(ctx context.Context, machine, session string) (*db.LogicalConversation, error) {
-	st, ok := s.store().(logicalConversationStore)
-	if !ok {
-		return nil, nil
-	}
-	c, err := st.LogicalConversation(ctx, machine, session)
-	if err != nil || c == nil {
-		return nil, err
-	}
-	a, ok := c.Active()
-	if !ok || c.Deleted || a.Ordinal == 1 {
-		return nil, nil
-	}
-	return c, nil
+	return convswitch.PickConversation(ctx, s.store(), machine, session)
 }
 func (s *Service) logicalUpdatePick(ctx context.Context, session string, change func(models.ModelPick, bool) (*models.ModelPick, bool)) (bool, error) {
 	st, ok := s.store().(logicalPickStore)
 	if !ok {
 		return false, nil
 	}
-	rows, err := st.LogicalConversations(ctx)
+	rows, err := convswitch.PickRows(ctx, st, session)
 	if err != nil {
 		return true, err
 	}

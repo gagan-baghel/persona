@@ -52,7 +52,7 @@ func EndedText(l i18n.Lang, status, fallback string) string {
 	switch status {
 	case "expired":
 		return i18n.T(l, "assistant-feishu_cards.card_expired")
-	case "cancelled":
+	case "cancelled", proto.DismissedWithdrawn:
 		return i18n.T(l, "assistant-feishu_cards.card_withdrawn")
 	case "stale":
 		return i18n.T(l, "assistant-answered.ended_stale")
@@ -79,6 +79,8 @@ func EndedReasonMeta(status string, kept *proto.Resolution) (code, reason, msgKe
 		return "approval_not_applied", "not_applied", "assistant-answered.ended_not_applied"
 	case "caller_gone":
 		return "approval_cancelled", "caller_gone", "assistant-answered.ended_caller_gone"
+	case proto.DismissedWithdrawn:
+		return "approval_cancelled", proto.DismissedWithdrawn, "assistant-feishu_cards.card_withdrawn"
 	}
 	return "", "", ""
 }
@@ -142,6 +144,8 @@ func AnswerText(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string {
 		return i18n.T(l, "assistant-answered.ended_not_applied")
 	case r.Dismiss && r.Reason == "caller_gone" && r.AnsweredBy == "":
 		return i18n.T(l, "assistant-answered.ended_caller_gone")
+	case r.Dismiss && r.Reason == proto.DismissedWithdrawn && r.AnsweredBy == "":
+		return i18n.T(l, "assistant-feishu_cards.card_withdrawn")
 	case r.Dismiss:
 		return i18n.T(l, "assistant-feishu_cards.dismissed")
 	case r.Approve != nil && *r.Approve:

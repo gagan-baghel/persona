@@ -44,7 +44,7 @@ func TestSendsBecomeSpansAndLatencies(t *testing.T) {
 		{noClientID, phaseReceived, 0, true}, {noClientID, phaseDispatched, 3, true}, {noClientID, phaseDelivered, 50, true},
 		{duplicate, phaseReceived, 0, true},
 	} {
-		SendPhase(m.key, m.phase, time.Duration(m.ms)*time.Millisecond, m.ok)
+		SendPhase(m.key, SendOrigin{}, m.phase, time.Duration(m.ms)*time.Millisecond, m.ok)
 	}
 	r.Stop()
 
@@ -117,17 +117,19 @@ func TestSendsBecomeSpansAndLatencies(t *testing.T) {
 }
 
 // A send that went ahead and never finishes ends as unfinished after sendsLongest, at its last mark; one that never went
-// ahead is let go then with no span; past sendsMost sends in flight a new one is not followed; each key is its own send.
+// ahead is let go then with no span; past sendsMost sends in flight a new one is not followed, unless one of them only
+// waits for its first token, which is let go for it; a first token never starts following a send; each key is its own
+// send.
 func TestSendsAreBounded(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp)).Tracer("t")
 	var s sends
 	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	old, joined := new(int), new(int)
-	s.mark(tracer, old, phaseReceived, t0, 0, true)
-	s.mark(tracer, old, phaseDispatched, t0.Add(time.Second), time.Second, true)
-	s.mark(tracer, joined, phaseReceived, t0, 0, true)
-	s.mark(tracer, new(int), phaseReceived, t0.Add(sendsLongest), 0, true)
+	s.mark(tracer, old, SendOrigin{}, phaseReceived, t0, 0, true)
+	s.mark(tracer, old, SendOrigin{}, phaseDispatched, t0.Add(time.Second), time.Second, true)
+	s.mark(tracer, joined, SendOrigin{}, phaseReceived, t0, 0, true)
+	s.mark(tracer, new(int), SendOrigin{}, phaseReceived, t0.Add(sendsLongest), 0, true)
 	ended := exp.GetSpans()
 	if len(ended) != 1 || ended[0].Name != spanSend || !ended[0].EndTime.Equal(t0.Add(time.Second)) ||
 		!slices.ContainsFunc(ended[0].Attributes, func(kv attribute.KeyValue) bool { return kv.Value.AsString() == "unfinished" }) {
@@ -137,9 +139,23 @@ func TestSendsAreBounded(t *testing.T) {
 		t.Error("a swept send is still followed")
 	}
 	for range sendsMost + 5 {
-		s.mark(tracer, new(int), phaseReceived, t0.Add(sendsLongest), 0, true)
+		s.mark(tracer, new(int), SendOrigin{}, phaseReceived, t0.Add(sendsLongest), 0, true)
 	}
 	if n := len(s.flights); n != sendsMost {
 		t.Errorf("%d sends followed, want %d", n, sendsMost)
+	}
+
+	var waiting sends
+	later := t0.Add(2 * sendsLongest)
+	waiting.mark(tracer, new(int), SendOrigin{}, phaseFirstToken, later, time.Second, true)
+	for range sendsMost {
+		key := new(int)
+		waiting.mark(tracer, key, SendOrigin{}, phaseDispatched, later, 0, true)
+		waiting.mark(tracer, key, SendOrigin{}, phaseDelivered, later, 0, true)
+	}
+	fresh := new(int)
+	waiting.mark(tracer, fresh, SendOrigin{}, phaseReceived, later, 0, true)
+	if n := len(waiting.flights); n != sendsMost || waiting.flights[fresh] == nil {
+		t.Errorf("%d sends followed, the new one %v; want %d with it", n, waiting.flights[fresh], sendsMost)
 	}
 }

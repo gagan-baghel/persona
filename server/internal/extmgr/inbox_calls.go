@@ -164,27 +164,48 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 	case assistantwire.AppInbox + " " + assistantwire.InboxReplyMail:
 		var a struct {
 			assistantwire.InboxMailRef
-			Text   string                        `json:"text"`
-			SendID string                        `json:"send_id"`
-			Draft  *assistantwire.InboxDraftSent `json:"draft"`
+			Text            string                        `json:"text"`
+			SendID          string                        `json:"send_id"`
+			Draft           *assistantwire.InboxDraftSent `json:"draft"`
+			OutboundEventID connectorwire.OutboundEventID `json:"outbound_event_id"`
+			PreRecorded     bool                          `json:"pre_recorded"`
+			InboxItemID     string                        `json:"inbox_item_id"`
+			Chat            string                        `json:"chat"`
+			Thread          string                        `json:"thread"`
 		}
 		if err = json.Unmarshal(p.Params, &a); err == nil {
 			var sent assistantwire.InboxSent
 			sent.Already, err = h.sendInboxOnce(ctx, a.SendID, "mail", func(ctx context.Context) error {
+				target := map[string]string{
+					"account_id": a.AccountID,
+					"mailbox":    a.Mailbox,
+					"uid":        strconv.FormatUint(uint64(a.UID), 10),
+				}
+				if v := shortValue(a.Chat); v != "" {
+					target["chat"] = v
+				}
+				intent, release := h.beginInboxSendFact(ctx, a.PreRecorded, a.Draft, "mail", "", a.Thread, a.AccountID, "", "", false, a.SendID, a.InboxItemID, a.OutboundEventID, target, a.Text)
+				defer release()
 				err := h.replyMail(ctx, a.InboxMailRef, a.Text)
-				h.recordInboxDraft(ctx, a.Draft, "mail", "", "", map[string]string{"account_id": a.AccountID, "mailbox": a.Mailbox,
-					"uid": strconv.FormatUint(uint64(a.UID), 10)}, a.Text, "", err)
+				h.finishInboxSendFact(ctx, intent, release, "", err)
 				return err
 			})
 			out = sent
 		}
 	case assistantwire.AppInbox + " " + assistantwire.InboxReply:
 		var a struct {
-			Source         string                        `json:"source"`
-			Reply          connector.InboxReply          `json:"reply"`
-			SendID         string                        `json:"send_id"`
-			SenderIdentity string                        `json:"sender_identity"`
-			Draft          *assistantwire.InboxDraftSent `json:"draft"`
+			Source          string                        `json:"source"`
+			Reply           connector.InboxReply          `json:"reply"`
+			SendID          string                        `json:"send_id"`
+			SenderIdentity  string                        `json:"sender_identity"`
+			Draft           *assistantwire.InboxDraftSent `json:"draft"`
+			OutboundEventID connectorwire.OutboundEventID `json:"outbound_event_id"`
+			PreRecorded     bool                          `json:"pre_recorded"`
+			AccountScope    string                        `json:"account_scope"`
+			TargetKind      connectorwire.TargetKind      `json:"target_kind"`
+			ReplyTo         string                        `json:"reply_to"`
+			ReplyInThread   bool                          `json:"reply_in_thread"`
+			InboxItemID     string                        `json:"inbox_item_id"`
 		}
 		if err = json.Unmarshal(p.Params, &a); err == nil {
 			in, ok := connector.As[connector.Inbox](h.connectorOf(a.Source))
@@ -208,7 +229,11 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 				return nil, true, errors.New("this source does not support the selected sender identity")
 			}
 			var messageRef string
+			statusOnlyDoc := strings.TrimSpace(a.Reply.Text) == "" && len(a.Reply.Changes) > 0
+			itemID := cmp.Or(strings.TrimSpace(a.InboxItemID), strings.TrimSpace(a.Reply.ItemID))
 			sent.Already, err = h.sendInboxOnce(ctx, a.SendID, a.Source, func(ctx context.Context) error {
+				intent, release := h.beginInboxSendFact(ctx, a.PreRecorded || statusOnlyDoc, a.Draft, a.Source, a.SenderIdentity, a.Reply.Thread, a.AccountScope, a.TargetKind, a.ReplyTo, a.ReplyInThread, a.SendID, itemID, a.OutboundEventID, nil, a.Reply.Text)
+				defer release()
 				rctx := connectorwire.WithSendIdentity(ctx, a.SenderIdentity)
 				var sendErr error
 				if ri, ok := in.(connector.RefInbox); ok {
@@ -216,7 +241,7 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 				} else {
 					sendErr = in.Reply(rctx, a.Reply)
 				}
-				h.recordInboxDraft(ctx, a.Draft, a.Source, a.SenderIdentity, a.Reply.Thread, nil, a.Reply.Text, messageRef, sendErr)
+				h.finishInboxSendFact(ctx, intent, release, messageRef, sendErr)
 				return sendErr
 			})
 			if err == nil && !sent.Already {

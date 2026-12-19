@@ -97,6 +97,17 @@ func (c *Component) relationTool(ctx context.Context, engine *kb.Engine, args js
 	if err := c.host.CheckWrite(ctx, args); err != nil {
 		return "", err
 	}
+	if inspect := WriteInspectOf(ctx); inspect != nil {
+		if text := UpdateWriteText(args); text != "" {
+			cats, err := inspect(text)
+			if err != nil {
+				return "", err
+			}
+			if len(cats) > 0 {
+				return "", fmt.Errorf("this isn't written to knowledge-base relations: relation metadata carries sensitive categories (scene: kb_write, rule: deny, categories: %s); record sensitive notes on the entity with kb_update instead. Nothing was saved", strings.Join(cats, ", "))
+			}
+		}
+	}
 	if err := validateRelationPayload(engine, caller, a.Kind, a.ID, a.RelationsAdd, a.RelationsRemove); err != nil {
 		return "", err
 	}

@@ -151,8 +151,6 @@ func taskReportedDone(t Todo, c proto.Session) (time.Time, bool) {
 		true, v.Progress.Kind, v.Progress.At, v.UpdatedAt, v.Progress.machine, v.Progress.session, t.ReopenedAt, c)
 }
 
-func staleUnknownSession(c proto.Session) bool { return taskapp.StaleUnknownSession(c) }
-
 func supersededAgents(t Todo, agents []proto.Session) map[[2]string]bool {
 	return taskapp.SupersededAgents(len(t.Agents), func(i int) (string, string, bool, time.Time) {
 		a := t.Agents[i]

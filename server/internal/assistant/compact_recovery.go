@@ -55,6 +55,7 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 	})
 	waits := truth.Read(ctx, waitHost{s, todos, p.MachineID, p.SessionID, loadErr, hidden, nil})
 	waits.Apply(&out)
+	out.Waits = s.approvalDurable().AppendOwnPendingMessageSendWaits(ctx, out.Waits, p.MachineID, p.SessionID, s.physicalAliases)
 	slugs := []string{}
 	lead := p.SessionID
 	if isWorker {

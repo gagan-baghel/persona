@@ -230,7 +230,9 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	empty := emptyQuestion(turn.Question)
 	emptyBody := ""
 	if empty {
-		emptyBody = i18n.T(noticeLangFromQuestion(turn.Question, h.Lang(ctx)), "assistant-feishu.larkx_dm_empty_question_body")
+		// The empty trigger is often the fixed Chinese /agent or /ask sentence, so a script heuristic on the
+		// question would mislabel it as zh-Hans. This owner-visible placeholder follows the owner/bot locale.
+		emptyBody = i18n.T(h.Lang(ctx), "assistant-feishu.larkx_dm_empty_question_body")
 	}
 	var prompt string
 	var err error

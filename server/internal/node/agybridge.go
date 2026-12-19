@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 )
@@ -433,9 +434,47 @@ func (rh *RuntimeHost) agyConnected() bool {
 	return builtin != nil || external
 }
 
+// replaceLeftAgy stops each built-in companion an earlier node process left running in its runner without handing it
+// over (a node the hub starts over ssh never does: nodecmd), so the bridge supervises its own instead of yielding to
+// one nobody supervises, or refusing an outdated one every 30 seconds for good (#35545). One still at work, or not
+// back on runtime.sock within agyYieldGrace of began, is looked at again after the wait it returns (0: none left);
+// nothing is started beside it meanwhile. A companion this process supervises, or whose node process runs, stays.
+func (rh *RuntimeHost) replaceLeftAgy(ctx context.Context, began time.Time) (wait time.Duration) {
+	for conv, rec := range readCompanionRecords(rh.dataDir, rh.logger.Printf) {
+		state, err := decodeAgyCompanionState(rec.State)
+		var pid int // the node process that launched it, from its instance (runAgyBridge)
+		if _, err := fmt.Sscanf(state.Instance, "builtin-agy-%d-", &pid); err != nil {
+			pid = 0
+		}
+		if _, ours := liveCompanions.Load(conv); ours || err != nil || pid <= 0 || pid == os.Getpid() || processAlive(pid, "") {
+			continue
+		}
+		var again time.Duration
+		if left, _ := rh.agyPeers(state.Instance); left != nil && left.agyBusy() {
+			again = agyBridgeProbeEvery // at work: replaced once it is idle
+		} else if left == nil {
+			again = agyYieldGrace - time.Since(began) // not back yet: it may be in the middle of a turn
+		}
+		if again > 0 {
+			if wait == 0 || again < wait {
+				wait = again
+			}
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, reclaimRunnersWait)
+		result, err := noderunner.Reclaim(rctx, rh.dataDir, conv)
+		cancel()
+		if err == nil {
+			retireRunnerRecord(rh.dataDir, conv)
+		}
+		rh.logger.Printf("agy runtime: companion %s an earlier node process left: reclaim %s, err=%v", conv, result, err)
+	}
+	return wait
+}
+
 func (rh *RuntimeHost) agyBridgeLoop(ctx context.Context, done chan struct{}, wake <-chan struct{}) {
 	defer close(done)
-	wait := agyBridgeRestartMin
+	wait, began := agyBridgeRestartMin, time.Now()
 	loggedMissingJS := false
 	for ctx.Err() == nil {
 		if c, ok := rh.takeAdoptedAgy(ctx); ok {
@@ -448,6 +487,15 @@ func (rh *RuntimeHost) agyBridgeLoop(ctx context.Context, done chan struct{}, wa
 				rh.logger.Printf("agy runtime: the companion taken over ended: %v", err)
 			}
 			wait = agyBridgeRestartMin
+			continue
+		}
+		if again := rh.replaceLeftAgy(ctx, began); again > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			case <-time.After(again):
+			}
 			continue
 		}
 		agyBin := findAgyExecutable()

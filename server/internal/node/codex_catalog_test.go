@@ -81,9 +81,7 @@ func forgetCodexCatalogs(t *testing.T) {
 		codexMissingUntil.Lock()
 		codexMissingUntil.until = time.Time{}
 		codexMissingUntil.Unlock()
-		agentExecutableMu.Lock()
-		delete(agentExecutableCache, "codex")
-		agentExecutableMu.Unlock()
+		agentExecutables.Forget("codex")
 	}
 	reset()
 	t.Cleanup(reset)

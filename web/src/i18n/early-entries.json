@@ -4,6 +4,7 @@
   "lib/agent-repos.ts",
   "lib/attention-signals-runtime.ts",
   "lib/extension-logo.ts",
+  "lib/feed-cache-idb.ts",
   "lib/saved-prompts.ts",
   "lib/transcript-reconcile.ts",
   "ui/Markdown.tsx",

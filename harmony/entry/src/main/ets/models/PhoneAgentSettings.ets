@@ -7,6 +7,7 @@ import {
   verifyGovernanceGuardEcho
 } from '../core/AutomationGovernanceGuards';
 import { conversationPermissionModes } from '../core/PhoneSettingsPermissions';
+import { isValidDoneCloseMinutes, parseDoneCloseMinutes } from '../core/IdleCloseSettings';
 
 const MACHINE_PAGES: Record<string,string> = {
   'phone_agent_folders':'agent-dirs/hidden', 'phone_claude_config':'claude-settings',
@@ -64,6 +65,7 @@ export class PhoneAgentSettings {
   private scope:string = '';
   private generation:number = -1;
   private serial:number = 0;
+  private savingSerial:number = 0;
 
   machines(model:ClientModel):ResourceRow[] {
     return model.machines.filter((row:ResourceRow) => (!row.group || row.group === model.profile.id) &&
@@ -90,7 +92,7 @@ export class PhoneAgentSettings {
   }
 
   close():void {
-    this.serial++; this.model = undefined; this.scope = ''; this.data = {}; this.error = ''; this.notice='';
+    this.serial++; this.savingSerial = 0; this.model = undefined; this.scope = ''; this.data = {}; this.error = ''; this.notice='';
     this.loading = false; this.saving = false;
   }
 
@@ -229,6 +231,86 @@ export class PhoneAgentSettings {
     if (!this.model || this.model !== model || !model.owns(this.generation,this.scope)) return false;
     return model.retryTurnChanges();
   }
+  doneCloseMinutes(): number | undefined {
+    return parseDoneCloseMinutes(this.data);
+  }
+
+  canEditDoneCloseMinutes(): boolean {
+    const model = this.model;
+    const manager = model ? (model.profile.manager || model.rosterDefaultId || '').trim() : '';
+    return this.page === 'phone_agent_followup' &&
+      parseDoneCloseMinutes(this.data) !== undefined &&
+      !this.loading &&
+      !this.saving &&
+      !this.error &&
+      !!model &&
+      model.connected &&
+      !model.demo &&
+      isAssistantProfileOwnerEditable(this.data, manager);
+  }
+
+  async setDoneCloseMinutes(minutes: number): Promise<boolean> {
+    const model = this.model;
+    if (!model || !this.canEditDoneCloseMinutes()) {
+      return false;
+    }
+    if (!isValidDoneCloseMinutes(minutes)) {
+      this.notice = 'done_close_range';
+      return false;
+    }
+    const prior = parseDoneCloseMinutes(this.data);
+    if (prior === minutes) return true;
+    const before = this.data;
+    const generation = this.generation;
+    const scope = this.scope;
+    const manager = (model.profile.manager || model.rosterDefaultId || '').trim();
+    const serial = ++this.serial;
+    this.savingSerial = serial;
+    const ownsSlot = (): boolean => this.serial === serial && this.model === model;
+    const live = (): boolean => ownsSlot() &&
+      model.owns(generation, scope) &&
+      (model.profile.manager || model.rosterDefaultId || '').trim() === manager;
+    this.saving = true;
+    this.notice = '';
+    const optimistic = Wire.parse(JSON.stringify(before));
+    optimistic['done_close_minutes'] = minutes;
+    this.data = optimistic;
+    try {
+      const confirmed = (row: Record<string, Object>): boolean =>
+        parseDoneCloseMinutes(row) === minutes &&
+        (!manager || !Wire.has(row, 'manager') || Wire.text(row, 'manager') === manager);
+      const reply = await model.repo().call(
+        '/api/v1/assistant',
+        'PUT',
+        Wire.payload(['done_close_minutes'], [minutes]),
+        '',
+        live,
+        false,
+        confirmed
+      );
+      if (!live()) {
+        if (ownsSlot()) this.data = before;
+        return false;
+      }
+      if (!confirmed(reply)) throw new Error('unconfirmed');
+      this.data = reply;
+      return true;
+    } catch (_) {
+      if (live()) {
+        this.data = before;
+        this.notice = 'done_close_unconfirmed';
+      } else if (ownsSlot()) {
+        this.data = before;
+      }
+      return false;
+    } finally {
+      if (this.savingSerial === serial) {
+        this.savingSerial = 0;
+        this.saving = false;
+      }
+    }
+  }
+
   async setShowBotmux(model:ClientModel,enabled:boolean):Promise<boolean> {
     if (!this.model || this.model !== model || !model.owns(this.generation,this.scope)) return false;
     return model.setShowBotmux(enabled);

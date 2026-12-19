@@ -17,7 +17,7 @@ import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
 import { canSwitchModel, isCurrentModel, modelBusy, sessionLauncher, stoppedClaudeModes } from "./model-switch";
-import { launcherTitle } from "./provider-names";
+import { launcherTitle } from "./provider-titles";
 import { modelQuotaReason } from "./quota";
 import { currentModelRow, defaultRunsName, engineSwitchable, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
 import { speedId, speedOptions, speedTier } from "./session-speed";

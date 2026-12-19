@@ -5,12 +5,15 @@ package codexdesktop
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/agentexec/codex"
 )
 
 // HasFlag recognizes a complete option in the bundled CLI help.
@@ -217,4 +220,56 @@ func (s SteerTextInput) MarshalJSON() ([]byte, error) {
 // SteerInput builds a single-text app-server turn input slice.
 func SteerInput(text string) []SteerTextInput {
 	return []SteerTextInput{{text: text}}
+}
+
+// AddSubmission requires a matching native receipt before reporting success.
+func AddSubmission[T any](ctx context.Context, call codex.ModelCall, thread, id string, input []T) error {
+	params := struct {
+		ClientID string `json:"clientUserMessageId"`
+		Input    []T    `json:"input"`
+		ThreadID string `json:"threadId"`
+	}{id, input, thread}
+	var ack struct {
+		QueuedSubmission struct {
+			ID                  string `json:"id"`
+			ClientUserMessageID string `json:"clientUserMessageId"`
+		} `json:"queuedSubmission"`
+	}
+	if err := call(ctx, "thread/queue/add", params, &ack); err != nil {
+		return err
+	}
+	if ack.QueuedSubmission.ID == "" || ack.QueuedSubmission.ClientUserMessageID != id {
+		return errors.New("Codex returned no matching message receipt")
+	}
+	return nil
+}
+
+type queueListParams struct {
+	Cursor   string `json:"cursor,omitempty"`
+	ThreadID string `json:"threadId"`
+}
+
+// SubmissionPending searches all pages for an earlier submission with this ID.
+func SubmissionPending(ctx context.Context, call codex.ModelCall, thread, id string) (bool, error) {
+	params := queueListParams{ThreadID: thread}
+	for {
+		var page struct {
+			Data []struct {
+				ClientID string `json:"clientUserMessageId"`
+			} `json:"data"`
+			Next string `json:"nextCursor"`
+		}
+		if err := call(ctx, "thread/queue/list", params, &page); err != nil {
+			return false, err
+		}
+		for _, message := range page.Data {
+			if message.ClientID == id {
+				return true, nil
+			}
+		}
+		if page.Next == "" {
+			return false, nil
+		}
+		params.Cursor = page.Next
+	}
 }

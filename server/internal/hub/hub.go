@@ -143,8 +143,8 @@ type Hub struct {
 	// extensions (agent_changed.go); has its own lock, taken inside sessionsMu.
 	agentChanges agentChanges
 	// origins: what repository each listed directory holds, as its computer said when a catalog asked
-	// (sessions_catalog.go); has its own lock.
-	origins placeOrigins
+	// (sessions_catalog.go); the book and its lock live in sessioncache.
+	origins sessioncache.OriginBook
 
 	mu      sync.Mutex
 	clients map[*client]struct{}
@@ -234,7 +234,7 @@ type Hub struct {
 	fleet  fleet           // guards machines and byID (machines.go)
 	// historyReads are the history rows an extension's or scoped token was given lately, which it may read though
 	// the live list does not have them (sessions_history.go).
-	historyReads historyReads
+	historyReads sessioncache.HistoryReads
 
 	todoLinks todoLinks // what the assistant reports of its todos' agents (assistant_todos.go)
 

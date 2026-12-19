@@ -7,7 +7,7 @@ import { clearDesktopBadge } from "./attention-signals";
 import { clearFeedCache } from "./feed-cache";
 import { forgetForwards } from "./forward-memory";
 import { forgetHandOffs } from "./handoff-memory-storage";
-import { forgetPanels } from "./panel-memory";
+import { forgetPanels } from "./panel-memory-session";
 import { forgetTranslations } from "./reply-translation-memory";
 import { keepUnrevoked } from "./auth";
 import { BASE } from "./base";

@@ -84,37 +84,47 @@ internal class SpatialApprovalAndReviewCoordinator(
         appliedResolveReceiptSeq = ++nextResolveReceiptSeq
     }
 
-    fun toggleSessionReviewPicker(sessionKey: SessionKey) {
-        val currentlyOpen = state.value.sessionReviews[sessionKey]?.pickerOpen == true
+    fun toggleSessionReviewPicker(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        val currentlyOpen = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            state.value.sessionReviews[sessionKey]?.pickerOpen == true
+        }
         if (currentlyOpen) {
-            closeSessionReviewPicker(sessionKey)
+            closeSessionReviewPicker(sessionKey, expectedHubGen = expectedHubGen)
         } else {
-            openSessionReviewPicker(sessionKey)
+            openSessionReviewPicker(sessionKey, expectedHubGen = expectedHubGen)
         }
     }
 
-    fun openSessionReviewPicker(sessionKey: SessionKey) {
-        state.update { current ->
-            val existing = current.sessionReviews[sessionKey] ?: SpatialSessionReviewState()
-            current.copy(sessionReviews = current.sessionReviews + (sessionKey to existing.copy(pickerOpen = true)))
+    fun openSessionReviewPicker(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            state.update { current ->
+                val existing = current.sessionReviews[sessionKey] ?: SpatialSessionReviewState()
+                current.copy(sessionReviews = current.sessionReviews + (sessionKey to existing.copy(pickerOpen = true)))
+            }
         }
-        refreshSessionReview(sessionKey)
+        refreshSessionReview(sessionKey, expectedHubGen = expectedHubGen)
     }
 
-    fun closeSessionReviewPicker(sessionKey: SessionKey) {
-        state.update { current ->
-            val existing = current.sessionReviews[sessionKey] ?: return@update current
-            current.copy(sessionReviews = current.sessionReviews + (sessionKey to existing.copy(pickerOpen = false)))
+    fun closeSessionReviewPicker(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            state.update { current ->
+                val existing = current.sessionReviews[sessionKey] ?: return@update current
+                current.copy(sessionReviews = current.sessionReviews + (sessionKey to existing.copy(pickerOpen = false)))
+            }
         }
     }
 
     /** Refreshes `GET /api/v1/sessions/{mid}/{sid}/review` strictly scoped to [sessionKey], clearing any prior error. */
-    fun refreshSessionReview(sessionKey: SessionKey) {
+    fun refreshSessionReview(sessionKey: SessionKey, expectedHubGen: Long? = null) {
         val api: ReviewApi
         val activeScope: CoroutineScope
         val expectedGen: Long
         val seq: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (SpatialSwarmBoardModel.isReadOnlySwarmStub(state.value.sessions.firstOrNull { it.key == sessionKey })) {
                 return
             }
@@ -164,12 +174,17 @@ internal class SpatialApprovalAndReviewCoordinator(
     }
 
     /** Starts an independent review strictly scoped to [sessionKey], never polluting another session's `running` state. */
-    fun startSessionReview(sessionKey: SessionKey, request: SessionReviewRequest = SessionReviewRequest()) {
+    fun startSessionReview(
+        sessionKey: SessionKey,
+        request: SessionReviewRequest = SessionReviewRequest(),
+        expectedHubGen: Long? = null,
+    ) {
         val api: ReviewApi
         val activeScope: CoroutineScope
         val expectedGen: Long
         val stubGen: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (SpatialSwarmBoardModel.isReadOnlySwarmStub(state.value.sessions.firstOrNull { it.key == sessionKey })) {
                 return
             }
@@ -368,6 +383,7 @@ internal class SpatialApprovalAndReviewCoordinator(
         interaction: Interaction,
         action: AnswerAction,
         draft: AnswerDraft = AnswerDraft(),
+        expectedHubGen: Long? = null,
     ) {
         val hasReviewedNonBlankPlan = !interaction.plan.isNullOrBlank() && interaction.id in state.value.reviewedPlanIds
         val context = AnswerContext(
@@ -383,6 +399,7 @@ internal class SpatialApprovalAndReviewCoordinator(
         val hubScope: HubScope
         val activeScope: CoroutineScope
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (SpatialSwarmBoardModel.isReadOnlySwarmStub(state.value.sessions.firstOrNull { it.key == interaction.sessionKey })) {
                 return
             }

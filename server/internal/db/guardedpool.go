@@ -189,6 +189,10 @@ var (
 	PoolBackground = PoolRole{"bg"}
 	// PoolControl serves probes and control-plane reads.
 	PoolControl = PoolRole{"ctl"}
+	// PoolLease exclusively serves writer-lease acquire/renew/release so heartbeat renewal cannot queue behind
+	// even the control pool's diagnostics or authentication reads. When a DB does not configure it, lease calls
+	// fall back to PoolControl and then the primary pool.
+	PoolLease = PoolRole{"lease"}
 )
 
 // String is the role's name ("" for PoolPrimary).
@@ -361,6 +365,11 @@ func (g *guardedPool) pick(ctx context.Context) *rolePool {
 		if r, ok := ctx.Value(poolRoleKey{}).(PoolRole); ok {
 			if rp := g.roles[r]; rp != nil {
 				return rp
+			}
+			if r == PoolLease {
+				if rp := g.roles[PoolControl]; rp != nil {
+					return rp
+				}
 			}
 		}
 	}

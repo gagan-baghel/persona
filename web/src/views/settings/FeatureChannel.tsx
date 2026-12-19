@@ -9,11 +9,13 @@ import { ConfigurationError } from "../../lib/configuration/contract";
 import { CHANNEL_LATER } from "../../lib/labs-catalog";
 import { devModeSince } from "../../lib/dev-probe";
 import { MANAGER_HEADER, sameManager } from "../../lib/manager-choice";
+import { resolveFeaturePlacement } from "../../lib/settings/feature-targets";
 import { getState, patchAssistant, refreshAssistant, useStore } from "../../lib/store";
 import type { AssistantInfo, FeatureChannel, FeatureDecision } from "../../lib/types";
 import { Button, Dialog, Pill } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Segmented } from "../assistant/parts";
+import { categoryLabel, categoryMeta } from "../settings-v2/registry";
 import { problemText, type FieldMarks } from "./configuration/ConfigurationForm";
 import { Group } from "./SettingsParts";
 
@@ -237,9 +239,18 @@ export function useFeatureMarks(manager: string): ((doc: string, field: string) 
       </div>
     );
     const rule = stage && t(stage === "dev" ? "settings-labs.default_dev" : "settings-labs.default_beta");
-    const details = (rule || own) && (
+    const placement = resolveFeaturePlacement(d.id, view.features);
+    const windowTarget = d.display_placement === "labs" && placement.placement === "labs" && placement.target
+      ? placement.target
+      : undefined;
+    const details = (rule || own || windowTarget) && (
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
         {rule && <span className="min-w-0 text-submeta leading-snug text-ink-3">{rule}</span>}
+        {windowTarget && (
+          <span data-feature-settings-target={windowTarget.target} className="min-w-0 text-submeta leading-snug text-ink-3">
+            {t("settings-labs.window_target_hint", { destination: categoryLabel(categoryMeta(windowTarget.category)) })}
+          </span>
+        )}
         {own && (
           <Button size="sm" tone="quiet" icon="undo" busy={busy === d.id} testId="feature-default"
             onClick={() => { void choose(d, null); }}>{t("settings-labs.back_to_default")}</Button>

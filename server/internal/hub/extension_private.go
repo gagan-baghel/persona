@@ -205,7 +205,7 @@ func (h *Hub) extensionReadable(next http.HandlerFunc) http.HandlerFunc {
 		if h.spacesHidden(r) {
 			if m := h.localMachine(r.PathValue("mid")); m != nil {
 				s, ok := m.session(r.PathValue("sid"))
-				if !ok && h.historyReads.readable(m.cfg.ID, r.PathValue("sid"), time.Now()) {
+				if !ok && h.historyReads.Readable(m.cfg.ID, r.PathValue("sid"), time.Now()) {
 					next(w, r) // a history row it was given (sessions_history.go), never a space's one
 					return
 				}

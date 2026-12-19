@@ -9,4 +9,4 @@ const (
 	RoutePostInboxAutomation = "POST /api/v1/assistant/inbox-automation"
 )
 
-func init() { Routes = append(Routes, RouteGetInboxAutomation, RoutePostInboxAutomation) }
+func init() { InboxRoutes = append(InboxRoutes, RouteGetInboxAutomation, RoutePostInboxAutomation) }

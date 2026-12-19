@@ -77,7 +77,10 @@ data class AgentTreeSection(
  * Stays flat for single-repo workspaces; groups by Computer → Repo → Worktree when `>= 2` buckets exist.
  */
 object SpatialAgentsGrouping {
-    fun buildSections(tree: List<MachineAgentTree>): List<AgentTreeSection> = buildList {
+    fun buildSections(
+        tree: List<MachineAgentTree>,
+        actionableCountBySession: Map<SessionKey, Int> = emptyMap(),
+    ): List<AgentTreeSection> = buildList {
         tree.forEach { machine ->
             machine.repos.forEach { repo ->
                 repo.worktrees.forEach { wt ->
@@ -90,7 +93,9 @@ object SpatialAgentsGrouping {
                             repoLabel = repo.repoLabel,
                             worktreeLabel = wt.worktreeLabel,
                             sessions = wt.sessions,
-                            needsYouCount = wt.sessions.count { it.foldedState == AgentState.NeedsYou },
+                            needsYouCount = wt.sessions.count {
+                                it.foldedState == AgentState.NeedsYou || (actionableCountBySession[it.key] ?: 0) > 0
+                            },
                             workingCount = wt.sessions.count { it.foldedState == AgentState.Working },
                         ),
                     )
@@ -119,7 +124,13 @@ fun AgentsPane(
     onRestoreArchivedSession: (SessionKey) -> Unit = {},
 ) {
     val palette = LocalSpatialPalette.current
-    val sessions = remember(state.sessions, state.selectedMachineFilterId, state.agentFilter, state.agentLifecycle) {
+    val sessions = remember(
+        state.sessions,
+        state.pendingInteractions,
+        state.selectedMachineFilterId,
+        state.agentFilter,
+        state.agentLifecycle,
+    ) {
         state.filteredAgentSessions
     }
     val machines = remember(state.machines) { state.machines.associateBy { it.id } }
@@ -313,13 +324,15 @@ fun AgentsPane(
                     presentation = livePresentation,
                 )
             }
-            val treeSections = remember(state.agentTree) { SpatialAgentsGrouping.buildSections(state.agentTree) }
+            val treeSections = remember(state.agentTree, state.actionableCountBySession) {
+                SpatialAgentsGrouping.buildSections(state.agentTree, state.actionableCountBySession)
+            }
             val grouped = remember(state.agentTree) { SpatialAgentsGrouping.shouldGroupByTree(state.agentTree) }
             var collapsedGroups by remember(live?.hubId, state.selectedMachineFilterId, state.agentFilter) {
                 mutableStateOf(emptySet<String>())
             }
             val showMachineName = state.selectedMachineFilterId == null && state.agentTree.size > 1
-            val waiting = sessions.count { it.foldedState == AgentState.NeedsYou }
+            val waiting = sessions.count(state::isSessionNeedsYou)
             val split = state.agentFilter == AgentQuickFilter.All && waiting in 1 until sessions.size
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -362,7 +375,7 @@ fun AgentsPane(
                 } else {
                     itemsIndexed(sessions, key = { _, session -> session.key.path }) { index, session ->
                         if (split && (index == 0 || index == waiting)) {
-                            val label = if (session.foldedState == AgentState.NeedsYou) R.string.spacepro_filter_needs_you
+                            val label = if (state.isSessionNeedsYou(session)) R.string.spacepro_filter_needs_you
                                 else R.string.spacepro_more_sessions
                             Text(
                                 stringResource(label),

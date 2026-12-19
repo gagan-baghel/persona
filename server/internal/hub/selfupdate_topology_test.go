@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -42,7 +43,7 @@ func TestControlledTopologyFailsClosedOnlyForMatchingTransitions(t *testing.T) {
 		t.Run(tc.reason, func(t *testing.T) {
 			calls := 0
 			probe := func() bool { calls++; return calls != i+1 }
-			p := topologyProbes{split: probe, edge: probe, exclusive: probe, dump: probe, restore: probe, space: probe}
+			p := topologyProbes{Split: probe, Edge: probe, Exclusive: probe, Dump: probe, Restore: probe, Space: probe}
 			reason := checkControlledTopology(true, p)
 			if reason != tc.reason || calls != i+1 {
 				t.Fatalf("reason %q, probe calls %d", reason, calls)
@@ -96,7 +97,7 @@ func TestControlledTopologyRecognizesLegacyAndMissingDumpInInstallation(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		return databases.plan, h.upd.breakingTopology(t.Context(), databases.plan, databases.split)
+		return databases.Plan(), h.upd.breakingTopology(t.Context(), databases.Plan(), databases.Split())
 	}
 	if plan, why := inspect(); plan.Empty() || why != "upgrade_split_database" {
 		t.Fatalf("legacy installation: matched=%t reason=%q", !plan.Empty(), why)
@@ -170,7 +171,7 @@ func TestControlledTopologyRefusesServiceSharingHubProgram(t *testing.T) {
 	}
 	root := t.TempDir()
 	target := filepath.Join(root, "shared program", "personad")
-	find := serviceFinder{home: root, scopes: []unitScope{{dirs: []string{root}}}}
+	find := updateprogram.NewFinder(root, []updateprogram.UnitScope{updateprogram.NewUnitScope(false, root)}, nil)
 	unit := filepath.Join(root, "node.service")
 	for _, test := range []struct {
 		program, command string
@@ -190,29 +191,8 @@ func TestControlledTopologyRefusesServiceSharingHubProgram(t *testing.T) {
 	}
 	writeService(t, root, "node.plist", fmt.Sprintf(`<plist><dict><key>ProgramArguments</key><array>
 		<string>%s</string><string>node</string><string>--attach</string></array></dict></plist>`, target))
-	if exclusiveHubProgram(t.Context(), serviceFinder{plists: []string{root}}, target) {
+	if exclusiveHubProgram(t.Context(), updateprogram.NewFinder(root, nil, []string{root}), target) {
 		t.Fatal("launchd node shares the Hub program")
-	}
-}
-
-func TestControlledTopologyDarwinNodeProcesses(t *testing.T) {
-	const target = "/shared program/personad"
-	const child = "  23    19 /shared program/personad node --stdio\n"
-	const assistant = "  19     1 /shared program/persona-manager assistant\n"
-	for _, test := range []struct {
-		processes string
-		exclusive bool
-	}{
-		{child + assistant, true},
-		{"  19     1 /shared program/personad assistant\n" + child, true},
-		{child + "  19     1 sshd\n" + "  20     1 /shared program/personad assistant\n", false},
-		{child + assistant + "  24     1 /shared program/personad node --attach --supervised\n", false},
-		{assistant + "  24    19 /shared program/personad node --stdio --attach\n", false},
-		{"  24     1 /shared program/persona-node node --attach\n", true},
-	} {
-		if got := noDarwinNodeShares(target, test.processes); got != test.exclusive {
-			t.Errorf("%q: exclusive = %t, want %t", test.processes, got, test.exclusive)
-		}
 	}
 }
 

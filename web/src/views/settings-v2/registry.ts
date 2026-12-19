@@ -3,8 +3,11 @@
 // - Zero compound "A & B" / "与" labels; zero group/item name collisions
 import { readModuleSwitches } from "../../core/module-switch";
 import { t } from "../../i18n";
+import { localUILabChoice } from "../../lib/labs-catalog";
+import { resolveFeaturePlacement, type NamedFeatureSettingsTargetId } from "../../lib/settings/feature-targets";
 import { hasModifiedAppearancePreferences, hasModifiedGeneralPreferences, hasModifiedShortcuts } from "../../lib/settings/modified-preferences";
 import { chosen, getSidebarPrefs } from "../../lib/sidebar-pages";
+import type { FeatureDecision } from "../../lib/types";
 import { publicPlacementsSnapshot } from "../../lib/ui-placements-client";
 import {
   resolveSettingsV2Route,
@@ -38,6 +41,7 @@ export interface V2SearchResult {
   integrationSub?: string;
   anchor?: string;
   title: string;
+  target?: NamedFeatureSettingsTargetId;
 }
 
 export const V2_GROUPS: readonly V2GroupMeta[] = [
@@ -123,6 +127,7 @@ export function searchV2Settings(
   hasInboxSources?: boolean,
   hasWebShells?: boolean,
   taskWorkspace?: boolean,
+  features?: readonly FeatureDecision[] | null,
 ): { categories: V2CategoryMeta[]; items: V2SearchResult[] } {
   const q = rawQuery.trim().toLocaleLowerCase();
   const compact = norm(rawQuery);
@@ -154,7 +159,7 @@ export function searchV2Settings(
     }
   }
 
-  const shared = searchSettings(rawQuery, hasInboxSources, hasWebShells);
+  const shared = searchSettings(rawQuery, hasInboxSources, hasWebShells, features);
   for (const g of shared.groups) {
     const url = new URL(`/settings?tab=${encodeURIComponent(g.tab)}${g.anchor ? `#${encodeURIComponent(g.anchor)}` : ""}`, "https://example.invalid");
     const route = resolveSettingsV2Route(url, { taskWorkspace });
@@ -167,6 +172,7 @@ export function searchV2Settings(
       integrationSub,
       anchor,
       title: g.group,
+      ...(g.target && { target: g.target }),
     });
   }
 
@@ -220,6 +226,32 @@ export function detectModifiedCategories(
     if (assistant.owner_reply_approval === true) modified.add("safety");
     if (assistant.meeting_attendance_default && assistant.meeting_attendance_default !== "off") modified.add("integrations");
     if (typeof assistant.main_compact_window === "number" && assistant.main_compact_window !== 400_000) modified.add("models");
+  }
+  const decisions = Array.isArray(assistant?.features)
+    ? (assistant.features as FeatureDecision[])
+    : undefined;
+  let sidebarLocalChoice: boolean | null = null;
+  try {
+    sidebarLocalChoice = localUILabChoice("sidebar_keep_place");
+  } catch {
+    // ignore storage failures
+  }
+  const sidebarDecision = decisions?.find((d) => d.id === "sidebar_keep_place");
+  const sidebarKeepPlaceModified = sidebarDecision
+    ? sidebarDecision.source === "override" || typeof assistant?.sidebar_keep_place === "boolean"
+    : typeof assistant?.sidebar_keep_place === "boolean"
+      || (assistant?.sidebar_keep_place === undefined && sidebarLocalChoice !== null);
+  if (sidebarKeepPlaceModified) {
+    const placed = resolveFeaturePlacement("sidebar_keep_place", decisions);
+    modified.add(placed.placement === "advanced" ? placed.target.category : "labs");
+  }
+  const highlightsDecision = decisions?.find((d) => d.id === "agents_highlights");
+  const agentsHighlightsModified = highlightsDecision
+    ? highlightsDecision.source === "override"
+    : assistant?.agents_highlights === true;
+  if (agentsHighlightsModified) {
+    const placed = resolveFeaturePlacement("agents_highlights", decisions);
+    modified.add(placed.placement === "advanced" ? placed.target.category : "labs");
   }
   return modified;
 }

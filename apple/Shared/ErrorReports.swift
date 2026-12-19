@@ -37,13 +37,15 @@ nonisolated enum ErrorReports {
     }
 
     /// An uncaught exception: the app dies right after, so it goes at the next launch. `addresses` are its return
-    /// addresses (innermost first), whose images go with it so a backend can symbolicate the frames.
+    /// addresses (innermost first), whose images go with it so a backend can symbolicate the frames: those of the
+    /// frames sent, or the first `maxFrames` when there are no frames.
     static func report(exception: NSException, callStack: [String], addresses: [UInt] = [], at: Date = Date()) -> ExtensionErrorReport {
         let name = exception.name.rawValue
-        let thrown = ExtensionErrorException(type: name, value: exception.reason.map { clip($0, maxText) },
-                                             frames: frames(callStackSymbols: callStack))
+        let sent = frames(callStackSymbols: callStack)
+        let thrown = ExtensionErrorException(type: name, value: exception.reason.map { clip($0, maxText) }, frames: sent)
         var r = report(kind: "crash", level: "fatal", message: name, at: at, previousLaunch: true, exceptions: [thrown])
-        let loaded = images(addresses: Array(addresses.prefix(maxFrames)))
+        let framed = sent.compactMap { $0.address.flatMap { UInt($0.dropFirst(2), radix: 16) } }
+        let loaded = images(addresses: framed.isEmpty ? Array(addresses.prefix(maxFrames)) : framed)
         r.images = loaded.isEmpty ? nil : loaded
         return r
     }
@@ -57,10 +59,10 @@ nonisolated enum ErrorReports {
     }()
 
     /// `callStackSymbols` (innermost first: "2   Persona   0x0000000104f1c2a8 symbol + 120") as frames innermost last,
-    /// the nearest `maxFrames` to the throw. Not symbolicated on the device: the symbol, or the image's address and
-    /// offset, is the function, the image the module and the address the instruction's; there is no file.
+    /// fitted into `maxFrames` (`fit`). Not symbolicated on the device: the symbol, or the image's address and offset, is
+    /// the function, the image the module and the address the instruction's; there is no file.
     static func frames(callStackSymbols: [String], appImages: Set<String> = appImages) -> [ExtensionErrorFrame] {
-        callStackSymbols.prefix(maxFrames).compactMap { line -> ExtensionErrorFrame? in
+        let all = callStackSymbols.prefix(maxReadFrames).compactMap { line -> ExtensionErrorFrame? in
             let parts = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
             guard parts.count == 4 else { return nil }
             let module = String(parts[1])
@@ -71,7 +73,133 @@ nonisolated enum ErrorReports {
             let own = appImages.contains { module == $0 || module.hasPrefix($0 + ".") }
             let address = parts[2].hasPrefix("0x") ? UInt64(parts[2].dropFirst(2), radix: 16).map(hex) : nil
             return ExtensionErrorFrame(function: clip(function, 256), module: module, inApp: own, address: address)
+        }
+        let lines = fit(all.map { StackLine.frame($0) }, inApp: { $0.inApp == true }, name: { $0.function ?? "?" })
+        return lines.map { line in
+            switch line {
+            case .frame(let f): f
+            case .omitted(let count, let note): omittedFrame(count, note: note)
+            }
         }.reversed()
+    }
+
+    // MARK: Long stacks
+
+    /// One line of a stack being fitted into a report, innermost first: a frame, or `count` frames left out there, with
+    /// what they were when that is known (a recursion).
+    enum StackLine<Frame> {
+        case frame(Frame)
+        case omitted(Int, note: String?)
+    }
+
+    /// The most frames of one stack read before it is fitted: as many as a 1 MB stack (an iPhone's main thread) holds at
+    /// 16 bytes a frame, so even a stack overflow's bottom is read.
+    static let maxReadFrames = 65_536
+
+    /// The longest cycle a recursion is looked for in: UIKit laying out through SwiftUI and back runs through a few frames
+    /// a turn.
+    static let maxCycle = 16
+
+    /// What a fitted stack keeps of its top (where it crashed or hung) and its bottom (how the thread got there) before
+    /// Persona's own frames between; the rest goes to the top and the bottom, two to one.
+    static let keptTop = 16, keptBottom = 8
+
+    /// `lines` (innermost first) in at most `limit` lines. A stack that fits stays as it is. A longer one keeps each run
+    /// of a cycle of frames repeated over and over (a recursion) once, with a line for its repeats; one still too long
+    /// keeps its top, its bottom and Persona's own frames between, with a line for each gap. A thread that hung or
+    /// crashed deep in a recursion so keeps the app's frames below it, which the frames nearest the top alone would cut.
+    static func fit<Frame: Hashable>(_ lines: [StackLine<Frame>], limit: Int = maxFrames, inApp: (Frame) -> Bool,
+                                     name: (Frame) -> String) -> [StackLine<Frame>] {
+        guard lines.count > limit else { return lines }
+        let folded = folded(lines, name: name)
+        guard folded.count > limit else { return folded }
+        return trimmed(folded, limit: limit, inApp: inApp)
+    }
+
+    /// The frame standing for `count` frames left out: only a function, which says so; no image, no address.
+    static func omittedFrame(_ count: Int, note: String?) -> ExtensionErrorFrame {
+        let text = note.map { "<\(count) frames left out: \($0)>" } ?? "<\(count) frames left out>"
+        return ExtensionErrorFrame(function: clip(text, 256), inApp: false)
+    }
+
+    /// `lines` with each run of a repeated cycle kept once and a line for the rest of it: the longest run starting at a
+    /// line wins, the shortest cycle of equal runs; a run is folded only when its line saves one.
+    private static func folded<Frame: Hashable>(_ lines: [StackLine<Frame>], name: (Frame) -> String) -> [StackLine<Frame>] {
+        let frames = lines.map { line -> Frame? in
+            if case .frame(let f) = line { f } else { nil }
+        }
+        func same(_ a: Int, _ b: Int) -> Bool { frames[a] != nil && frames[a] == frames[b] }
+        var out: [StackLine<Frame>] = []
+        var i = 0
+        while i < lines.count {
+            var best = (cycle: 0, turns: 0)
+            for cycle in 1...maxCycle where i + 2 * cycle <= lines.count {
+                var turns = 1
+                while i + (turns + 1) * cycle <= lines.count, (0..<cycle).allSatisfy({ same(i + $0, i + turns * cycle + $0) }) {
+                    turns += 1
+                }
+                if (turns - 1) * cycle >= 2, turns * cycle > best.cycle * best.turns { best = (cycle, turns) }
+            }
+            guard best.turns > 1 else {
+                out.append(lines[i])
+                i += 1
+                continue
+            }
+            let turn = i..<(i + best.cycle)
+            out += lines[turn]
+            let names = turn.compactMap { frames[$0].map(name) }.joined(separator: ", ")
+            let more = best.turns - 1
+            out.append(.omitted(more * best.cycle, note: "\(names) repeated \(more) more \(more == 1 ? "time" : "times")"))
+            i += best.turns * best.cycle
+        }
+        return out
+    }
+
+    /// The top and the bottom of `lines` and Persona's own frames between, in at most `limit` lines counting one for
+    /// each gap; then more of the top and the bottom.
+    private static func trimmed<Frame>(_ lines: [StackLine<Frame>], limit: Int, inApp: (Frame) -> Bool) -> [StackLine<Frame>] {
+        let n = lines.count
+        var kept = [Bool](repeating: false, count: n)
+        var used = 1 // the lines kept and one for each gap: at first the whole stack is one gap
+        func keep(_ j: Int) {
+            guard !kept[j] else { return }
+            let gapBefore = j > 0 && !kept[j - 1], gapAfter = j < n - 1 && !kept[j + 1]
+            let cost = gapBefore && gapAfter ? 2 : gapBefore || gapAfter ? 1 : 0 // splits a gap, shortens it, or fills it
+            guard used + cost <= limit else { return }
+            kept[j] = true
+            used += cost
+        }
+        for j in 0..<min(keptTop, n) { keep(j) }
+        for j in max(0, n - keptBottom)..<n { keep(j) }
+        for j in 0..<n {
+            if case .frame(let f) = lines[j], inApp(f) { keep(j) }
+        }
+        var top = 0, bottom = n - 1
+        while top <= bottom, used < limit {
+            for _ in 0..<2 where top <= bottom {
+                keep(top)
+                top += 1
+            }
+            if top <= bottom {
+                keep(bottom)
+                bottom -= 1
+            }
+        }
+        var out: [StackLine<Frame>] = []
+        var left = 0
+        for j in 0..<n {
+            if kept[j] {
+                if left > 0 { out.append(.omitted(left, note: nil)) }
+                left = 0
+                out.append(lines[j])
+            } else if case .omitted(let count, _) = lines[j] {
+                left += count
+            } else {
+                left += 1
+            }
+        }
+        if left > 0 { out.append(.omitted(left, note: nil)) }
+        return out
     }
 
     // MARK: Symbolication data

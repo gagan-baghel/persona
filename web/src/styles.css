@@ -1210,9 +1210,11 @@ a.path-link { text-decoration-color: transparent; }
 /* The dock and the rows above it (the first message's readiness cards, a live call's bar) follow the composer. */
 .composing { max-width: var(--chat-composer-max); }
 /* A module's stage over the whole conversation (a live call's avatar Full screen, ChatSlots `cover`): only the dock stays
-   over it, narrower, floating; what is under it is out of sight and out of reach. */
-[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) > :first-child > :not([data-chat-dock]) { visibility: hidden; }
-[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }
+   over it, narrower, floating; what is under it is out of sight and out of reach. `data-chat-covered` is set while the
+   cover holds anything (ui/chat-stage-cover.ts): a `:has()` on [data-chat-call] restyled the whole chat on every node
+   added inside it (#35633). */
+[data-chat-call][data-chat-covered] > :first-child > :not([data-chat-dock]) { visibility: hidden; }
+[data-chat-call][data-chat-covered] [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }
 /* The dock shares its height with the composer, card controls and choices. Leave room for them first. */
 [data-chat-dock] [data-question-body] {
   --question-body-limit: clamp(3lh, calc(var(--dock-max) - 22rem), 220px);

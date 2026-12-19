@@ -62,7 +62,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteCode(w, http.StatusBadRequest, assistantwire.TaskPageErrorCode(err), err)
 		return
 	}
-	ctx, role := r.Context(), r.Header.Get(RoleHeader)
+	ctx, role := assistantwire.WithOwnerRows(r.Context(), page.OwnerRows()), r.Header.Get(RoleHeader)
 	ext := role == roleExtension
 	var partial bool
 	build := func(ctx context.Context) (routes.ListSnapshot, error) {
@@ -104,7 +104,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 		if _, scoped := ctx.Value(extensionReaderKey{}).(extensionGrant); !scoped {
 			ctx = todolist.WithRunDeadline(ctx)
 		}
-		snapshot, err = s.todoListResponses.tasks.Read(ctx, s.todoListSource(ctx), "", build)
+		snapshot, err = s.todoListResponses.tasks.Read(ctx, s.todoListSource(ctx), page.CacheKey(), build)
 	}
 	if err != nil {
 		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)

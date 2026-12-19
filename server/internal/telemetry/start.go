@@ -55,11 +55,20 @@ type Run struct {
 	hidden   map[string]bool // every name the egress hid in this run: never fewer, records still queued may carry one
 	logTee   *errreport.Tee  // the package-level log while Start observes it, nil while not
 
-	tracer trace.Tracer   // nil: traces off
-	logger otellog.Logger // nil: logs off
-	inst   *instruments   // nil: metrics off
+	tracer trace.Tracer           // nil: traces off
+	ratio  float64                // the share of traces the sampler keeps of those it starts (settings.rootRatio)
+	spans  sdktrace.SpanProcessor // the batch spans leave in: the program's own and the web app's (web.go)
+	webRes *resource.Resource     // the web app's spans' (web.go), nil while traces are off
+	logger otellog.Logger         // nil: logs off
+	inst   *instruments           // nil: metrics off
 	stops  []func(context.Context) error
 	sends  sends // the hub's sends in flight, as spans (sends.go)
+	// requests: each device's traced requests this minute (requests.go)
+	requests requestBudget
+	nodes    nodeResources // the resources the spans pulled from nodes leave under (nodespans.go)
+
+	// relayOnly: a node's spans leave only through its manager (StartNode, relay.go), as it has no Collector of its own
+	relayOnly bool
 
 	errMu   sync.Mutex
 	errLast time.Time
@@ -113,29 +122,60 @@ func namesNow() []string {
 // call. logf says once what was started, never an endpoint or a header. While logs are sent, the package-level log
 // is observed too (log.Printf: a node logs mostly so), still writing where it wrote; Stop puts it back.
 func Start(program, version string, block map[string]string, names func() []string, logf func(string, ...any)) *Run {
+	return start(program, version, block, names, logf, false)
+}
+
+// StartNode is Start for a node ("persona-node"), whose spans may also leave through its manager (relay.go): its
+// tracer runs with no Collector of its own too, and only ever continues a sampled parent, as a node starts no trace of
+// its own. What else Start sends (metrics, logs) still needs the node's own Collector.
+func StartNode(version string, block map[string]string, logf func(string, ...any)) *Run {
+	return start(nodeProgram, version, block, nil, logf, true)
+}
+
+func start(program, version string, block map[string]string, names func() []string, logf func(string, ...any), node bool) *Run {
 	s := newSettings(block, os.Getenv)
-	if !s.configured() {
-		return nil
+	if !node {
+		configureTunnel(s) // the apps' Sentry SDK envelopes (envelope.go), whether or not OTLP is sent
 	}
-	if !s.protocol() {
+	direct := s.configured()
+	if direct && !s.protocol() {
 		logf("telemetry: off: only the http/protobuf OTLP protocol is sent; %s asks for another", envProtocol)
+		direct = false
+	}
+	if !direct && !node {
 		return nil
 	}
 	r := &Run{program: program, names: names, logf: logf}
-	r.res = r.resource(version, s)
+	id := make([]byte, 8)
+	_, _ = rand.Read(id) // crypto/rand.Read never fails
+	r.res = r.resource(program, version, hex.EncodeToString(id), s)
 	ctx := context.Background()
 	var on []string
-	if u := s.endpoint(traces); u != "" {
+	var next sdktrace.SpanExporter // the Collector's, nil while it takes none
+	if u := s.endpoint(traces); direct && u != "" {
 		exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(u), otlptracehttp.WithHeaders(s.headers(traces)),
 			otlptracehttp.WithTimeout(exportTimeout))
 		if r.started(traces, err) {
-			tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(spanExporter{next: exp, run: r}),
-				sdktrace.WithSampler(s.sampler()), sdktrace.WithResource(r.res))
-			otel.SetTracerProvider(tp)
-			r.tracer, r.stops, on = tp.Tracer(scopeName), append(r.stops, tp.Shutdown), append(on, traces.lower)
+			next, on = exp, append(on, traces.lower)
 		}
 	}
-	if u := s.endpoint(metrics); u != "" {
+	if next != nil || node {
+		sampler := s.sampler()
+		if node { // a node's spans go through its manager while it asks (relay.go), and only continue a sampled parent
+			r.relayOnly = next == nil
+			next = relayExporter{next: next, relay: nodeRelay}
+			sampler = sdktrace.ParentBased(sdktrace.NeverSample())
+		}
+		r.spans = sdktrace.NewBatchSpanProcessor(spanExporter{next: next, run: r})
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(r.spans), sdktrace.WithSampler(sampler),
+			sdktrace.WithResource(r.res))
+		otel.SetTracerProvider(tp)
+		r.tracer, r.stops = tp.Tracer(scopeName), append(r.stops, tp.Shutdown)
+		// the web app's spans leave under their own name, the same version (it is published with the programs) and
+		// no instance: they are no run of this program
+		r.ratio, r.webRes = s.rootRatio(), r.resource(webProgram, version, "", s)
+	}
+	if u := s.endpoint(metrics); direct && u != "" {
 		exp, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(u), otlpmetrichttp.WithHeaders(s.headers(metrics)),
 			otlpmetrichttp.WithTimeout(exportTimeout))
 		if r.started(metrics, err) {
@@ -145,7 +185,7 @@ func Start(program, version string, block map[string]string, names func() []stri
 			r.inst, r.stops, on = newInstruments(mp.Meter(scopeName)), append(r.stops, mp.Shutdown), append(on, metrics.lower)
 		}
 	}
-	if u := s.endpoint(logs); u != "" && r.logsResource() {
+	if u := s.endpoint(logs); direct && u != "" && r.logsResource() {
 		exp, err := otlploghttp.New(ctx, otlploghttp.WithEndpointURL(u), otlploghttp.WithHeaders(s.headers(logs)),
 			otlploghttp.WithTimeout(exportTimeout))
 		if r.started(logs, err) {
@@ -155,7 +195,7 @@ func Start(program, version string, block map[string]string, names func() []stri
 			r.logger, r.stops, on = lp.Logger(scopeName), append(r.stops, lp.Shutdown), append(on, logs.lower)
 		}
 	}
-	if len(on) == 0 {
+	if len(on) == 0 && !r.relayOnly {
 		return nil
 	}
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(r.exportFailed))
@@ -167,7 +207,12 @@ func Start(program, version string, block map[string]string, names func() []stri
 		r.logTee = &errreport.Tee{W: log.Writer()}
 		log.SetOutput(r.logTee)
 	}
-	logf("telemetry: sending %s to the OTLP Collector", strings.Join(on, ", "))
+	if len(on) > 0 {
+		logf("telemetry: sending %s to the OTLP Collector", strings.Join(on, ", "))
+	}
+	if node {
+		logf("telemetry: a node's spans go through its manager while it asks for them")
+	}
 	return r
 }
 
@@ -196,14 +241,13 @@ func (r *Run) Stop() {
 	}
 }
 
-// resource is what the program says of itself on everything it sends, and nothing else: no detector runs.
-func (r *Run) resource(version string, s settings) *resource.Resource {
+// resource is what program says of itself on everything it sends, and nothing else: no detector runs. An empty
+// instance leaves none.
+func (r *Run) resource(program, version, instance string, s settings) *resource.Resource {
 	e := NewEgress(baseNames()...)
-	id := make([]byte, 8)
-	_, _ = rand.Read(id) // crypto/rand.Read never fails
 	var attrs []attribute.KeyValue
-	for _, kv := range [][2]string{{keyServiceName.name, r.program}, {keyServiceVersion.name, version},
-		{keyEnvironment.name, s.resource()[keyEnvironment.name]}, {keyInstance.name, hex.EncodeToString(id)}} {
+	for _, kv := range [][2]string{{keyServiceName.name, program}, {keyServiceVersion.name, version},
+		{keyEnvironment.name, s.resource()[keyEnvironment.name]}, {keyInstance.name, instance}} {
 		if e.String(kv[0], kv[1]) {
 			attrs = append(attrs, attribute.String(kv[0], kv[1]))
 		}

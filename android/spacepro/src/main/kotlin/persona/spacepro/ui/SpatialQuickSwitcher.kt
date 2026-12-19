@@ -140,9 +140,9 @@ object SpatialQuickSwitcherModel {
                 subtitle = subtitle,
                 target = QuickSwitchTarget.AgentSession(session, machineName),
                 badgeCount = actionable[session.key] ?: 0,
-                priority = when (session.foldedState) {
-                    AgentState.NeedsYou -> 1
-                    AgentState.Working -> 2
+                priority = when {
+                    state.isSessionNeedsYou(session) -> 1
+                    session.foldedState == AgentState.Working -> 2
                     else -> 4
                 },
             )
@@ -328,13 +328,14 @@ fun SpatialQuickSwitcherOverlay(
     val palette = LocalSpatialPalette.current
     val confirmHaptic = rememberSpatialConfirmHaptic()
     val playSound = rememberSpatialAudioFeedback()
-    var query by remember { mutableStateOf("") }
-    var highlightedIndex by remember { mutableIntStateOf(0) }
-    var remoteHits by remember { mutableStateOf<List<AssistantSearchResult>>(emptyList()) }
-    var remoteHitsQuery by remember { mutableStateOf("") }
+    val switcherHubGen = state.machineTelemetry.hubGeneration
+    var query by remember(switcherHubGen) { mutableStateOf("") }
+    var highlightedIndex by remember(switcherHubGen) { mutableIntStateOf(0) }
+    var remoteHits by remember(switcherHubGen) { mutableStateOf<List<AssistantSearchResult>>(emptyList()) }
+    var remoteHitsQuery by remember(switcherHubGen) { mutableStateOf("") }
     val queryFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(query, onSearchChats) {
+    LaunchedEffect(switcherHubGen, query, onSearchChats) {
         val searchFn = onSearchChats
         val trimmed = query.trim()
         remoteHits = emptyList()
@@ -627,7 +628,7 @@ private fun QuickSwitchRow(
             .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
             .background(if (selected) palette.selectedSurface else palette.readingInset)
             .spatialControlFocus()
-            .spatialHoverEffect()
+            .then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
             .clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { quickSwitchResult(entry, kind, selected) }
             .padding(horizontal = 16.dp, vertical = 12.dp),

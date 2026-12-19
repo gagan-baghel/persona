@@ -3,12 +3,12 @@ package node
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
@@ -22,22 +22,15 @@ import (
 // session state so restarts do not keep spawning Antigravity ACP workers until row.UpdatedAt advances or context
 // tokens drop below the threshold.
 const (
-	agyIdleRetryCooldown    = 5 * time.Minute
-	agyIdleRetryCooldownMax = 4 * time.Hour
+	agyIdleRetryCooldown    = agy.RetryCooldown
+	agyIdleRetryCooldownMax = agy.RetryCooldownMax
 
 	// The reaper sweeps once a minute. Allow an extra sweep while the last turn is still recent.
-	agyWarmCompactGrace  = time.Minute
-	agyWarmCompactMaxAge = 3 * time.Minute
+	agyWarmCompactGrace  = agy.WarmCompactGrace
+	agyWarmCompactMaxAge = agy.WarmCompactMaxAge
 )
 
-// agyIdleRetryDelay is the wait after failures failed attempts in a row.
-func agyIdleRetryDelay(failures int) time.Duration {
-	d := agyIdleRetryCooldown
-	for i := 1; i < failures && d < agyIdleRetryCooldownMax; i++ {
-		d *= 2
-	}
-	return min(d, agyIdleRetryCooldownMax)
-}
+func agyIdleRetryDelay(failures int) time.Duration { return agy.RetryDelay(failures) }
 
 // agyIdleCompactMaxConcurrent bounds how many automatic idle compactions can run concurrently across a node
 // so a cold start or periodic sweep does not spawn an unbounded storm of Antigravity ACP workers at once.
@@ -108,50 +101,9 @@ type agyIdleAttempt struct {
 	previousWarm      bool
 }
 
-// isAgyIdleUnreadableError reports whether err indicates a permanently unreadable or missing Antigravity session
-// that will not succeed on blind retries (compatible with both plain error text and structured not_found errors).
-func isAgyIdleUnreadableError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		switch re.Code {
-		case "not_found", "conversation_deleted":
-			return true
-		}
-		if len(re.Data) > 0 {
-			var data struct {
-				Reason string `json:"reason"`
-			}
-			if json.Unmarshal(re.Data, &data) == nil {
-				switch data.Reason {
-				case "session_unreadable", proto.NotFoundNoTranscript, proto.NotFoundUnknownSession:
-					return true
-				}
-			}
-		}
-		if isAgyIdleUnreadableMessage(re.Message) {
-			return true
-		}
-	}
-	return isAgyIdleUnreadableMessage(err.Error())
-}
+func isAgyIdleUnreadableError(err error) bool { return agy.UnreadableError(err) }
 
-func isAgyIdleUnreadableMessage(msg string) bool {
-	lower := strings.ToLower(strings.TrimSpace(msg))
-	if lower == "" {
-		return false
-	}
-	return strings.Contains(lower, "failed to read session") ||
-		strings.Contains(lower, "session_unreadable") ||
-		strings.Contains(lower, "invalidsession") ||
-		strings.Contains(lower, "invalid session") ||
-		strings.Contains(lower, "antigravity conversation not found") ||
-		strings.Contains(lower, "antigravity session is closed") ||
-		strings.Contains(lower, "conversation not found") ||
-		strings.Contains(lower, "session not found")
-}
+func isAgyIdleUnreadableMessage(msg string) bool { return agy.UnreadableMessage(msg) }
 
 func (n *Node) persistedAgyIdleUncompactable(id string) (time.Time, bool) {
 	if n.state == nil || id == "" {
@@ -363,34 +315,7 @@ func (n *Node) isManagedAgySession(id string) bool {
 	return n.isKeptSession(id)
 }
 
-func agySessionRowSafeIdle(row proto.Session) bool {
-	if row.SessionID == "" || row.Archived || row.IsSubagent || row.Starting || row.StartError != "" {
-		return false
-	}
-	if row.Status != proto.StatusIdle && row.Status != proto.StatusDone {
-		return false
-	}
-	if row.State == proto.StateWorking || row.State == proto.StateNeedsYou {
-		return false
-	}
-	if row.PendingInteractions > 0 || len(row.Queued) > 0 {
-		return false
-	}
-	if row.BackgroundWorking || row.BackgroundWaiting || len(row.Background) > 0 || row.WokeByTask || row.Loop != nil {
-		return false
-	}
-	for _, sub := range row.Subagents {
-		if sub.Running {
-			return false
-		}
-	}
-	for _, wf := range row.Workflows {
-		if wf.Running {
-			return false
-		}
-	}
-	return true
-}
+func agySessionRowSafeIdle(row proto.Session) bool { return agy.RowSafeIdle(row) }
 
 func (n *Node) agySessionSafeIdle(h *runtimeConn, row proto.Session) bool {
 	return n.agySessionSafeIdleCheck(h, row, true)
@@ -1028,19 +953,7 @@ func (n *Node) runAgyIdleCompaction(ctx context.Context, h *runtimeConn, id stri
 }
 
 func isAgySkipPreInputCompactCommand(text string, images int) bool {
-	if images > 0 {
-		return false
-	}
-	fields := strings.Fields(strings.TrimSpace(text))
-	if len(fields) == 0 {
-		return true
-	}
-	switch strings.ToLower(fields[0]) {
-	case "/compact", "/clear", "/new", "/exit", "/quit", "/reset":
-		return true
-	default:
-		return false
-	}
+	return agy.SkipPreInputCommand(text, images)
 }
 
 // agyIdleCompactBeforeInput ensures a safe-idle Antigravity session over its idle thresholds—or an Assistant

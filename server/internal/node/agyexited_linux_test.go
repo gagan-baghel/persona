@@ -103,14 +103,14 @@ func TestAgyExternalBackgroundAfterCLIExit(t *testing.T) {
 	input := agyExitTestTranscript
 	transcript := agyTestFile(t, root, agyTestID, input)
 	meta, ok := n.agyTranscriptMeta(agyTestID)
-	if !ok || meta.Turn().FinalSeq() != 3 || len(meta.background.running) != 1 {
+	if !ok || meta.Turn().FinalSeq() != 3 || len(meta.background.Running()) != 1 {
 		t.Fatalf("expected completed turn with one unfinished task, got %+v", meta)
 	}
 
 	n.runtimes = newRuntimeRegistry()
 	h := n.runtimes.add(nil)
 	h.ready, h.hello.Runtime = true, agyRuntimeID
-	background, err := json.Marshal(meta.background.running)
+	background, err := json.Marshal(meta.background.Running())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -79,6 +79,9 @@ function sameCommittedItem(a: Item, b: Item): boolean {
     (a.image?.data ?? "") === (b.image?.data ?? "") &&
     a.fold?.through_seq === b.fold?.through_seq &&
     (a.fold?.through_id ?? "") === (b.fold?.through_id ?? "") &&
+    (a.fold?.scope ?? "") === (b.fold?.scope ?? "") &&
+    (a.fold?.rounds ?? 0) === (b.fold?.rounds ?? 0) &&
+    sameValue(a.fold?.categories ?? [], b.fold?.categories ?? []) &&
     a.fold?.items === b.fold?.items &&
     a.fold?.tools === b.fold?.tools &&
     a.fold?.thoughts === b.fold?.thoughts &&

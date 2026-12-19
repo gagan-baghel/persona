@@ -359,17 +359,17 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		u.mu.Unlock()
 		if risk == proto.HubUpgradeRiskHardBlock {
 			err := errUpgradePreflight
-			if result.bridge != nil {
-				err = installupgrade.BridgeMessage(*result.bridge)
-			} else if result.problem != "" {
-				err = i18n.Err("hub-selfupdate." + result.problem)
+			if result.Bridge() != nil {
+				err = installupgrade.BridgeMessage(*result.Bridge())
+			} else if result.Problem() != "" {
+				err = i18n.Err("hub-selfupdate." + result.Problem())
 			}
 			fail(err)
 			return false
 		}
 		// Only this live check can authorize the next switch. Repeat it after
 		// waiting for idle, a busy retry or a development backup.
-		cutover = result.plan
+		cutover = result.Plan()
 		return true
 	}
 	// Wait until nothing the restart would interrupt is going on (or the user said "Update now"). If the edge's

@@ -146,7 +146,7 @@ function CategoryPage({
         />
       );
     case "agents":
-      return <AgentsPage section={agentSection} />;
+      return <AgentsPage section={agentSection} manager={linkedManager} />;
     case "repositories":
       return <RepositoriesPage manager={linkedManager} />;
     case "skills":

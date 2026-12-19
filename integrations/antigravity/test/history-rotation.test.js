@@ -257,6 +257,119 @@ test('whole-second shifted CLI timestamps on a branched session hand off with ze
   assert.ok(rewrittenReply && rewrittenReply.id !== liveReply.id)
 })
 
+// A live tool turn (#35542): the companion names each live call live_call_<turn>_<n>, the export call_<line>_<n>.
+const toolStep = (index, createdAt, calls, extra = {}) => ({ ...replyStep(index, '', createdAt), tool_calls: calls, ...extra })
+const resultStep = (index, text, createdAt) => ({ step_index: index, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: text, created_at: createdAt })
+const viewFile = (path) => ({ name: 'view_file', args: { AbsolutePath: path } })
+const wholeSecondLater = (iso) => new Date((Math.floor(Date.parse(iso) / 1000) + 1) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+const seedSteps = [userStep(0, 'Seed', '2026-01-01T00:00:00Z'), replyStep(1, 'Seed reply', '2026-01-01T00:00:01Z')]
+
+async function liveToolTurn(t, updates) {
+  const f = await fixture(t)
+  writeTranscript(f.directory, seedSteps)
+  await f.node.peer.call('session.items', { session_id: SESSION })
+  await f.node.peer.call('session.send', { session_id: SESSION, text: 'Check the files', client_msg_id: 'msg-tools' })
+  await until('prompt started', () => f.calls().some((call) => call.method === 'session/prompt'))
+  for (const value of updates) f.update(value)
+  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Files checked' } })
+  f.update({ end: true })
+  const live = await until('live tool turn visible', async () => {
+    const page = await f.node.peer.call('session.items', { session_id: SESSION })
+    return page.items.some((item) => item.text === 'Files checked') && page.items.filter((item) => item.kind === 'tool_result').length === updates.filter((value) => value.status === 'completed').length ? page : null
+  })
+  // Whole-second export timestamps of each live step, keyed by the live item's sequence number.
+  const at = (seq) => wholeSecondLater(live.items.find((item) => item.seq === seq).ts)
+  const first = live.items.find((item) => item.text === 'Check the files').seq
+  return { ...f, live, at, first, batchCount: f.node.all('session.items').length, seedRotations: f.rotations().length }
+}
+
+test('an aligned live tool turn hands off with zero rotations and keeps each result with its call', async (t) => {
+  const f = await liveToolTurn(t, [
+    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Plan the check' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
+  ])
+  const { live, at, first } = f
+  const liveUse = live.items.find((item) => item.kind === 'tool_use')
+  const liveResult = live.items.find((item) => item.kind === 'tool_result')
+  assert.match(liveUse.tool_use_id, /^live_call_/)
+  assert.equal(liveResult.tool_use_id, liveUse.tool_use_id)
+
+  writeTranscript(f.directory, [
+    ...seedSteps,
+    userStep(first - 1, 'Check the files', at(first)),
+    { ...replyStep(first, '', at(first + 1)), thinking: 'Plan the check' },
+    toolStep(first + 1, at(first + 2), [viewFile('/tmp/a')]),
+    resultStep(first + 2, 'contents of a', at(first + 3)),
+    replyStep(first + 3, 'Files checked', at(first + 4)),
+  ])
+  await until('tool turn handed off under the same history', () => f.node.all('session.items').slice(f.batchCount)
+    .find((batch) => batch.history === live.history && batch.update === true && batch.items?.some((item) => item.id === liveResult.id)))
+  const settled = await f.node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(settled.history, live.history)
+  const use = settled.items.find((item) => item.id === liveUse.id)
+  const result = settled.items.find((item) => item.id === liveResult.id)
+  assert.equal(use?.kind, 'tool_use')
+  assert.equal(result?.text, 'contents of a')
+  assert.match(use.tool_use_id, /^call_/)
+  assert.equal(result.tool_use_id, use.tool_use_id)
+  assert.deepEqual(f.rotations().slice(f.seedRotations), [])
+})
+
+test('a model response the export keeps in one step still rotates and names both kinds', async (t) => {
+  const f = await liveToolTurn(t, [
+    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Plan the check' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
+  ])
+  const { live, at, first } = f
+  // The live projection showed the thought and the call as two steps; the export keeps them in one, so every later
+  // item moves to another slot and the history token has to change.
+  writeTranscript(f.directory, [
+    ...seedSteps,
+    userStep(first - 1, 'Check the files', at(first)),
+    toolStep(first, at(first + 1), [viewFile('/tmp/a')], { thinking: 'Plan the check' }),
+    resultStep(first + 1, 'contents of a', at(first + 3)),
+    replyStep(first + 2, 'Files checked', at(first + 4)),
+  ])
+  const page = await until('merged step rotates history', async () => {
+    const candidate = await f.node.peer.call('session.items', { session_id: SESSION })
+    return candidate.history !== live.history && candidate.committed_to_seq === undefined ? candidate : null
+  })
+  assert.equal(page.items.filter((item) => item.kind === 'tool_use').length, 1)
+  const lines = f.rotations().slice(f.seedRotations)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], new RegExp(`reason=projected-handoff-divergence field=kind kinds=tool_use/tool_result item=${first + 2}@`))
+})
+
+test('a result the export pairs with another call still rotates', async (t) => {
+  const f = await liveToolTurn(t, [
+    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' },
+  ])
+  const { live, at, first } = f
+  // Same steps and texts, but the export pairs each result with the call right before it by step index, so the
+  // result of /tmp/a lands on the /tmp/b call: the same live id would have to name two exported calls.
+  writeTranscript(f.directory, [
+    ...seedSteps,
+    userStep(first - 1, 'Check the files', at(first)),
+    toolStep(first, at(first + 1), [viewFile('/tmp/a')]),
+    toolStep(first + 1, at(first + 2), [viewFile('/tmp/b')]),
+    resultStep(first + 2, 'contents of a', at(first + 3)),
+    resultStep(first + 3, 'contents of b', at(first + 4)),
+    replyStep(first + 4, 'Files checked', at(first + 5)),
+  ])
+  await until('re-paired result rotates history', async () => {
+    const candidate = await f.node.peer.call('session.items', { session_id: SESSION })
+    return candidate.history !== live.history && candidate.committed_to_seq === undefined ? candidate : null
+  })
+  const lines = f.rotations().slice(f.seedRotations)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], new RegExp(`reason=projected-handoff-divergence field=tool_use_id item=${first + 3}@`))
+})
+
 test('checkpoint-served pages and session.item preserve adopted handoff IDs from disk slice and cached baseSteps', async (t) => {
   const { clearPagingBrain, getCheckpointIndex, hasCachedItems, hasCachedTranscript, readTranscriptAsync, releaseColdTranscriptCaches } = await import('../lib/map.js')
   const f = await fixture(t)

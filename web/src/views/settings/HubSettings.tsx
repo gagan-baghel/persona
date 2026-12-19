@@ -558,7 +558,7 @@ function HubUpdates() {
                 {releaseTime && <time dateTime={released} className="text-submeta text-ink-3">{t("settings-hubsettings.released", { time: releaseTime })}</time>}
               </div>
             )}
-            {candidate?.notes && <p className="text-label leading-relaxed break-words text-ink-2">{candidate.notes}</p>}
+            {candidate?.notes && <p className="text-label leading-relaxed whitespace-pre-line break-words text-ink-2">{candidate.notes}</p>}
             {warning && (
               <p className="flex items-start gap-1.5 text-label leading-snug text-orange">
                 <Icon name="info" size={13} className="mt-px shrink-0" />

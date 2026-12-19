@@ -20,14 +20,20 @@ func SourceGone(done, failedStart bool) bool { return done && !failedStart }
 // EpisodeFromMarkerKey extracts the canonical episode key (the health@<episode>
 // segment) from a full MarkerKey. The durable marker key already names the episode,
 // so it is the single source of truth at delivery time and needs no payload copy.
-// It returns "" for terminal keys and legacy markers without an episode segment.
+// The episode is an RFC3339Nano timestamp whose time fields contain colons, so the
+// key must be read as "health@<timestamp>" up to the trailing ":source:<id>" rather
+// than split on ":". It returns "" for terminal keys and legacy markers without an
+// episode segment.
 func EpisodeFromMarkerKey(markerKey string) string {
-	for _, segment := range strings.Split(markerKey, ":") {
-		if strings.HasPrefix(segment, EpisodePrefix) {
-			return segment
-		}
+	start := strings.Index(markerKey, EpisodePrefix)
+	if start < 0 {
+		return ""
 	}
-	return ""
+	episode := markerKey[start:]
+	if end := strings.Index(episode, ":source:"); end >= 0 {
+		episode = episode[:end]
+	}
+	return episode
 }
 
 // HealthDelivery revalidates a persisted health wake against the target's live

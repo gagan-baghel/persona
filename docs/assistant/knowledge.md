@@ -1743,6 +1743,34 @@ Extensions declaring `events` subscriptions to `kb.changed`, `kb.forgotten` and 
 `{kind,id,what}` (`what`: `metadata`, `summary`, `messages`, `log`) or `{source}`. Manual and background writes share the notification path;
 forgotten is sent only after source files and index deletion succeed. Notifications are best-effort, not a durable change log; disconnects or congestion can lose them, so extensions should list/get again at startup to reconcile state.
 
+### Discussion anchors
+
+A discussion anchor is the bounded working context of one space conversation: its title and goal, up to five bound
+projects, eight knowledge relations, six provenance-backed boundaries and five open questions. Anchors are stored in
+PostgreSQL (`assistant_space_anchors`), at most eight cards per space, with a partial unique index enforcing one active
+card. `PUT` uses `base_revision` for compare-and-swap (`0` creates), activation atomically deactivates the previous card,
+and a stale revision is a conflict. The management routes are `GET`, `PUT` and `DELETE` under
+`/api/v1/assistant/tracks/{slug}/anchors`; they require the user's full credential, return 404 for unknown or archived
+spaces, and are deliberately absent from extension space scopes.
+
+Only a resolved, non-archived space conversation with an effective context mode other than `none` receives the
+independent `<discussion-anchor>` section, after its short space context. Main conversations, unresolved or ambiguous
+spaces, other spaces and unknown tracks receive nothing. The read renderer has its own 2048-byte cap, escapes every
+dynamic field with `prompts.ContextBody` and neutralizes every remaining `<`, and degrades in a fixed order: relation
+display names and evidence, then relations, then the oldest open questions. Boundaries are never shortened; if they
+and the other required fields cannot fit, the whole card is omitted and one actionable repair notice is emitted. A
+malformed or oversized stored row is never copied into context.
+
+When a project-bound space has no active card, the assistant derives an ephemeral card instead of storing one. Its goal
+and pinned fact come from the first bound project, its projects are the first five bindings, and its relations are the
+visible edges whose endpoints are bound projects or their key people, ordered by `owns`, `decides_for`,
+`depends_on`, `consumes_from` and then deterministic references. Project-memory decisions are included only for
+`owner` and `accepted` verification (never `agent_reported`), and only when the record's todo belongs to the current
+space or is unscoped while no deny-main-read condition applies. A project shared with another deny-main-read space
+contributes neither pinned facts nor decisions to a non-sensitive space; missing registry information fails closed.
+Derived `open` questions are always empty. An active card wins, except that an empty relation list may be supplemented
+with the same visible derived relations.
+
 ## App API
 
 Since 2026-11-04 the hub forwards these APIs unchanged to the manager (`assistantwire.Routes`, `assistant/knowledge/kb_routes.go`), preserving paths and fields; disconnected managers return `503 assistant_offline`,

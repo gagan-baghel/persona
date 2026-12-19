@@ -22,7 +22,6 @@ func (s *Service) trackRoutes() {
 	trackapi.New(&trackAPIHost{s}).Routes()
 	s.trackSpaceMDRoutes()      // track_space_md.go
 	s.trackConversationRoutes() // track_conversations.go
-	s.trackMessageRoutes()      // track_messages.go
 }
 
 // trackTitleMax bounds a track's title, in characters (space_context.go reads it).

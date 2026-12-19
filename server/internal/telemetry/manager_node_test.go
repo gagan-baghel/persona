@@ -147,6 +147,46 @@ func TestExtensionCalls(t *testing.T) {
 	}
 }
 
+// Each pull of a node's spans counts by what it got (persona.relay.outcome); a value that is not one of its four is
+// not recorded.
+func TestRelayPulls(t *testing.T) {
+	quietEnv(t)
+	rc, url := newReceiver(t)
+	r := Start("persona-manager", "v1", map[string]string{envEndpoint: url}, nil, t.Logf)
+	for _, o := range []string{"ok", "ok", "empty", "refused", "error", "nothing"} {
+		RelayPull(o)
+	}
+	r.Stop()
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	got := map[string]int64{}
+	for _, body := range rc.bodies["/v1/metrics"] {
+		var req colmetrics.ExportMetricsServiceRequest
+		if err := proto.Unmarshal(body, &req); err != nil {
+			t.Fatal(err)
+		}
+		for _, rm := range req.ResourceMetrics {
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.Name != metricRelayPulls.name {
+						continue
+					}
+					for _, p := range m.GetSum().GetDataPoints() {
+						for _, kv := range p.GetAttributes() {
+							if kv.GetKey() == keyRelayOutcome.name {
+								got[kv.GetValue().GetStringValue()] += p.GetAsInt()
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if want := map[string]int64{"ok": 2, "empty": 1, "refused": 1, "error": 1}; !maps.Equal(got, want) {
+		t.Errorf("pulls by outcome %v, want %v", got, want)
+	}
+}
+
 // The methods a caller chooses (the paths an extension relays) leave apart only up to extensionMostMethods per
 // extension in a run; the rest are counted, as extensionOther, so trying paths does not grow the series without bound.
 func TestExtensionMethodsAreBounded(t *testing.T) {

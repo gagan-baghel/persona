@@ -2,6 +2,7 @@ package persona.spacepro.state
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -51,14 +52,86 @@ internal class SpatialParityCoordinator(
     private val activeHubUrlLocked: () -> String?,
     private val isCurrentHubGen: (Long) -> Boolean,
     private val isCurrentLiveConnection: (Long, OkHttpHubConnection) -> Boolean,
-    private val onSelectAssistantSession: (SessionKey) -> Unit,
+    private val onSelectAssistantSession: (SessionKey, Long?, SessionKey?) -> Unit,
+    private val onInvalidateMetricsHistoryLocked: () -> Unit = {},
+    private val onNextTelemetryOrderSeqLocked: () -> Long = { 0L },
+    private val onCanApplyGlobalMetricsUnsupportedLocked: (dashboardOrderSeq: Long) -> Boolean = { true },
+    private val onDeferGlobalMetricsUnsupportedLocked: (dashboardOrderSeq: Long) -> Unit = {},
+    private val onCanApplyDashboardHourForMachineLocked: (machineId: String, dashboardOrderSeq: Long) -> Boolean = { _, _ -> true },
+    private val onCanApplyDashboardSampleForMachineLocked: (machineId: String, dashboardOrderSeq: Long) -> Boolean = { _, _ -> true },
+    private val onCanApplyDashboardUsageForMachineLocked: (machineId: String, dashboardOrderSeq: Long) -> Boolean = { _, _ -> true },
+    private val onCanOmitMachineInDashboardLocked: (machineId: String, dashboardOrderSeq: Long) -> Boolean = { _, _ -> true },
+    private val onHasNewerInFlightHourHistoryForMachineLocked: (machineId: String, dashboardOrderSeq: Long) -> Boolean = { _, _ -> false },
+    private val onDashboardMetricsAppliedLocked: (
+        presentMachineIds: Set<String>,
+        authoritativeHourIds: Set<String>,
+        authoritativeSampleIds: Set<String>,
+        authoritativeUsageIds: Set<String>,
+        dashboardOrderSeq: Long,
+        invalidateOmitted: Boolean,
+        deferredEmptyHourClearIds: Set<String>,
+        nonEmptyHourUpdatedIds: Set<String>,
+        omittedKnownIds: Set<String>,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
 ) {
     private var paritySyncJob: Job? = null
+    private var metricsCacheHubGen: Long = -1L
+    private var metricsCache: HttpMachineMetricsApi.Cache = HttpMachineMetricsApi.Cache()
+    /**
+     * Bounded per-machine ring of decoded `MachineMetrics` object identities observed from [metricsCache]
+     * in this hub generation. Recorded immediately when `dashboard()` returns (even if the parity coroutine
+     * is later cancelled while awaiting unrelated requests) so cached 503 repeats can never look authoritative.
+     */
+    private val seenDashboardInstancesByMachine = HashMap<String, ArrayDeque<persona.core.contracts.MachineMetrics>>()
+
+    private fun metricsCacheForHubLocked(hubGen: Long): HttpMachineMetricsApi.Cache {
+        if (metricsCacheHubGen != hubGen) {
+            metricsCacheHubGen = hubGen
+            metricsCache = HttpMachineMetricsApi.Cache()
+            seenDashboardInstancesByMachine.clear()
+        }
+        return metricsCache
+    }
+
+    /** Resets the HTTP metrics fallback cache (preserving observed-instance identity tracking across in-flight calls). Caller MUST hold [hubStorageLock]. */
+    internal fun resetMetricsHttpCacheLocked() {
+        metricsCache = HttpMachineMetricsApi.Cache()
+    }
+
+    /** Records decoded dashboard instances immediately under [hubStorageLock] and returns newly decoded machine IDs. */
+    internal fun classifyAndRecordDashboardFetchLocked(
+        hubGen: Long,
+        fullMetrics: Map<String, persona.core.contracts.MachineMetrics>,
+    ): Set<String> {
+        metricsCacheForHubLocked(hubGen)
+        val freshlyDecoded = HashSet<String>(fullMetrics.size)
+        fullMetrics.forEach { (id, incoming) ->
+            val ring = seenDashboardInstancesByMachine.getOrPut(id) { ArrayDeque() }
+            val alreadySeen = ring.any { it === incoming }
+            if (!alreadySeen) {
+                freshlyDecoded.add(id)
+                ring.addLast(incoming)
+                while (ring.size > MAX_SEEN_CACHE_INSTANCES_PER_MACHINE) ring.removeFirst()
+            }
+        }
+        return freshlyDecoded
+    }
+
+    private data class DashboardFetchOutcome(
+        val machines: Map<String, persona.core.contracts.MachineMetrics>,
+        val freshlyDecodedIds: Set<String>,
+    )
+
+    private var paritySyncSeq: Long = 0L
+    /** Non-null from lock reservation until coroutine completion so concurrent automatic refreshes coalesce atomically. */
+    private var paritySyncInFlightSeq: Long? = null
     private val inboxThreadJobs = mutableMapOf<String, Job>()
     private val inboxThreadSeq = mutableMapOf<String, Long>()
 
     /** Cancels any in-flight parity refresh and inbox thread loads; caller MUST hold [hubStorageLock]. */
     fun clearLocked() {
+        paritySyncSeq += 1L
+        paritySyncInFlightSeq = null
         paritySyncJob?.cancel()
         paritySyncJob = null
         inboxThreadJobs.values.forEach { it.cancel() }
@@ -67,7 +140,7 @@ internal class SpatialParityCoordinator(
     }
 
     /** Refreshes Hub parity snapshot (Inbox, To-dos, Machine loads, Usage, Extensions) for native workbenches. */
-    fun refreshHubParity() {
+    fun refreshHubParity(coalesceIfActive: Boolean = false) {
         val hubGen: Long
         val connection: OkHttpHubConnection?
         val demo: DemoHub?
@@ -79,7 +152,7 @@ internal class SpatialParityCoordinator(
             childScope = activeScopeLocked() ?: defaultScope
         }
         if (connection != null) {
-            refreshHubParityFor(hubGen, connection, childScope)
+            refreshHubParityFor(hubGen, connection, childScope, coalesceIfActive = coalesceIfActive)
             return
         }
         if (demo != null) {
@@ -102,25 +175,37 @@ internal class SpatialParityCoordinator(
         hubGen: Long,
         connection: OkHttpHubConnection,
         childScope: CoroutineScope,
+        coalesceIfActive: Boolean = false,
     ) {
+        val seq: Long
         val inbox: InboxAssistantTransport?
         val tasks: TasksApi?
         val extMgmt: HttpExtensionManagement?
         val token: String?
         val baseUrl: String?
+        val hubMetricsCache: HttpMachineMetricsApi.Cache
+        val dashboardOrderSeq: Long
         synchronized(hubStorageLock) {
             if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return
+            if (coalesceIfActive && (paritySyncInFlightSeq != null || paritySyncJob?.isActive == true)) return
+            paritySyncSeq += 1L
+            seq = paritySyncSeq
+            paritySyncInFlightSeq = seq
             paritySyncJob?.cancel()
+            paritySyncJob = null
             inbox = activeInboxTransportLocked()
             tasks = activeTasksApiLocked()
             extMgmt = activeExtensionManagementLocked()
             token = activeTokenLocked()
             baseUrl = connection.route.value?.endpoint?.url ?: activeHubUrlLocked()
+            hubMetricsCache = metricsCacheForHubLocked(hubGen)
+            dashboardOrderSeq = onNextTelemetryOrderSeqLocked()
             state.update { it.copy(hubParity = it.hubParity.copy(loading = true)) }
         }
 
-        val job = childScope.launch(Dispatchers.IO) {
-            coroutineScope {
+        val job = childScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            try {
+                coroutineScope {
                 val inboxDeferred = async {
                     if (inbox == null) null
                     else runCatching { SpatialParityCodecs.parseInboxItems(inbox.inbox("0", InboxFolded.Include)) }.getOrNull()
@@ -160,16 +245,30 @@ internal class SpatialParityCoordinator(
                     if (extMgmt == null) null
                     else runCatching { extMgmt.subscriptionSummary() }.getOrNull()
                 }
-                val loadsDeferred = async {
+                val metricsDeferred = async {
                     if (token == null || baseUrl == null) null
-                    else runCatching {
-                        HttpMachineMetricsApi(
+                    else try {
+                        val dashboard = HttpMachineMetricsApi(
                             baseUrl = baseUrl,
                             token = token,
                             client = connection.http.client,
                             isCurrent = { isCurrentLiveConnection(hubGen, connection) },
-                        ).dashboard().machines.mapNotNull { m -> m.latest?.let { m.machineId to it } }.toMap()
-                    }.getOrNull()
+                            cache = hubMetricsCache,
+                        ).dashboard()
+                        val byMachine = dashboard.machines.associateBy { it.machineId }
+                        val freshlyDecodedIds = synchronized(hubStorageLock) {
+                            if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) {
+                                emptySet()
+                            } else {
+                                classifyAndRecordDashboardFetchLocked(hubGen, byMachine)
+                            }
+                        }
+                        Result.success(DashboardFetchOutcome(byMachine, freshlyDecodedIds))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        Result.failure<DashboardFetchOutcome>(err)
+                    }
                 }
 
                 val inboxItems = inboxDeferred.await()
@@ -177,35 +276,357 @@ internal class SpatialParityCoordinator(
                 val usage = usageDeferred.await()
                 val extensions = extensionsDeferred.await()
                 val subscriptions = subscriptionsDeferred.await()
-                val loads = loadsDeferred.await()
+                val metricsResult = metricsDeferred.await()
+                val metricsOutcome = metricsResult?.getOrNull()
+                val fullMetrics = metricsOutcome?.machines
+                val freshlyDecodedIds = metricsOutcome?.freshlyDecodedIds
+                val metricsUnsupported = metricsResult?.exceptionOrNull() is persona.core.contracts.api.MetricsUnavailable
 
                 synchronized(hubStorageLock) {
-                    if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return@coroutineScope
-                    state.update { current ->
-                        val prev = current.hubParity
-                        current.copy(
-                            hubParity = HubParitySnapshot(
-                                inboxItems = inboxItems ?: prev.inboxItems,
-                                todos = todos ?: prev.todos,
-                                directions = prev.directions,
-                                tokenUsage = usage ?: prev.tokenUsage,
-                                extensions = extensions ?: prev.extensions,
-                                subscriptions = subscriptions ?: prev.subscriptions,
-                                machineLoads = loads ?: prev.machineLoads,
-                                loading = false,
-                            ),
-                        )
+                    if (currentGenLocked() != hubGen ||
+                        activeLiveConnectionLocked() !== connection ||
+                        paritySyncSeq != seq
+                    ) return@coroutineScope
+                    applyParityResultLocked(
+                        hubGen = hubGen,
+                        dashboardOrderSeq = dashboardOrderSeq,
+                        inboxItems = inboxItems,
+                        todos = todos,
+                        usage = usage,
+                        extensions = extensions,
+                        subscriptions = subscriptions,
+                        fullMetrics = fullMetrics,
+                        freshlyDecodedIds = freshlyDecodedIds,
+                        metricsUnsupported = metricsUnsupported,
+                    )
+                }
+                }
+            } finally {
+                synchronized(hubStorageLock) {
+                    if (paritySyncInFlightSeq == seq) {
+                        paritySyncInFlightSeq = null
+                    }
+                    if (paritySyncSeq == seq) {
+                        paritySyncJob = null
                     }
                 }
             }
         }
-        synchronized(hubStorageLock) {
-            if (currentGenLocked() == hubGen && activeLiveConnectionLocked() === connection) {
+        val shouldStart = synchronized(hubStorageLock) {
+            if (currentGenLocked() == hubGen &&
+                activeLiveConnectionLocked() === connection &&
+                paritySyncSeq == seq
+            ) {
                 paritySyncJob = job
+                true
             } else {
+                if (paritySyncInFlightSeq == seq) {
+                    paritySyncInFlightSeq = null
+                }
                 job.cancel()
+                false
             }
         }
+        if (shouldStart) {
+            job.start()
+        }
+    }
+
+    /** Applies a parity/dashboard result under [hubStorageLock] with cache-repeat and cross-request order fencing. */
+    internal fun applyParityResultLocked(
+        hubGen: Long,
+        dashboardOrderSeq: Long,
+        inboxItems: List<InboxItemSummary>? = null,
+        todos: List<Todo>? = null,
+        usage: TokenUsageSummary? = null,
+        extensions: List<persona.core.contracts.api.HubExtension>? = null,
+        subscriptions: List<persona.core.contracts.api.SubscriptionSummaryLine>? = null,
+        fullMetrics: Map<String, persona.core.contracts.MachineMetrics>? = null,
+        freshlyDecodedIds: Set<String>? = null,
+        metricsUnsupported: Boolean = false,
+    ) {
+        metricsCacheForHubLocked(hubGen)
+        val applyGlobalUnsupported = metricsUnsupported && onCanApplyGlobalMetricsUnsupportedLocked(dashboardOrderSeq)
+        val decodedIds = if (!metricsUnsupported && fullMetrics != null) {
+            freshlyDecodedIds ?: classifyAndRecordDashboardFetchLocked(hubGen, fullMetrics)
+        } else {
+            emptySet()
+        }
+        // If any returned machine instance came from HttpMachineMetricsApi.Cache (manager 503 fallback),
+        // the dashboard payload is partial and MUST NOT authorize removing omitted machines.
+        val membershipAuthoritative = !metricsUnsupported && fullMetrics != null &&
+            (fullMetrics.isEmpty() || decodedIds.size == fullMetrics.size)
+        val authoritativeHourIds = if (!metricsUnsupported && fullMetrics != null) {
+            decodedIds.filterTo(HashSet()) { id ->
+                onCanApplyDashboardHourForMachineLocked(id, dashboardOrderSeq)
+            }
+        } else {
+            emptySet()
+        }
+        val authoritativeSampleIds = if (!metricsUnsupported && fullMetrics != null) {
+            decodedIds.filterTo(HashSet()) { id ->
+                onCanApplyDashboardSampleForMachineLocked(id, dashboardOrderSeq)
+            }
+        } else {
+            emptySet()
+        }
+        val authoritativeUsageIds = if (!metricsUnsupported && fullMetrics != null) {
+            decodedIds.filterTo(HashSet()) { id ->
+                onCanApplyDashboardUsageForMachineLocked(id, dashboardOrderSeq)
+            }
+        } else {
+            emptySet()
+        }
+        if (applyGlobalUnsupported) {
+            resetMetricsHttpCacheLocked()
+            onInvalidateMetricsHistoryLocked()
+        } else if (metricsUnsupported) {
+            onDeferGlobalMetricsUnsupportedLocked(dashboardOrderSeq)
+        } else if (fullMetrics != null) {
+            val prevMetrics = state.value.hubParity.machineMetrics
+            val deferredEmptyHourClearIds = authoritativeHourIds.filterTo(HashSet()) { id ->
+                fullMetrics[id]?.points.isNullOrEmpty() &&
+                    onHasNewerInFlightHourHistoryForMachineLocked(id, dashboardOrderSeq)
+            }
+            val nonEmptyHourUpdatedIds = decodedIds.filterTo(HashSet()) { id ->
+                val incomingPts = fullMetrics[id]?.points.orEmpty()
+                incomingPts.isNotEmpty() && (
+                    id in authoritativeHourIds ||
+                        SpatialMachineTelemetryModel.hasStrictlyFresherPoints(
+                            prevMetrics[id]?.points.orEmpty(),
+                            incomingPts,
+                        )
+                    )
+            }
+            val omittedKnownIds = if (membershipAuthoritative) {
+                buildSet {
+                    addAll(prevMetrics.keys)
+                    addAll(state.value.hubParity.machineLoads.keys)
+                    addAll(state.value.machineTelemetry.historyByMachine.keys)
+                }.filterTo(HashSet()) { it !in fullMetrics }
+            } else {
+                emptySet()
+            }
+            onDashboardMetricsAppliedLocked(
+                decodedIds,
+                authoritativeHourIds,
+                authoritativeSampleIds,
+                authoritativeUsageIds,
+                dashboardOrderSeq,
+                membershipAuthoritative,
+                deferredEmptyHourClearIds,
+                nonEmptyHourUpdatedIds,
+                omittedKnownIds,
+            )
+        }
+        state.update { current ->
+            val prev = current.hubParity
+            val mergedMetrics = when {
+                applyGlobalUnsupported -> emptyMap()
+                !metricsUnsupported && fullMetrics != null -> buildMap(fullMetrics.size) {
+                    fullMetrics.forEach { (id, incoming) ->
+                        val existing = prev.machineMetrics[id]
+                        val allowHour = id in authoritativeHourIds
+                        val allowSample = id in authoritativeSampleIds
+                        val allowUsage = id in authoritativeUsageIds
+                        val canClearHour = allowHour && !onHasNewerInFlightHourHistoryForMachineLocked(id, dashboardOrderSeq)
+                        val incomingLatest = incoming.latest
+                        val existingLatest = existing?.latest
+                        val timestampFresherSample = id in decodedIds &&
+                            incomingLatest != null &&
+                            existingLatest != null &&
+                            incomingLatest.t > existingLatest.t
+                        val timestampFresherHour = id in decodedIds &&
+                            SpatialMachineTelemetryModel.hasStrictlyFresherPoints(
+                                existing?.points.orEmpty(),
+                                incoming.points,
+                            )
+                        val baseMerged = when {
+                            canClearHour && allowSample -> SpatialMachineTelemetryModel.mergeFreshMetrics(
+                                existing = existing,
+                                incoming = incoming,
+                                incomingPointsAreHour = true,
+                                authoritativeDashboard = true,
+                            )
+                            allowHour && allowSample -> {
+                                // A newer 1h history load is still in flight: clear latest=null immediately when
+                                // authoritative so 6h/24h history without latest cannot trap obsolete loads, while
+                                // still guarding empty 1h points against premature clearing.
+                                val merged = SpatialMachineTelemetryModel.mergeFreshMetrics(
+                                    existing = existing,
+                                    incoming = incoming,
+                                    incomingPointsAreHour = true,
+                                    authoritativeDashboard = true,
+                                )
+                                val nextPoints = if (incoming.points.isEmpty()) {
+                                    existing?.points.orEmpty()
+                                } else {
+                                    merged.points
+                                }
+                                merged.copy(points = nextPoints)
+                            }
+                            allowHour && timestampFresherSample -> {
+                                val merged = SpatialMachineTelemetryModel.mergeFreshMetrics(
+                                    existing = existing,
+                                    incoming = incoming,
+                                    incomingPointsAreHour = true,
+                                    authoritativeDashboard = false,
+                                )
+                                val nextPoints = if (canClearHour && incoming.points.isEmpty()) emptyList() else merged.points
+                                merged.copy(points = nextPoints)
+                            }
+                            allowHour -> {
+                                // Newer telemetry already updated latest/loads; update only the 1h series.
+                                val base = existing ?: incoming.copy(latest = null, usage = null, points = emptyList())
+                                val nextPoints = when {
+                                    incoming.points.isNotEmpty() -> SpatialMachineTelemetryModel.mergeFreshPoints(base.points, incoming.points)
+                                    canClearHour -> emptyList()
+                                    else -> base.points
+                                }
+                                base.copy(points = nextPoints)
+                            }
+                            allowSample -> SpatialMachineTelemetryModel.mergeFreshMetrics(
+                                existing = existing,
+                                incoming = incoming,
+                                incomingPointsAreHour = timestampFresherHour,
+                                authoritativeDashboard = true,
+                            )
+                            timestampFresherSample -> SpatialMachineTelemetryModel.mergeFreshMetrics(
+                                existing = existing,
+                                incoming = incoming,
+                                incomingPointsAreHour = timestampFresherHour,
+                                authoritativeDashboard = false,
+                            )
+                            timestampFresherHour -> existing?.copy(
+                                // Only 1h sparkline points qualify as fresher: update points alone so an
+                                // authoritatively cleared latest=null sample is never resurrected.
+                                points = SpatialMachineTelemetryModel.mergeFreshPoints(existing.points, incoming.points),
+                            )
+                            else -> existing
+                        }
+                        val finalMerged = when {
+                            baseMerged == null -> if (allowUsage && incoming.usage != null) {
+                                incoming.copy(latest = null, points = emptyList())
+                            } else {
+                                null
+                            }
+                            allowUsage -> baseMerged.copy(usage = incoming.usage)
+                            else -> baseMerged.copy(usage = existing?.usage)
+                        }
+                        if (finalMerged != null) put(id, finalMerged)
+                    }
+                    prev.machineMetrics.forEach { (id, existing) ->
+                        val protectedByNewer = !membershipAuthoritative ||
+                            !onCanOmitMachineInDashboardLocked(id, dashboardOrderSeq)
+                        if (id !in fullMetrics && protectedByNewer) {
+                            put(id, existing)
+                        }
+                    }
+                }
+                else -> prev.machineMetrics
+            }
+            val mergedLoads = when {
+                applyGlobalUnsupported -> emptyMap()
+                !metricsUnsupported && fullMetrics != null -> buildMap(fullMetrics.size) {
+                    fullMetrics.forEach { (id, incoming) ->
+                        val existingLoad = prev.machineLoads[id]
+                        val freshLoad = incoming.latest
+                        val timestampFresherLoad = id in decodedIds &&
+                            freshLoad != null &&
+                            existingLoad != null &&
+                            freshLoad.t > existingLoad.t
+                        when {
+                            id in authoritativeSampleIds && freshLoad != null ->
+                                put(id, SpatialMachineTelemetryModel.mergeFreshLoad(existingLoad, freshLoad))
+                            id in authoritativeSampleIds -> Unit
+                            timestampFresherLoad -> put(id, freshLoad)
+                            existingLoad != null -> put(id, existingLoad)
+                        }
+                    }
+                    prev.machineLoads.forEach { (id, existingLoad) ->
+                        val protectedByNewer = !membershipAuthoritative ||
+                            !onCanOmitMachineInDashboardLocked(id, dashboardOrderSeq)
+                        if (id !in fullMetrics && protectedByNewer) {
+                            put(id, existingLoad)
+                        }
+                    }
+                }
+                else -> prev.machineLoads
+            }
+            val nextTelemetry = when {
+                applyGlobalUnsupported -> current.machineTelemetry.copy(
+                    metricsUnsupported = true,
+                    historyByMachine = emptyMap(),
+                )
+                !metricsUnsupported && fullMetrics != null -> {
+                    val reconciledHistory = buildMap {
+                        current.machineTelemetry.historyByMachine.forEach { (id, hist) ->
+                            val protectedByNewer = !membershipAuthoritative ||
+                                !onCanOmitMachineInDashboardLocked(id, dashboardOrderSeq)
+                            val keepPresent = id in fullMetrics || protectedByNewer
+                            if (!keepPresent) return@forEach
+                            val canClearHour = id in authoritativeHourIds && !onHasNewerInFlightHourHistoryForMachineLocked(id, dashboardOrderSeq)
+                            val incomingHour = fullMetrics[id]?.points.orEmpty()
+                            val timestampFresherHistHour = id in decodedIds &&
+                                hist.selectedRange == persona.core.contracts.MetricRange.Hour &&
+                                !hist.unsupported &&
+                                SpatialMachineTelemetryModel.hasStrictlyFresherPoints(hist.points, incomingHour)
+                            val updated = if (id in authoritativeHourIds &&
+                                hist.selectedRange == persona.core.contracts.MetricRange.Hour &&
+                                (canClearHour || incomingHour.isNotEmpty())
+                            ) {
+                                val freshHour = mergedMetrics[id]?.points.orEmpty()
+                                val nextPoints = if (freshHour.isNotEmpty()) {
+                                    if (hist.unsupported) {
+                                        freshHour
+                                    } else {
+                                        SpatialMachineTelemetryModel.mergeFreshPoints(hist.points, freshHour)
+                                    }
+                                } else {
+                                    emptyList()
+                                }
+                                hist.copy(
+                                    points = nextPoints,
+                                    unsupported = false,
+                                    error = null,
+                                )
+                            } else if (timestampFresherHistHour) {
+                                hist.copy(
+                                    points = SpatialMachineTelemetryModel.mergeFreshPoints(hist.points, incomingHour),
+                                )
+                            } else {
+                                hist
+                            }
+                            put(id, updated)
+                        }
+                    }
+                    val hasAuthoritativeDashboardResponse = fullMetrics.isEmpty() || decodedIds.isNotEmpty()
+                    current.machineTelemetry.copy(
+                        metricsUnsupported = if (hasAuthoritativeDashboardResponse) false else current.machineTelemetry.metricsUnsupported,
+                        historyByMachine = reconciledHistory,
+                    )
+                }
+                else -> current.machineTelemetry
+            }
+            current.copy(
+                hubParity = HubParitySnapshot(
+                    inboxItems = inboxItems ?: prev.inboxItems,
+                    todos = todos ?: prev.todos,
+                    directions = prev.directions,
+                    tokenUsage = usage ?: prev.tokenUsage,
+                    extensions = extensions ?: prev.extensions,
+                    subscriptions = subscriptions ?: prev.subscriptions,
+                    machineLoads = mergedLoads,
+                    machineMetrics = mergedMetrics,
+                    loading = false,
+                ),
+                machineTelemetry = nextTelemetry,
+            )
+        }
+    }
+
+    private companion object {
+        const val MAX_SEEN_CACHE_INSTANCES_PER_MACHINE = 8
     }
 
     /** Marks an Inbox item done or reopens it across active & done-history lists with optimistic feedback and rollback. */
@@ -514,8 +935,10 @@ internal class SpatialParityCoordinator(
             }
             result.onSuccess { created ->
                 var selectedKey: SessionKey? = null
+                var previousKey: SessionKey? = null
                 synchronized(hubStorageLock) {
                     if (currentGenLocked() != hubGen) return@onSuccess
+                    previousKey = state.value.activeAssistantSession?.key ?: state.value.selectedAssistantSessionKey
                     state.update { current ->
                         if (created == null) {
                             current.copy(creatingAssistantChat = false)
@@ -534,7 +957,9 @@ internal class SpatialParityCoordinator(
                         }
                     }
                 }
-                selectedKey?.let(onSelectAssistantSession)
+                selectedKey?.let { key ->
+                    onSelectAssistantSession(key, hubGen, previousKey?.takeIf { it != key })
+                }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 synchronized(hubStorageLock) {
@@ -551,9 +976,14 @@ internal class SpatialParityCoordinator(
     }
 
     /** Loads full bytes for a lazy chat image item through the active [ChatTransport], guarded by hub generation. */
-    suspend fun loadChatImage(sessionKey: SessionKey, itemId: String): ByteArray? {
+    suspend fun loadChatImage(
+        sessionKey: SessionKey,
+        itemId: String,
+        expectedHubGen: Long? = null,
+    ): ByteArray? {
         if (itemId.isBlank()) return null
         val (hubGen, transport) = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return null
             currentGenLocked() to activeChatTransportLocked()
         }
         val activeTransport = transport ?: return null
@@ -569,6 +999,7 @@ internal class SpatialParityCoordinator(
     suspend fun searchAssistantChats(
         query: String,
         limit: Int = 20,
+        expectedHubGen: Long? = null,
     ): List<persona.core.contracts.api.AssistantSearchResult> {
         val trimmed = query.trim()
         if (trimmed.length < 2) return emptyList()
@@ -578,6 +1009,7 @@ internal class SpatialParityCoordinator(
         val baseUrl: String?
         val isDemo: Boolean
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return emptyList()
             hubGen = currentGenLocked()
             connection = activeLiveConnectionLocked()
             token = activeTokenLocked()
@@ -586,28 +1018,31 @@ internal class SpatialParityCoordinator(
         }
         if (isDemo) {
             val needle = trimmed.lowercase()
-            return state.value.assistantSessions.mapNotNull { session ->
-                val titleHit = session.displayTitle.lowercase().contains(needle)
-                val bodyHit = session.lastText?.lowercase()?.contains(needle) == true
-                if (!titleHit && !bodyHit) return@mapNotNull null
-                persona.core.contracts.api.AssistantSearchResult(
-                    sessionId = session.sessionId,
-                    machineId = session.machineId,
-                    title = session.displayTitle,
-                    main = session.sessionId == state.value.mainAssistantSessionId,
-                    updatedAt = session.updatedAt,
-                    titleMatch = titleHit,
-                    hits = if (bodyHit && !titleHit) {
-                        listOf(
-                            persona.core.contracts.api.AssistantSearchHit(
-                                snippet = session.lastText.orEmpty().trim().take(120),
-                            ),
-                        )
-                    } else {
-                        emptyList()
-                    },
-                )
-            }.take(limit.coerceIn(1, 50))
+            return synchronized(hubStorageLock) {
+                if (currentGenLocked() != hubGen) return emptyList()
+                state.value.assistantSessions.mapNotNull { session ->
+                    val titleHit = session.displayTitle.lowercase().contains(needle)
+                    val bodyHit = session.lastText?.lowercase()?.contains(needle) == true
+                    if (!titleHit && !bodyHit) return@mapNotNull null
+                    persona.core.contracts.api.AssistantSearchResult(
+                        sessionId = session.sessionId,
+                        machineId = session.machineId,
+                        title = session.displayTitle,
+                        main = session.sessionId == state.value.mainAssistantSessionId,
+                        updatedAt = session.updatedAt,
+                        titleMatch = titleHit,
+                        hits = if (bodyHit && !titleHit) {
+                            listOf(
+                                persona.core.contracts.api.AssistantSearchHit(
+                                    snippet = session.lastText.orEmpty().trim().take(120),
+                                ),
+                            )
+                        } else {
+                            emptyList()
+                        },
+                    )
+                }.take(limit.coerceIn(1, 50))
+            }
         }
         if (connection == null || token == null || baseUrl == null) return emptyList()
         val answer = runCatching {

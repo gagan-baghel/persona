@@ -17,7 +17,7 @@ const roleExtension = "extension"
 
 // userOnly answers 403 unless r is the user's own (a full-access client): an extension's token, a scoped device or
 // an agent never changes who reads what (the root's extension_trust.go, #13246).
-func userOnly(w http.ResponseWriter, r *http.Request) bool {
+func UserOnly(w http.ResponseWriter, r *http.Request) bool {
 	if !requestrole.Full(r) {
 		apierr.Write(w, http.StatusForbidden, errors.New("only the user changes this, in the app"))
 		return false

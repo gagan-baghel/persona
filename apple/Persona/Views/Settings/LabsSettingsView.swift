@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// A named advanced Settings destination an experiment can settle into once its Labs discovery window ends
+/// (`labs_window.settings_target` in `spec/features.yaml`).
+enum AdvancedSettingsTarget: String, Equatable, Hashable, Sendable {
+    /// Agents › Highlights (`SettingsAgentView`).
+    case agentsHighlights = "agents.highlights"
+}
+
+/// Where an experiment is presented for the manager's `display_placement` projection.
+enum LabExperimentPlacement: Equatable, Hashable, Sendable {
+    case labs
+    case advanced(AdvancedSettingsTarget)
+}
+
 /// Assistant-scoped Labs toggles surfaced under **Settings › Advanced › Labs** (#18803, #18885).
 /// Each experiment follows its own `GET/PUT /api/v1/assistant` contract.
 enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
@@ -133,7 +146,40 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         byArea[area] ?? []
     }
 
+    /// The feature's id in `spec/features.yaml`.
+    var featureID: String {
+        switch self {
+        case .agentsHighlights: "agents_highlights"
+        case .worktreeBuildCache: "worktree_build_cache"
+        case .collaborationRoles: "collaboration_roles"
+        }
+    }
+
+    /// The advanced Settings destination this app can host the experiment in after its Labs window. Experiments
+    /// without a declared destination stay in Labs.
+    var advancedSettingsTarget: AdvancedSettingsTarget? {
+        switch self {
+        case .agentsHighlights: .agentsHighlights
+        case .worktreeBuildCache, .collaborationRoles: nil
+        }
+    }
+
     private static let byArea = Dictionary(grouping: allCases, by: \.area)
+}
+
+extension APIClient.AssistantState {
+    /// Where `experiment` is presented for the manager's `display_placement` projection. A feature with no Labs
+    /// window, an older hub that omits the projection, or an advanced target this app does not host keeps the
+    /// previous Labs behavior.
+    func placement(for experiment: LabExperiment) -> LabExperimentPlacement {
+        guard let decision = featureDecision(experiment.featureID),
+              decision.displayPlacement == .advanced,
+              let target = decision.settingsTarget.flatMap(AdvancedSettingsTarget.init(rawValue:)),
+              target == experiment.advancedSettingsTarget else {
+            return .labs
+        }
+        return .advanced(target)
+    }
 }
 
 /// View model for **Settings › Advanced › Labs** (MVVM, tested against `FakeHub`).
@@ -174,6 +220,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
 
     init(deps: Deps = .live) {
         self.deps = deps
+        self.state = deps.held()
     }
 
     private var api: APIClient? {
@@ -196,6 +243,30 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
     func value(for experiment: LabExperiment) -> Bool {
         guard let state else { return false }
         return experiment.read(from: state) == true
+    }
+
+    /// Whether `experiment` is shown in Labs (its projection is Labs or absent).
+    func showsInLabs(_ experiment: LabExperiment) -> Bool {
+        guard let state else { return true }
+        return state.placement(for: experiment) == .labs
+    }
+
+    /// Experiments in `area` that Labs still lists; one settled into an advanced target leaves Labs.
+    func experiments(in area: LabExperiment.Area) -> [LabExperiment] {
+        LabExperiment.experiments(in: area).filter(showsInLabs)
+    }
+
+    /// Experiments the manager projection settled into `target`, which the advanced Settings page hosts instead.
+    func experiments(settledIn target: AdvancedSettingsTarget) -> [LabExperiment] {
+        guard let state else { return [] }
+        return LabExperiment.allCases.filter { state.placement(for: $0) == .advanced(target) }
+    }
+
+    /// Adopts settings already held by the app (a push or another page's save) while no write is in flight here.
+    func adopt(_ state: APIClient.AssistantState?) {
+        guard let state, saving.isEmpty, self.state != state else { return }
+        reads += 1
+        self.state = state
     }
 
     func clearConflict() {
@@ -327,14 +398,17 @@ struct LabsSettingsView: View {
                 }
             } else {
                 ForEach(LabExperiment.Area.allCases) { area in
-                    Section {
-                        ForEach(LabExperiment.experiments(in: area)) { experiment in
-                            experimentRows(experiment)
+                    let items = page.experiments(in: area)
+                    if !items.isEmpty {
+                        Section {
+                            ForEach(items) { experiment in
+                                LabExperimentSettingRows(experiment: experiment, page: page)
+                            }
+                        } header: {
+                            SettingsHeading(area.title)
+                        } footer: {
+                            Text("Try features that are still being finished. If something doesn't work well, come back here and turn it off. [Settings Labs]")
                         }
-                    } header: {
-                        SettingsHeading(area.title)
-                    } footer: {
-                        Text("Try features that are still being finished. If something doesn't work well, come back here and turn it off. [Settings Labs]")
                     }
                 }
             }
@@ -351,8 +425,14 @@ struct LabsSettingsView: View {
         }
         .refreshable { await page.load() }
     }
+}
 
-    @ViewBuilder private func experimentRows(_ experiment: LabExperiment) -> some View {
+/// One experiment's switch and notes, shared by Labs and the advanced Settings page an experiment settles into.
+struct LabExperimentSettingRows: View {
+    let experiment: LabExperiment
+    let page: LabsSettingsModel
+
+    var body: some View {
         let supported = page.isSupported(experiment)
         let saving = page.saving.contains(experiment)
         let binding = Binding<Bool>(

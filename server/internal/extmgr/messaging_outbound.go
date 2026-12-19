@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -1001,35 +1002,69 @@ func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request)
 	if dispatchTarget == "" {
 		dispatchTarget = convID
 	}
+	sendReplyTo := replyTo
+	if chosen.Connector != source {
+		// Never forward a connector-private reply_to reference across
+		// connectors. Plain quote-replies send as a new chat message;
+		// reply_in_thread=true fails closed in outboundSend if ever reached.
+		sendReplyTo = ""
+	}
+	accountScope := strings.TrimSpace(account)
+	if accountScope == "" {
+		accountScope = outboundvoice.ExtractOptionAccount(chosen.OptionKey)
+	}
+	if accountScope == "" {
+		accountScope = "default"
+	}
 	p := principalOf(r.Context())
 	marshal := func(v any) json.RawMessage { raw, _ := json.Marshal(v); return raw }
 	targetMeta := map[string]string{
-		"chat":      dispatchTarget,
-		"identity":  string(chosen.Identity),
-		"connector": chosen.Connector,
+		"chat":          dispatchTarget,
+		"identity":      string(chosen.Identity),
+		"connector":     chosen.Connector,
+		"account_scope": accountScope,
 	}
+	if kind, ok := connectorwire.TargetKindFromChatScope(chosen.ChatScope); ok {
+		targetMeta["target_kind"] = string(kind)
+	}
+	if chosen.ResolvedTarget != "" {
+		targetMeta["resolved_target"] = chosen.ResolvedTarget
+	}
+	if sendReplyTo != "" {
+		targetMeta["reply_to"] = sendReplyTo
+	}
+	if in.Thread {
+		targetMeta["reply_in_thread"] = "true"
+		if sendReplyTo != "" {
+			targetMeta["thread_id"] = sendReplyTo
+		}
+	}
+	eventID := newSentEventID()
 	through := map[string]string{
 		"kind":              "user_direct",
 		"surface":           "composer",
 		"selected_sender":   string(chosen.Key),
-		"outcome":           "pending",
-		"outbound_event_id": newSentEventID(),
+		"outcome":           string(connectorwire.SendFactOutcomePending),
+		"outbound_event_id": eventID,
+		"boot_epoch":        outboundvoice.ProcessBootEpoch(),
+		"claim_key":         claimKey,
 	}
 	origin := map[string]string{
 		"device_id": p.ID,
 	}
 	auditText := cutRunes(cleanText(sendText), connector.SentTextMost)
 	sentRow := db.SentAsUser{
-		At:         sentLedgerNow(),
-		Connector:  chosen.Connector,
-		Action:     "message_send",
-		Text:       auditText,
-		Summary:    cutRunes(oneLine(cleanText(sendText)), sentSummaryMost),
-		Target:     marshal(targetMeta),
-		Origin:     marshal(origin),
-		LetThrough: marshal(through),
-		OriginKind: connectorwire.SentOriginDesktop,
-		Authored:   proto.SentAuthoredOwner, // typed in the composer by the owner (#28305)
+		At:              sentLedgerNow(),
+		Connector:       chosen.Connector,
+		Action:          "message_send",
+		Text:            auditText,
+		Summary:         cutRunes(oneLine(cleanText(sendText)), sentSummaryMost),
+		Target:          marshal(targetMeta),
+		Origin:          marshal(origin),
+		LetThrough:      marshal(through),
+		OriginKind:      connectorwire.SentOriginDesktop,
+		Authored:        proto.SentAuthoredOwner, // typed in the composer by the owner (#28305)
+		OutboundEventID: connectorwire.OutboundEventID(eventID),
 	}
 	if strings.TrimSpace(auditText) != "" {
 		sentRow.Lang = voicelint.DetectLanguage(auditText)
@@ -1040,7 +1075,15 @@ func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request)
 		!strings.HasPrefix(strings.ToLower(chosen.OptionKey), "bot:") {
 		sentRow.PipelineVersion = connectorwire.SentVoicePipelineVersion
 	}
-	ledgerID, err := st.RecordSentAsUser(r.Context(), sentRow)
+	var (
+		ledgerID int64
+		existing bool
+	)
+	if is, ok := h.store.(sentIntentStore); ok {
+		ledgerID, existing, err = is.RecordSentAsUserIntent(r.Context(), sentRow)
+	} else {
+		ledgerID, err = st.RecordSentAsUser(r.Context(), sentRow)
+	}
 	if err != nil {
 		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		_ = st.SettleSend(relCtx, claimKey, "")
@@ -1053,14 +1096,22 @@ func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-
-	sendReplyTo := replyTo
-	if chosen.Connector != source {
-		// Never forward a connector-private reply_to reference across
-		// connectors. Plain quote-replies send as a new chat message;
-		// reply_in_thread=true fails closed in outboundSend if ever reached.
-		sendReplyTo = ""
+	if existing {
+		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		_ = st.SettleSend(relCtx, claimKey, db.SendStateUnknown)
+		relCancel()
+		writeErrorBody(w, http.StatusBadGateway, map[string]any{
+			"code":      assistantwire.CodeAssistantInDoubt,
+			"error":     i18n.T(lang, "rpc-errors.in_doubt"),
+			"delivered": "unknown",
+			"retryable": false,
+		})
+		return
 	}
+	sentRow.ID = ledgerID
+	releaseInFlight := outboundvoice.TrackInFlightSend(ledgerID)
+	defer releaseInFlight()
+
 	// Once transport begins, run to completion even if the caller disconnects
 	// so audit and idempotency state stay consistent with external delivery.
 	sendRes, sendErr := h.outboundSend(context.WithoutCancel(r.Context()), assistantwire.InboxOutboundSendParams{
@@ -1074,9 +1125,11 @@ func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request)
 		Mentions:       survivingMentions,
 		ReplyTo:        sendReplyTo,
 		ReplyInThread:  in.Thread,
+		AccountScope:   accountScope,
+		ChatScope:      chosen.ChatScope,
 	})
 
-	auditOutcome := "failed_or_unknown"
+	auditOutcome := string(connectorwire.SendFactOutcomeOutcomeUnknown)
 	sendState := db.SendStateUnknown
 	ref := ""
 	recallAction := ""
@@ -1084,36 +1137,44 @@ func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request)
 	if sendErr == nil {
 		switch sendRes.Outcome {
 		case connectorwire.OutboundOutcomeSent:
-			auditOutcome = "sent"
+			auditOutcome = string(connectorwire.SendFactOutcomeSent)
 			sendState = db.SendStateDelivered
 			ref = proto.CleanMessageRef(sendRes.MessageRef)
 			recallAction = sendRes.RecallAction
 			targetMerge = sendRes.Target
 		case connectorwire.OutboundOutcomeAlreadyDelivered:
-			auditOutcome = "already_delivered"
+			auditOutcome = string(connectorwire.SendFactOutcomeAlreadyDelivered)
 			sendState = db.SendStateDelivered
 			ref = proto.CleanMessageRef(sendRes.MessageRef)
 			recallAction = sendRes.RecallAction
 			targetMerge = sendRes.Target
 		case connectorwire.OutboundOutcomeRefused:
-			auditOutcome = "refused"
+			auditOutcome = string(connectorwire.SendFactOutcomeRefused)
 			sendState = ""
 		case connectorwire.OutboundOutcomeUnavailable:
-			auditOutcome = "unavailable"
+			auditOutcome = string(connectorwire.SendFactOutcomeUnavailable)
 			sendState = ""
 		default:
-			auditOutcome = "failed_or_unknown"
+			auditOutcome = string(connectorwire.SendFactOutcomeOutcomeUnknown)
 			sendState = db.SendStateUnknown
 		}
 	}
 
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 	defer cancel()
-	var saveErr error
-	if ss, ok := h.store.(messagingOutboundSettlementStore); ok {
+	var (
+		saveErr      error
+		settledSeq   int64
+		transitioned = true
+	)
+	if ss, ok := h.store.(sentSettlementSeqStore); ok {
+		settledSeq, transitioned, saveErr = ss.SetSentAsUserSettlementSeq(saveCtx, ledgerID, auditOutcome, ref, recallAction, targetMerge)
+	} else if ss, ok := h.store.(messagingOutboundSettlementStore); ok {
 		saveErr = ss.SetSentAsUserSettlement(saveCtx, ledgerID, auditOutcome, ref, recallAction, targetMerge)
+		settledSeq = ledgerID
 	} else if os, ok := h.store.(messagingOutboundOutcomeStore); ok {
 		saveErr = os.SetSentAsUserOutcome(saveCtx, ledgerID, auditOutcome)
+		settledSeq = ledgerID
 	}
 	if saveErr != nil {
 		h.logf("messaging outbound: settle audit row %d: %v", ledgerID, saveErr)
@@ -1135,6 +1196,17 @@ func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request)
 			"retryable": false,
 		})
 		return
+	}
+	releaseInFlight()
+	if transitioned {
+		if len(targetMerge) > 0 {
+			sentRow.Target = db.MergeSentAsUserTargetAddOnly(sentRow.Target, targetMerge)
+		}
+		sentRow.MessageRef = ref
+		sentRow.SettledSeq = settledSeq
+		through["outcome"] = auditOutcome
+		sentRow.LetThrough = marshal(through)
+		h.notifySendFact(sentRow, settledSeq)
 	}
 
 	if sendErr != nil {

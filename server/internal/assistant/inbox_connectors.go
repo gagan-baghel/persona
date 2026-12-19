@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -500,6 +501,9 @@ func (s *Service) replyConnectorItem(ctx context.Context, r inboxReplyReq) (alre
 	}
 	if !c.Connector.CanReply {
 		return false, errCannotReply
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Kind), "group") {
+		ctx = approvaldurable.WithInboxReplyScope(ctx, 0, c.Kind, "", false)
 	}
 	// A transport duplicate may be this manager's first delivered receipt.
 	// Only the local repeat above can skip sent/waiting bookkeeping.

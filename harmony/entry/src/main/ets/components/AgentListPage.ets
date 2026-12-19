@@ -2848,6 +2848,7 @@ export struct AgentListPage {
     const known = this.workspace.quickCountsKnown();
     // A core can return only the two pane-source counts. A missing status still has a usable filter.
     return QUICK_FILTERS.filter((key: string) => !known || key === 'all' || key === this.workspace.quickFilter ||
+      (key === 'unread' && this.workspace.agentIntroducedUnreadCount > 0) ||
       typeof counts[key] !== 'number' || Wire.number(counts,key) > 0);
   }
   private quickHeight(): number { return PhoneStyle.formSize(44,57.7,this.environment.fontScale); }

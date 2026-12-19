@@ -157,20 +157,27 @@ func HubHeaders(token string) http.Header {
 }
 
 func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query url.Values, reqBody, out any) error {
+	_, err := c.doJSONHeaders(ctx, method, path, query, reqBody, out)
+	return err
+}
+
+// doJSONHeaders is doJSON plus the successful response headers, needed when a
+// protocol marker travels in a header rather than the envelope body.
+func (c *HubHTTPClient) doJSONHeaders(ctx context.Context, method, path string, query url.Values, reqBody, out any) (http.Header, error) {
 	if c == nil {
-		return errors.New("ext: nil hub HTTP client")
+		return nil, errors.New("ext: nil hub HTTP client")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
@@ -180,7 +187,7 @@ func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query u
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bodyReader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header = HubHeaders(c.token)
 	req.Header.Set("Accept", "application/json")
@@ -189,7 +196,7 @@ func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query u
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -216,25 +223,26 @@ func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query u
 				httpErr.Message = parsed.Message
 			}
 		}
-		return httpErr
+		return nil, httpErr
 	}
+	headers := resp.Header.Clone()
 	if out == nil {
-		return nil
+		return headers, nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, hubHTTPMaxSuccessBody+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(raw) > hubHTTPMaxSuccessBody {
-		return fmt.Errorf("ext: hub HTTP %s %s response exceeds %d bytes", method, path, hubHTTPMaxSuccessBody)
+		return nil, fmt.Errorf("ext: hub HTTP %s %s response exceeds %d bytes", method, path, hubHTTPMaxSuccessBody)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return fmt.Errorf("ext: hub HTTP %s %s returned empty body", method, path)
+		return nil, fmt.Errorf("ext: hub HTTP %s %s returned empty body", method, path)
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("ext: decode hub HTTP %s %s response: %w", method, path, err)
+		return nil, fmt.Errorf("ext: decode hub HTTP %s %s response: %w", method, path, err)
 	}
-	return nil
+	return headers, nil
 }
 
 // --- Decisions (scope: decisions.raise) ---
@@ -541,6 +549,9 @@ type Todo struct {
 	ParentTitle            string                     `json:"parent_title,omitempty"`
 	EffectiveDirectionID   string                     `json:"effective_direction_id,omitempty"`
 	EffectiveDirectionName string                     `json:"effective_direction_name,omitempty"`
+	// Ask is the raw waiting-question object when the to-do blocks on the
+	// owner's decision; absent or null for ordinary to-dos.
+	Ask json.RawMessage `json:"ask,omitempty"`
 }
 
 // ListTodosOptions configures optional pagination or closed-row bounding for GET /api/v1/todos.

@@ -346,9 +346,39 @@ func (c *Component) SettleLedger(ctx context.Context, machine, physicalSession s
 	if ledger == nil || st == nil {
 		return
 	}
-	roots, err := st.LogicalConversations(ctx)
-	if err != nil {
-		return
+	var roots []db.LogicalConversation
+	// A session-ending callback knows the physical node identity. Use its unique segment mapping when the store
+	// provides it instead of loading every logical conversation just to find this one.
+	if physical, ok := st.(interface {
+		LogicalConversationForPhysicalSession(context.Context, string, string) (*db.LogicalConversation, error)
+	}); ok {
+		conv, err := physical.LogicalConversationForPhysicalSession(ctx, machine, physicalSession)
+		if err != nil {
+			return
+		}
+		if conv != nil {
+			active, ok := conv.Active()
+			if !ok || !c.host.SameMachine(active.MachineID, machine) || active.SessionID != physicalSession {
+				conv = nil // stale/alias mapping: let the full index resolve the physical session below
+			}
+		}
+		if conv != nil {
+			roots = []db.LogicalConversation{*conv}
+		} else {
+			// The callback's physical machine may be an absorbed alias. The full index's SameMachine check below
+			// still resolves that case, so only a definite mapping hit avoids the legacy scan.
+			loaded, err := st.LogicalConversations(ctx)
+			if err != nil {
+				return
+			}
+			roots = loaded
+		}
+	} else {
+		loaded, err := st.LogicalConversations(ctx)
+		if err != nil {
+			return
+		}
+		roots = loaded
 	}
 	for _, conv := range roots {
 		if conv.Deleted {

@@ -275,7 +275,13 @@
     <string name="agents_hub_notice_hub_too_old">The Persona server is out of date; some features won\'t work</string>
     <string name="agents_hub_notice_updating">Persona server updating: %1$s</string>
     <string name="agents_hub_notice_auto_on">The Persona server updates itself when idle</string>
+    <string name="agents_hub_notice_upgrade_blocked">Persona server %1$s update is blocked: review details</string>
     <string name="agents_hub_notice_auto_paused">Auto-update paused for Persona server %1$s: some apps need an update</string>
+    <string name="agents_hub_notice_client_compat_warning">Persona server %1$s requires updating some apps first</string>
+    <plurals name="agents_hub_notice_client_compat_warning_count">
+        <item quantity="one">Persona server %2$s requires updating %1$d app first</item>
+        <item quantity="other">Persona server %2$s requires updating %1$d apps first</item>
+    </plurals>
     <string name="agents_hub_notice_available">Persona server %1$s is available</string>
     <string name="agents_hub_notice_new_image">New Persona server image %1$s</string>
     <string name="agents_dialog_delete">Delete</string>

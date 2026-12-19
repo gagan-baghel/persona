@@ -102,7 +102,7 @@ it("reads the transcript and the dock through the preset's width tokens", async 
   expect(dock.className).toContain("max-w-(--chat-composer-max)");
   // A live call's cover keeps the dock narrower than any preset, at 680px.
   const css = readFileSync(resolve(import.meta.dirname, "../../styles.css"), "utf8");
-  expect(css).toContain("[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }");
+  expect(css).toContain("[data-chat-call][data-chat-covered] [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }");
 });
 
 function placements(visibility: UIPlacementVisibility | "unadopted", limit = 4): PublicPlacements {

@@ -38,6 +38,7 @@ import { ConversationPreview } from "../settings/AppearanceVisualPreviews";
 import { CompactRowHints, Group, Row, Switch } from "../settings/SettingsParts";
 import { SidebarNavVisibilityGroup } from "../settings/SidebarNavVisibility";
 import { SidebarPagesGroup } from "../settings/SidebarPages";
+import { SettledFeatureSetting } from "../settings/SettledFeatureSetting";
 import { PreferenceScopeControls } from "../settings/PreferenceScopeControls";
 import { UsageSettingsRow } from "../settings/UsageSettingsRow";
 import { WebShellPicker } from "../settings/WebShellPicker";
@@ -108,6 +109,7 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
         <RecentChatsRow />
         <SidebarTimeSortRow />
         <SidebarConversationTreeRow />
+        <SettledFeatureSetting target="appearance.sidebar-keep-place" />
         <SidebarUsageRow />
         <UsageSettingsRow />
         <PhoneNavRow />

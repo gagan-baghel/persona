@@ -138,38 +138,70 @@ describe("groupAssistantLines failed-outbox anchors (P4)", () => {
   });
 });
 
-describe("groupAssistantLines never mixes fold kinds (P1)", () => {
+describe("groupAssistantLines unifies heterogeneous background rounds, server folds, and internal reviews (#35466)", () => {
   const opts = { internalReviews: true } as const;
 
-  it("B R1 R2 -> background singleton group then review pair", () => {
+  it("B R1 R2 -> one unified heterogeneous background group", () => {
     expect(kinds(groupAssistantLines([bgDisplay("b"), reviewDisplay("r1", "x"), reviewDisplay("r2", "x")], opts)))
-      .toEqual(["group:1:r0:s1", "group:2:r2:s0"]);
+      .toEqual(["group:3:r2:s1"]);
   });
 
-  it("R1 B R2 -> review singleton, background singleton, review singleton", () => {
+  it("R1 B R2 -> one unified heterogeneous background group", () => {
     expect(kinds(groupAssistantLines([reviewDisplay("r1", "x"), bgDisplay("b"), reviewDisplay("r2", "x")], opts)))
-      .toEqual(["chat", "group:1:r0:s1", "chat"]);
+      .toEqual(["group:3:r2:s1"]);
   });
 
-  it("B1 B2 R1 -> background pair then review singleton", () => {
+  it("B1 B2 R1 -> one unified heterogeneous background group", () => {
     expect(kinds(groupAssistantLines([bgDisplay("b1"), bgDisplay("b2"), reviewDisplay("r1", "x")], opts)))
-      .toEqual(["group:2:r0:s2", "chat"]);
+      .toEqual(["group:3:r1:s2"]);
   });
 
-  it("B day R1 R2 -> background group, preserved day divider, review pair", () => {
+  it("B day R1 R2 -> bridges empty day divider into one unified background group", () => {
     expect(kinds(groupAssistantLines([bgDisplay("b"), day("day-12-11"), reviewDisplay("r1", "x"), reviewDisplay("r2", "x")], opts)))
-      .toEqual(["group:1:r0:s1", "day-12-11", "group:2:r2:s0"]);
+      .toEqual(["group:3:r2:s1"]);
   });
 
-  it("R1 day B -> review singleton, preserved day divider, background group", () => {
+  it("R1 day B -> bridges empty day divider into one unified background group", () => {
     expect(kinds(groupAssistantLines([reviewDisplay("r1", "x"), day("day-12-11"), bgDisplay("b")], opts)))
-      .toEqual(["chat", "day-12-11", "group:1:r0:s1"]);
+      .toEqual(["group:2:r1:s1"]);
   });
 
-  it("does not merge across kinds even when the boundary carries a bridged day", () => {
-    // B1 day B2 with nothing after: the day is bridged into the homogeneous run and dropped as a tail divider.
+  it("bridges a day divider within a background run and drops tail empty day", () => {
     const grouped = groupAssistantLines([bgDisplay("b1"), day("day-12-11"), bgDisplay("b2")], opts);
     expect(kinds(grouped)).toEqual(["group:2:r0:s2"]);
+  });
+
+  it("merges server KindFold(scope='background') with live client rounds and internal reviews into one group", () => {
+    const serverFold: DisplayLine = {
+      kind: "chat",
+      id: "bg-fold:1-50",
+      line: {
+        kind: "background_fold",
+        id: "bg-fold:1-50",
+        item: {
+          id: "bg-fold:1-50",
+          seq: 1,
+          role: "system",
+          kind: "fold",
+          fold: {
+            scope: "background",
+            items: 80,
+            tools: 12,
+            thoughts: 3,
+            through_seq: 50,
+            rounds: 20,
+            categories: [{ kind: "patrol", count: 20 }],
+          },
+        },
+      },
+    };
+    const grouped = groupAssistantLines([serverFold, bgDisplay("b1"), reviewDisplay("r1", "x")], opts);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]!.kind).toBe("background_group");
+    if (grouped[0]!.kind === "background_group") {
+      expect(grouped[0]!.lines).toHaveLength(3);
+      expect(grouped[0]!.entries?.map((e) => e.kind)).toEqual(["server_fold", "chat", "chat"]);
+    }
   });
 });
 

@@ -10,9 +10,10 @@ import { reset } from "../../lib/store";
 import { emptyTaskIndex } from "../../lib/tasks";
 import { chatLines } from "../../lib/turns";
 import type { Item } from "../../lib/types";
-import { groupAssistantLines, type BackgroundFoldEntry, type BackgroundFoldLine } from "../assistant/Handoff";
+import { groupAssistantLines, type BackgroundFoldEntry, type BackgroundFoldLine, type FoldGroupLines, type ServerBackgroundFoldLine } from "../assistant/Handoff";
 import { ChatContext } from "./chat-context";
 import { BackgroundFoldGroup, summarizeBackgroundGroup } from "./BackgroundFoldGroup";
+import type { ExpandedBackgroundFold } from "./useTranscript";
 import { forgetExpanded } from "./expanded";
 import { forgetReveals, revealItem, undoReveals } from "./search-reveal";
 import { VirtualTranscriptRows } from "./virtual/VirtualTranscriptRows";
@@ -72,14 +73,31 @@ afterEach(async () => {
 });
 
 function renderGroup(
-  lines: readonly BackgroundFoldLine[],
-  opts: { scope?: string; id?: string; entries?: readonly BackgroundFoldEntry[]; feedByLine?: ReadonlyMap<string, readonly FeedItem[]> } = {},
+  lines: FoldGroupLines,
+  opts: {
+    scope?: string;
+    id?: string;
+    entries?: readonly BackgroundFoldEntry[];
+    feedByLine?: ReadonlyMap<string, readonly FeedItem[]>;
+    expandBackgroundFold?: (fold: Item, options?: { continueFrom?: number }) => Promise<ExpandedBackgroundFold | null>;
+    backgroundFoldCache?: ReadonlyMap<string, ExpandedBackgroundFold>;
+  } = {},
 ) {
   const scope = opts.scope ?? "mac/s1:";
   const id = opts.id ?? lines[0]?.id ?? opts.entries?.[0]?.id ?? "group-1";
   act(() => root.render(
     <ChatContext.Provider value={{ tasks: emptyTaskIndex(), subagents: [], scope }}>
-      <BackgroundFoldGroup id={id} lines={lines} entries={opts.entries} feedByLine={opts.feedByLine} mid="mac" sid="s1" expandFold={async () => {}} />
+      <BackgroundFoldGroup
+        id={id}
+        lines={lines}
+        entries={opts.entries}
+        feedByLine={opts.feedByLine}
+        mid="mac"
+        sid="s1"
+        expandFold={async () => {}}
+        expandBackgroundFold={opts.expandBackgroundFold}
+        backgroundFoldCache={opts.backgroundFoldCache}
+      />
     </ChatContext.Provider>,
   ));
 }
@@ -122,7 +140,7 @@ describe("BackgroundFoldGroup", () => {
     // Single round and running round summaries + en/ja localization
     const single = buildFoldLines([relayInput("only-u#0", 1, at("2026-12-08T09:40:00Z")), answer("only-a#0", 2, at("2026-12-08T09:40:05Z"), "Done")]);
     expect(summarizeBackgroundGroup(single)).toBe("后台汇报 · 对话同步");
-    const running = buildFoldLines([...threeRoundItems, relayInput("live-u#0", 9, at("2026-12-08T09:45:00Z"))], { live: true });
+    const running: BackgroundFoldLine[] = [...foldLines, { ...single[0]!, id: "live-round", live: true }];
     expect(summarizeBackgroundGroup(running)).toBe("后台处理中 · 4 条汇报");
     renderGroup(running);
     expect(host.querySelector('[data-shape="arc"]')).not.toBeNull();
@@ -140,17 +158,22 @@ describe("BackgroundFoldGroup", () => {
 
   it("shows that supervision has recorded progress when another segment starts in the same round", () => {
     const input = supervisionInput("input#0", 1, "2026-12-08T09:50:00Z");
-    renderGroup(buildFoldLines([input], { live: true }));
+    const runningSingle: BackgroundFoldLine = { ...buildFoldLines([input])[0]!, live: true };
+    renderGroup([runningSingle]);
     act(() => toggleBtn().click());
     const row = () => host.querySelector('[data-supervision="running"]');
     expect(row()?.textContent).toContain("正在后台处理…");
 
-    renderGroup(buildFoldLines([
-      input,
-      answer("progress#0", 2, "2026-12-08T09:50:10Z", "The first check is complete."),
-      { id: "wake#-1", seq: 3, ts: "2026-12-08T09:50:20Z", role: "system", kind: "notice", wake: true, text: "Background task updated" },
-      { id: "t1#0", seq: 4, ts: "2026-12-08T09:50:21Z", role: "assistant", kind: "tool_use", tool_use_id: "running", tool_name: "Read" },
-    ], { live: true }));
+    const progressed: BackgroundFoldLine = {
+      ...buildFoldLines([
+        input,
+        answer("progress#0", 2, "2026-12-08T09:50:10Z", "The first check is complete."),
+        { id: "wake#-1", seq: 3, ts: "2026-12-08T09:50:20Z", role: "system", kind: "notice", wake: true, text: "Background task updated" },
+        { id: "t1#0", seq: 4, ts: "2026-12-08T09:50:21Z", role: "assistant", kind: "tool_use", tool_use_id: "running", tool_name: "Read" },
+      ])[0]!,
+      live: true,
+    };
+    renderGroup([progressed]);
 
     expect(host.querySelectorAll("[data-supervision]")).toHaveLength(1);
     expect(row()?.textContent).toContain("已有进展");
@@ -621,5 +644,97 @@ describe("groupAssistantLines coalescing automated feed notices and auto-section
     expect(anchored.map((g) => g.kind)).toEqual(["background_group", "background_group"]);
     expect(anchored[0]!.kind === "background_group" && anchored[0]!.lines.map((l) => l.id)).toEqual([bg1!.id]);
     expect(anchored[1]!.kind === "background_group" && anchored[1]!.lines.map((l) => l.id)).toEqual([bg2!.id]);
+  });
+});
+
+describe("BackgroundFoldGroup server KindFold(scope='background') lazy expansion and session-memory caching (#35466)", () => {
+  const serverFoldItem: Item = {
+    id: "bg-fold:10-80",
+    seq: 10,
+    ts: at("2026-12-10T09:00:00Z"),
+    role: "system",
+    kind: "fold",
+    fold: {
+      scope: "background",
+      items: 120,
+      tools: 30,
+      thoughts: 5,
+      rounds: 29,
+      through_seq: 80,
+      until: at("2026-12-10T10:30:00Z"),
+      categories: [
+        { kind: "patrol", count: 25 },
+        { kind: "supervision", count: 3 },
+        { kind: "settled_approval", count: 1 },
+      ],
+    },
+  };
+  const serverFoldLine: ServerBackgroundFoldLine = { kind: "background_fold", id: serverFoldItem.id, item: serverFoldItem };
+
+  it("summarizes KindFold(scope='background') with rounds & categories and lazily fetches once, reusing session cache on reopen", async () => {
+    const cache = new Map<string, ExpandedBackgroundFold>();
+    const expandedBatch: Item[] = [
+      supervisionInput("det-1#0", 10, at("2026-12-10T09:00:00Z")),
+      answer("det-2#0", 11, at("2026-12-10T09:00:05Z"), "Lazy expanded patrol report."),
+    ];
+    const expandBackgroundFold = vi.fn(async (fold: Item, options?: { continueFrom?: number }): Promise<ExpandedBackgroundFold | null> => {
+      if (options?.continueFrom) {
+        const moreItems: Item[] = [
+          ...cache.get(fold.id)!.items,
+          supervisionInput("det-3#0", 40, at("2026-12-10T09:30:00Z")),
+          answer("det-4#0", 41, at("2026-12-10T09:30:05Z"), "Continued lazy patrol report."),
+        ];
+        const next: ExpandedBackgroundFold = { items: moreItems, more: false };
+        cache.set(fold.id, next);
+        return next;
+      }
+      const entry: ExpandedBackgroundFold = { items: expandedBatch, more: true, nextFrom: 40 };
+      cache.set(fold.id, entry);
+      return entry;
+    });
+
+    const renderWithCache = () => renderGroup([serverFoldLine], {
+      id: serverFoldLine.id,
+      entries: [{ kind: "server_fold", id: serverFoldLine.id, line: serverFoldLine }],
+      scope: "mac/server-fold:",
+      expandBackgroundFold,
+      backgroundFoldCache: new Map(cache),
+    });
+
+    renderWithCache();
+    expect(toggleBtn().textContent).toContain("后台汇报 · 29 条（督办 3 · 定时巡检 25 · 已结案审批 1）");
+    expect(host.querySelector("[data-background-fold-group]")?.getAttribute("data-background-fold-count")).toBe("29");
+    expect(expandBackgroundFold).not.toHaveBeenCalled();
+
+    // First expand triggers lazy range fetch.
+    await act(async () => {
+      toggleBtn().click();
+      await vi.dynamicImportSettled();
+      await Promise.resolve();
+    });
+    expect(expandBackgroundFold).toHaveBeenCalledTimes(1);
+    expect(expandBackgroundFold).toHaveBeenCalledWith(serverFoldItem, undefined);
+    renderWithCache();
+    expect(host.textContent).toContain("Lazy expanded patrol report.");
+
+    // Compatible with `more: true`: clicking Load more continues from nextFrom.
+    const loadMoreBtn = host.querySelector<HTMLButtonElement>(`[data-server-fold-more="${serverFoldItem.id}"]`);
+    expect(loadMoreBtn).not.toBeNull();
+    await act(async () => {
+      loadMoreBtn!.click();
+      await Promise.resolve();
+    });
+    expect(expandBackgroundFold).toHaveBeenCalledTimes(2);
+    expect(expandBackgroundFold).toHaveBeenLastCalledWith(serverFoldItem, { continueFrom: 40 });
+    renderWithCache();
+    expect(host.textContent).toContain("Continued lazy patrol report.");
+    expect(host.querySelector(`[data-server-fold-more="${serverFoldItem.id}"]`)).toBeNull();
+
+    // Collapse and re-expand -> served strictly from session memory cache (zero extra fetch!).
+    act(() => { toggleBtn().click(); });
+    act(() => { toggleBtn().click(); });
+    renderWithCache();
+    expect(expandBackgroundFold).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain("Continued lazy patrol report.");
   });
 });

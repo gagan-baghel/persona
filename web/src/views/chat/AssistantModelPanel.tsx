@@ -18,7 +18,7 @@ import type { PanelConfig, PanelOverride } from "../../lib/model-panel";
 import { resolveAgyEffortVariant } from "../../lib/model-variant-groups";
 import { usePanelQuotas, type QuotaTargets } from "../../lib/panel-quotas";
 import { TYPED_MODELS_FEATURE } from "../../lib/model-id";
-import { providerTitle } from "../../lib/provider-names";
+import { providerTitle } from "../../lib/provider-titles";
 import { executionMachineId } from "../../lib/mesh";
 import type { LauncherQuotaAnswer } from "../../lib/quota";
 import { effortTitle } from "../../lib/session-actions";

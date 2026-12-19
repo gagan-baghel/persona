@@ -47,6 +47,22 @@ struct LabsSettingsTests {
         """
     }
 
+    /// A `GET /api/v1/assistant` body carrying the manager's `feature_channels` projection for `agents_highlights`.
+    private static func displayState(agentsHighlights: Bool = false, effective: Bool? = nil, source: String = "channel",
+                                     placement: String? = nil, settingsTarget: String? = "agents.highlights") -> String {
+        var displayFields = ""
+        if let placement {
+            displayFields += ",\"display_placement\":\"\(placement)\""
+            if let settingsTarget { displayFields += ",\"settings_target\":\"\(settingsTarget)\"" }
+        }
+        let decision = """
+        {"id":"agents_highlights","stage":"beta","effective":\(effective ?? agentsHighlights),"source":"\(source)","cost":"none"\(displayFields)}
+        """
+        return """
+        {"machine_id":"box","launcher":"claude","cwd":"/a","conversations":[],"manager":"assistant","agents_highlights":\(agentsHighlights),"worktree_build_cache":false,"collaboration_roles":false,"feature_channel":"stable","feature_channel_changes":{},"features":[\(decision)]}
+        """
+    }
+
     private final class Seen {
         var toasts: [Toast] = []
         var saved: [APIClient.AssistantState] = []
@@ -332,6 +348,154 @@ struct LabsSettingsTests {
         """
         {"machine_id":"box","launcher":"runner","cwd":"/a","conversations":[],"manager":"work","collaboration_roles":\(enabled)}
         """
+    }
+
+    @Test func decodesFeatureDecisionDisplayProjectionAndOldHubDefaults() throws {
+        let labs = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.displayState(effective: false, source: "channel", placement: "labs").utf8))
+        #expect(labs.featureChannel == "stable")
+        let labsDecision = try #require(labs.featureDecision("agents_highlights"))
+        #expect(labsDecision.id == "agents_highlights")
+        #expect(labsDecision.stage == "beta")
+        #expect(labsDecision.effective == false)
+        #expect(labsDecision.source == "channel")
+        #expect(labsDecision.cost == "none")
+        #expect(labsDecision.displayPlacement == .labs)
+        #expect(labsDecision.settingsTarget == "agents.highlights")
+        #expect(labs.placement(for: .agentsHighlights) == .labs)
+
+        let advanced = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.displayState(effective: true, source: "override", placement: "advanced").utf8))
+        let advancedDecision = try #require(advanced.featureDecision("agents_highlights"))
+        #expect(advancedDecision.displayPlacement == .advanced)
+        #expect(advancedDecision.settingsTarget == "agents.highlights")
+        #expect(advanced.placement(for: .agentsHighlights) == .advanced(.agentsHighlights))
+
+        // A decision with no display fields keeps the previous Labs placement.
+        let noProjection = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.displayState(placement: nil).utf8))
+        let bare = try #require(noProjection.featureDecision("agents_highlights"))
+        #expect(bare.displayPlacement == nil && bare.settingsTarget == nil)
+        #expect(noProjection.placement(for: .agentsHighlights) == .labs)
+
+        // An older hub omits feature_channel, features and both display fields entirely.
+        let old = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.offState.utf8))
+        #expect(old.featureChannel == nil)
+        #expect(old.featureDecisions == nil)
+        #expect(old.featureDecision("agents_highlights") == nil)
+        #expect(old.placement(for: .agentsHighlights) == .labs)
+        #expect(old.agentsHighlights == false)
+
+        // Unknown forward-compatible values degrade to the previous Labs behavior.
+        let future = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.displayState(placement: "future").utf8))
+        #expect(future.featureDecision("agents_highlights")?.displayPlacement == .unknown("future"))
+        #expect(future.placement(for: .agentsHighlights) == .labs)
+        let otherTarget = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.displayState(placement: "advanced", settingsTarget: "future.destination").utf8))
+        #expect(otherTarget.placement(for: .agentsHighlights) == .labs)
+    }
+
+    @Test func labsAndAgentsSettingsFollowManagerDisplayPlacement() async throws {
+        let labsHub = FakeHub()
+        labsHub.on("GET", "/api/v1/assistant", json: Self.displayState(agentsHighlights: false, placement: "labs"))
+        let labsPage = makeModel(labsHub)
+        await labsPage.load()
+        #expect(labsPage.experiments(in: .agents) == [.agentsHighlights, .worktreeBuildCache])
+        #expect(labsPage.experiments(settledIn: .agentsHighlights).isEmpty)
+
+        let advancedHub = FakeHub()
+        advancedHub.on("GET", "/api/v1/assistant", json: Self.displayState(agentsHighlights: true, effective: true, source: "override", placement: "advanced"))
+        let advancedPage = makeModel(advancedHub)
+        await advancedPage.load()
+        #expect(advancedPage.experiments(in: .agents) == [.worktreeBuildCache], "settled experiment leaves the Labs showcase")
+        #expect(advancedPage.experiments(in: .assistant) == [.collaborationRoles])
+        #expect(advancedPage.experiments(settledIn: .agentsHighlights) == [.agentsHighlights])
+        #expect(advancedPage.isSupported(.agentsHighlights))
+        #expect(advancedPage.value(for: .agentsHighlights))
+        #expect(advancedPage.state?.agentsHighlights == true)
+
+        let oldHub = FakeHub()
+        oldHub.on("GET", "/api/v1/assistant", json: Self.offState)
+        let oldPage = makeModel(oldHub)
+        await oldPage.load()
+        #expect(oldPage.experiments(in: .agents) == [.agentsHighlights, .worktreeBuildCache], "old hub keeps the previous Labs placement")
+        #expect(oldPage.experiments(settledIn: .agentsHighlights).isEmpty)
+    }
+
+    @Test func displayPlacementPreservesThreeStatesAndOptimisticLockWrites() async throws {
+        struct Choice {
+            let name: String
+            let value: Bool
+            let effective: Bool
+            let source: String
+        }
+        let choices = [
+            Choice(name: "unset", value: false, effective: false, source: "channel"),
+            Choice(name: "explicit on", value: true, effective: true, source: "override"),
+            Choice(name: "explicit off", value: false, effective: false, source: "override"),
+        ]
+        for placement in ["labs", "advanced"] {
+            for choice in choices {
+                let json = Self.displayState(agentsHighlights: choice.value, effective: choice.effective, source: choice.source, placement: placement)
+                let state = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(json.utf8))
+                let decision = try #require(state.featureDecision("agents_highlights"))
+                #expect(decision.effective == choice.effective, "\(placement) \(choice.name)")
+                #expect(decision.source == choice.source, "\(placement) \(choice.name)")
+                #expect(state.agentsHighlights == choice.value, "\(placement) \(choice.name)")
+                let expected: LabExperimentPlacement = placement == "advanced" ? .advanced(.agentsHighlights) : .labs
+                #expect(state.placement(for: .agentsHighlights) == expected)
+            }
+        }
+
+        // Toggling from the settled Agents settings position uses the same optimistic-lock write as Labs.
+        for placement in ["labs", "advanced"] {
+            let hub = FakeHub()
+            hub.on("GET", "/api/v1/assistant", json: Self.displayState(agentsHighlights: false, effective: false, source: "channel", placement: placement))
+            hub.on("PUT", "/api/v1/assistant", json: Self.displayState(agentsHighlights: true, effective: true, source: "override", placement: placement))
+            let seen = Seen()
+            let page = makeModel(hub, seen: seen)
+            await page.load()
+            seen.saved.removeAll()
+            await page.set(.agentsHighlights, to: true)
+            let puts = hub.sent("PUT", "/api/v1/assistant")
+            #expect(puts.count == 1)
+            #expect(puts[0].headers[APIClient.managerHeader] == "assistant")
+            let body = Self.jsonObject(puts[0].body)
+            #expect(body.count == 2)
+            #expect(body["agents_highlights"] as? Bool == true)
+            #expect(body["expected_agents_highlights"] as? Bool == false)
+            #expect(page.value(for: .agentsHighlights) == true)
+            let expectedSettled: [LabExperiment] = placement == "advanced" ? [.agentsHighlights] : []
+            #expect(page.experiments(settledIn: .agentsHighlights) == expectedSettled)
+            #expect(page.experiments(in: .agents).contains(.agentsHighlights) == (placement == "labs"))
+            #expect(seen.toasts.isEmpty && page.saving.isEmpty)
+        }
+    }
+
+    @Test func settledAgentsHighlightConflictReloadsFromAgentsPosition() async throws {
+        let hub = FakeHub()
+        var reads = 0
+        hub.on("GET", "/api/v1/assistant") { _ in
+            reads += 1
+            return Data((reads == 1
+                ? Self.displayState(agentsHighlights: false, effective: false, source: "channel", placement: "advanced")
+                : Self.displayState(agentsHighlights: true, effective: true, source: "override", placement: "advanced")).utf8)
+        }
+        hub.on("PUT", "/api/v1/assistant") { _ in
+            throw APIError(status: 409, message: "agents_highlights was updated elsewhere",
+                           fields: ["code": "configuration_conflict"])
+        }
+        let page = makeModel(hub)
+        await page.load()
+        #expect(page.experiments(settledIn: .agentsHighlights) == [.agentsHighlights])
+        await page.set(.agentsHighlights, to: true)
+        #expect(page.conflictMessage != nil)
+        #expect(reads == 2)
+        #expect(page.value(for: .agentsHighlights) == true)
+        #expect(page.experiments(settledIn: .agentsHighlights) == [.agentsHighlights])
+    }
+
+    @Test func agentsHighlightsModifiedCategoryFollowsItsSettledPlacement() throws {
+        let labs = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.displayState(agentsHighlights: true, effective: true, source: "override", placement: "labs").utf8))
+        #expect(SettingsV2Registry.modifiedCategories(state: labs) == [.labs])
+        let advanced = try JSONDecoder().decode(APIClient.AssistantState.self, from: Data(Self.displayState(agentsHighlights: true, effective: true, source: "override", placement: "advanced").utf8))
+        #expect(SettingsV2Registry.modifiedCategories(state: advanced) == [.agents])
     }
 
     @Test func labsCatalogPlacementAndExperimentAreas() throws {

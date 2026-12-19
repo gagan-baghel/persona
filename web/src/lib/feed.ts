@@ -1199,6 +1199,7 @@ export type DisplayLine =
 /** When the user sent the line's message (feed items go before the first message sent after them). */
 function inputTime(line: ChatLine): number | undefined {
   if (line.kind === "supervision") return line.lines.map(inputTime).find((at) => at !== undefined);
+  if (line.kind === "background_fold") return Date.parse(line.item.ts ?? "") || undefined;
   if (line.kind !== "segment" || !line.seg.user?.ts) return undefined;
   return Date.parse(line.seg.user.ts);
 }
@@ -1211,6 +1212,7 @@ function lineTime(l: DisplayLine): number | undefined {
     case "chat": {
       const c = l.line;
       if (c.kind === "supervision") return inputTime(c);
+      if (c.kind === "background_fold") return Date.parse(c.item.ts ?? c.item.fold?.until ?? "") || undefined;
       if (c.kind === "segment") return Date.parse(c.seg.user?.ts ?? c.seg.start ?? "") || undefined;
       if (c.kind === "notice" || c.kind === "apiError" || c.kind === "compact") return Date.parse(c.item.ts ?? "") || undefined;
       return undefined;

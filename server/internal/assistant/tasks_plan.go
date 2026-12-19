@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -534,7 +535,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 						t.preservePermission = true
 					}
 				}
-				if t.ReadonlyScopeChange {
+				if t.ReadonlyScopeChange && !providerSwitch {
 					t.ReadonlyOwnerApproved = s.freshReadonlyContinuation(ctx, machine, sessionID, prevTodo, t)
 				}
 				if err := s.checkContinuationBlockers(ctx, prevTodo, t.Machine, t.Permission, t.Readonly, providerSwitch, t.ReadonlyOwnerApproved); err != nil {
@@ -797,8 +798,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		for _, t := range p.Tasks {
 			fmt.Fprintf(&b, "- %s: waiting for the user to tap Start\n", t.Title)
 			if t.ReadonlyScopeChange {
-				b.WriteString(i18n.T(s.lang(ctx), "assistant-tasks.readonly_scope_wait_hint", i18n.Args{"todo": t.TodoID}))
-				b.WriteByte('\n')
+				tid := cmp.Or(t.Continues, t.ReuseTodo, t.TodoID)
+				prev, _ := s.todoNow(tid)
+				b.WriteString(i18n.T(s.lang(ctx), dispatchmatch.ReadonlyScopeWaitHintKey(prev.closedForGood()), i18n.Args{"todo": tid}) + "\n")
 			}
 		}
 		b.WriteString("After the user taps Start, check the task cards or context snapshot for the outcome.")

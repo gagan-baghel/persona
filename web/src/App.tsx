@@ -21,7 +21,7 @@ import { drawerA11y, focusBack, useDrawerDrag } from "./lib/drawer";
 import { acceptHubs, here, rememberHub, takeHubs } from "./lib/hubs";
 import { holdImportLink, takeImportLink } from "./lib/import-link";
 import { stripBase } from "./lib/base";
-import { useSessionPanels } from "./lib/panel-memory";
+import { useSessionPanels } from "./lib/panel-memory-session";
 import { paneRoute, resolveTab, tabOfSessionLink, tabPagePane } from "./lib/herdr-tree";
 import { askTeamWorker, isWorker } from "./lib/team";
 import { foldsUnderMachine } from "./lib/child-sessions";

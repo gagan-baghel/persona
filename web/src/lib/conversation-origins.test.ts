@@ -126,6 +126,26 @@ describe("the sidebar's Recent (#4873, #5195)", () => {
     expect(recentConversations(list, "main", ["lead"], "bg", false, ["main", "lead", "gone"]).map((c) => c.session_id)).toEqual(["inbox", "a", "lark", "b", "wx", "e1", "e2", "never"]);
   });
 
+  it("never lets stale manual conversation_order override an active stabilized time comparator (#35503)", () => {
+    const chats = [
+      conv("main", { updated_at: "2026-12-18T18:00:00Z" }),
+      conv("old-dec15", { updated_at: "2026-12-15T09:00:00Z" }),
+      conv("mid-dec18", { updated_at: "2026-12-18T15:08:00Z" }),
+      conv("unread-dec18", { updated_at: "2026-12-18T17:28:00Z", state: "unread", status: "done" }),
+    ];
+    const byUpdatedDesc = (a: Session, b: Session) => Date.parse(b.updated_at ?? "") - Date.parse(a.updated_at ?? "");
+    // With an active comparator (stabilized time sorting), stale manual order is ignored.
+    expect(
+      recentConversations(chats, "main", [], undefined, false, ["old-dec15", "mid-dec18"], undefined, undefined, byUpdatedDesc)
+        .map((c) => c.session_id),
+    ).toEqual(["unread-dec18", "mid-dec18", "old-dec15"]);
+    // Without an active comparator (timeSort === "off"), manual order continues to apply.
+    expect(
+      recentConversations(chats, "main", [], undefined, false, ["old-dec15", "mid-dec18"])
+        .map((c) => c.session_id),
+    ).toEqual(["old-dec15", "mid-dec18", "unread-dec18"]);
+  });
+
   it("leaves the scheduled tasks' own chats out of Recent, however new they are (#6228): they keep their entry on Scheduled Tasks and All chats", () => {
     const taskFirst = [conv("main", { updated_at: at(0) }), conv("task", { origin: "task", updated_at: at(0.1) }), conv("mine", { origin: "user", updated_at: at(1) })];
     expect(recentConversations(taskFirst, "main", []).map((c) => c.session_id)).toEqual(["mine"]);

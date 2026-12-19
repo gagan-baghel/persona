@@ -434,6 +434,8 @@ func (c *historyAnchorsCache) anchorsForChat(chatID string) ([]history.HistoryAn
 	}
 
 	if b := c.lru.get(chatID); b != nil {
+		// A resident hit switches the active chat; do not keep the previous oversized bucket pinned until turn end.
+		c.activeOversized = nil
 		return b.anchors, nil
 	}
 	if c.activeOversized != nil && c.activeOversized.chat == chatID {
@@ -516,6 +518,20 @@ func (c *historyAnchorsCache) diskIndexMatchesFile() bool {
 	return info.Size() == c.diskIndexSize && info.ModTime().Equal(c.diskIndexModTime)
 }
 
+// readAnchorSpanAt reads exactly one indexed span. ReaderAt may return io.EOF after filling the whole buffer at the
+// end of a file, but a short read is never valid: reusing the destination buffer would otherwise leave bytes from
+// the previous span and could decode as a different anchor.
+func readAnchorSpanAt(r io.ReaderAt, buf []byte, off int64) error {
+	n, err := r.ReadAt(buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if n != len(buf) {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
 // loadChatAnchorsFromIndex reads only chatID's recorded byte spans via ReadAt without reading
 // or decoding any other chat's records. Returns ok=false if the file metadata changed or a
 // span no longer matches so the caller can fall back safely to a full streaming scan.
@@ -565,7 +581,10 @@ func loadChatAnchorsFromIndex(path, chatID string, spans []anchorDiskSpan, wantS
 		} else {
 			buf = buf[:sp.length]
 		}
-		if _, err := f.ReadAt(buf, sp.off); err != nil && !errors.Is(err, io.EOF) {
+		if err := readAnchorSpanAt(f, buf, sp.off); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, nil, false, nil // the index is stale: fall back to a full journal scan
+			}
 			return nil, nil, false, err
 		}
 		if sp.isDelta {

@@ -607,6 +607,47 @@ func TestRoundBasesMarkReadsTheTaskItself(t *testing.T) {
 			t.Fatalf("a later close was not kept: %v", closed)
 		}
 	})
+	t.Run("closed_earlier_requires_closed_unresumed_round_and_matching_base", func(t *testing.T) {
+		base := time.Now().UTC()
+		closedAt := base.Add(time.Minute)
+		earlier := RoundStart{end: "k1", base: "k1", known: true, opened: true, linked: true}
+		newer := RoundStart{end: "k2", base: "k1", known: true, opened: true, linked: true}
+		unknown := RoundStart{end: "k1", base: "k1", known: false, opened: true, linked: true}
+		if !ClosedEarlier(closedAt, false, []*time.Time{&base}, earlier) {
+			t.Fatal("expected matching base on closed round to report ClosedEarlier=true")
+		}
+		if ClosedEarlier(time.Time{}, false, []*time.Time{&base}, earlier) {
+			t.Fatal("zero closed time must not report ClosedEarlier=true")
+		}
+		if ClosedEarlier(closedAt, true, []*time.Time{&base}, earlier) {
+			t.Fatal("resumed round must not report ClosedEarlier=true")
+		}
+		laterOpen := closedAt.Add(time.Second)
+		if ClosedEarlier(closedAt, false, []*time.Time{&base, &laterOpen}, earlier) {
+			t.Fatal("round opened after close must not report ClosedEarlier=true")
+		}
+		if ClosedEarlier(closedAt, false, []*time.Time{&base}, newer) {
+			t.Fatal("new turn end must not report ClosedEarlier=true")
+		}
+		if ClosedEarlier(closedAt, false, []*time.Time{&base}, unknown) {
+			t.Fatal("unknown base must not report ClosedEarlier=true")
+		}
+		if !TurnPredatesRound(time.Time{}, &base) || !TurnPredatesRound(base, &closedAt) || TurnPredatesRound(closedAt, &base, nil) {
+			t.Fatal("TurnPredatesRound bounds check mismatch")
+		}
+		var g RecoverGate
+		if !g.Enter() {
+			t.Fatal("expected Enter before Stop to succeed")
+		}
+		g.Stop()
+		if g.Enter() {
+			t.Fatal("expected Enter after Stop to fail")
+		}
+		done := make(chan struct{})
+		go func() { g.Wait(); close(done) }()
+		g.Done()
+		<-done
+	})
 	t.Run("a_task_opened_again_while_keep_asks_keeps_its_mark_and_links", func(t *testing.T) {
 		st := &memoryRoundStore{}
 		var b RoundBases

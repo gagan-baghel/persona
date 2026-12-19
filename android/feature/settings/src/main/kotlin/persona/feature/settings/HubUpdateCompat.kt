@@ -18,19 +18,28 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import persona.core.contracts.generated.HubUpgradeAffected
 import persona.core.contracts.generated.HubUpgradeClient
 import persona.core.contracts.generated.HubUpgradeStatus
 import persona.core.designsystem.GroupPosition
+import persona.core.designsystem.InlineTone
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JChip
 import persona.core.designsystem.JDialog
 import persona.core.designsystem.JGroupItem
+import persona.core.designsystem.JInlineStatus
 import persona.core.designsystem.JRow
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
+
+/** Whether upgrade preflight checks report that the device initiating the upgrade will lose compatibility itself. */
+internal fun HubUpgradeStatus?.affectsInitiatingClient(): Boolean =
+    this?.checks.orEmpty().any { check ->
+        check.affected.orEmpty().any { it == HubUpgradeAffected.InitiatingClient }
+    }
 
 /**
  * Affected incompatible client rows for Settings › Hub version and its confirmation dialog:
@@ -154,15 +163,25 @@ internal fun HubUpdateCompatConfirmDialog(
     onUpdateAppsFirst: () -> Unit,
     onUpgradeAnyway: () -> Unit,
 ) {
+    val selfAffected = confirm.status.upgrade.affectsInitiatingClient()
     JDialog(
         onDismiss = onUpdateAppsFirst,
         title = stringResource(R.string.settings_hub_update_compat_confirm_title),
         text = stringResource(R.string.settings_hub_update_compat_confirm_body),
         dismiss = stringResource(R.string.settings_hub_update_compat_update_apps_first) to onUpdateAppsFirst,
         confirm = stringResource(R.string.settings_hub_update_compat_upgrade_anyway) to onUpgradeAnyway,
+        destructive = selfAffected,
         confirmLoading = sending,
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                if (selfAffected) {
+                    JInlineStatus(
+                        text = stringResource(R.string.settings_hub_update_compat_self_lockout),
+                        modifier = Modifier.testTag("hub-update-compat-self-lockout"),
+                        tone = InlineTone.Failed,
+                        maxLines = 6,
+                    )
+                }
                 HubUpdateAffectedClients(confirm.status.upgrade, inDialog = true)
                 Text(
                     text = stringResource(R.string.settings_hub_update_compat_confirm_footer),

@@ -204,8 +204,7 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		p = said
 	}
 	id, _ := p["client_msg_id"].(string)
-	timing, r := hubttft.Begin(r, h.logger, proto.SendTraceID(id), started) // a client operation's goes on (clientops.go)
-	timing.Mark("hub_received", true)
+	timing, r := hubttft.Received(r, h.logger, id, started) // a client operation's goes on (clientops.go)
 	if id == "" {
 		h.sendMessageOnce(w, r, m, p)
 		return
@@ -668,29 +667,21 @@ func (h *Hub) linkSentTodo(ctx context.Context, m *Machine, todoID, sid string, 
 // (nothing typed: refused, offline, failed before typing).
 func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (int, []byte, string) {
 	var out json.RawMessage
-	hubttft.TimingOf(ctx).Mark("dispatch_started", true)
 	sid, _ := p["session_id"].(string)
-	sentAt := time.Now()
-	if sid != "" {
-		// Arm before calling the node so fast streaming deltas emitted while session.send is still
-		// in flight are captured; definitive non-delivery or queued responses disarm below.
-		h.ttft.Arm(m.cfg.ID, sid, sentAt)
-	}
-	err := m.call(ctx, "session.send", p, &out)
-	hubttft.TimingOf(ctx).Mark("node_returned", err == nil)
+	turn := h.ttft.Dispatch(ctx, m.cfg.ID, sid) // definitive non-delivery or queued responses disarm below
+	err := m.call(rpc.WithTrace(ctx, hubttft.TimingOf(ctx).Trace()), "session.send", p, &out)
+	turn.Returned(err == nil)
 	switch outcome := sendOutcome(err); {
 	case err == nil:
 		if sid != "" && sendReturnedQueued(out) {
-			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
+			turn.Disarm()
 		}
 		if len(out) == 0 {
 			out = json.RawMessage("{}")
 		}
 		return http.StatusOK, append(out, '\n'), outcome
 	case rpcCodeOf(err) == devicewire.CodeHeld && holdOf(ctx) != nil:
-		if sid != "" {
-			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
-		}
+		turn.Disarm()
 		// The machine's manager holds it until the computer is back (withHold, #10661): nothing was typed, it goes by
 		// itself, and a retry of the id is answered as kept (sendLater). Only for a send that asked to be held: any other
 		// held answer is an ordinary refusal, never a kept message its client cannot draw.
@@ -702,7 +693,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return status, body, outcome
 	default:
 		if sid != "" && outcome == "" {
-			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
+			turn.Disarm()
 			err = m.withSendDialog(ctx, sid, err)
 		}
 		if outcome == "" && errors.Is(err, errManagerOffline) {

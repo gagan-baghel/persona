@@ -23,6 +23,7 @@ import { SessionWorkspace } from '../models/SessionWorkspace';
 import { ResourceRow, Wire } from '../models/Wire';
 import { sessionDisplayTitle } from '../core/SessionNaming';
 import type { FoldPostureKind } from '../core/FoldPosture';
+import { resolveFoldWorkspaceTarget } from '../core/WorkerWorkspaceSync';
 import {
   clampInspectorWidth,
   classifyInspectorDetent,
@@ -115,6 +116,12 @@ export struct FoldInspectorPanel {
   @Local private liveDragWidth: number = 0;
   private dragStartWidth: number = 288;
   private lastDragWidth: number = 288;
+  private followedWorkerKey: string = '';
+  private lastNonEmptyWorkerKey: string = '';
+  private pendingWorkerReconcile: boolean = false;
+  private pendingWorkerReset: boolean = false;
+  private explicitToolsTabChosen: boolean = false;
+  private boundWorkspaceKey: string = '';
   @Local private pressedActionId: string = '';
   @Local private limitSheetOpen: boolean = false;
   @Local private limitSheetMachineKey: string = '';
@@ -125,6 +132,8 @@ export struct FoldInspectorPanel {
 
   aboutToAppear(): void {
     this.workbenchTab = Math.max(0, Math.min(2, this.initialTab));
+    this.followedWorkerKey = this.followedSelectionKey;
+    if (this.followedWorkerKey) this.lastNonEmptyWorkerKey = this.followedWorkerKey;
     if (this.workbenchTab === 2) {
       this.refreshMachinesTelemetry();
     }
@@ -140,8 +149,85 @@ export struct FoldInspectorPanel {
 
   @Monitor('workbenchTab')
   workbenchTabChanged(): void {
-    if (this.workbenchTab === 2) {
+    if (this.workbenchTab === 1 && this.pendingWorkerReconcile) {
+      this.applyWorkerWorkspaceSync();
+    } else if (this.workbenchTab === 2) {
       this.refreshMachinesTelemetry();
+    }
+  }
+
+  @Monitor('isTriFold')
+  sidebarLayoutChanged(): void {
+    if (this.workbenchTab === 1 && this.followedWorkerKey && !this.explicitToolsTabChosen) {
+      this.applyWorkerWorkspaceSync();
+    }
+  }
+
+  @Computed get followedSelectionKey(): string {
+    const owner = this.activeOwner();
+    const row = owner.selected;
+    if (!row || !row.id) return '';
+    const workerId = Wire.text(row.data(), 'active_worker_session_id');
+    return JSON.stringify([owner.scope(), row.key(), workerId]);
+  }
+
+  @Monitor('followedSelectionKey')
+  followedSelectionChanged(): void {
+    const nextKey = this.followedSelectionKey;
+    if (nextKey === this.followedWorkerKey) return;
+    const switchedWorker = !!this.lastNonEmptyWorkerKey && !!nextKey && this.lastNonEmptyWorkerKey !== nextKey;
+    this.followedWorkerKey = nextKey;
+    if (nextKey) this.lastNonEmptyWorkerKey = nextKey;
+    this.explicitToolsTabChosen = false;
+    this.boundWorkspaceKey = '';
+    if (!nextKey) {
+      this.pendingWorkerReconcile = false;
+      return;
+    }
+    if (this.workbenchTab === 1 && this.embeddedWorkspace) {
+      this.applyWorkerWorkspaceSync(switchedWorker);
+    } else {
+      this.pendingWorkerReconcile = true;
+      this.pendingWorkerReset = this.pendingWorkerReset || switchedWorker;
+    }
+  }
+
+  private applyWorkerWorkspaceSync(resetOnSwitch: boolean = false): void {
+    const owner = this.activeOwner();
+    const row = owner.selected;
+    const ws = this.embeddedWorkspace;
+    if (!ws || !row || !row.id) return;
+    const shouldReset = resetOnSwitch || this.pendingWorkerReset;
+    const targetKey = this.followedSelectionKey;
+    if (this.boundWorkspaceKey !== targetKey) {
+      ws.bind(owner);
+      this.boundWorkspaceKey = targetKey;
+    }
+    const hasActiveWorker = row.kind === 'session' || !!Wire.text(row.data(), 'active_worker_session_id');
+    const currentTab = this.embeddedToolsTab === 2 ? 'terminal' : 'files';
+    const resolved = resolveFoldWorkspaceTarget({
+      isPersonaChat: row.kind === 'conversation',
+      sidebarShowsTasks: this.isTriFold,
+      hasActiveWorker,
+      explicitTab: this.explicitToolsTabChosen ? currentTab : undefined,
+      rememberedTab: shouldReset ? undefined : currentTab
+    });
+    this.pendingWorkerReconcile = false;
+    this.pendingWorkerReset = false;
+    if (this.explicitToolsTabChosen) {
+      ws.selectTab(this.embeddedToolsTab);
+    } else if (resolved.workbenchTab === 0 && row.kind === 'conversation') {
+      this.workbenchTab = 0;
+      if (shouldReset) {
+        this.embeddedToolsTab = 0;
+        ws.selectTab(0);
+      }
+    } else if (resolved.toolsTab !== undefined) {
+      this.embeddedToolsTab = resolved.toolsTab;
+      ws.selectTab(resolved.toolsTab);
+    } else if (shouldReset) {
+      this.embeddedToolsTab = 0;
+      ws.selectTab(0);
     }
   }
 
@@ -590,6 +676,7 @@ export struct FoldInspectorPanel {
     .onClick(() => {
       Haptics.tap();
       if (this.isTriFold) {
+        this.explicitToolsTabChosen = true;
         this.embeddedToolsTab = tab;
         this.workbenchTab = 1;
         this.embeddedWorkspace?.selectTab(tab);
@@ -1146,6 +1233,7 @@ export struct FoldInspectorPanel {
           WorkspacePlacementTabs({
             model: this.activeOwner(), formFactor: 'regular', selectedTab: this.embeddedToolsTab, compact: this.isCompactPane,
             onSelect: (tab: number) => {
+              this.explicitToolsTabChosen = true;
               this.embeddedToolsTab = tab;
               this.embeddedWorkspace?.selectTab(tab);
             }
@@ -1272,10 +1360,22 @@ export struct FoldInspectorPanel {
             SessionTools({
               model: this.activeOwner(), placementFormFactor: 'regular',
               initialTab: this.embeddedToolsTab,
+              surfaceVisible: this.workbenchTab === 1,
               compactHeader: true,
               onWorkspaceReady: (ws: SessionWorkspace | undefined) => {
                 this.embeddedWorkspace = ws;
-                if (ws) ws.selectTab(this.embeddedToolsTab);
+                if (ws) {
+                  this.boundWorkspaceKey = this.followedSelectionKey;
+                  if (!this.followedWorkerKey) {
+                    this.followedWorkerKey = this.followedSelectionKey;
+                    if (this.followedWorkerKey) this.lastNonEmptyWorkerKey = this.followedWorkerKey;
+                  }
+                  if (this.pendingWorkerReconcile && this.workbenchTab === 1) {
+                    this.applyWorkerWorkspaceSync();
+                  } else {
+                    ws.selectTab(this.embeddedToolsTab);
+                  }
+                }
               },
               onOpenLink: (address: string) => this.onOpenLink(address)
             })

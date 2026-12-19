@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1063,74 +1062,36 @@ func TestAdmissionQueueEarlyReturnReleasesClaim(t *testing.T) {
 	}
 }
 
-// admissionQueueRestartStore combines heldRestartStore's durable in-memory to-dos/agents with task-plan storage so
-// hub restarts can be exercised deterministically across fresh Service instances without Postgres.
+// admissionQueueRestartStore combines heldRestartStore's durable in-memory to-dos/agents with task-plan storage (book)
+// so hub restarts can be exercised deterministically across fresh Service instances without Postgres.
 type admissionQueueRestartStore struct {
 	*heldRestartStore
-	planMu sync.Mutex
-	plans  map[string]db.TaskPlanRow
+	book *admissionQueueTestStore
 }
 
 func newAdmissionQueueRestartStore() *admissionQueueRestartStore {
-	return &admissionQueueRestartStore{
-		heldRestartStore: newHeldRestartStore(), plans: map[string]db.TaskPlanRow{},
-	}
+	return &admissionQueueRestartStore{heldRestartStore: newHeldRestartStore(), book: newAdmissionQueueTestStore()}
 }
 
-func (st *admissionQueueRestartStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	p.Tasks = slices.Clone(p.Tasks)
-	st.plans[p.ID] = p
-	return nil
+func (st *admissionQueueRestartStore) CreateTaskPlan(ctx context.Context, p db.TaskPlanRow) error {
+	return st.book.CreateTaskPlan(ctx, p)
 }
 
-func (st *admissionQueueRestartStore) TaskPlan(_ context.Context, id string) (*db.TaskPlanRow, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	p, ok := st.plans[id]
-	if !ok {
-		return nil, db.ErrTaskPlanNotFound
-	}
-	p.Tasks = slices.Clone(p.Tasks)
-	return &p, nil
+func (st *admissionQueueRestartStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
+	return st.book.TaskPlan(ctx, id)
 }
 
-func (st *admissionQueueRestartStore) UpdateTaskPlan(_ context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	p, ok := st.plans[id]
-	if !ok || p.State != from {
-		return false, nil
-	}
-	p.State, p.Tasks, p.UpdatedAt = to, slices.Clone(tasks), at
-	st.plans[id] = p
-	return true, nil
+func (st *admissionQueueRestartStore) UpdateTaskPlan(ctx context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
+	return st.book.UpdateTaskPlan(ctx, id, from, to, tasks, at)
 }
 
-func (st *admissionQueueRestartStore) TaskPlans(_ context.Context, conversation string) ([]db.TaskPlanRow, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	var out []db.TaskPlanRow
-	for _, row := range st.plans {
-		if row.Conversation != conversation {
-			continue
-		}
-		row.Tasks = slices.Clone(row.Tasks)
-		out = append(out, row)
-	}
-	return out, nil
+func (st *admissionQueueRestartStore) TaskPlans(ctx context.Context, conversation string) ([]db.TaskPlanRow, error) {
+	rows, err := st.book.TaskPlansQueued(ctx, time.Time{})
+	return slices.DeleteFunc(rows, func(row db.TaskPlanRow) bool { return row.Conversation != conversation }), err
 }
 
-func (st *admissionQueueRestartStore) TaskPlansQueued(_ context.Context, _ time.Time) ([]db.TaskPlanRow, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	out := make([]db.TaskPlanRow, 0, len(st.plans))
-	for _, row := range st.plans {
-		row.Tasks = slices.Clone(row.Tasks)
-		out = append(out, row)
-	}
-	return out, nil
+func (st *admissionQueueRestartStore) TaskPlansQueued(ctx context.Context, at time.Time) ([]db.TaskPlanRow, error) {
+	return st.book.TaskPlansQueued(ctx, at)
 }
 
 func (*admissionQueueRestartStore) AppendFeed(context.Context, db.FeedRow) error { return nil }

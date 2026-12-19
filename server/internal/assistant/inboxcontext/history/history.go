@@ -462,10 +462,14 @@ func (s Sends) matchedForOwnerStyle(chat *kb.Chat, id kb.MessageIdentity, minute
 	chatConn := chatConnector(chat)
 	chatMail := chat != nil && (chatConn == "mail" || chat.Source == "mail")
 
-	// Pass 1: exact canonical MessageRef match (excludes Persona sends regardless of text drift).
+	// Pass 1: exact canonical MessageRef match (excludes Persona sends regardless of text drift;
+	// pure human owner-authored sends remain eligible owner-style samples).
 	idRef := strings.TrimSpace(id.Ref)
 	if idRef != "" {
 		for _, row := range s.allByRef[idRef] {
+			if outboundvoice.IsOwnerAuthoredHumanSend(row) {
+				continue
+			}
 			if sameRefConnector(chat, row) {
 				return true
 			}
@@ -490,7 +494,7 @@ func (s Sends) matchedForOwnerStyle(chat *kb.Chat, id kb.MessageIdentity, minute
 	}
 
 	for _, row := range s.rows {
-		if outboundvoice.IsBotIdentitySend(row) {
+		if outboundvoice.IsBotIdentitySend(row) || outboundvoice.IsOwnerAuthoredHumanSend(row) {
 			continue
 		}
 		if row.At.Before(winStart) || row.At.After(winEnd) {

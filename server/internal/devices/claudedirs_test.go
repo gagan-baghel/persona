@@ -572,7 +572,8 @@ func TestBlockClaudeDirsDuringRemember(t *testing.T) {
 
 // A node.configure that names neither claude_dirs nor keep_sessions makes the node forget its config directories
 // (node/node.go): the hub adds them to every such call, whoever makes it — the botmux and herdr switches, an
-// extension's agent filters through CallNode — and leaves a call that says what is kept as it is.
+// extension's agent filters through CallNode, the Persona-only session filter for one computer or through the
+// hub-wide default — and leaves a call that says what is kept as it is.
 func TestConfigureKeepsClaudeDirs(t *testing.T) {
 	h := newTestDevices(t)
 	ctx := context.Background()
@@ -609,6 +610,16 @@ func TestConfigureKeepsClaudeDirs(t *testing.T) {
 		return out
 	}
 	eventually(t, 2*time.Second, "four node.configure calls", func() bool { return len(configures()) == 4 })
+	// The Persona-only session filter, first through the hub-wide default this computer inherits, then its own switch.
+	supportPersonaFilter(m)
+	if code, _ := call(t, mux, "PUT", "/api/v1/machines/persona-session-filter", `{"on": true}`); code != 200 {
+		t.Fatalf("hub-wide Persona filter: %d", code)
+	}
+	eventually(t, 2*time.Second, "the inherited filter pushed", func() bool { return len(configures()) == 5 })
+	if code, _ := call(t, mux, "PUT", "/api/v1/machines/mac/persona-session-filter", `{"on": false}`); code != 200 {
+		t.Fatalf("computer's Persona filter: %d", code)
+	}
+	eventually(t, 2*time.Second, "the computer's filter pushed", func() bool { return len(configures()) == 6 })
 	dirsOf := func(c map[string]any) []string {
 		var out []string
 		for _, d := range c["claude_dirs"].([]any) {
@@ -616,24 +627,34 @@ func TestConfigureKeepsClaudeDirs(t *testing.T) {
 		}
 		return out
 	}
-	for _, key := range []string{"botmux", "herdr_autostart", "agent_filters"} {
-		i := slices.IndexFunc(configures(), func(c map[string]any) bool { _, ok := c[key]; return ok })
-		if i < 0 {
-			t.Fatalf("no node.configure with %s: %v", key, configures())
+	for _, k := range []struct {
+		key string
+		n   int
+	}{{"botmux", 1}, {"herdr_autostart", 1}, {"agent_filters", 1}, {"persona_started_sessions_only", 2}} {
+		key, n := k.key, k.n
+		var with []map[string]any
+		for _, c := range configures() {
+			if _, ok := c[key]; ok {
+				with = append(with, c)
+			}
 		}
-		c := configures()[i]
-		if _, ok := c["claude_dirs"]; !ok {
-			t.Fatalf("%s: the node would forget its dirs: %v", key, c)
+		if len(with) != n {
+			t.Fatalf("%d node.configure calls with %s, want %d: %v", len(with), key, n, configures())
 		}
-		if got := dirsOf(c); !slices.Equal(got, want) {
-			t.Fatalf("%s: claude_dirs %v, want %v", key, got, want)
-		}
-		explicit := []string{}
-		for _, d := range c["claude_config_dirs"].([]any) {
-			explicit = append(explicit, d.(string))
-		}
-		if !slices.Equal(explicit, []string{"/home/me/.config/cc/work"}) {
-			t.Fatalf("%s: claude_config_dirs %v", key, explicit)
+		for _, c := range with {
+			if _, ok := c["claude_dirs"]; !ok {
+				t.Fatalf("%s: the node would forget its dirs: %v", key, c)
+			}
+			if got := dirsOf(c); !slices.Equal(got, want) {
+				t.Fatalf("%s: claude_dirs %v, want %v", key, got, want)
+			}
+			explicit := []string{}
+			for _, d := range c["claude_config_dirs"].([]any) {
+				explicit = append(explicit, d.(string))
+			}
+			if !slices.Equal(explicit, []string{"/home/me/.config/cc/work"}) {
+				t.Fatalf("%s: claude_config_dirs %v", key, explicit)
+			}
 		}
 	}
 	i := slices.IndexFunc(configures(), func(c map[string]any) bool { _, ok := c["keep_sessions"]; return ok })

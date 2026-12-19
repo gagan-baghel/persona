@@ -666,7 +666,7 @@ func (s *Service) recoverManagerApprovalJournals() {
 // recoverApprovalJournals leaves complete unanswered detachable and durable
 // prepared cards for interaction restore. An interrupted apply remains uncertain.
 func (s *Service) recoverApprovalJournals(ctx context.Context) {
-	s.approvalDurable().ReconcileInterrupted(ctx)
+	s.approvalDurable().ReconcileInterruptedWithAbort(ctx, s.approvalJournalAborted)
 	b := &s.approvals
 	b.mu.Lock()
 	if b.recoverySeq != 0 && ctx.Err() != nil {

@@ -27,6 +27,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.api.AppUpdate
+import persona.core.contracts.api.AppUpdateLookup
 import persona.core.contracts.api.AppUpdates
 import persona.core.designsystem.*
 import java.io.File
@@ -161,4 +162,27 @@ class AppUpdateNoticeShotsTest {
         rule.waitUntil(10_000) { checks == 1 }
     }
 
+    @Test fun hostShowsFallbackGuidanceWhenAppTooOldAndHubHasNoApk() {
+        val api = object : AppUpdates {
+            override suspend fun check(): AppUpdate? = null
+            override suspend fun lookup(): AppUpdateLookup = AppUpdateLookup.NotPublished
+        }
+        val controller = AppUpdateState(api, 1)
+        var appTooOld by mutableStateOf(true)
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                AppUpdateHost(controller, api, enabled = true, appTooOld = appTooOld) {
+                    Text("onboarding content")
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("app-update-unavailable-notice").assertExists()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_update_no_apk_detail)).assertExists()
+        rule.onNodeWithText("onboarding content").assertExists()
+
+        rule.runOnIdle { appTooOld = false }
+        rule.waitForIdle()
+        rule.onNodeWithTag("app-update-unavailable-notice").assertDoesNotExist()
+    }
 }

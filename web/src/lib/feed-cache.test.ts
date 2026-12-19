@@ -505,11 +505,32 @@ describe("memory pages of other chats", () => {
     expect(has("agent")).toBe(false);
   });
 
-  it("keeps only the newest turns, and no page at all for an empty chat", () => {
-    cache.writeMemoryPage(scope(), page({ sessionID: "long", items: [item(1, "user"), item(2, "user"), item(3, "user")] }));
+  it("retains continuous multi-turn history up to the 2000-item / 4 MiB budget, trimming only from the oldest end with hasMore=true", () => {
+    cache.writeMemoryPage(scope(), page({ sessionID: "long", items: [item(1, "user"), item(2, "user"), item(3, "user")], hasMore: false }));
     const kept = cache.readMemoryPage(scope(), "machine-demo", "long")!;
-    expect(kept.items.map((row) => row.seq)).toEqual([2, 3]);
-    expect(kept.hasMore).toBe(true);
+    expect(kept.items.map((row) => row.seq)).toEqual([1, 2, 3]);
+    expect(kept.hasMore).toBe(false);
+
+    // Exceeding FEED_CACHE_MAX_SESSION_ITEMS trims only the oldest items and forces hasMore=true.
+    const overItems = Array.from({ length: cache.FEED_CACHE_MAX_SESSION_ITEMS + 25 }, (_, i) => item(i + 1, i % 2 === 0 ? "user" : "assistant"));
+    cache.writeMemoryPage(scope(), page({ sessionID: "over-items", items: overItems, hasMore: false }));
+    const trimmed = cache.readMemoryPage(scope(), "machine-demo", "over-items")!;
+    expect(trimmed.items).toHaveLength(cache.FEED_CACHE_MAX_SESSION_ITEMS);
+    expect(trimmed.items[0].seq).toBe(26);
+    expect(trimmed.items.at(-1)?.seq).toBe(cache.FEED_CACHE_MAX_SESSION_ITEMS + 25);
+    expect(trimmed.hasMore).toBe(true);
+
+    // Exceeding FEED_CACHE_MAX_SESSION_BYTES trims only the oldest items and forces hasMore=true.
+    const bigText = "x".repeat(250_000); // ~500 KB UTF-16 per item -> 12 items ~= 6 MiB > 4 MiB
+    const overBytes = Array.from({ length: 12 }, (_, i) => item(i + 1, "assistant", { text: bigText }));
+    cache.writeMemoryPage(scope(), page({ sessionID: "over-bytes", items: overBytes, hasMore: false }));
+    const byteTrimmed = cache.readMemoryPage(scope(), "machine-demo", "over-bytes")!;
+    expect(byteTrimmed.items.length).toBeGreaterThan(0);
+    expect(byteTrimmed.items.length).toBeLessThan(12);
+    expect(byteTrimmed.items.at(-1)?.seq).toBe(12);
+    expect(byteTrimmed.hasMore).toBe(true);
+
+    // Empty chat clears its memory entry.
     cache.writeMemoryPage(scope(), page({ sessionID: "long", items: [] }));
     expect(has("long")).toBe(false);
   });

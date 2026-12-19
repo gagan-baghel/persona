@@ -81,7 +81,13 @@ var (
 	email = lazyre.New(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	// URLs keep scheme and path; the host, the user info, the query and the fragment go.
 	urlRe = lazyre.New(`\b([a-zA-Z][a-zA-Z0-9+.\-]{1,15})://([^/\s"'<>]*)([^\s"'<>?#]*)(\?[^\s"'<>#]*)?(#[^\s"'<>]*)?`)
-	ipv4  = lazyre.New(`\b(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}(:\d{1,5})?\b`)
+	// a host written without a scheme, where it can only be a host: before a port ("api.example.com:443/v1/x", whose
+	// path stays and whose query and fragment go, as a URL's), after an HTTP method ("GET api.example.com/v1/x") and in
+	// a resolver's error ("lookup api.example.com"). A host has dotted labels and ends in letters; a source file's
+	// position ("server.go:123") is no host (bareHost).
+	hostPort   = lazyre.New(`\b((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}):(\d{1,5})\b(/[^\s"'<>?#]*)?(\?[^\s"'<>#]*)?(#[^\s"'<>]*)?`)
+	hostCalled = lazyre.New(`\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|lookup) ((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63})\b(/[^\s"'<>?#]*)?(\?[^\s"'<>#]*)?(#[^\s"'<>]*)?`)
+	ipv4       = lazyre.New(`\b(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}(:\d{1,5})?\b`)
 	// IPv6: one or more groups, a ::, and any number of groups (a form ending in :: has no word boundary to end on,
 	// hence its own alternative); or at least five groups (so 12:30:45 times are not addresses). The :: forms go
 	// first: the five-group form also matches the groups before a ::, and would leave the rest behind.
@@ -116,6 +122,7 @@ func (s *Scrubber) Text(v string) string {
 		return m
 	})
 	v = email.ReplaceAllString(v, "<email>")
+	v = bareHost(v) // after email: a mail address's domain goes with its user name
 	v = homeDir.ReplaceAllString(v, "~")
 	v = ipv6.ReplaceAllString(v, "<ip>")
 	v = ipv4.ReplaceAllString(v, "<ip>")
@@ -123,6 +130,48 @@ func (s *Scrubber) Text(v string) string {
 		v = replaceFold(v, n, "<machine>")
 	}
 	return v
+}
+
+// sourceExt are the last labels of a source or data file's name, which "name.ext:line" writes like a host and port.
+var sourceExt = []string{"go", "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "swift", "kt", "kts", "java", "rs", "cc",
+	"cpp", "hpp", "mm", "rb", "php", "sh", "json", "yaml", "yml", "toml", "md", "txt", "log", "html", "css", "sql",
+	"proto", "plist", "xml", "gradle", "tmpl", "vue", "dart", "lua", "cs"}
+
+// bareHost is v with every host written without a scheme as <host> (hostPort, hostCalled). A name right after "/",
+// "\" or "." is part of a path or a longer name, and one ending in a source file's extension is a file.
+func bareHost(v string) string {
+	isHost := func(at int, host string) bool {
+		if at > 0 && strings.ContainsRune(`/\.`, rune(v[at-1])) {
+			return false
+		}
+		return !slices.Contains(sourceExt, strings.ToLower(host[strings.LastIndexByte(host, '.')+1:]))
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range hostPort.FindAllStringSubmatchIndex(v, -1) {
+		if host := v[m[2]:m[3]]; isHost(m[0], host) {
+			b.WriteString(v[last:m[0]])
+			b.WriteString("<host>:" + v[m[4]:m[5]])
+			if m[6] >= 0 {
+				b.WriteString(v[m[6]:m[7]])
+			}
+			last = m[1]
+		}
+	}
+	v = b.String() + v[last:]
+	b.Reset()
+	last = 0
+	for _, m := range hostCalled.FindAllStringSubmatchIndex(v, -1) {
+		if host := v[m[4]:m[5]]; isHost(m[4], host) {
+			b.WriteString(v[last:m[0]])
+			b.WriteString(v[m[2]:m[3]] + " <host>")
+			if m[6] >= 0 {
+				b.WriteString(v[m[6]:m[7]])
+			}
+			last = m[1]
+		}
+	}
+	return b.String() + v[last:]
 }
 
 // Message scrubs a message or an exception's value: Text, and quoted spans become "<redacted>" (an error that

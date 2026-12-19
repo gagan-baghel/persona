@@ -13,8 +13,8 @@ carries the answer. The full field contracts live in `references/charts-and-diag
 | Read change over time or across categories | `chart` `line` / `bar` | Native chart. Keep labels shared across series. |
 | See shares of a whole (2–8 slices) | `chart` `pie` / `donut` | Donut maps to pie; omit `center` and stacking for Feishu fidelity. |
 | Scan exact values, sort or style rows | native `table` (≤8 cols) | Native table; a plain static comparison belongs in a Markdown table in prose instead. |
-| Understand a mechanism, structure, or spatial arrangement | `diagram` (rect/circle/line/path/text/group) | Web only. Pair it with a static `markdown` conclusion so Feishu still gets content. |
-| Follow a causal chain, flow, or topology | `diagram` or `graph` | Web only. Keep the conclusion and key numbers in prose and `fallback`. |
+| Understand a mechanism, structure, or spatial arrangement | `diagram` (rect/circle/line/path/text/group) | Web interactive; in a Feishu owner DM it is rasterized to a PNG image. Group, topic, push, and digest messages keep only `fallback`. Pair it with a static `markdown` conclusion. |
+| Follow a causal chain, flow, or topology | `diagram` or `graph` | `diagram` renders as a PNG in the Feishu owner DM; `graph` is Web only. Keep the conclusion and key numbers in prose and `fallback`. |
 | Explore a what-if with sliders / choices | `model` + `control_bar` + `$expr` | Web interactive. Bound parts are skipped on Feishu; include a static `markdown` or `chart` of the default scenario. |
 | Read a short explanation, steps, or a list | plain Markdown / `markdown` | Every channel; `text_only` always wins. |
 
@@ -22,9 +22,11 @@ Activation rules:
 
 1. **Answer first.** The prose gives the conclusion and key figures; the card makes them easier to see.
 2. **One idea per fence.** One compact `persona-view` per visual idea, at most three cards per reply.
-3. **Feishu-safe by default.** On Feishu/Lark prefer `chart`, `stat_grid`/`metric`, and `table`.
-   `diagram`, `html`, `control_bar`, `$expr`, actions, and pages have no native renderer and keep only
-   the `fallback` text — so always add a truthful static summary beside them.
+3. **Feishu-safe by default.** On Feishu/Lark prefer `chart`, `stat_grid`/`metric`, and `table`; a static
+   `diagram` becomes a PNG image in the owner DM, and `reply` actions become callback buttons there. `html`,
+   `control_bar`, `$expr`, non-reply actions, and pages have no Feishu renderer and keep only the `fallback`
+   text, and so do diagrams in group, topic, push, and digest messages — always add a truthful static summary
+   beside them.
 4. **Smallest family.** A Markdown table in the reply beats a card whose only content is an unstyled
    table; a `metric` beats a chart for one number; a `diagram` beats a chart for mechanism.
 5. **Every card needs `fallback`.** Write the same takeaway as plain text, ≤2,000 characters.
@@ -94,8 +96,10 @@ Use for a handful of related headline numbers; semantic tone marks direction, no
 ### 4. Mechanism / SVG — crane diagram
 
 Use `diagram` when geometry and parts carry the meaning. Only `rect`, `circle`, `line`, `path`,
-`text`, `group` plus `view_box`; no scripts, external references, or HTML. A static markdown line
-beside it survives on Feishu.
+`text`, `group` plus `view_box`; no scripts, external references, or HTML. Field names are exact
+(`x`/`y`/`w`/`h` for `rect`, `x2`/`y2` for `line`; not `width`/`height`/`x1`/`y1`). On Feishu the
+diagram is rasterized to a PNG in the owner DM; a static markdown line beside it also survives
+where diagrams do not render.
 
 ```persona-view
 {
@@ -138,11 +142,11 @@ Use a diagram with converging paths when several causes feed one effect; label t
     {"type": "diagram", "alt": "供应商延迟、产能不足、质检返工汇合为交付延误。",
      "view_box": [0, 0, 360, 150],
      "nodes": [
-       {"kind": "rect", "x": 10, "y": 12, "w": 100, "h": 28, "rx": 6, "fill_tone": "caution"},
+       {"kind": "rect", "x": 10, "y": 12, "w": 100, "h": 28, "rx": 6, "stroke_tone": "caution"},
        {"kind": "text", "x": 60, "y": 30, "text": "供应商延迟", "text_anchor": "middle"},
-       {"kind": "rect", "x": 10, "y": 61, "w": 100, "h": 28, "rx": 6, "fill_tone": "caution"},
+       {"kind": "rect", "x": 10, "y": 61, "w": 100, "h": 28, "rx": 6, "stroke_tone": "caution"},
        {"kind": "text", "x": 60, "y": 79, "text": "产能不足", "text_anchor": "middle"},
-       {"kind": "rect", "x": 10, "y": 110, "w": 100, "h": 28, "rx": 6, "fill_tone": "caution"},
+       {"kind": "rect", "x": 10, "y": 110, "w": 100, "h": 28, "rx": 6, "stroke_tone": "caution"},
        {"kind": "text", "x": 60, "y": 128, "text": "质检返工", "text_anchor": "middle"},
        {"kind": "line", "x": 110, "y": 26, "x2": 200, "y2": 26, "stroke_color": "gray"},
        {"kind": "line", "x": 110, "y": 75, "x2": 200, "y2": 75, "stroke_color": "gray"},
@@ -150,7 +154,7 @@ Use a diagram with converging paths when several causes feed one effect; label t
        {"kind": "line", "x": 200, "y": 26, "x2": 200, "y2": 124, "stroke_color": "gray", "stroke_width": 2},
        {"kind": "line", "x": 200, "y": 75, "x2": 272, "y2": 75, "stroke_color": "red", "stroke_width": 2},
        {"kind": "path", "d": "M272 69 L282 75 L272 81 Z", "fill_color": "red"},
-       {"kind": "rect", "x": 282, "y": 57, "w": 70, "h": 36, "rx": 6, "fill_tone": "danger"},
+       {"kind": "rect", "x": 282, "y": 57, "w": 70, "h": 36, "rx": 6, "stroke_tone": "danger"},
        {"kind": "text", "x": 317, "y": 79, "text": "交付延误", "text_anchor": "middle"}
      ]}
   ]}]}

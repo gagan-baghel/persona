@@ -443,6 +443,14 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 			case deltaPersisted:
 				if res.updated != nil {
 					h = res.updated
+					if res.commitPending {
+						// Only the committed prefix landed; the live projection tail is not exported yet. Keep the
+						// change pending (do not noteDeltaSynced), wake the sweep for a later settle, and fall through
+						// to the live source read so the projection tail is displayed immediately at this revision.
+						s.Wake()
+						s.startDeltaUpgrade(ctx, st, machine, p.SessionID, h, res)
+						break
+					}
 					if res.summaryPending {
 						s.Wake()
 					} else {
@@ -1191,7 +1199,12 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	// A watermark-bounded page with no newly committed sequence has nothing durable to write. The full live page
 	// is still shown by the caller; skip the store rather than writing an invalid empty range. Runtimes without a
 	// watermark keep the historical behavior (an empty equal-range page still confirms the tail).
-	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) {
+	//
+	// A generation replacement is the exception: even with an empty committed prefix it must reach
+	// PutConversationPage so the new history atomically replaces the old generation's coverage/items/navigation
+	// (the transaction deletes the old rows). Returning early would leave the previous generation's state live.
+	generationSwitch := previous != nil && page.History != expected
+	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) && !generationSwitch {
 		return nil
 	}
 	through = persistThrough

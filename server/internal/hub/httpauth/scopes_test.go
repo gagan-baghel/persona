@@ -3,8 +3,10 @@ package httpauth
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
@@ -129,5 +131,38 @@ func TestAnswerRoleOnlyWhatTheWatchDoes(t *testing.T) {
 		if got := AnswerAllowed(c.method, c.path); got != c.want {
 			t.Errorf("%s %s: allowed=%v, want %v", c.method, c.path, got, c.want)
 		}
+	}
+}
+
+// The two standard A2A endpoints speak their own A2A-Version negotiation, so DeviceScope maps them to the agents.a2a
+// scope rather than a Persona protocol scope; admission uses exactly this to skip the private protocol floor (#35436).
+func TestDeviceScopeStandardA2AAndAgentRoutes(t *testing.T) {
+	for _, pattern := range []string{assistantwire.A2ACard, assistantwire.A2ARPC} {
+		if got := DeviceScope(pattern); got != assistantwire.ScopeA2A {
+			t.Errorf("%s: got scope %q, want %q", pattern, got, assistantwire.ScopeA2A)
+		}
+	}
+	checked := 0
+	for pattern, want := range extwire.RouteScopes {
+		_, path, _ := strings.Cut(pattern, " ")
+		if path == "/api/v1/agents/triage" || path != "/api/v1/agents" && !strings.HasPrefix(path, "/api/v1/agents/") {
+			continue
+		}
+		if got := DeviceScope(pattern); got != want {
+			t.Errorf("%s: got scope %q, want %q", pattern, got, want)
+		}
+		checked++
+	}
+	if checked != 8 {
+		t.Fatalf("checked %d Agent routes, want all 8", checked)
+	}
+	// The triage's switches are the assistant's route, not a personal Agent's: an extension's agents.read reads them
+	// (#17851), a scoped device does not.
+	const triage = "GET /api/v1/agents/triage"
+	if extwire.RouteScopes[triage] != extwire.ScopeAgentsRead {
+		t.Fatalf("%s needs %q for an extension, want %s", triage, extwire.RouteScopes[triage], extwire.ScopeAgentsRead)
+	}
+	if got := DeviceScope(triage); got != "" {
+		t.Fatalf("triage: got %q, want no scoped-device scope", got)
 	}
 }

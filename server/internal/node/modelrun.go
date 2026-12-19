@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/node/modelrunreg"
+	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -331,7 +332,7 @@ func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args [
 		if runtime.GOOS == "windows" {
 			bin = agentExecutableOnDisk("codex")
 		} else {
-			bin = resolveBareExecViaPath("codex", env["PATH"], dir, nil)
+			bin = cmdrules.ResolveBareExec("codex", env["PATH"], dir)
 		}
 	}
 	argv := append([]string{bin}, launch.Args...)

@@ -1,3 +1,4 @@
+import { isPermanentDecisionEvidenceStatus } from '../core/DecisionEvidenceState';
 import type { BriefAction, BriefRoute } from './BriefRowActions';
 import { BriefRowLedger, briefLedgerFor, briefRowPath, briefTake, briefWritable } from './BriefRowActions';
 import { receiptWireState } from './AssistantReceipt';
@@ -252,6 +253,12 @@ export class PlanEditTask {
     if (key === 'permission') return this.permission;
     return '';
   }
+}
+
+export interface DecisionImageFetchResult {
+  readonly bytes?: ArrayBuffer;
+  readonly status: number;
+  readonly permanent: boolean;
 }
 
 /** Scoped, in-memory projection of one assistant conversation's real Hub feed. */
@@ -586,6 +593,8 @@ export class AssistantFeedModel {
     if (Wire.has(frame,'manager') && Wire.text(frame,'manager')!==this.owner) return;
     const type=Wire.text(frame,'type');
     if (type==='task_plan') {
+      this.repository?.invalidateInFlightGets?.('/api/v1/todos');
+      this.repository?.invalidateInFlightGets?.('/api/v1/tasks');
       const plan=Wire.object(frame,'plan'), id=Wire.text(plan,'id'), origin=Wire.text(plan,'conversation');
       if (!this.matchesPlanOwner(id,plan) || !origin) return;
       if (origin!==this.conversationId && (!this.isMainConversation() || Wire.text(plan,'space')==='health')) return;
@@ -2387,8 +2396,8 @@ export class AssistantFeedModel {
     return row;
   }
 
-  /** Authenticated fetch for sanitized visual-evidence decision images (`#24067`). */
-  async fetchDecisionVisualImageBytes(todoId: string, imageUrl: string): Promise<ArrayBuffer | undefined> {
+  /** Authenticated fetch for sanitized visual-evidence decision images (`#24067`, `#34591`). */
+  async fetchDecisionVisualImageResult(todoId: string, imageUrl: string): Promise<DecisionImageFetchResult> {
     const run = this.generation;
     const cleanId = (todoId || '').trim();
     const path = (imageUrl || '').trim();
@@ -2405,40 +2414,63 @@ export class AssistantFeedModel {
     for (const prefix of expectedPrefixes) {
       if (path.startsWith(prefix)) { matchedPrefix = prefix; suffix = path.slice(prefix.length); break; }
     }
-    if (!matchedPrefix || !/^[-0-9T:.Z]+$/.test(suffix)) return undefined;
-    if (!this.current(run) || !this.repository) return undefined;
+    if (!matchedPrefix || !/^[-0-9T:.Z]+$/.test(suffix)) {
+      return { status: 400, permanent: true };
+    }
+    if (!this.current(run) || !this.repository) {
+      return { status: 0, permanent: false };
+    }
     const repository = this.repository;
     const routeSnapshot = this.routeSnapshot();
     const route = this.ownerPath(path);
     try {
       const response = await repository.transport.requestBytes(route);
       if (!this.current(run) || this.repository !== repository || !this.routeIsCurrent(routeSnapshot)) {
-        return undefined;
+        return { status: 0, permanent: false };
       }
-      return response.data;
-    } catch (_) {
-      return undefined;
+      return { bytes: response.data, status: 200, permanent: false };
+    } catch (err) {
+      if (!this.current(run) || this.repository !== repository || !this.routeIsCurrent(routeSnapshot)) {
+        return { status: 0, permanent: false };
+      }
+      const status = err && typeof err === 'object' ? Wire.number(err as Object as Record<string, Object>, 'status', 0) : 0;
+      return { status, permanent: isPermanentDecisionEvidenceStatus(status) };
     }
   }
 
-  /** Authenticated eager download for inline decision-prose image refs (`#22425`). */
-  async fetchDecisionMachineImageBytes(machineId: string, filePath: string, cwd: string = '~'): Promise<ArrayBuffer | undefined> {
+  async fetchDecisionVisualImageBytes(todoId: string, imageUrl: string): Promise<ArrayBuffer | undefined> {
+    const res = await this.fetchDecisionVisualImageResult(todoId, imageUrl);
+    return res.bytes;
+  }
+
+  /** Authenticated eager download for inline decision-prose image refs (`#22425`, `#34591`). */
+  async fetchDecisionMachineImageResult(machineId: string, filePath: string, cwd: string = '~'): Promise<DecisionImageFetchResult> {
     const run = this.generation;
     const mid = (machineId || '').trim();
     const cleanPath = (filePath || '').trim();
-    if (!mid || !cleanPath || !this.current(run) || !this.repository) return undefined;
+    if (!mid || !cleanPath) return { status: 400, permanent: true };
+    if (!this.current(run) || !this.repository) return { status: 0, permanent: false };
     const repository = this.repository;
     const routeSnapshot = this.routeSnapshot();
     const route = '/api/v1/machines/' + segment(mid) + '/file/download?path=' + segment(cleanPath) + '&cwd=' + segment(cwd || '~');
     try {
       const response = await repository.transport.requestBytes(route);
       if (!this.current(run) || this.repository !== repository || !this.routeIsCurrent(routeSnapshot)) {
-        return undefined;
+        return { status: 0, permanent: false };
       }
-      return response.data;
-    } catch (_) {
-      return undefined;
+      return { bytes: response.data, status: 200, permanent: false };
+    } catch (err) {
+      if (!this.current(run) || this.repository !== repository || !this.routeIsCurrent(routeSnapshot)) {
+        return { status: 0, permanent: false };
+      }
+      const status = err && typeof err === 'object' ? Wire.number(err as Object as Record<string, Object>, 'status', 0) : 0;
+      return { status, permanent: isPermanentDecisionEvidenceStatus(status) };
     }
+  }
+
+  async fetchDecisionMachineImageBytes(machineId: string, filePath: string, cwd: string = '~'): Promise<ArrayBuffer | undefined> {
+    const res = await this.fetchDecisionMachineImageResult(machineId, filePath, cwd);
+    return res.bytes;
   }
 
   openAgent(todoId: string, agent: Record<string, Object>): ResourceRow | undefined {
@@ -2630,7 +2662,7 @@ export class AssistantFeedModel {
     if (!id || !round || !this.current(run) || !this.repository) return false;
     const key = this.decisionRoundKey(id, round);
     const path = this.ownerPath('/api/v1/tasks/' + segment(id) + '/accept');
-    if (this.decisionOutcomes[key] === 'busy' || this.blocked(path)) return false;
+    if (this.decisionOutcomes[key] === 'busy' || this.decisionReplyState(key) === 'sending' || this.blocked(path)) return false;
     const repository = this.repository;
     const route = this.routeSnapshot();
     const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);
@@ -2810,7 +2842,7 @@ export class AssistantFeedModel {
     const targetAsk = (askId && !askId.startsWith('step:')) ? askId : ('todo:decision@' + round);
     const key = this.decisionRoundKey(id, round);
     const path = this.ownerPath('/api/v1/tasks/' + segment(id) + '/asks/' + segment(targetAsk) + '/answer');
-    if (this.decisionOutcomes[key] === 'busy' || this.blocked(path)) return false;
+    if (this.decisionOutcomes[key] === 'busy' || this.decisionReplyState(key) === 'sending' || this.blocked(path)) return false;
     const repository = this.repository;
     const route = this.routeSnapshot();
     const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);

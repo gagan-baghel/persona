@@ -53,8 +53,8 @@ func findCua() string {
 	return ""
 }
 
-var cuaRun = nodekit.CuaRun
-var driver = nodekit.CuaStarter(startCua)
+var cuaRun = CuaRun
+var driver = CuaStarter(startCua)
 
 // computerStatus is what this Mac has of Cua Driver now (proto.Computer; Enabled is the hub's to say).
 func computerStatus(ctx context.Context) proto.Computer {
@@ -62,14 +62,14 @@ func computerStatus(ctx context.Context) proto.Computer {
 	if bin := cuaBin(); bin != "" {
 		c.Installed = true
 		if out, err := cuaRun(ctx, bin, "--version"); err == nil {
-			c.Version = nodekit.ParseCuaVersion(out)
+			c.Version = ParseCuaVersion(out)
 		}
 		out, _ := cuaRun(ctx, bin, "status")
-		c.Daemon = nodekit.CuaDaemonRunning(out)
+		c.Daemon = CuaDaemonRunning(out)
 		c.Accessibility, c.ScreenRecording = "unknown", "unknown"
 		if c.Daemon {
 			if out, err := cuaRun(ctx, bin, "permissions", "status", "--json"); err == nil {
-				c.Accessibility, c.ScreenRecording = nodekit.ParseCuaPermissions(out)
+				c.Accessibility, c.ScreenRecording = ParseCuaPermissions(out)
 			}
 		}
 	}
@@ -264,7 +264,7 @@ func startCua(ctx context.Context, bin string) {
 		return
 	}
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
-		if out, _ := cuaRun(ctx, bin, "status"); nodekit.CuaDaemonRunning(out) {
+		if out, _ := cuaRun(ctx, bin, "status"); CuaDaemonRunning(out) {
 			return
 		}
 		select {

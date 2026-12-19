@@ -74,9 +74,9 @@ func WriterLeaseTimingFromContext(ctx context.Context) *WriterLeaseTiming {
 	return out
 }
 
-// withWriterLeaseConn measures the guarded control pool acquisition separately from the statement and scan.
+// withWriterLeaseConn measures the dedicated lease pool acquisition separately from the statement and scan.
 func (d *DB) withWriterLeaseConn(ctx context.Context, op string, run func(context.Context, *pgxpool.Conn) error) error {
-	ctx = Control(ctx)
+	ctx = WithRole(ctx, PoolLease)
 	start := time.Now()
 	conn, role, err := d.pool.acquireWithRole(ctx)
 	timing := WriterLeaseTiming{PoolRole: role, AcquireDur: time.Since(start)}

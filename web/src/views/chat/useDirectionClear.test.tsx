@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { forgetSharedConversationStates } from "../../lib/conversation-switch";
 import { getAsk, answerAsk } from "../../lib/node-ask";
 import { toast } from "../../ui/atoms";
 import { useDirectionClear } from "./useDirectionClear";
@@ -34,6 +35,7 @@ async function render(enabled = true) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  forgetSharedConversationStates();
   eligible = true;
   posts = [];
   reads = 0;

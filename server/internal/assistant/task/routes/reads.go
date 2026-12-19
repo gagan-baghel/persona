@@ -70,6 +70,10 @@ func (s *ListSnapshot) Add(summary assistantwire.TaskSummary, title, notes strin
 
 // ServeListPage filters, paginates, and writes one HTTP page from a projected snapshot.
 func ServeListPage(w http.ResponseWriter, r *http.Request, page assistantwire.TaskPage, snapshot ListSnapshot) {
+	if page.OwnerRows() {
+		// Prove the opt-in was honored even for a peer that ignores unknown query parameters.
+		w.Header().Set(assistantwire.TaskOwnerRowsHeader, "1")
+	}
 	tasks := make([]assistantwire.TaskSummary, 0, len(snapshot.rows))
 	for _, row := range snapshot.rows {
 		if page.Shows(row.summary.Phase, row.title, row.notes) {

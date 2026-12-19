@@ -213,11 +213,6 @@ func (h *bmxStubHost) promptTexts() []string {
 	}
 	return out
 }
-func (h *bmxStubHost) observeCount() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.observes
-}
 func (h *bmxStubHost) caps() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

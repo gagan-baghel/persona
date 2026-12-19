@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/operations/backup"
@@ -31,21 +32,8 @@ import (
 // the operator did not choose another number.
 const developmentBackupRetainDefault = 3
 
-type developmentView struct {
-	Configured bool   `json:"configured"`
-	Why        string `json:"why,omitempty"` // localized: why it cannot be selected
-	Branch     string `json:"branch"`
-	// BackupDirectory is the effective snapshot folder, BackupDefaultDirectory
-	// the recommended one under the runtime; BackupRetain how many verified
-	// snapshots are kept. BuiltinQuiesce: the hub pauses its own writers.
-	BackupDirectory          string `json:"backup_directory,omitempty"`
-	BackupDefaultDirectory   string `json:"backup_default_directory,omitempty"`
-	BackupDirectoryIsDefault bool   `json:"backup_directory_is_default"`
-	BackupRetain             int    `json:"backup_retain,omitempty"`
-	BuiltinQuiesce           bool   `json:"builtin_quiesce,omitempty"`
-	CurrentCommit            string `json:"current_commit,omitempty"`
-	CurrentUpdatedAt         string `json:"current_updated_at,omitempty"`
-}
+// developmentView is an alias of the updateprogram wire shape (same JSON tags/contract).
+type developmentView = updateprogram.DevelopmentView
 
 // Installation time is recorded by confirmation, never inferred from a build or Git date.
 // Caller holds u.mu.

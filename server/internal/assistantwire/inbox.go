@@ -326,6 +326,8 @@ type InboxOutboundSendParams struct {
 	Mentions       []connectorwire.OutboundMention `json:"mentions,omitempty"`
 	ReplyTo        string                          `json:"reply_to,omitempty"`
 	ReplyInThread  bool                            `json:"reply_in_thread,omitempty"`
+	AccountScope   string                          `json:"account_scope,omitempty"`
+	ChatScope      connectorwire.OutboundChatScope `json:"chat_scope,omitempty"`
 }
 
 // InboxOutboundSendResult carries the single-channel delivery outcome and

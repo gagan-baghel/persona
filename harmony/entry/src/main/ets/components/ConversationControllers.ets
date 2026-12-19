@@ -17,7 +17,7 @@ import { SessionRevision, SessionRevisionOutcome } from '../models/SessionRevisi
 import type { SessionRevisionRestore } from '../core/SessionRevision';
 import { ConversationRevisionLease } from '../core/ConversationRevisionLease';
 import { classifyClaudeTakeoverError, claudeTakeoverReasonMessageKey } from '../core/ClaudeTakeover';
-import { canMutateQueueIndex, mergeQueuedTakeBackDraft, queueKeepSwapped, queueKeepWithout } from '../core/ComposerQueue';
+import { canMoveQueueItem, canMutateQueueItem, mergeQueuedTakeBackDraft, queueKeepSwapped, queueKeepWithout } from '../core/ComposerQueue';
 import type { ComposerQueueState } from '../core/ComposerQueue';
 import { btwQuestion } from '../core/SideChat';
 import type { SideQuestionQuote } from '../core/SideChat';
@@ -389,9 +389,11 @@ export async function runConversationMutateQueued(
   stillCurrent: (gen: number, scope: string, target: string) => boolean
 ): Promise<void> {
   if (!row || !row.machine || !(row.session || row.id)) return;
-  if (!canMutateQueueIndex(queueState.ownCount, index)) return;
+  if (index < 0 || index >= queueState.items.length) return;
+  const srcItem = queueState.items[index];
+  if (!srcItem || srcItem.relayed || !canMutateQueueItem(queueState.ownCount, index, srcItem.unconfirmed === true)) return;
   if ((action === 'edit' || action === 'delete') && !queueState.editableQueue) return;
-  if (action === 'move' && (!queueState.reordersQueue || queueState.ownCount <= 1)) return;
+  if (action === 'move' && !canMoveQueueItem(queueState, index, delta)) return;
   const keep = action === 'move' ? queueKeepSwapped(queueState.ownCount, index, delta) : queueKeepWithout(queueState.ownCount, index);
   if (action === 'move' && !keep.length) return;
   const path = '/api/v1/sessions/' + encodeURIComponent(row.machine) + '/' + encodeURIComponent(row.session || row.id) + '/queue';

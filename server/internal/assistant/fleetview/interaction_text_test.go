@@ -182,6 +182,9 @@ func TestEndedTextAndNonAppliedSyntheticDismissReasons(t *testing.T) {
 		{i18n.En, "caller_gone", "Not applied (caller stopped waiting)", "Dismissed"},
 		{i18n.ZhHans, "caller_gone", "未执行（发起方已停止等待）", "已忽略"},
 		{i18n.Ja, "caller_gone", "未実行（呼び出し元の待機が終了しました）", "無視しました"},
+		{i18n.En, proto.DismissedWithdrawn, "This card was withdrawn", "Dismissed"},
+		{i18n.ZhHans, proto.DismissedWithdrawn, "这张卡片已经撤回了", "已忽略"},
+		{i18n.Ja, proto.DismissedWithdrawn, "このカードは取り下げられました", "無視しました"},
 	} {
 		t.Run(string(tc.lang)+"/"+tc.reason, func(t *testing.T) {
 			gotAnswer := AnswerText(tc.lang, proto.Interaction{Kind: proto.IxPermission}, proto.Resolution{Dismiss: true, Reason: tc.reason})
@@ -194,8 +197,14 @@ func TestEndedTextAndNonAppliedSyntheticDismissReasons(t *testing.T) {
 			}
 		})
 	}
-	if got := EndedText(i18n.En, "failed", "assistant-feishu_cards.already_handled"); got != "Execution failed" {
+	if got := EndedText(i18n.En, "failed", "assistant-feishu_cards.already_handled"); got != "Execution outcome uncertain — check current state before retrying" {
 		t.Fatalf("EndedText(failed) = %q", got)
+	}
+	if got := EndedText(i18n.ZhHans, "failed", "assistant-feishu_cards.already_handled"); got != "执行结果不确定，请先核对当前状态再决定是否重试" {
+		t.Fatalf("EndedText(failed zh-Hans) = %q", got)
+	}
+	if got := EndedText(i18n.Ja, "failed", "assistant-feishu_cards.already_handled"); got != "実行結果が不明です。再試行する前に現在の状態を確認してください" {
+		t.Fatalf("EndedText(failed ja) = %q", got)
 	}
 	if got := EndedText(i18n.En, "resolved", "assistant-feishu_cards.already_handled"); got != "Already handled" {
 		t.Fatalf("EndedText(resolved) = %q", got)
@@ -224,6 +233,7 @@ func TestEndedReasonMeta(t *testing.T) {
 		{"stale", "cancelled", &proto.Resolution{Dismiss: true, Reason: "stale"}, "approval_stale", "stale", "assistant-answered.ended_stale"},
 		{"not_applied", "cancelled", &proto.Resolution{Dismiss: true, Reason: "not_applied"}, "approval_not_applied", "not_applied", "assistant-answered.ended_not_applied"},
 		{"caller_gone", "cancelled", &proto.Resolution{Dismiss: true, Reason: "caller_gone"}, "approval_cancelled", "caller_gone", "assistant-answered.ended_caller_gone"},
+		{"withdrawn", "cancelled", &proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}, "approval_cancelled", proto.DismissedWithdrawn, "assistant-feishu_cards.card_withdrawn"},
 		{"plain_dismiss", "dismissed", &proto.Resolution{Dismiss: true}, "", "", ""},
 		{"cancelled_without_reason", "cancelled", &proto.Resolution{Dismiss: true}, "", "", ""},
 		{"question_cancel", "cancelled", &proto.Resolution{Cancel: true}, "", "", ""},

@@ -171,41 +171,7 @@ func TerminalState(status string) string {
 // pending card is recorded in interactions. On failure or unsupported store, it
 // returns (nil, false) so the card falls back to non-resumable in-process mode.
 func (c *Component) Persist(ctx context.Context, ix proto.Interaction, op approvalops.Operation) (*approvalops.Durable, bool) {
-	if op.Durable == nil {
-		return nil, false
-	}
-	st, ok := c.host.Store().(preparedApprovalStore)
-	if !ok {
-		return nil, false
-	}
-	d := *op.Durable
-	if !c.hasPreparedExecutor(d.Family()) {
-		return nil, false
-	}
-	d = d.WithOrigin(cmp.Or(d.MachineID(), ix.MachineID), cmp.Or(d.SessionID(), ix.SessionID)).
-		WithPolicy(cmp.Or(d.DecisionClass(), ix.DecisionClass), d.Private() || ix.Private, d.Redacted()).
-		WithOccurrence(ix.ID, ix.CreatedAt, ix.ExpiresAt).
-		WithOutcomeText(
-			cmp.Or(d.Replacement(), op.Replacement),
-			cmp.Or(d.Denied(), op.Denied),
-			cmp.Or(d.Unanswered(), op.Unanswered),
-		)
-	if d.IdempotencyToken() == "" {
-		d = d.WithIdempotencyToken("prep:" + ix.ID + ":" + ix.CreatedAt.UTC().Format(time.RFC3339Nano))
-	}
-	envelope, err := json.Marshal(d)
-	if err != nil {
-		c.host.Logf("durable approval %s: marshal refused: %v", ix.ID, err)
-		return nil, false
-	}
-	writeCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-	defer cancel()
-	if err := st.SavePreparedApproval(writeCtx, ix.ID, ix.CreatedAt, ix.ExpiresAt,
-		d.Family(), d.ToolName(), d.MachineID(), d.SessionID(), d.IdempotencyToken(), envelope); err != nil {
-		c.host.Logf("durable approval %s: save failed: %v", ix.ID, err)
-		return nil, false
-	}
-	return &d, true
+	return c.PersistTracked(ctx, ix, op, nil)
 }
 
 // SaveExpiry moves the stored row of card ix's durable descriptor d to deadline, and returns the
@@ -246,6 +212,9 @@ func (c *Component) Claim(ctx context.Context, ix proto.Interaction, d *approval
 	}
 	if claimed {
 		return nil
+	}
+	if state == db.PreparedApprovalWithdrawn {
+		return fmt.Errorf("%w: %w", ErrWithdrawn, approvalops.ErrNotApplied)
 	}
 	if state == db.PreparedApprovalExecuting || state == db.PreparedApprovalFailed {
 		return fmt.Errorf("%w: durable approval state is %s", ErrExecutionUncertain, state)
@@ -299,15 +268,28 @@ func (c *Component) FinishExpired(ctx context.Context, ix proto.Interaction) {
 	cancel()
 }
 
-// ReconcileInterrupted scans prepared_approvals rows left in
-// 'executing' by a previous manager crash. It NEVER re-executes them: it marks
-// each row and its interaction 'failed' (uncertain outcome), withdraws the card
-// from apps, and queues a durable notice to the originating conversation.
+// ReconcileInterrupted scans prepared_approvals rows left in 'executing' or
+// 'composing' by a previous manager crash. Executing rows are NEVER re-executed
+// (marked 'failed' with uncertain-outcome notice); orphaned composing rows are
+// cancelled and their placeholder journal entries aborted.
 func (c *Component) ReconcileInterrupted(ctx context.Context) {
+	c.ReconcileInterruptedWithAbort(ctx, nil)
+}
+
+// ReconcileInterruptedWithAbort is ReconcileInterrupted with the root's locked
+// journal abort hook so orphaned 'composing' entries are removed cleanly under
+// the root's journal mutex without a self-relay notice.
+func (c *Component) ReconcileInterruptedWithAbort(ctx context.Context, abortJournal func(context.Context, proto.Interaction)) {
+	c.ReconcileInterruptedSends(ctx)
 	st, ok := c.host.Store().(preparedApprovalStore)
 	if !ok {
 		return
 	}
+	c.reconcileExecutingRows(ctx, st)
+	c.reconcileComposingRows(ctx, st, abortJournal)
+}
+
+func (c *Component) reconcileExecutingRows(ctx context.Context, st preparedApprovalStore) {
 	type interruptedRow struct {
 		id        string
 		createdAt time.Time
@@ -579,6 +561,11 @@ func (c *Component) FinalizeUnrestored(ctx context.Context, ix proto.Interaction
 		historyStatus = "failed"
 		journalStatus = "failed"
 		notice = "The assistant restarted while the approved operation was executing. Its execution outcome is uncertain: check current state before retrying; do not assume it applied or that nothing changed."
+	case db.PreparedApprovalWithdrawn:
+		historyStatus = "cancelled"
+		journalStatus = "cancelled"
+		res = proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
+		notice = "The approval card was withdrawn before the owner answered; nothing was applied."
 	case db.PreparedApprovalCompleted:
 		historyStatus = "resolved"
 		journalStatus = "resolved"

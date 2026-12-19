@@ -207,14 +207,14 @@ import { ConversationHeaderShortcuts, guardConversationLayoutActions, overflowCo
 import { isHubStateKey } from '../core/StorageOwnership';
 import { isHubPageHidden, parseHiddenHubPages } from '../core/HubModules';
 import { harmonySpaceForPageKey, isCanonicalPageHidden } from '../core/SidebarNavigation';
+import { ASSISTANT_NEW_SEGMENT_FEATURE, canStartNewSegment } from '../core/AssistantModelSwitchLogic';
 import type {
+  AgentLaunchDiscardSnapshot,
   AgentStartBlocker,
   NewAgentLauncherMeta,
   RecentSessionFolderCandidate
 } from '../core/NewAgentStart';
-import {
-  AgentReconnectRetryCoordinator,
-  newAgentPermissionDetailKey,
+import { AgentReconnectRetryCoordinator, canDiscardFailedAgentLaunch, classifyAgentLaunchFailure, hasUnsentFailedLaunchContent, matchesDiscardSnapshot, newAgentPermissionDetailKey,
   normalizeDirectoryInput,
   normalizeSubmittedDirectory,
   resolveAgentStartBlocker,
@@ -510,7 +510,7 @@ struct Index {
   private agentFocusScrollOrigin: number = -1;
   private agentFocusLayoutRequest: number = 0;
   @Local agentErrorHeight: number = 0;
-  @Local startFailure: string = '';
+  @Local startFailure: string = ''; @Local startFailureUncertain: boolean = false; @Local startFailureDesktopSetup: boolean = false; @Local startFailureDefinitive: boolean = false;
   @Local startWorktree: WorktreeActions = new WorktreeActions();
   private startTreeSource: ProjectWorktree | undefined;
   private machineIntent: number = 0;
@@ -4059,10 +4059,10 @@ struct Index {
     if (!deviceFeatures.canStartVoice() && !this.model.demo && deviceFeatures.voiceCallsOffer) this.speechSetupSheetOpen = true;
     else this.openSettings('voice', true);
   }
-  private appendWave40ChatActions(owner: ClientModel, valid: () => boolean, sheets: ChatActionEntry[], _isMainChat: boolean, isSubagentChat: boolean): void {
-    buildWave40ChatActions(this.getUIContext(), owner, valid, sheets, isSubagentChat,
-      (row: ResourceRow) => { this.agentSharingRow = row; this.agentSharingSheetOpen = true; },
-      (deletedId: string) => { this.onConversationDeleted(deletedId); });
+  private appendWave40ChatActions(owner: ClientModel, valid: () => boolean, sheets: ChatActionEntry[], isMainChat: boolean, isSubagentChat: boolean): void {
+    buildWave40ChatActions(this.getUIContext(), owner, valid, sheets, isSubagentChat, (row: ResourceRow) => { this.agentSharingRow = row; this.agentSharingSheetOpen = true; }, (deletedId: string) => { this.onConversationDeleted(deletedId); });
+    const d = owner.selected.data(), sid = (owner.selected.session || owner.selected.id || '').trim(), bg = Wire.text(Wire.parse(owner.sidebarConfig), 'background_supervisor');
+    if (owner.selected.kind === 'conversation' && !!sid && canStartNewSegment({ supportsNewSegment: Array.isArray(owner.features) && owner.features.includes(ASSISTANT_NEW_SEGMENT_FEATURE), demo: owner.demo, isAssistantConversation: true, isMainChat: isMainChat || (!!owner.mainId && sid === owner.mainId), isBackgroundSupervisor: (!!bg && sid === bg) || Wire.bool(d, 'supervisor') || Wire.text(d, 'origin') === 'supervisor', archived: Wire.bool(d, 'archived'), guest: Wire.bool(d, 'guest'), paneId: Wire.text(d, 'pane_id'), isSubagent: isSubagentChat, viewerRole: owner.viewerRole })) sheets.push({ title: tr('assistant_new_segment_action'), identity: 'chat.actions.new_segment', group: 'chat', symbol: $r('sys.symbol.arrow_clockwise'), action: () => { if (valid()) this.assistantModelRequest++; } });
   }
   private collectChatActions(name: string, param: Object): ChatActionEntry[] {
     const owner = this.detailModel, key = owner.selected.key(), generation = owner.connectionGeneration(), scope = owner.scope();
@@ -5027,7 +5027,7 @@ struct Index {
       kind === 'model' && !!this.launchChoices.locked ||
       kind === 'effort' && this.launchChoices.startEfforts(this.chosenLauncher()).length === 0 ||
       kind === 'permission' && resolveNewAgentPermissionModes(this.newAgentLauncherMeta()).length === 0) return;
-    this.startFailure = ''; this.agentPanel = kind;
+    this.startFailure = ''; this.startFailureUncertain = false; this.startFailureDesktopSetup = false; this.startFailureDefinitive = false; this.agentPanel = kind;
     if (kind === 'workspace' && !this.projectCatalog.loading) this.projectCatalog.refresh(this.model);
     else if (kind === 'folder') this.browseAgentFolder(this.directory);
     else if (kind === 'model') this.loadAgentModels();
@@ -5349,11 +5349,7 @@ struct Index {
       loadAgentLaunchers: (): void => { void this.loadAgentLaunchers(); },
       setDefaultDirectory: (dir: string): void => { this.directory = dir; this.saveAgentDraft(); },
       loadInitialAgentDirectory: (): void => { void this.loadInitialAgentDirectory(); },
-      onAutoStartReady: (): void => {
-        this.agentWaitingForReconnect = false;
-        this.startFailure = '';
-        void this.autoStartAfterReconnect();
-      }
+      onAutoStartReady: (): void => { this.agentWaitingForReconnect = false; this.startFailure = ''; this.startFailureUncertain = false; this.startFailureDesktopSetup = false; this.startFailureDefinitive = false; void this.autoStartAfterReconnect(); }
     });
   }
   private async autoStartAfterReconnect(): Promise<void> {
@@ -5369,46 +5365,32 @@ struct Index {
     const blocker = !this.creatingAgent && typeof this.newAgentBlocker === 'function' && this.newAgentBlocker() ? 56 : 0;
     return 14 + 7 + this.agentStartButtonHeight() + this.agentActionBottom() + error + blocker;
   }
+  private currentDiscardSnapshot(): AgentLaunchDiscardSnapshot { return { ownerScope: this.agentModel.scope(), generation: this.agentModel.connectionGeneration(), formRevision: this.agentFormRevision, draftKey: this.agentDraftKey(), fingerprint: this.agentFingerprint() }; }
+  private canDiscardCurrentAgentLaunch(): boolean { return canDiscardFailedAgentLaunch({ hasFailure: !!this.startFailure, creating: this.creatingAgent, uncertain: this.startFailureUncertain, desktopSetupIncomplete: this.startFailureDesktopSetup, definitive: this.startFailureDefinitive, operationBlocked: this.agentModel.operationBlocked('/api/v1/sessions') }); }
+  private hasUnsentAgentLaunchContent(): boolean { return hasUnsentFailedLaunchContent({ prompt: this.newTask, stagedAttachmentCount: (this.newAgentAttachments?.hasItems || this.newAgentAttachments?.uploading || this.newAgentAttachments?.needsPostStartDelivery()) ? 1 : 0, hasForwardedContent: !!this.chatForward.newFor(this.agentModel) }); }
+  private closeNewAgentSheet(snapshot?: AgentLaunchDiscardSnapshot): void { if (snapshot && (!this.showSheet || this.sheetKind !== 'newagent' || !matchesDiscardSnapshot(snapshot, this.currentDiscardSnapshot()))) return; this.agentWaitingForReconnect = false; this.agentReconnectRetry?.disarm(); this.showSheet = false; }
+  private cancelFreshNewAgentSheet(): void { this.newAgentAttachments?.cancelUploads(); this.newAgentAttachments?.reset(); this.chatForward.clearNew(); this.closeNewAgentSheet(); }
+  private discardFailedAgentLaunch(snapshot?: AgentLaunchDiscardSnapshot): void {
+    if ((snapshot && !matchesDiscardSnapshot(snapshot, this.currentDiscardSnapshot())) || !this.canDiscardCurrentAgentLaunch()) return;
+    const owner = this.agentModel, draftKey = this.agentDraftKey();
+    this.newAgentAttachments?.cancelUploads(); this.newAgentAttachments?.reset(); this.chatForward.clearNew();
+    this.newTask = ''; this.agentPermissionMode = ''; this.startInNewWorktree = false; this.startWorktreeBranch = '';
+    this.startFailure = ''; this.startFailureUncertain = false; this.startFailureDesktopSetup = false; this.startFailureDefinitive = false; this.agentErrorHeight = 0;
+    if (draftKey && owner) owner.saveView(draftKey, '').catch(() => {}); this.closeNewAgentSheet();
+  }
   @Builder agentStartFooter() {
     Column({space:Tokens.gap}) {
-      if (this.startFailure) Text(trError(this.startFailure)).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta))
-        .fontColor(Colors.danger).width('100%').padding(8).backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).id('agent.error')
-        .onAreaChange((_old:Area,current:Area) => {
-          const height=Number(current.height);
-          if (Number.isFinite(height) && height >= 0) this.agentErrorHeight=height;
-        })
+      if (this.startFailure) Text(this.canDiscardCurrentAgentLaunch() && this.hasUnsentAgentLaunchContent() ? (trError(this.startFailure) + '\n' + tr('agent_launch_discard_hint')) : trError(this.startFailure)).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.danger).width('100%').padding(8).backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).id('agent.error').onAreaChange((_old:Area,current:Area) => { const height=Number(current.height); if (Number.isFinite(height) && height >= 0) this.agentErrorHeight=height; })
       if (!this.creatingAgent && !this.canStartAgent() && this.newAgentBlocker()) {
         Row({ space: 8 }) {
-          Text(this.agentWaitingForReconnect
-            ? tr('start_blocker_waiting_reconnect')
-            : (this.newAgentBlocker()!.rawMessage || tr(this.newAgentBlocker()!.messageKey)))
-            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
-            .minFontScale(Tokens.typeMinScale('caption'))
-            .maxFontScale(Tokens.typeMaxScale('caption'))
-            .fontColor(Colors.secondary)
-            .layoutWeight(1)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.agentWaitingForReconnect ? tr('start_blocker_waiting_reconnect') : (this.newAgentBlocker()!.rawMessage || tr(this.newAgentBlocker()!.messageKey)))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.blockerActionLabel(this.newAgentBlocker()!)) {
             Button(this.blockerActionLabel(this.newAgentBlocker()!), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('buttonSecondary'))
-              .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-              .fontColor(Colors.link)
-              .constraintSize({ minHeight: Tokens.controlBar })
-              .onClick(() => {
-                const blocker = this.newAgentBlocker();
-                if (blocker) this.runBlockerAction(blocker);
-              })
-              .id('agent.blocker.action')
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Colors.link).constraintSize({ minHeight: Tokens.controlBar })
+              .onClick(() => { const blocker = this.newAgentBlocker(); if (blocker) this.runBlockerAction(blocker); }).id('agent.blocker.action')
           }
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .backgroundColor(Colors.sheetCard)
-        .borderRadius(PhoneStyle.cardRadius)
-        .alignItems(VerticalAlign.Center)
-        .id('agent.start_blocker')
+        }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 }).backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).alignItems(VerticalAlign.Center).id('agent.start_blocker')
       }
       Button(tr(this.creatingAgent || this.agentModel.operationBlocked('/api/v1/sessions') ? this.createAgentKey() : 'flow_start_chat'),{type:ButtonType.Capsule})
         .constraintSize({minHeight:this.agentStartButtonHeight()}).width('100%').backgroundColor(Colors.action).fontColor(Colors.onAction)
@@ -5432,7 +5414,7 @@ struct Index {
           Button({type:ButtonType.Circle}) { PhoneNavigationIcon({mark:'navigationClose'}) }
             .width(PhoneStyle.bar).height(PhoneStyle.bar).padding(0).backgroundColor(Colors.sheetCard)
             .border({width:0.5,color:Colors.divider,radius:PhoneStyle.bar/2})
-            .accessibilityText(tr('cancel')).onClick(() => { this.newAgentAttachments?.cancelUploads(); this.newAgentAttachments?.reset(); this.agentWaitingForReconnect = false; this.agentReconnectRetry?.disarm(); this.chatForward.clearNew(); this.showSheet=false; }).enabled(!this.creatingAgent).id('agent.cancel')
+            .accessibilityText(tr('cancel')).onClick(() => { if (this.canDiscardCurrentAgentLaunch()) { const snap = this.currentDiscardSnapshot(); if (this.hasUnsentAgentLaunchContent()) { this.getUIContext().showAlertDialog({ title: tr('discard'), message: tr('agent_launch_discard_hint'), primaryButton: { value: tr('close'), action: () => { this.closeNewAgentSheet(snap); } }, secondaryButton: { value: tr('discard'), fontColor: Colors.danger, action: () => { this.discardFailedAgentLaunch(snap); } } }); } else { this.discardFailedAgentLaunch(snap); } } else if (this.startFailure) { this.closeNewAgentSheet(); } else { this.cancelFreshNewAgentSheet(); } }).enabled(!this.creatingAgent).id('agent.cancel')
           Text(tr('phone_new_chat_title')).fontSize(17).maxFontScale(Tokens.chromeFontMaxScale).maxLines(2).fontWeight(600).minFontScale(Tokens.typeMinScale('navTitle')).fontColor(Colors.ink).textAlign(TextAlign.Center).layoutWeight(1)
           Blank().width(PhoneStyle.bar)
         }.width('100%').padding({left:PhoneStyle.page,right:PhoneStyle.page,top:16,bottom:10})
@@ -5763,7 +5745,7 @@ struct Index {
     const revision = ++this.agentFormRevision, generation = this.model.connectionGeneration(), scope = this.model.scope();
     const current = (): boolean => revision === this.agentFormRevision && this.model.owns(generation,scope) && (!atDestination || atDestination());
     this.focusedAgentField = ''; this.agentTabName = '';
-    this.startTreeSource = undefined; this.startWorktree.close(); this.startFailure = ''; this.agentPanel = '';
+    this.startTreeSource = undefined; this.startWorktree.close(); this.startFailure = ''; this.startFailureUncertain = false; this.startFailureDesktopSetup = false; this.startFailureDefinitive = false; this.agentPanel = '';
     this.launchChoices.clear(); this.recentSetups = []; this.recentAgentDirectories = []; this.agentModelId = ''; this.agentEffort = ''; this.agentPermissionMode = ''; this.loadingLaunchers = false;
     this.agentWaitingForReconnect = false; this.agentReconnectRetry?.disarm(); this.newAgentAttachments?.reset();
     this.startInNewWorktree = false; this.startWorktreeBranch = '';
@@ -5840,7 +5822,7 @@ struct Index {
     const intent = ++this.machineIntent, form = this.agentFormRevision, root = this.model, epoch = root.connectionGeneration(), scope = root.scope();
     this.agentWaitingForReconnect = false; this.agentReconnectRetry?.disarm();
     this.newAgentAttachments?.syncMachine(this.machineKey(row), row.title || row.id);
-    this.agentMachineKey = this.machineKey(row); this.switchingAgentMachine = true; this.startFailure = ''; this.launcherRevision++;
+    this.agentMachineKey = this.machineKey(row); this.switchingAgentMachine = true; this.startFailure = ''; this.startFailureUncertain = false; this.startFailureDesktopSetup = false; this.startFailureDefinitive = false; this.launcherRevision++;
     this.launchChoices.clear(); this.recentSetups = []; this.recentAgentDirectories = []; this.pickedAgentTree = ''; this.directory = ''; this.launcher = ''; this.agentPreset = ''; this.agentModelId = ''; this.agentEffort = ''; this.agentPermissionMode = ''; this.loadingLaunchers = false;
     try {
       const owner = await root.viewFor(row);
@@ -5948,7 +5930,7 @@ struct Index {
     const owner = this.agentModel, generation = owner.connectionGeneration(), scope = owner.scope(), rootGeneration = this.model.connectionGeneration(), rootScope = this.model.scope(), revision = this.agentFormRevision, fingerprint = this.agentFingerprint(), draftKey = this.agentDraftKey();
     const valid = (): boolean => owner.owns(generation, scope) && this.model.owns(rootGeneration, rootScope) && revision === this.agentFormRevision && this.showSheet && this.sheetKind === 'newagent' && fingerprint === this.agentFingerprint() &&
       (!this.agentWorktree?.receiptCurrent || this.selectedAgentTree()?.canStart === true && !!this.chosenAgentMachine() && this.agentMachineOnline(this.chosenAgentMachine()!));
-    this.creatingAgent = true;
+    this.creatingAgent = true; this.startFailure = ''; this.startFailureUncertain = false; this.startFailureDesktopSetup = false; this.startFailureDefinitive = false;
     try {
       const effort = this.startAgentEffort();
       const permissionMode = sentNewAgentPermissionMode(this.agentPermissionMode, this.newAgentLauncherMeta());
@@ -6006,7 +5988,7 @@ struct Index {
       const updated = rememberAgentSetup(this.recentSetups,setup);
       owner.saveView('recent-agent-setups',JSON.stringify(Wire.payload(['entries'],[updated]))).catch(() => {});
       this.agentWaitingForReconnect = false; this.agentReconnectRetry?.disarm();
-      this.showSheet = false; this.newTask = ''; this.agentPermissionMode = ''; this.startInNewWorktree = false; this.startWorktreeBranch = ''; owner.saveView(draftKey, '').catch(() => {});
+      this.showSheet = false; this.newTask = ''; this.agentPermissionMode = ''; this.startInNewWorktree = false; this.startWorktreeBranch = ''; this.startFailure = ''; this.startFailureUncertain = false; this.startFailureDesktopSetup = false; this.startFailureDefinitive = false; owner.saveView(draftKey, '').catch(() => {});
       row.group = owner.profile.id; row.manager = owner.profile.manager;
 
       const afterCreateValid = (): boolean => owner.owns(generation, scope) && this.model.owns(rootGeneration, rootScope);
@@ -6031,7 +6013,7 @@ struct Index {
       }
       if (!afterCreateValid()) return;
       if (this.projectPlace() || this.agentTodo) this.openLinkedResource(row); else this.openPickedChat(row);
-    } catch (error) { if (valid()) { const rawErr = (error as Error).message || 'failed'; this.startFailure = worktreeErrorKey(rawErr); } }
+    } catch (error) { if (valid()) { const errObj = error as Object as Record<string, Object>; const rawErr = (error as Error).message || 'failed'; const c = classifyAgentLaunchFailure({ message: rawErr, code: Wire.text(errObj, 'code'), status: Wire.number(errObj, 'status', 0), resultUnknown: Wire.bool(errObj, 'resultUnknown'), resultPending: Wire.bool(errObj, 'resultPending'), operationBlocked: owner.operationBlocked('/api/v1/sessions') }); this.startFailureUncertain = c.uncertain; this.startFailureDesktopSetup = c.desktopSetupIncomplete; this.startFailureDefinitive = c.definitive; this.startFailure = worktreeErrorKey(rawErr); } }
     finally { if (revision === this.agentFormRevision) this.creatingAgent = false; }
   }
   private routeRow(param: Object): ResourceRow { return NavigationContext.rowFrom(param as string); }

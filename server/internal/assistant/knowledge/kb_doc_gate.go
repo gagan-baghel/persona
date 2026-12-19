@@ -2,7 +2,6 @@ package knowledge
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -10,18 +9,31 @@ import (
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
-// DocSensitive reports whether a document carries sensitive information (explicit flag or a sensitive category).
+// DocSensitive reports whether an entity carries sensitive information (explicit flag or a sensitive category).
 func DocSensitive(sensitive bool, category string) bool {
 	return sensitive || kbwire.IsSensitiveCategory(category)
 }
 
-// kbDocHiddenForGrant says whether a document of this sensitivity and category is hidden from an extension with
+// kbDocHiddenForGrant says whether an entity of this sensitivity and category is hidden from an extension with
 // grant: never one that is not sensitive; else as the grant says (DocGrant.Hides), always without one.
 func kbDocHiddenForGrant(grant DocGrant, sensitive bool, category string) bool {
 	if !DocSensitive(sensitive, category) {
 		return false
 	}
 	return grant == nil || grant.Hides(sensitive, category)
+}
+
+func kbEntityHiddenForGrant(e *kb.Engine, grant DocGrant, kind, id string) bool {
+	sens, cat, ok := e.EntitySensitivity(kind, id)
+	return ok && kbDocHiddenForGrant(grant, sens, cat)
+}
+
+func hideForGrant(e *kb.Engine, grant DocGrant) func(kind, id string) bool {
+	return func(kind, id string) bool { return kbEntityHiddenForGrant(e, grant, kind, id) }
+}
+
+func filterDetailForGrant(e *kb.Engine, grant DocGrant, d *kb.Detail) {
+	kb.FilterDetail(d, hideForGrant(e, grant))
 }
 
 func (c *Component) kbRPCReaderGrant(ctx context.Context) DocGrant {
@@ -32,26 +44,9 @@ func (c *Component) kbRPCReaderGrant(ctx context.Context) DocGrant {
 	return c.host.ExtensionGrant(ctx, ext)
 }
 
-func kbDocIDFromRel(rel string) (string, bool) {
-	p := filepath.ToSlash(rel)
-	rest, ok := strings.CutPrefix(p, kb.KindDoc+"/")
-	if !ok || strings.Contains(rest, "/") {
-		return "", false
-	}
-	id, ok := strings.CutSuffix(rest, ".json")
-	return id, ok && id != ""
-}
-
 func DocSkipPath(e *kb.Engine, hide func(sensitive bool, category string) bool) func(rel string) bool {
 	return func(rel string) bool {
-		id, ok := kbDocIDFromRel(rel)
-		if !ok {
-			return false
-		}
-		it, exists := e.Store.Item(kb.KindDoc, id)
-		if !exists {
-			return false
-		}
-		return hide(it.Sensitive, it.Category)
+		sens, cat, ok := e.EntitySensitivityFromRel(rel)
+		return ok && hide(sens, cat)
 	}
 }

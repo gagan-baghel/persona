@@ -269,6 +269,7 @@ func (c *Client) session(ctx context.Context) (helloed bool, err error) {
 	conn := newConn(sctx, ws, int64(limit))
 	p := rpc.New("s", conn)
 	p.ReadLimit, p.WriteLimit = limit, limit
+	p.AcceptTrace = true // the hub's is the one trace a program here continues (rpc.CallerTrace)
 	p.OnWriteRejected = func(kind, op string, size, max int) {
 		c.logf("bus: rejected outgoing %s %s: %d bytes (limit %d)", kind, op, size, max)
 	}

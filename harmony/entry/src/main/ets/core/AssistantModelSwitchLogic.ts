@@ -14,6 +14,36 @@ import type { DriverDescriptorWire } from './DriverDescriptor.ts';
 export const ASSISTANT_MODEL_PICK_FEATURE: string = 'assistant_model_pick';
 export const ASSISTANT_MODEL_PICK_PIN_FEATURE: string = 'assistant_model_pick_pin';
 export const ASSISTANT_SEGMENTS_FEATURE: string = 'assistant_segments';
+export const ASSISTANT_NEW_SEGMENT_FEATURE: string = 'assistant_new_segment';
+
+export type SegmentCarryMode = 'summary' | 'none';
+
+export interface NewSegmentEligibilityInput {
+  readonly supportsNewSegment: boolean;
+  readonly demo?: boolean;
+  readonly isAssistantConversation: boolean;
+  readonly isMainChat: boolean;
+  readonly isBackgroundSupervisor: boolean;
+  readonly archived: boolean;
+  readonly guest: boolean;
+  readonly paneId: string;
+  readonly isSubagent: boolean;
+  readonly viewerRole: string;
+}
+
+export interface NewSegmentBusyInput {
+  readonly starting: boolean;
+  readonly status: string;
+  readonly compactionRunning: boolean;
+  readonly switchPending: boolean;
+}
+
+export interface NewSegmentRequestInput {
+  readonly machineId: string;
+  readonly operationId: string;
+  readonly expectedEpoch: number;
+  readonly carry: string;
+}
 
 export type AssistantChoiceSource = 'pick' | 'default' | 'own' | 'running';
 export type AssistantDefaultRule = 'main' | 'supervise' | 'own';
@@ -472,4 +502,59 @@ export function mapModelPickError(status: number, code: string, userMessage: str
   if (status === 403) return 'permission_denied';
   if (userMessage && userMessage.trim()) return userMessage.trim();
   return 'failed';
+}
+
+const SEGMENT_OPERATION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function isValidSegmentCarry(value: string): boolean {
+  return value === 'summary' || value === 'none';
+}
+
+export function canStartNewSegment(input: NewSegmentEligibilityInput): boolean {
+  if (!input.supportsNewSegment && input.demo !== true) return false;
+  if (!input.isAssistantConversation) return false;
+  if (input.isMainChat || input.isBackgroundSupervisor) return false;
+  if (input.archived || input.guest || input.isSubagent) return false;
+  if ((input.paneId || '').trim().length > 0) return false;
+  return input.viewerRole === 'full';
+}
+
+export function isNewSegmentBusy(input: NewSegmentBusyInput): boolean {
+  const status = (input.status || '').trim().toLowerCase();
+  return input.starting || status === 'working' || status === 'blocked' ||
+    input.compactionRunning || input.switchPending;
+}
+
+export type NewSegmentHttpFailureKind = 'uncertain' | 'definitive_409' | 'definitive';
+
+export interface NewSegmentHttpFailureInput {
+  readonly status?: number;
+  readonly resultUnknown?: boolean;
+  readonly resultPending?: boolean;
+}
+
+/** Classify HTTP failures for new-segment mutation before dropping pinned idempotency state. */
+export function classifyNewSegmentHttpFailure(input: NewSegmentHttpFailureInput): NewSegmentHttpFailureKind {
+  if (input.resultPending === true || input.resultUnknown === true) return 'uncertain';
+  const status = typeof input.status === 'number' && Number.isFinite(input.status) ? Math.floor(input.status) : 0;
+  if (status <= 0 || status === 408 || status === 429 || status >= 500) return 'uncertain';
+  if (status === 409) return 'definitive_409';
+  if (status >= 400 && status < 500) return 'definitive';
+  return 'uncertain';
+}
+
+/** Strict payload builder for `POST /api/v1/assistant/conversations/{id}/new-segment`. Fail-closed on carry/epoch/opId. */
+export function buildNewSegmentRequest(input: NewSegmentRequestInput): Record<string, Object> | undefined {
+  const machineId = (input.machineId || '').trim();
+  const operationId = (input.operationId || '').trim();
+  const carry = (input.carry || '').trim();
+  if (!machineId || !SEGMENT_OPERATION_ID_RE.test(operationId)) return undefined;
+  if (!Number.isSafeInteger(input.expectedEpoch) || input.expectedEpoch < 1) return undefined;
+  if (!isValidSegmentCarry(carry)) return undefined;
+  const body: Record<string, Object> = {};
+  body['machine_id'] = machineId;
+  body['operation_id'] = operationId;
+  body['expected_epoch'] = input.expectedEpoch;
+  body['carry'] = carry;
+  return body;
 }

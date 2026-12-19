@@ -175,6 +175,12 @@ func (s *Service) resolvePreparedAnswerAt(ctx context.Context, p *pending, r pro
 			terminalErr = &answeredJustNow{id: p.ix.ID, status: status, code: "approval_stale", reason: "stale", msg: fleetview.EndedError(applyErr, "assistant-answered.ended_stale"), kept: redacted(p.ix, r)}
 			applyErr = nil
 			s.approvalDurable().Finish(ctx, p.ix, a.durable, db.PreparedApprovalCancelled)
+		} else if errors.Is(applyErr, approvaldurable.ErrWithdrawn) {
+			status, a.reportStatus = "cancelled", "cancelled"
+			r = proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
+			text = "The approval card was withdrawn before the owner answered; nothing was applied."
+			terminalErr = &answeredJustNow{id: p.ix.ID, status: status, code: "approval_cancelled", reason: proto.DismissedWithdrawn, msg: i18n.Err("assistant-feishu_cards.card_withdrawn"), kept: redacted(p.ix, r)}
+			applyErr = nil
 		} else if errors.Is(applyErr, approvalops.ErrNotApplied) {
 			status, a.reportStatus = "cancelled", "cancelled"
 			r = proto.Resolution{Dismiss: true, Reason: "not_applied"}
@@ -373,10 +379,14 @@ func (s *Service) finishPrepared(p *pending, status string) error {
 		s.recordEndBy(p.ix.ID, status, by, kept)
 	}
 	if clarified {
-		// The delivery drain retries an unfinalized occurrence before it can hand
-		// off or remove this result. A failed history write therefore cannot leave
-		// a pending row behind without its recovery journal.
-		s.approvalJournalFinished(context.Background(), p.ix, journalStatus, text, historyErr == nil)
+		if status == "cancelled" && r.Dismiss && r.Reason == proto.DismissedWithdrawn {
+			s.approvalJournalAborted(context.Background(), p.ix)
+		} else {
+			// The delivery drain retries an unfinalized occurrence before it can hand
+			// off or remove this result. A failed history write therefore cannot leave
+			// a pending row behind without its recovery journal.
+			s.approvalJournalFinished(context.Background(), p.ix, journalStatus, text, historyErr == nil)
+		}
 	}
 	if kept != nil {
 		s.channelsEnded(p.ix, kept)

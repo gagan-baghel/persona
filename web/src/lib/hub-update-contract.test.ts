@@ -22,7 +22,16 @@ describe("the existing Hub update decoder", () => {
       expect(event.update.latest?.held).toBeTruthy();
       const { upgrade, ...legacy } = event.update;
       expect(updateView(event.update)).toEqual(updateView(legacy));
-      expect(hubNotice(event.update)).toEqual(hubNotice(legacy));
+      if (sample.name === "candidate checks" || sample.name === "recovery") {
+        expect(hubNotice(event.update)).toEqual({
+          kind: "upgrade_blocked",
+          version: "v2.0.0",
+          build: 200,
+          candidateId: "22222222222222222222222222222222",
+        });
+      } else {
+        expect(hubNotice(event.update)).toEqual(hubNotice(legacy));
+      }
       if (sample.name === "legacy") {
         expect(upgrade).toBeUndefined();
       } else {

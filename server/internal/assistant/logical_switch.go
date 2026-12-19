@@ -356,11 +356,11 @@ func (s *Service) beginLogicalSwitchWithBinding(ctx context.Context, machine, id
 	if !known && !p.AllowOfflineSource || known && (!row.Assistant || row.PaneID != "") {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
-	if p.Carry.Valid() {
+	if p.Carry.Valid() { // settled offline/placeholder sources may rotate (#35614); unknown stays fail-closed
 		cfg := s.settings(ctx)
 		_, guest, guestErr := s.guestOf(ctx, machine, id)
-		if guestErr != nil || guest || id == cfg.Main || id == cfg.BackgroundSupervisor || row.Archived || row.IsDeleted() || row.LogicalPlaceholder ||
-			row.Status == proto.StatusUnknown || row.Status == proto.StatusOffline {
+		if guestErr != nil || guest || id == cfg.Main || id == cfg.BackgroundSupervisor || row.Archived || row.IsDeleted() ||
+			row.Status == proto.StatusUnknown {
 			return nil, logicalRefusal(ctx, "unavailable")
 		}
 	}
@@ -480,7 +480,7 @@ func (s *Service) logicalSweep(ctx context.Context) {
 	if !ok {
 		return
 	}
-	rows, err := st.LogicalConversations(ctx)
+	rows, err := convswitch.SweepRows(ctx, st)
 	if err != nil {
 		return
 	}
@@ -595,8 +595,6 @@ func (s *Service) logicalSweep(ctx context.Context) {
 // logicalSummaryTimeout; thirty minutes, the earlier limit, let a stuck switch keep a conversation unreachable with
 // nobody told. A variable so tests can shorten it.
 var logicalSwitchPrepareLimit = 5 * time.Minute
-
-const logicalSwitchErrorLimit = segmentrotate.SwitchErrorLimit
 
 func logicalSwitchErrorText(err error) string { return segmentrotate.SwitchErrorText(err) }
 

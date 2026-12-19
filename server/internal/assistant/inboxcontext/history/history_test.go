@@ -171,6 +171,8 @@ func TestReadChatHistoryProvenanceAttributionDedupAndSupplementation(t *testing.
 
 	// Verify OwnerStyleEligible:
 	// - om_human_2 ("收到") MUST be eligible despite om_persona_1 ("收到") 1 minute earlier (distinct same-namespace IDs).
+	// - om_owner_5 ("我自己手打发出的确认") is a non-bot SentAuthoredOwner manual reply so it stays eligible as pure human style
+	//   while remaining untagged in ExtraHistory.
 	// - om_persona_1, om_drift_3 (drifted text!), om_bot_4, om_recalled_6, om_pending_7, and all fromLedger entries MUST be excluded!
 	isOwner := func(s string) bool { return s == "我" }
 	var eligible []string
@@ -179,8 +181,21 @@ func TestReadChatHistoryProvenanceAttributionDedupAndSupplementation(t *testing.
 			eligible = append(eligible, en.Text())
 		}
 	}
-	if len(eligible) != 1 || eligible[0] != "收到" {
-		t.Fatalf("OwnerStyleEligible = %v, want only human [\"收到\"]", eligible)
+	if len(eligible) != 2 || eligible[0] != "收到" || eligible[1] != "我自己手打发出的确认" {
+		t.Fatalf("OwnerStyleEligible = %v, want pure human [\"收到\", \"我自己手打发出的确认\"]", eligible)
+	}
+	// Verify outcome_unknown is strictly treated as non-delivered by isDeliveredSend / NewSends.
+	unknownRow := connectorwire.SentAsUser{
+		ID: 99, At: now.Add(-1 * time.Minute), Connector: "larkcli",
+		Text: "Uncertain delivery", MessageRef: "om_unknown_99",
+		OriginKind: connectorwire.SentOriginInboxAgent, Authored: proto.SentAuthoredModel,
+		LetThrough: json.RawMessage(`{"kind":"user_direct","outcome":"outcome_unknown"}`),
+	}
+	if isDeliveredSend(unknownRow) || IsPersonaAttributedSend(unknownRow) {
+		t.Fatal("outcome_unknown row must not be treated as delivered or attributed")
+	}
+	if unknownSends := NewSends([]connectorwire.SentAsUser{unknownRow}, true); len(unknownSends.attribByRef) != 0 {
+		t.Fatalf("outcome_unknown row must not enter attribByRef, got %d", len(unknownSends.attribByRef))
 	}
 }
 

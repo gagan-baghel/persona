@@ -94,7 +94,7 @@ func TestCardCategoriesOfTheSixKinds(t *testing.T) {
 		cardDecisionOutward:   cardCatOutward, cardDecisionIrreversible: cardCatIrreversible,
 		cardAskEscalatedDirection: cardCatDirection, cardAskEscalatedOwnerKnows: cardCatOwnerKnows,
 		cardAskEscalatedOutward: cardCatOutward, cardAskEscalatedIrreversible: cardCatIrreversible,
-		cardTodoRemind: cardCatSubscribed, cardHealthWater: cardCatSubscribed, cardPageAlert: cardCatSubscribed, cardExternalWatch: cardCatSubscribed, cardExternalReceipt: cardCatSubscribed, cardMinutesReady: cardCatSubscribed,
+		cardTodoRemind: cardCatSubscribed, cardHealthWater: cardCatSubscribed, cardPageAlert: cardCatSubscribed, cardExternalWatch: cardCatSubscribed, cardExternalReceipt: cardCatSubscribed, cardLarkUndelivered: cardCatSubscribed, cardMinutesReady: cardCatSubscribed,
 		cardDayRecap: cardCatSubscribed, cardBriefFallback: cardCatSubscribed, cardAgentDone: cardCatSubscribed, cardAgentCardsToOwner: cardCatSubscribed,
 		cardConfirmOutbound: cardCatNone, cardSettingsChange: cardCatNone, cardAgentPermission: cardCatNone,
 		cardAgentPlan: cardCatNone, cardAgentQuestion: cardCatNone, cardPlanWaiting: cardCatNone, cardAskUser: cardCatNone,

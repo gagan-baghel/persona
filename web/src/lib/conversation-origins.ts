@@ -287,7 +287,8 @@ export function recentConversations(
     .filter((c) => c.session_id !== main && !lead.has(c.session_id) && !c.archived
       && (withTasks || (!(background && c.session_id === background) && autoOrigin(c, background, taskChats) !== "task")))
     .sort(byRecent);
-  return byConversationOrder(recent, order);
+  // Active time-bucket sorting takes precedence over any saved manual conversation order.
+  return compare ? recent : byConversationOrder(recent, order);
 }
 
 /** Whether a session row belongs to the assistant page's answer (#31841). Rows on the answer's own machine keep the

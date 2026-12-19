@@ -381,13 +381,14 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     undefined,
     displayedPinIds,
   );
+  const canArrangeRecent = !heldMainline.compare;
   const ownChats = recentConversations(
     heldMainline.conversations,
     assistant?.main,
     orthogonal ? [] : leaders,
     background,
     false,
-    assistant?.conversation_order,
+    canArrangeRecent ? assistant?.conversation_order : undefined,
     heldMainline.timeOf,
     displayedPinIds,
     heldMainline.compare,
@@ -577,7 +578,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     const title = opts?.label ?? conversationTitle(c);
     const hasDerivedPopover = !narrow;
     return <SessionRow key={c.session_id} s={c} k={`j:${c.session_id}`} reg={reg} hover={hover} active={activeKey === `j:${c.session_id}`} to={chatRoute(c)} go={go}
-      label={isDir && !opts?.label ? directionLabel(directionNames, c.session_id, title) : title} isDirection={orthogonal && isDir} arrangeId={isDir || isPin ? undefined : c.session_id} hint={hint} hintFull keepTrailing={isDir || Boolean(hint)}
+      label={isDir && !opts?.label ? directionLabel(directionNames, c.session_id, title) : title} isDirection={orthogonal && isDir} arrangeId={!canArrangeRecent || isDir || isPin ? undefined : c.session_id} hint={hint} hintFull keepTrailing={isDir || Boolean(hint)}
       showState={showState} directionId={isDir || conversationTrees.has(c.session_id) ? c.session_id : undefined} workingMark={Boolean(count?.running || (derived && derived.working > 0))} leading={opts?.leading} onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")} noNativeDrag={opts?.noNativeDrag}
       background={background} taskChats={taskChats}
       onRowClick={hasDerivedPopover ? onChatRowClick : undefined} hasPopover={hasDerivedPopover} popoverOpen={derivedPopover?.target.kind === "conversation" && derivedPopover.target.conversation.session_id === c.session_id} />;
@@ -827,7 +828,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
                   <>
                     {hasMineRows ? (
                       <InGroupFill.Provider value>
-                        <div className={GROUP_FILL} onPointerDown={arrangeDown} onPointerEnter={preloadHoldArrange}>
+                        <div className={GROUP_FILL} onPointerDown={canArrangeRecent ? arrangeDown : undefined} onPointerEnter={canArrangeRecent ? preloadHoldArrange : undefined}>
                           <div
                             className="flex flex-col gap-px"
                             data-conv-indent={useConvIndent ? convIndent.anchor : undefined}
@@ -1061,7 +1062,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
               at={convMenu.at}
               onClose={() => setConvMenu(null)}
               onNavigate={onNavigate}
-              order={ownChats.includes(activeSession) ? ownChats : undefined}
+              order={canArrangeRecent && ownChats.includes(activeSession) ? ownChats : undefined}
               groupSource={groups.groupSource}
             />
           </Suspense>

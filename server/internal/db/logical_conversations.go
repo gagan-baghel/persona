@@ -115,9 +115,12 @@ const logicalClearFloorJoin = `LEFT JOIN LATERAL (
 // timestamps so offline logical placeholders keep their real last-activity time instead of Go's zero time.
 // Extracting only the top-level JSON "ts" string in SQL avoids transferring up to 64 KiB bytea payloads per row.
 const logicalRootActivityJoins = `
- LEFT JOIN conversation_histories root_hist ON root_hist.machine_id=c.machine_id AND root_hist.session_id=c.session_id AND root_hist.tail_seq>0
- LEFT JOIN node_sessions root_ns ON root_ns.machine_id=c.machine_id AND root_ns.session_id=c.session_id
- LEFT JOIN session_views root_sv ON root_sv.machine_id=c.machine_id AND root_sv.session_id=c.session_id
+ LEFT JOIN LATERAL (SELECT h.updated_at FROM conversation_histories h
+	WHERE h.machine_id=c.machine_id AND h.session_id=c.session_id AND h.tail_seq>0 LIMIT 1) root_hist ON true
+ LEFT JOIN LATERAL (SELECT n.updated_at FROM node_sessions n
+	WHERE n.machine_id=c.machine_id AND n.session_id=c.session_id LIMIT 1) root_ns ON true
+ LEFT JOIN LATERAL (SELECT v.seen_at,v.last_user_msg_at FROM session_views v
+	WHERE v.machine_id=c.machine_id AND v.session_id=c.session_id LIMIT 1) root_sv ON true
  LEFT JOIN LATERAL (
 	SELECT CASE
 		WHEN jsonb_typeof(p.doc)='object' THEN
@@ -136,7 +139,8 @@ const logicalRootActivityJoins = `
 
 // logicalSegmentActivityJoins gathers each segment's latest persisted message timestamp and non-empty history timestamp.
 const logicalSegmentActivityJoins = `
- LEFT JOIN conversation_histories seg_hist ON seg_hist.machine_id=s.machine_id AND seg_hist.session_id=s.session_id AND seg_hist.tail_seq>0
+ LEFT JOIN LATERAL (SELECT h.updated_at FROM conversation_histories h
+	WHERE h.machine_id=s.machine_id AND h.session_id=s.session_id AND h.tail_seq>0 LIMIT 1) seg_hist ON true
  LEFT JOIN LATERAL (
 	SELECT CASE
 		WHEN jsonb_typeof(p.doc)='object' THEN
@@ -304,12 +308,77 @@ func (d *DB) LogicalConversations(ctx context.Context) ([]LogicalConversation, e
 	return out, nil
 }
 
+// LogicalSweepNeeded reports whether any conversation has an unfinished switch, undelivered input, or a segment
+// waiting to close. The periodic sweep uses it to avoid reading every conversation (and its segment history) when
+// there is nothing to advance. Each branch has a partial index; the union stops at the first pending row.
+func (d *DB) LogicalSweepNeeded(ctx context.Context) (bool, error) {
+	if d.sets&ManagerSet == 0 {
+		return false, nil
+	}
+	var needed bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM conversation_switches WHERE phase IN ('preparing', 'prepared', 'active', 'in_doubt')
+		UNION ALL
+		SELECT 1 FROM conversation_inputs WHERE state IN ('queued', 'sending', 'in_doubt')
+		UNION ALL
+		SELECT 1 FROM conversation_segments WHERE close_pending
+		LIMIT 1)`).Scan(&needed)
+	return needed, err
+}
+
+// LogicalConversationForPhysicalSession finds the logical conversation that owns a physical node session. Unlike
+// LogicalConversations it uses the unique physical identity of conversation_segments, so a session-ending callback
+// does not have to scan every logical conversation.
+func (d *DB) LogicalConversationForPhysicalSession(ctx context.Context, machine, session string) (*LogicalConversation, error) {
+	if d.sets&ManagerSet == 0 {
+		return nil, nil
+	}
+	var logicalMachine, logicalSession string
+	err := d.pool.QueryRow(ctx, `SELECT logical_machine, logical_session FROM conversation_segments
+		WHERE machine_id=$1 AND session_id=$2`, machine, session).Scan(&logicalMachine, &logicalSession)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return d.LogicalConversation(ctx, logicalMachine, logicalSession)
+}
+
+// LogicalConversationsForSession reads every logical conversation with this session id (normally one). Model-pick
+// updates know only the session, and the session partial index avoids loading the whole fleet for them.
+func (d *DB) LogicalConversationsForSession(ctx context.Context, session string) ([]LogicalConversation, error) {
+	if d.sets&ManagerSet == 0 || session == "" {
+		return nil, nil
+	}
+	var out []LogicalConversation
+	err := ReadSnapshot(ctx, d, func(tx pgx.Tx) error {
+		var err error
+		out, err = readLogicalConversationsSession(ctx, tx, session)
+		return err
+	})
+	return out, err
+}
+
 // readLogicalConversations is LogicalConversations inside its snapshot.
 func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]LogicalConversation, error) {
+	return readLogicalConversationsSession(ctx, q, "")
+}
+
+// readLogicalConversationsSession reads all live rows, or only session when it is non-empty.
+func readLogicalConversationsSession(ctx context.Context, q conversationQuerier, session string) ([]LogicalConversation, error) {
+	// Keep separate SQL texts for the fleet-wide and session-only reads. A shared "$1 = '' OR ..." predicate can
+	// defeat the session partial index once PostgreSQL switches to a generic plan.
+	scope := `c.deleted_at IS NULL`
+	var args []any
+	if session != "" {
+		scope += ` AND c.session_id = $1`
+		args = []any{session}
+	}
 	rows, err := q.Query(ctx, `SELECT c.machine_id,c.session_id,c.epoch,c.history,c.projection_version,c.revision,c.deleted_at IS NOT NULL,
 	 coalesce(clear_floor.ordinal,0),clear_floor.seq_offset,clear_floor.updated_at,
 	 root_item.ts,root_hist.updated_at,root_ns.updated_at,root_sv.seen_at,root_sv.last_user_msg_at
-	 FROM logical_conversations c `+logicalClearFloorJoin+logicalRootActivityJoins+` WHERE c.deleted_at IS NULL ORDER BY c.machine_id,c.session_id`)
+	 FROM logical_conversations c `+logicalClearFloorJoin+logicalRootActivityJoins+` WHERE `+scope+` ORDER BY c.machine_id,c.session_id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +415,7 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 	rows, err = q.Query(ctx, `SELECT s.logical_machine,s.logical_session,s.id,s.ordinal,s.machine_id,s.session_id,s.engine,s.runtime,s.channel,s.launcher,s.model,s.effort,s.permission_mode,s.source_history,s.source_revision,s.seq_offset,s.frozen_end,s.state,s.close_pending,
 	 seg_item.ts,seg_hist.updated_at
 	 FROM conversation_segments s JOIN logical_conversations c ON c.machine_id=s.logical_machine AND c.session_id=s.logical_session`+logicalSegmentActivityJoins+`
-	 WHERE c.deleted_at IS NULL ORDER BY s.logical_machine,s.logical_session,s.ordinal`)
+	 WHERE `+scope+` ORDER BY s.logical_machine,s.logical_session,s.ordinal`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +455,7 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 	}
 	rows, err = q.Query(ctx, `SELECT w.logical_machine,w.logical_session,w.operation_id,w.expected_epoch,w.source_segment,coalesce(w.target_segment,''),w.request,w.phase,w.error,w.created_at
 	 FROM conversation_switches w JOIN logical_conversations c ON c.machine_id=w.logical_machine AND c.session_id=w.logical_session
-	 WHERE c.deleted_at IS NULL AND w.phase IN ('preparing','prepared','active','in_doubt')`)
+	 WHERE `+scope+` AND w.phase IN ('preparing','prepared','active','in_doubt')`, args...)
 	if err != nil {
 		return nil, err
 	}

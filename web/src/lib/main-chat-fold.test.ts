@@ -287,9 +287,39 @@ describe("backgroundFoldCategory", () => {
     }
   });
 
-  it("keeps any round with an owner signal visible (fail-visible)", () => {
+  it("keeps any round with an active owner signal visible (fail-visible) and auto-collapses settled approval/plan rounds", () => {
     const ask = call(2, "ask_user", { question: "Which one?" });
-    expect(roundOf([relayed(1), ask, result(3, ask, "{}")], { kind: "conversation" })).toBeUndefined();
+    // Waiting ask_user (no receipt yet, or active tool_use_id / interaction_id) stays fail-visible.
+    expect(roundOf([relayed(1), ask], { kind: "conversation" })).toBeUndefined();
+    const askReceipt = result(3, ask, '{"interaction_id":"ix-open-1"}');
+    expect(backgroundFoldCategory({
+      items: [relayed(1), ask, askReceipt],
+      source: { kind: "conversation" },
+      results: new Map([[ask.tool_use_id!, askReceipt]]),
+      active: { activeInteractionIds: new Set(["ix-open-1"]) },
+    })).toBeUndefined();
+    expect(backgroundFoldCategory({
+      items: [relayed(1), ask, askReceipt],
+      source: { kind: "conversation" },
+      results: new Map([[ask.tool_use_id!, askReceipt]]),
+      active: { activeToolUseIds: new Set([ask.tool_use_id!]) },
+    })).toBeUndefined();
+    // Once the ask_user card settles (receipt arrived and not in active pending sets), it auto-collapses as settled_approval.
+    expect(roundOf([relayed(1), ask, result(3, ask, '{"interaction_id":"ix-done-1"}')], { kind: "conversation" })).toBe("settled_approval");
+
+    // Open task_plan stays fail-visible; once started/dismissed (not in activePlanIds), it auto-collapses as settled_approval.
+    const plan = call(2, "task_plan", { tasks: [{ title: "Deploy" }] });
+    const planReceipt = result(3, plan, '{"plan_id":"plan-open-1"}');
+    expect(roundOf([relayed(1), plan], { kind: "conversation" })).toBeUndefined();
+    expect(backgroundFoldCategory({
+      items: [relayed(1), plan, planReceipt],
+      source: { kind: "conversation" },
+      results: new Map([[plan.tool_use_id!, planReceipt]]),
+      active: { activePlanIds: new Set(["plan-open-1"]) },
+    })).toBeUndefined();
+    expect(roundOf([relayed(1), plan, planReceipt], { kind: "conversation" })).toBe("settled_approval");
+
+    // urgent_call, needs_user review, user supervision_finish, refusal, interrupt, and terminal API errors stay fail-visible.
     expect(roundOf([relayed(1), call(2, "urgent_call", { title: "Disk full" })], { kind: "conversation" })).toBeUndefined();
     const review = call(2, "task_review", { verdict: "needs_user" });
     expect(roundOf([relayed(1), review, result(3, review, '{"background":true}')], { kind: "conversation" })).toBeUndefined();
@@ -470,13 +500,27 @@ describe("a finished relay round's substantive reply with push grading on", () =
     expect(category(lines)).toBe("conversation");
   });
 
-  it("keeps routine relay work folded: running, narration only, tool work only, placeholder-free empty", () => {
-    expect(category(chatLines([relayed(1), answer(2, "Working on it.")], { ...on, live: true }))).toBe("conversation");
+  it("keeps running live tail round visible while folding settled narration, tool-only, or empty routine relay work", () => {
+    // Running live tail round stays fail-visible until it finishes.
+    expect(kinds(chatLines([relayed(1), answer(2, "Working on it.")], { ...on, live: true }))).toEqual(["segment"]);
     const look = call(2, "todo_get", { id: "t-1" });
     expect(category(chatLines([relayed(1), look, result(3, look, "{}"), next(9)], on))).toBe("conversation");
     const narration = item(2, "assistant", "text", { text: "Checking the task first.", narration: true });
     expect(category(chatLines([relayed(1), narration, look, result(3, look, "{}"), next(9)], on))).toBe("conversation");
     expect(category(chatLines([relayed(1), next(9)], on))).toBe("conversation");
+  });
+
+  it("collapses a settled ask_user background round through chatLines while keeping an active one visible", () => {
+    const ask = call(2, "ask_user", { question: "Approve deploy?" });
+    const receipt = result(3, ask, '{"interaction_id":"ix-99"}');
+    const items = [supervision(1), ask, receipt, answer(4, "Deploy approved and completed."), next(9)];
+    // Active interaction: stays open (fail-visible).
+    const activeLines = chatLines(items, { ...on, activePending: { activeInteractionIds: new Set(["ix-99"]) } });
+    expect(kinds(activeLines)).toEqual(["segment", "segment"]);
+    // Settled interaction: collapses as settled_approval into the background fold summary.
+    const settledLines = chatLines(items, on);
+    expect(kinds(settledLines)).toEqual(["supervision", "segment"]);
+    expect(category(settledLines)).toBe("settled_approval");
   });
 
   it("keeps a round that settled silent or graded itself background news folded", () => {

@@ -77,6 +77,9 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 			if track != "" {
 				text = s.spaceContext(ctx, track, p.SessionID)
 				if text != "" {
+					if anchor := s.anchorContext(ctx, track); anchor != "" {
+						text = appendSnapshotSection(text, anchor)
+					}
 					text = s.withStandingMemoryWith(ctx, p.MachineID, p.SessionID, text, dedup)
 					text = appendSnapshotSection(text, s.entityMemorySectionWith(ctx, p.MachineID, p.SessionID, p.Query, dedup))
 					text = appendSnapshotSection(text, s.topics().Section(ctx, p.MachineID, p.SessionID, track))
@@ -170,6 +173,9 @@ func (s *Service) directionClearSnapshotWith(ctx context.Context, machine, sessi
 // background supervisor's announcement (backgroundStarted, "" for none) to confirm, the compaction instructions and,
 // unless this is a clean round, the compaction recovery.
 func (s *Service) contextResult(ctx context.Context, p ContextParams, text, backgroundStarted string, cleanRound bool) ContextResult {
+	if !cleanRound && p.MachineID != "" && p.SessionID != "" {
+		text = appendSnapshotSection(text, s.approvalDurable().FormatOwnPendingMessageSends(ctx, p.MachineID, p.SessionID, s.physicalAliases))
+	}
 	errs, receipts := s.viewErrors(ctx, p)
 	if backgroundStarted != "" {
 		receipts = append(receipts, assistantwire.ViewErrorReceipt{ItemID: backgroundAnnounceReceipt, Digest: backgroundStarted})

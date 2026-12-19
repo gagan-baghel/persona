@@ -118,7 +118,7 @@ export function personaChatOrder(o: {
     orthogonal ? [] : leaders,
     a?.background_supervisor,
     a?.recent_task_chats === true,
-    a?.conversation_order,
+    o.compareRecent ? undefined : a?.conversation_order,
     o.timeOf,
     displayedPinIds,
     o.compareRecent,

@@ -451,10 +451,13 @@ func (e *Engine) projectEntry(p *Project, catalog func() map[string]kbwire.Proje
 	} else if freshness != nil {
 		freshness = &kbwire.ProjectFreshness{NeedsReview: freshness.NeedsReview}
 	}
-	return Entry{Kind: KindProject, ID: p.Slug, Name: p.Name, OneLine: p.OneLine, Importance: p.Importance,
+	en := Entry{Kind: KindProject, ID: p.Slug, Name: p.Name, OneLine: p.OneLine, Importance: p.Importance,
 		Relevance: p.Relevance, Tags: p.Tags, Updated: p.Updated, Extra: p.Kind + " · " + p.Status,
 		ProjectMode: p.Mode, Sources: sources,
 		Freshness: freshness}
+	sens, cat := SensitivityOfTagging(p.Tagging)
+	applyEntrySensitivity(&en, sens, cat)
+	return en
 }
 
 // projectDetail takes the summary, metadata and timeline under the digest's commit lock.

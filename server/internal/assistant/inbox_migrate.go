@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -397,6 +398,10 @@ func (s *Service) replyMigrated(ctx context.Context, r inboxReplyReq) (bool, err
 		return false, i18n.ErrEnglish("inbox-errors.document_only")
 	}
 	if err := s.deliverInboxReply(ctx, r, func(ctx context.Context) error {
+		if it.Lark != nil {
+			inThread := it.Lark.IsTopic || it.Lark.ThreadKind == LarkThreadTopic || it.Lark.ThreadKind == LarkThreadThread
+			ctx = approvaldurable.WithInboxReplyScope(ctx, it.Lark.AccountID, it.Kind, it.Lark.ReplyTo, inThread)
+		}
 		_, err := s.connectorReply(ctx, migratedConnectorID, connector.InboxReply{Thread: migratedThread(&it), ItemID: it.ID, Last: it.Last,
 			Text: r.text, Mentions: r.mentions, ClientID: clientID, Changes: changes}, r.sendID)
 		return err

@@ -51,12 +51,12 @@ func TestHubSessionContextBreakdownPreservedInPush(t *testing.T) {
 		`"free":175000`,
 		`"auto_compact_threshold":167000`,
 	} {
-		if !strings.Contains(string(encoded[0].raw), want) {
-			t.Fatalf("encoded push row missing %s: %s", want, encoded[0].raw)
+		if !strings.Contains(string(encoded[0].Raw), want) {
+			t.Fatalf("encoded push row missing %s: %s", want, encoded[0].Raw)
 		}
 	}
-	if strings.Contains(string(encoded[0].raw), `"tools_and_mcp"`) {
-		t.Fatalf("unavailable tools_and_mcp must stay omitted: %s", encoded[0].raw)
+	if strings.Contains(string(encoded[0].Raw), `"tools_and_mcp"`) {
+		t.Fatalf("unavailable tools_and_mcp must stay omitted: %s", encoded[0].Raw)
 	}
 }
 

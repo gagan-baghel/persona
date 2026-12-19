@@ -89,6 +89,27 @@ the manager works out, with the stage and the rule that decided it; they never w
 `scope: device` stops at the channel on the manager, and the device then applies its own explicit choice, the
 device-local case [server-first-logic.md](server-first-logic.md) allows.
 
+## Labs discovery window
+
+A feature in `spec/features.yaml` may declare an optional 14-day discovery display window through
+`labs_window: {owner, labs_until, settings_target}`. The manager projects two optional, additive fields onto that
+feature's decision for the current UTC calendar day:
+
+- `display_placement`: `"labs"` before `labs_until` (while the feature is highlighted in Labs), and `"advanced"` on and
+  after `labs_until` (once it settles into its owning advanced Settings page).
+- `settings_target`: the dotted named destination in advanced Settings (for example, `appearance.sidebar-keep-place` or
+  `agents.highlights`).
+
+This window controls **where the entry is shown and nothing else**:
+
+- It is completely decoupled from release stages (`dev`, `beta`, `stable`, `deprecated`). Reaching `labs_until` does not
+  promote or retire a feature's stage, and does not change `effective` or `source`.
+- It never rewrites a user's explicit on, off, or unset choice. Controls settled into advanced Settings keep the same
+  three-state storage, compare-and-write checks, stage mark, and Modified-only tracking.
+- Clients resolve Settings search, Labs, advanced Settings, and What's New links through the same named
+  `settings_target`, so each windowed feature appears once at its active location. Features without `labs_window`, older
+  hubs that omit the fields, unknown placements, or destinations a client does not host stay in Labs.
+
 ## API
 
 `GET /api/v1/assistant` carries these fields while the manager names the `feature_channels` capability
@@ -97,7 +118,7 @@ device-local case [server-first-logic.md](server-first-logic.md) allows.
 | Field | Meaning |
 | --- | --- |
 | `feature_channel` | The channel in effect: `stable`, `beta` or `dev`. A stored channel this version does not know reads as `stable` |
-| `features` | Each feature the manager decides, in the registry's order: `id`, `stage`, `effective`, and `source`, the rule that decided it (`lock`, `dependency`, `override`, `file_default`, `kept_previous` or `channel`). A device feature stops at the channel. Removed features, those `manager.json`, the environment or their own settings key still decide, and those needing a module the manager does not run are not listed |
+| `features` | Each feature the manager decides, in the registry's order: `id`, `stage`, `effective`, `source`, the rule that decided it (`lock`, `dependency`, `override`, `file_default`, `kept_previous` or `channel`), `cost`: `model` when turning it on makes model calls (`cost: model` in the registry), else `none`, and optionally `display_placement` (`labs` or `advanced`) and `settings_target` when the entry declares `labs_window`. A device feature stops at the channel. Removed features, those `manager.json`, the environment or their own settings key still decide, and those needing a module the manager does not run are not listed |
 | `feature_channel_changes` | For each other channel, `on` and `off`: the features moving there would turn on and off |
 
 A full-role `PUT /api/v1/assistant` that names its manager may send:

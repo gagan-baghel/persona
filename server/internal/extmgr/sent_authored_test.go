@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -64,14 +65,26 @@ func (c *refInboxConnector) ReplyRef(_ context.Context, r connector.InboxReply) 
 	return "om_reply_" + string(rune('0'+len(c.replies))), nil
 }
 
-// A reply that sends a model's draft with the default sender (#28305) is kept in the ledger once: who
-// wrote it, the tone card, the conversation that wrote it and where it went. A retry of a reply that went out, a
-// reply the source refused, a reply as lark-cli's bot and a reply without the draft (the owner's own) keep no row.
+// Every Inbox reply with the default sender writes a durable send-fact row (write-ahead pending,
+// settled post-transport) for both model drafts and manual owner-typed replies; document status-only
+// moves and pre-recorded audited sends never double-write.
 func TestInboxDraftReplyIsKeptInTheLedger(t *testing.T) {
 	h := newTestManager(t)
 	ctx := context.Background()
 	st := newSentClaimStore()
 	h.store = st
+	var (
+		notifiedMu sync.Mutex
+		notified   []connectorwire.SentAsUser
+	)
+	notifiedCh := make(chan connectorwire.SentAsUser, 32)
+	h.opts.OnSendFact = func(row connectorwire.SentAsUser, seq int64) {
+		notifiedMu.Lock()
+		row.SettledSeq = seq
+		notified = append(notified, row)
+		notifiedMu.Unlock()
+		notifiedCh <- row
+	}
 	h.connectors = connector.NewRegistry(nil)
 	c := &refInboxConnector{}
 	_ = h.addConnector(c)
@@ -89,7 +102,7 @@ func TestInboxDraftReplyIsKeptInTheLedger(t *testing.T) {
 	draft := &assistantwire.InboxDraftSent{Authored: proto.SentAuthoredModelEdited, ToneCard: "warm-brief", ToneCardVersion: 5, MachineID: "mac-1", SessionID: "s-1"}
 	reply := func(sendID string, d *assistantwire.InboxDraftSent) (json.RawMessage, error) {
 		return inbox(assistantwire.InboxReply, map[string]any{"source": "examplechat", "send_id": sendID, "draft": d,
-			"reply": connector.InboxReply{Thread: "chat:feed-1", Text: "See you at four."}})
+			"reply": connector.InboxReply{Thread: "chat:feed-1", ItemID: "item-1", Text: "See you at four."}})
 	}
 	for range 2 {
 		if _, err := reply("send-1", draft); err != nil {
@@ -102,89 +115,182 @@ func TestInboxDraftReplyIsKeptInTheLedger(t *testing.T) {
 	}
 	row := rows[0]
 	if row.Connector != "examplechat" || row.Action != "message_send" || row.Text != "See you at four." || row.MessageRef != "om_reply_1" ||
-		row.Authored != proto.SentAuthoredModelEdited || row.ToneCard != "warm-brief" || row.ToneCardVersion != 5 || row.OriginKind != connectorwire.SentOriginInboxAgent {
+		row.Authored != proto.SentAuthoredModelEdited || row.ToneCard != "warm-brief" || row.ToneCardVersion != 5 || row.OriginKind != connectorwire.SentOriginInboxAgent ||
+		row.SettledSeq <= 0 || !row.OutboundEventID.Valid() {
 		t.Fatalf("row %+v", row)
 	}
-	if o := objectOf(t, row.Origin); o["machine_id"] != "mac-1" || o["session_id"] != "s-1" {
+	if o := objectOf(t, row.Origin); o["machine_id"] != "mac-1" || o["session_id"] != "s-1" || o["logical_conversation"] != "mac-1/s-1" {
 		t.Errorf("origin %s", row.Origin)
 	}
 	if target := objectOf(t, row.Target); target["thread"] != "chat:feed-1" || target["chat"] != "feed-1" {
 		t.Errorf("target %s", row.Target)
 	}
-	if lt := objectOf(t, row.LetThrough); lt["kind"] != "user_direct" || lt["surface"] != "inbox_suggestion" || lt["outcome"] != "sent" {
+	if lt := objectOf(t, row.LetThrough); lt["kind"] != "user_direct" || lt["surface"] != "inbox_suggestion" || lt["outcome"] != "sent" || lt["inbox_item_id"] != "item-1" {
 		t.Errorf("let through %s", row.LetThrough)
 	}
 
-	// The owner's own reply (no draft) keeps none, as before.
-	if _, err := reply("send-2", nil); err != nil || len(st.all()) != 1 {
-		t.Fatalf("the owner's own reply: %v, %d rows", err, len(st.all()))
+	// Manual owner-typed reply (no draft) is now recorded as owner-authored (SentAuthoredOwner, surface=inbox_reply).
+	if _, err := reply("send-2", nil); err != nil || len(st.all()) != 2 {
+		t.Fatalf("manual owner reply: %v, %d rows", err, len(st.all()))
 	}
-	// A refusal sent nothing: no row, and its retry writes the only one.
+	ownerRow := st.all()[1]
+	if ownerRow.Authored != proto.SentAuthoredOwner || ownerRow.OriginKind != connectorwire.SentOriginDesktop || ownerRow.SettledSeq <= row.SettledSeq {
+		t.Fatalf("manual owner row: %+v", ownerRow)
+	}
+	if lt := objectOf(t, ownerRow.LetThrough); lt["kind"] != "user_direct" || lt["surface"] != "inbox_reply" || lt["outcome"] != "sent" {
+		t.Errorf("manual owner let through %s", ownerRow.LetThrough)
+	}
+
+	// Pre-recorded audited sends (e.g. automatic connectorReply or watch_ack) MUST NOT double-write.
+	if _, err := inbox(assistantwire.InboxReply, map[string]any{
+		"source":            "examplechat",
+		"send_id":           "send-pre-recorded",
+		"pre_recorded":      true,
+		"outbound_event_id": "obe_00000000000000000000000000000099",
+		"reply":             connector.InboxReply{Thread: "chat:feed-1", Text: "Already recorded upstream."},
+	}); err != nil || len(st.all()) != 2 {
+		t.Fatalf("pre-recorded reply double-wrote: err=%v rows=%d", err, len(st.all()))
+	}
+
+	// Document status-only moves (empty text + Changes) MUST NOT write a send fact row.
+	if _, err := inbox(assistantwire.InboxReply, map[string]any{
+		"source":  "examplechat",
+		"send_id": "send-doc-status",
+		"reply":   connector.InboxReply{Thread: "doc:1", Changes: []connector.StatusChange{{Ref: "row1", Field: "status", Value: "done"}}},
+	}); err != nil || len(st.all()) != 2 {
+		t.Fatalf("doc status-only move wrote a row: err=%v rows=%d", err, len(st.all()))
+	}
+
+	// A refusal settles as outcome=refused (non-delivered), and its retry writes a new delivered row.
 	c.fail = connector.ErrCannotReply
-	if _, err := reply("send-3", draft); err == nil || len(st.all()) != 1 {
+	if _, err := reply("send-3", draft); err == nil || len(st.all()) != 3 {
 		t.Fatalf("a refused reply: %v, %d rows", err, len(st.all()))
 	}
+	if lt := objectOf(t, st.all()[2].LetThrough); lt["outcome"] != "refused" {
+		t.Fatalf("refused reply outcome = %v, want refused", lt["outcome"])
+	}
 	c.fail = nil
-	if _, err := reply("send-3", draft); err != nil || len(st.all()) != 2 {
+	if _, err := reply("send-3", draft); err != nil || len(st.all()) != 4 {
 		t.Fatalf("its retry: %v, %d rows", err, len(st.all()))
 	}
-	// One that may have gone out is kept as such.
+	if lt := objectOf(t, st.all()[3].LetThrough); lt["outcome"] != "sent" {
+		t.Fatalf("retry outcome = %v, want sent", lt["outcome"])
+	}
+
+	// One that may have gone out is settled as outcome_unknown.
 	c.fail = context.DeadlineExceeded
 	if _, err := reply("send-4", draft); err == nil {
 		t.Fatal("an in-doubt reply reports its doubt")
 	}
-	if rows := st.all(); len(rows) != 3 || objectOf(t, rows[2].LetThrough)["outcome"] != "failed_or_unknown" {
+	if rows := st.all(); len(rows) != 5 || objectOf(t, rows[4].LetThrough)["outcome"] != "outcome_unknown" {
 		t.Fatalf("an in-doubt reply: %+v", rows)
 	}
 	c.fail = nil
 
-	// A suggestion confirmed in a mail is kept with the account it went from.
+	// Both model-draft and manual owner-typed mail replies are recorded with account scope & outbound_event_id.
+	mailEventID := outboundvoice.NewOutboundEventID()
 	if _, err := inbox(assistantwire.InboxReplyMail, map[string]any{"account_id": "acc1", "uid": 9, "mailbox": "INBOX",
-		"text": "Thursday works.", "send_id": "send-5", "draft": draft}); err != nil {
+		"text": "Thursday works.", "send_id": "send-5", "draft": draft, "outbound_event_id": mailEventID, "inbox_item_id": "mail-item-5"}); err != nil {
 		t.Fatal(err)
 	}
 	rows = st.all()
-	if len(rows) != 4 || rows[3].Connector != "mail" || rows[3].Text != "Thursday works." || rows[3].Authored != proto.SentAuthoredModelEdited {
+	if len(rows) != 6 || rows[5].Connector != "mail" || rows[5].Text != "Thursday works." || rows[5].Authored != proto.SentAuthoredModelEdited || string(rows[5].OutboundEventID) != mailEventID {
 		t.Fatalf("a mail reply: %+v", rows)
 	}
-	if target := objectOf(t, rows[3].Target); target["account_id"] != "acc1" || target["mailbox"] != "INBOX" || target["uid"] != "9" {
-		t.Errorf("mail target %s", rows[3].Target)
+	if target := objectOf(t, rows[5].Target); target["account_id"] != "acc1" || target["account_scope"] != "acc1" || target["mailbox"] != "INBOX" || target["uid"] != "9" {
+		t.Errorf("mail target %s", rows[5].Target)
 	}
+	if _, err := inbox(assistantwire.InboxReplyMail, map[string]any{"account_id": "acc2", "uid": 9, "mailbox": "INBOX",
+		"text": "Owner manual mail reply.", "send_id": "send-5-owner", "chat": "mail_chat_9", "thread": "mail_thread_9"}); err != nil {
+		t.Fatal(err)
+	}
+	rows = st.all()
+	if len(rows) != 7 || rows[6].Connector != "mail" || rows[6].Authored != proto.SentAuthoredOwner || !rows[6].OutboundEventID.Valid() {
+		t.Fatalf("manual owner mail reply: %+v", rows[6])
+	}
+	if target := objectOf(t, rows[6].Target); target["account_id"] != "acc2" || target["account_scope"] != "acc2" || target["mailbox"] != "INBOX" || target["uid"] != "9" ||
+		target["chat"] != "mail_chat_9" || target["thread"] != "mail_thread_9" {
+		t.Errorf("manual mail target %s", rows[6].Target)
+	}
+
+	// Default-sender reply with "chat:2:feed-99" fallback extracts account_scope="2" and stamps target_kind + thread_id.
+	if _, err := inbox(assistantwire.InboxReply, map[string]any{
+		"source":          "examplechat",
+		"send_id":         "send-multi-acct",
+		"target_kind":     connectorwire.TargetKindGroup,
+		"reply_to":        "msg_root_7",
+		"reply_in_thread": true,
+		"reply":           connector.InboxReply{Thread: "chat:2:feed-99", ItemID: "item-99", Text: "Multi-account thread reply."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows = st.all()
+	if target := objectOf(t, rows[len(rows)-1].Target); target["account_scope"] != "2" || target["target_kind"] != "group" ||
+		target["reply_to"] != "msg_root_7" || target["reply_in_thread"] != "true" || target["thread_id"] != "msg_root_7" {
+		t.Fatalf("multi-account default-sender target = %s", rows[len(rows)-1].Target)
+	}
+
 	// A task's message card and a draft POST /draft handed the composer are kept with their own surface; one this build
 	// does not know is kept as a suggestion's.
-	for i, c := range []struct{ surface, want string }{{"task_draft", "task_draft"}, {"inbox_draft", "inbox_draft"}, {"later_surface", "inbox_suggestion"}} {
-		d := &assistantwire.InboxDraftSent{Authored: proto.SentAuthoredModel, Surface: assistantwire.InboxDraftSurface(c.surface)}
-		if _, err := reply("send-surface-"+c.surface, d); err != nil {
+	base := len(rows)
+	for i, tc := range []struct{ surface, want string }{{"task_draft", "task_draft"}, {"inbox_draft", "inbox_draft"}, {"later_surface", "inbox_suggestion"}} {
+		d := &assistantwire.InboxDraftSent{Authored: proto.SentAuthoredModel, Surface: assistantwire.InboxDraftSurface(tc.surface)}
+		if _, err := reply("send-surface-"+tc.surface, d); err != nil {
 			t.Fatal(err)
 		}
-		if rows = st.all(); len(rows) != 5+i || objectOf(t, rows[4+i].LetThrough)["surface"] != c.want || rows[4+i].Authored != proto.SentAuthoredModel {
-			t.Fatalf("a %s draft: %+v", c.surface, rows[len(rows)-1])
+		if rows = st.all(); len(rows) != base+1+i || objectOf(t, rows[base+i].LetThrough)["surface"] != tc.want || rows[base+i].Authored != proto.SentAuthoredModel {
+			t.Fatalf("a %s draft: %+v", tc.surface, rows[len(rows)-1])
 		}
+	}
+
+	// Async OnSendFact notifications were emitted post-settlement.
+	select {
+	case ev := <-notifiedCh:
+		if ev.SettledSeq <= 0 {
+			t.Fatalf("notified event missing settled_seq: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async OnSendFact notification")
 	}
 }
 
-// lark-cli's reply as the bot is not the owner's account: no row. As the owner it is kept with the identity that a
-// recall needs, and an authorship that is not a model's is kept as the model's (only drafts come this way).
-func TestInboxDraftReplyAsLarkCLIBotKeepsNoRow(t *testing.T) {
+// lark-cli's reply as the bot IS recorded as a send fact with identity=bot while strictly keeping
+// ALL im_bot voice/style/tone-card columns cleared via StampSentVoiceMetaWithMeta.
+func TestInboxReplyAsLarkCLIBotIsRecordedWithVoiceIsolation(t *testing.T) {
 	h := newTestManager(t)
 	st := newSentClaimStore()
 	h.store = st
-	d := &assistantwire.InboxDraftSent{Authored: proto.SentAuthoredOwner}
-	h.recordInboxDraft(context.Background(), d, "larkcli", "bot", "larkcli:chat:oc_abc", nil, "Hello.", "om_1", nil)
-	if len(st.all()) != 0 {
-		t.Fatalf("a bot's reply was kept: %+v", st.all())
-	}
-	h.recordInboxDraft(context.Background(), d, "larkcli", "user", "larkcli:chat:oc_abc", nil, "Hello.", "om_1", nil)
+	d := &assistantwire.InboxDraftSent{Authored: proto.SentAuthoredModel, ToneCard: "warm-brief", ToneCardVersion: 3}
+	h.recordInboxDraft(context.Background(), d, "larkcli", "bot", "larkcli:chat:oc_abc", nil, "Hello from bot.", "om_bot_1", nil)
 	rows := st.all()
-	if len(rows) != 1 || rows[0].Authored != proto.SentAuthoredModel {
-		t.Fatalf("rows %+v", rows)
+	if len(rows) != 1 {
+		t.Fatalf("bot reply not recorded: %+v", rows)
 	}
-	if target := objectOf(t, rows[0].Target); target["chat"] != "oc_abc" || target["identity"] != "user" {
-		t.Errorf("target %s", rows[0].Target)
+	botRow := rows[0]
+	if target := objectOf(t, botRow.Target); target["chat"] != "oc_abc" || target["identity"] != "bot" {
+		t.Errorf("bot target %s", botRow.Target)
 	}
-	h.recordInboxDraft(context.Background(), d, "larkcli", "user", "larkcli:chat:oc_abc", nil, "Hello.", "", errors.New("refused"))
-	if len(st.all()) != 1 {
-		t.Fatal("a refused send was kept")
+	if botRow.VoiceTier != "" || botRow.PipelineVersion != "" || botRow.LintHits != nil || botRow.EditReason != "" || botRow.ToneCard != "" || botRow.ToneCardVersion != 0 {
+		t.Fatalf("bot row leaked user-voice columns: tier=%q ver=%q lint=%+v edit=%q card=%q/%d",
+			botRow.VoiceTier, botRow.PipelineVersion, botRow.LintHits, botRow.EditReason, botRow.ToneCard, botRow.ToneCardVersion)
+	}
+
+	// As the owner (user identity), voice pipeline version and tone card are preserved.
+	dOwner := &assistantwire.InboxDraftSent{Authored: proto.SentAuthoredOwner, ToneCard: "warm-brief", ToneCardVersion: 3}
+	h.recordInboxDraft(context.Background(), dOwner, "larkcli", "user", "larkcli:chat:oc_abc", nil, "Hello as user.", "om_user_1", nil)
+	rows = st.all()
+	if len(rows) != 2 || rows[1].Authored != proto.SentAuthoredModel || rows[1].ToneCard != "warm-brief" || rows[1].ToneCardVersion != 3 || rows[1].PipelineVersion == "" {
+		t.Fatalf("user row %+v", rows[1])
+	}
+	if target := objectOf(t, rows[1].Target); target["chat"] != "oc_abc" || target["identity"] != "user" {
+		t.Errorf("user target %s", rows[1].Target)
+	}
+
+	// Refused sends are recorded with outcome=refused (non-delivered).
+	h.recordInboxDraft(context.Background(), dOwner, "larkcli", "user", "larkcli:chat:oc_abc", nil, "Refused.", "", errors.New("refused"))
+	rows = st.all()
+	if len(rows) != 3 || objectOf(t, rows[2].LetThrough)["outcome"] != "refused" {
+		t.Fatalf("refused row %+v", rows)
 	}
 }
 

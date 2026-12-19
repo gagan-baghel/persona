@@ -95,8 +95,8 @@ func encodeLine(v any) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-func (p *Peer) prepareCall(id, method string, params any) ([]byte, error) {
-	layout := rawEnvelope{head: callHead, id: id, middle: callMid, name: method, field: eventMid}
+func (p *Peer) prepareCall(id, method, trace string, params any) ([]byte, error) {
+	layout := rawEnvelope{head: callHead, id: id, middle: callMid, name: method, field: traceField(trace)}
 	limit := p.writeLimit()
 	if a, ok := params.(Appended); ok {
 		if a.Size > 0 && plain(id) && plain(method) {
@@ -111,7 +111,7 @@ func (p *Peer) prepareCall(id, method string, params any) ([]byte, error) {
 	if raw, ok := params.(Marshaled); ok && limit > 0 && len(raw) > 0 && plain(id) && plain(method) && layout.size(len(raw)) > limit {
 		return nil, p.writeTooLarge(FrameRequest, method, layout.size(len(raw)), limit)
 	}
-	return p.encodeParams(message{ID: MessageID(id), Method: method}, layout, params)
+	return p.encodeParams(message{ID: MessageID(id), Method: method, Trace: trace}, layout, params)
 }
 
 // A streaming marshaler observes the root of its payload, including when nested in a struct.
@@ -216,7 +216,7 @@ func unmarshalOwned(line []byte, m *message) bool {
 	if !paramsOK || !resultOK {
 		return false
 	}
-	*m = message{ID: o.ID, Method: o.Method, Event: o.Event, Params: Marshaled(params), Result: Marshaled(result), Error: o.Error}
+	*m = message{ID: o.ID, Method: o.Method, Event: o.Event, Trace: o.Trace, Params: Marshaled(params), Result: Marshaled(result), Error: o.Error}
 	return true
 }
 

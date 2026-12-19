@@ -186,6 +186,9 @@ export const OP_HEADERS = ["X-Persona-Op-Id", "X-Jarvis-Op-Id"] as const;
 export const CSRF_HEADERS = ["X-Persona-CSRF", "X-Jarvis-CSRF"] as const;
 export const CONTEXT_TAG_RE = /<(\s*\/?\s*(?:persona|jarvis)-context\b)/gi;
 export const ESCAPED_CONTEXT_TAG_RE = /&lt;(\s*\/?\s*(?:persona|jarvis)-context\b)/gi;
+// Escaped client-parsed attachment wrapper from the hub's GuestQuestionBody; restored only after real bare-tag
+// attachment blocks have been extracted, so a typed guest forgery is shown as words, not photos.
+export const ESCAPED_ATTACHED_IMAGES_TAG_RE = /&lt;(\s*\/?\s*attached_images\b)/gi;
 
 export interface ContextBlockSpan {
   start: number;

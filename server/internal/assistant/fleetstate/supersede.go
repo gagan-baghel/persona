@@ -98,23 +98,33 @@ func SupersededKeys(tasks []OwnedTask) map[[2]string]struct{} {
 // close/release time across the qualifying tasks, so a wait after any of them is
 // treated as fresh.
 func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
-	current := map[[2]string]bool{}
+	current := map[[2]string]struct{}{}
 	for _, t := range tasks {
 		if t.closed {
 			continue
 		}
 		for _, a := range t.agents {
 			if a.session != "" && a.active {
-				current[[2]string{a.machine, a.session}] = true
+				current[[2]string{a.machine, a.session}] = struct{}{}
 			}
 		}
 	}
 	out := map[[2]string]time.Time{}
 	for _, t := range tasks {
-		active := make([]OwnedAgent, 0, len(t.agents))
+		// Describe this task's active keys without allocating a slice per task. A released link has a successor
+		// when any active key differs from its own; multiple distinct active keys cover that case even when the
+		// first active key is the released session's.
+		var first [2]string
+		haveActive, multipleActiveKeys := false, false
 		for _, a := range t.agents {
-			if a.session != "" && a.active {
-				active = append(active, a)
+			if a.session == "" || !a.active {
+				continue
+			}
+			key := [2]string{a.machine, a.session}
+			if !haveActive {
+				first, haveActive = key, true
+			} else if key != first {
+				multipleActiveKeys = true
 			}
 		}
 		for _, a := range t.agents {
@@ -122,10 +132,14 @@ func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
 				continue
 			}
 			key := [2]string{a.machine, a.session}
-			if current[key] {
+			if _, ok := current[key]; ok {
 				continue
 			}
-			if !Superseded(t.closed, !a.active, hasSuccessor(a, active)) {
+			hasSuccessor := false
+			if !t.closed && haveActive {
+				hasSuccessor = first != key || multipleActiveKeys
+			}
+			if !Superseded(t.closed, !a.active, hasSuccessor) {
 				continue
 			}
 			var cutoff time.Time
@@ -259,18 +273,6 @@ func EffectiveWaitAt(nodeAt, receivedAt time.Time) time.Time {
 		return receivedAt
 	}
 	return nodeAt
-}
-
-// hasSuccessor reports whether a is replaced by a different active agent on the
-// same to-do. Parallel workers stay active links, so this is only reached for
-// released/dismissed links.
-func hasSuccessor(a OwnedAgent, active []OwnedAgent) bool {
-	for _, b := range active {
-		if b.machine != a.machine || b.session != a.session {
-			return true
-		}
-	}
-	return false
 }
 
 // DowngradeState recomputes a session's unified state without the stale owner-wait

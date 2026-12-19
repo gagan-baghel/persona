@@ -108,6 +108,9 @@ func hubReason(err error) string {
 	if errors.As(err, &he) {
 		return he.Message
 	}
+	if httpErr := (*ext.HubHTTPError)(nil); errors.As(err, &httpErr) {
+		return httpErr.Message
+	}
 	return ""
 }
 
@@ -284,30 +287,30 @@ func (h *hubClient) kbTopics(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// todoRow is one to-do as GET /api/v1/todos lists it: what the voice model is told of it.
-type todoRow struct {
-	ID     string     `json:"id"`
-	Title  string     `json:"title"`
-	DoneAt *time.Time `json:"done_at"`
-	DueAt  *time.Time `json:"due_at"`
-	Ask    *struct{}  `json:"ask"` // it waits on the user's decision (todo_ask.go)
-}
+// todoRow is the narrow open-to-do shape the voice model is told of; the shared merge/projection lives in the SDK (#34745).
+type todoRow = ext.OwnerOpenTodo
 
-// openTodos are the user's to-dos not done yet, newest first (GET /api/v1/todos with the fewest closed ones, #33179).
+// openTodos reads the two strict domains (#34745) with the bounded /todos fallback for an N-1 peer; a missing personal-todos module degrades to Tasks only.
 func (h *hubClient) openTodos(ctx context.Context) ([]todoRow, error) {
-	var out struct {
-		Todos []todoRow `json:"todos"`
-	}
-	if err := h.call(ctx, "GET", "/api/v1/todos?closed_limit=1", nil, &out); err != nil {
+	client, err := ext.NewHubHTTPClient(h.url, h.token)
+	if err != nil {
 		return nil, err
 	}
-	open := out.Todos[:0]
-	for _, t := range out.Todos {
-		if t.DoneAt == nil && strings.TrimSpace(t.Title) != "" {
-			open = append(open, t)
-		}
+	read, err := ext.ReadOwnerLedger(ctx, ext.OwnerLedgerSource{
+		Tasks: func(ctx context.Context, o ext.ListTasksOptions) (ext.TaskListResult, error) {
+			return client.ListTasks(ctx, o)
+		},
+		Personal: func(ctx context.Context) (ext.PersonalTodoListResult, error) {
+			return client.ListPersonalTodoItems(ctx)
+		},
+		Todos: func(ctx context.Context, o ext.ListTodosOptions) (ext.TodoListResult, error) {
+			return client.ListTodos(ctx, o)
+		},
+	}, ext.OwnerLedgerOptions{LegacyFallback: true, LegacyClosedLimit: 1})
+	if err != nil {
+		return nil, err
 	}
-	return open, nil
+	return ext.OpenOwnerTodos(read.Rows), nil
 }
 
 // followup is something Persona has scheduled as GET /api/v1/assistant/followups lists it.

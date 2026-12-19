@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/procinfo"
@@ -56,8 +57,6 @@ const (
 	agyInputTail = 8 << 10
 	// agyInputOutputLines: at most this many lines before the prompt go on the card (blank lines not counted: dropped).
 	agyInputOutputLines = 20
-	// agyInputMessageRead: a message file is read up to this many bytes (its sender and first words are at the start).
-	agyInputMessageRead = 4 << 10
 	// agyInputTranscriptTail: the transcript's end searched for a task's description.
 	agyInputTranscriptTail = 2 << 20
 	// agyInputStartKeep: how long a pane's agy start time is kept before it is read again.
@@ -285,7 +284,7 @@ func (w *agyTaskWords) over(ctx context.Context, p agyInputPane, task string, in
 			w.tasks = &meta.background
 		}
 	}
-	if w.tasks.taskOver(w.conversation+"/"+task, info.ModTime()) {
+	if w.tasks.TaskOver(w.conversation+"/"+task, info.ModTime()) {
 		return true
 	}
 	if w.started == nil {
@@ -856,8 +855,8 @@ func (s *agyInputs) messages(conversation, dir string, now time.Time) agyConvSee
 	s.mu.Unlock()
 	notes := map[string]agyMessageNote{}
 	for _, name := range unread {
-		if m, ok := readAgyMessage(filepath.Join(dir, name), conversation); ok {
-			notes[name] = m
+		if task, restart, ok := agy.ReadTaskMessage(filepath.Join(dir, name), conversation); ok {
+			notes[name] = agyMessageNote{task: task, restart: restart}
 		}
 	}
 	s.mu.Lock()
@@ -879,90 +878,6 @@ func (s *agyInputs) messages(conversation, dir string, now time.Time) agyConvSee
 type agyMessageNote struct {
 	task    string
 	restart time.Time
-}
-
-// readAgyMessage reads one message file of conversation: the task whose end it reports (from <conversation>/task-N,
-// "Task id … finished" or "Task id … was canceled"), or the time of a restart notice (from system,
-// "… stopped due to server restart").
-func readAgyMessage(path, conversation string) (m agyMessageNote, ok bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return m, false
-	}
-	defer f.Close()
-	head := make([]byte, agyInputMessageRead)
-	k, err := io.ReadFull(f, head)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return m, false
-	}
-	head = head[:k]
-	if k == 0 {
-		return m, false
-	}
-	if k < agyInputMessageRead && !bytes.HasSuffix(bytes.TrimSpace(head), []byte{'}'}) {
-		return m, false
-	}
-	sender := agyMsgField(head, "sender")
-	content := agyMsgField(head, "content")
-	switch {
-	case strings.HasPrefix(sender, conversation+"/") && agyTaskEndedContent(content):
-		if task := strings.TrimPrefix(sender, conversation+"/"); agyTaskRe.MatchString(task) {
-			m.task = task
-		}
-	case sender == "system" && strings.Contains(content, "stopped due to server restart"):
-		if t, err := time.Parse(time.RFC3339Nano, agyMsgField(head, "timestamp")); err == nil {
-			m.restart = t
-		}
-	}
-	return m, true
-}
-
-// agyTaskEndedContent reports whether a task message's content announces that the task has ended: finished, failed,
-// canceled, killed or stopped, the ends the transcript's task list knows too (agyTaskEnd). Only the first line is
-// checked so command output after a newline cannot match.
-func agyTaskEndedContent(content string) bool {
-	if !strings.HasPrefix(content, "Task id ") {
-		return false
-	}
-	line, _, _ := strings.Cut(content, "\n")
-	return agyTaskEndIn(line) != nil
-}
-
-// agyMsgField is a string field of a message file's first bytes, read up to the cut when the file is longer: its
-// sender, timestamp and the start of its content come before the rest of a long output.
-func agyMsgField(head []byte, name string) string {
-	key := []byte(`"` + name + `":`)
-	i := bytes.Index(head, key)
-	if i < 0 {
-		return ""
-	}
-	rest := bytes.TrimLeft(head[i+len(key):], " ")
-	if len(rest) == 0 || rest[0] != '"' {
-		return ""
-	}
-	var b strings.Builder
-	for j := 1; j < len(rest); j++ {
-		c := rest[j]
-		switch {
-		case c == '"':
-			return b.String()
-		case c == '\\' && j+1 < len(rest):
-			j++
-			switch rest[j] {
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			case 'r':
-				b.WriteByte('\r')
-			default:
-				b.WriteByte(rest[j]) // \" \\ \/ as themselves; \u escapes are kept as written, never needed here
-			}
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String() // cut at the read's end: what came is enough
 }
 
 // quietFor says whether the log at path has looked as it does (size, modification time) for agyInputQuiet.

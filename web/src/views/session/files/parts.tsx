@@ -1,7 +1,7 @@
 // Small pieces the files / Git panels and the file viewer share: a sub-view header with a back button, status
 // badges, a two-way switch, empty states, file glyphs, and a windowed list for long code / diffs.
 import { useCallback, useLayoutEffect, useState } from "react";
-import { gitTone } from "../../../lib/files";
+import { gitTone } from "../../../lib/file-panels";
 import { useSidePanelHeader } from "../../../lib/panel";
 import { cx, IconButton } from "../../../ui/atoms";
 import { PanelHeaderTitle, type PanelHeaderTitleButton } from "../../../ui/PanelHeader";

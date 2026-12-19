@@ -1393,7 +1393,8 @@ func (s *Service) replyMail(ctx context.Context, r inboxReplyReq) (bool, error) 
 	var sent assistantwire.InboxSent
 	err := s.deliverInboxReply(ctx, r, func(ctx context.Context) error {
 		err := s.appCall(ctx, AppInbox, inboxReplyMail, map[string]any{"account_id": m.AccountID, "uid": m.UIDs[len(m.UIDs)-1],
-			"mailbox": m.Mailbox, "text": r.text, "send_id": r.sendID, "draft": inboxDraftSent(ctx)}, &sent)
+			"mailbox": m.Mailbox, "text": r.text, "send_id": r.sendID, "draft": inboxDraftSent(ctx),
+			"outbound_event_id": outboundvoice.NewOutboundEventID(), "inbox_item_id": r.id}, &sent)
 		noteOutboundReadback(ctx, sent.Already)
 		return err
 	})

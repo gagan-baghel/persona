@@ -631,8 +631,8 @@ func (c *Component) MachineLauncherRoutes() {
 		switch purpose {
 		case "assistant", PurposeSupervise:
 			if !d.ExternalInventory {
-				// Leave a short window for own-service checks even when the shell uses its full sync timeout.
-				ctx = context.WithValue(ctx, PickerDiscoveryDeadline{}, time.Now().Add(LauncherSyncTimeout+time.Second))
+				// Own-service checks keep a slack past the shell's full sync timeout and the node's held list's slack.
+				ctx = context.WithValue(ctx, PickerDiscoveryDeadline{}, time.Now().Add(LauncherSyncTimeout+2*PickerSlack()))
 			}
 			all, list, unavailable, err = c.AssistantPickerLaunchers(ctx, d, refresh, c.host.RequestLang(r))
 		case "task":

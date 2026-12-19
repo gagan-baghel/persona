@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sort"
@@ -10,11 +11,19 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type outboundTargetAliasStore interface {
+	UpsertOutboundTargetAlias(ctx context.Context, edge db.OutboundTargetAlias) (connectorwire.AliasStatus, bool, error)
+}
+
+var _ outboundTargetAliasStore = (*db.DB)(nil)
 
 // Bounds for outbound prepare fan-out and single-channel dispatch. Variables
 // so tests can tighten timeouts deterministically without sleeping.
@@ -165,8 +174,8 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 	if conflict && h != nil && h.opts.Logf != nil {
 		h.logf("extmgr: outbound prepare received conflicting canonical targets; skipping phase 2")
 	}
+	var phase2Idx []int
 	if filterConn == "" && !conflict && canonicalTarget != "" && canonicalTarget != target && prepCtx.Err() == nil {
-		var phase2Idx []int
 		for i, r := range results {
 			if r.supported && r.canonicalTarget == "" && !hasEnabledOrResolvedOption(r.options) {
 				phase2Idx = append(phase2Idx, i)
@@ -201,6 +210,7 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 			wg2.Wait()
 		}
 	}
+	h.capturePrepareTargetAliases(ctx, target, sourceAccount, canonicalTarget, conflict, results, phase2Idx)
 
 	var all []assistantwire.InboxOutboundOption
 	previewsByConn := map[string]string{}
@@ -419,8 +429,347 @@ func (h *Manager) outboundSend(ctx context.Context, p assistantwire.InboxOutboun
 		out.MessageRef = proto.CleanMessageRef(res.MessageRef)
 		out.RecallAction = sanitizeOutboundRecallAction(res.RecallAction)
 		out.Target = sanitizeOutboundTargetMap(res.Target)
+		h.captureSendReceiptTargetAlias(ctx, connID, optKey, target, p.AccountScope, p.ChatScope, res.Target, out.Target)
 	}
 	return out, nil
+}
+
+func connectorExplicitAccounts(opts []assistantwire.InboxOutboundOption) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, opt := range opts {
+		if acct := outboundvoice.ExtractOptionAccount(opt.OptionKey); acct != "" && !seen[acct] {
+			seen[acct] = true
+			out = append(out, acct)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func hasMultipleUserIdentityOptions(opts []assistantwire.InboxOutboundOption) bool {
+	seen := map[string]bool{}
+	for _, opt := range opts {
+		if opt.Disabled && opt.ResolvedTarget == "" {
+			continue
+		}
+		if opt.Identity != connectorwire.OutboundIdentityUser {
+			continue
+		}
+		key := strings.TrimSpace(opt.OptionKey)
+		if key != "" {
+			seen[key] = true
+			if len(seen) > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func derivePrepareAliasAccountScope(sourceAccount string, optsA, optsB []assistantwire.InboxOutboundOption) (string, bool) {
+	explicitA := connectorExplicitAccounts(optsA)
+	explicitB := connectorExplicitAccounts(optsB)
+	if acct := strings.TrimSpace(sourceAccount); acct != "" {
+		if (len(explicitA) > 0 || hasMultipleUserIdentityOptions(optsA)) && !hasMatchingAccountOption(optsA, acct) {
+			return "", false
+		}
+		if (len(explicitB) > 0 || hasMultipleUserIdentityOptions(optsB)) && !hasMatchingAccountOption(optsB, acct) {
+			return "", false
+		}
+		return acct, true
+	}
+	// If either connector returns multiple distinct user-identity options without an
+	// explicit source_account (even without an "acct:" prefix), fail closed instead of
+	// collapsing distinct accounts into "default".
+	if hasMultipleUserIdentityOptions(optsA) || hasMultipleUserIdentityOptions(optsB) {
+		return "", false
+	}
+	seen := map[string]bool{}
+	var merged []string
+	for _, a := range explicitA {
+		if !seen[a] {
+			seen[a] = true
+			merged = append(merged, a)
+		}
+	}
+	for _, b := range explicitB {
+		if !seen[b] {
+			seen[b] = true
+			merged = append(merged, b)
+		}
+	}
+	switch len(merged) {
+	case 0:
+		return "default", true
+	case 1:
+		return merged[0], true
+	default:
+		// Ambiguous multi-account response without explicit source_account: fail closed.
+		return "", false
+	}
+}
+
+func hasMatchingAccountOption(opts []assistantwire.InboxOutboundOption, accountScope string) bool {
+	for _, opt := range opts {
+		if messagingOptionMatchesAccount(opt.OptionKey, accountScope) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterConnectorOptionsForAccount(opts []assistantwire.InboxOutboundOption, accountScope string) []assistantwire.InboxOutboundOption {
+	if len(connectorExplicitAccounts(opts)) == 0 && !hasMultipleUserIdentityOptions(opts) {
+		return opts
+	}
+	var out []assistantwire.InboxOutboundOption
+	for _, opt := range opts {
+		if messagingOptionMatchesAccount(opt.OptionKey, accountScope) {
+			out = append(out, opt)
+		}
+	}
+	return out
+}
+
+func resolveConnectorTargetKind(opts []assistantwire.InboxOutboundOption, accountScope string) (connectorwire.TargetKind, bool) {
+	matched := filterConnectorOptionsForAccount(opts, accountScope)
+	var kind connectorwire.TargetKind
+	for _, opt := range matched {
+		if opt.Disabled && opt.ResolvedTarget == "" {
+			continue
+		}
+		k, ok := connectorwire.TargetKindFromChatScope(opt.ChatScope)
+		if !ok {
+			return "", false
+		}
+		if kind == "" {
+			kind = k
+		} else if kind != k {
+			return "", false
+		}
+	}
+	return kind, kind != ""
+}
+
+func isNativePhase1Target(opts []assistantwire.InboxOutboundOption, accountScope, target string) bool {
+	matched := filterConnectorOptionsForAccount(opts, accountScope)
+	found := false
+	for _, opt := range matched {
+		if opt.Disabled && opt.ResolvedTarget == "" {
+			continue
+		}
+		found = true
+		if opt.DispatchTarget != "" && opt.DispatchTarget != target {
+			return false
+		}
+		if opt.ResolvedTarget != "" && opt.ResolvedTarget != target {
+			return false
+		}
+	}
+	return found
+}
+
+func resolveConnectorResolvedTarget(opts []assistantwire.InboxOutboundOption, accountScope, target string) (string, bool) {
+	matched := filterConnectorOptionsForAccount(opts, accountScope)
+	resolved := ""
+	for _, opt := range matched {
+		if opt.Disabled && opt.ResolvedTarget == "" {
+			continue
+		}
+		rt := sanitizeOutboundCanonicalTarget(opt.ResolvedTarget)
+		if rt == "" || rt == target {
+			continue
+		}
+		if resolved == "" {
+			resolved = rt
+		} else if resolved != rt {
+			return "", false
+		}
+	}
+	return resolved, resolved != ""
+}
+
+func (h *Manager) capturePrepareTargetAliases(ctx context.Context, target, sourceAccount, canonicalTarget string, conflict bool, results []preparedOutboundConnector, phase2Idx []int) {
+	if h == nil || h.store == nil {
+		return
+	}
+	if _, ok := h.store.(outboundTargetAliasStore); !ok {
+		return
+	}
+	phase2Set := map[int]bool{}
+	for _, idx := range phase2Idx {
+		phase2Set[idx] = true
+	}
+
+	// Capture point 1: Phase 1 -> Phase 2 canonical_target resolution.
+	if !conflict && canonicalTarget != "" && canonicalTarget != target && len(phase2Idx) > 0 {
+		for i, src := range results {
+			if phase2Set[i] || !src.supported || src.canonicalTarget != canonicalTarget || !hasEnabledOrResolvedOption(src.options) {
+				continue
+			}
+			for _, j := range phase2Idx {
+				dst := results[j]
+				if !dst.supported || dst.connectorID == src.connectorID || !hasEnabledOrResolvedOption(dst.options) {
+					continue
+				}
+				acct, ok := derivePrepareAliasAccountScope(sourceAccount, src.options, dst.options)
+				if !ok {
+					continue
+				}
+				srcKind, ok1 := resolveConnectorTargetKind(src.options, acct)
+				dstKind, ok2 := resolveConnectorTargetKind(dst.options, acct)
+				if !ok1 || !ok2 || srcKind != dstKind {
+					continue
+				}
+				// Verify src's own concrete chat target: if src resolved a non-chat input
+				// target (for example, a recipient user ID -> feed_999), alias the resolved
+				// chat target rather than the recipient input.
+				srcTarget := ""
+				if isNativePhase1Target(src.options, acct, target) {
+					srcTarget = target
+				} else if rt, ok := resolveConnectorResolvedTarget(src.options, acct, target); ok {
+					srcTarget = rt
+				} else {
+					continue
+				}
+				if srcTarget == "" || srcTarget == canonicalTarget {
+					continue
+				}
+				h.recordOutboundTargetAlias(ctx, db.OutboundTargetAlias{
+					AccountScope: acct,
+					Kind:         srcKind,
+					Left: db.OutboundTargetAliasEndpoint{
+						Connector: src.connectorID,
+						Target:    srcTarget,
+					},
+					Right: db.OutboundTargetAliasEndpoint{
+						Connector: dst.connectorID,
+						Target:    canonicalTarget,
+					},
+					EvidenceSource: connectorwire.AliasEvidencePrepareCanonical,
+				})
+			}
+		}
+	}
+
+	// Capture point 2: Phase 1 cross-connector resolved_target matching a native connector's target.
+	for i, native := range results {
+		if phase2Set[i] || !native.supported || !hasEnabledOrResolvedOption(native.options) {
+			continue
+		}
+		for j, peer := range results {
+			if i == j || phase2Set[j] || !peer.supported || peer.connectorID == native.connectorID || !hasEnabledOrResolvedOption(peer.options) {
+				continue
+			}
+			acct, ok := derivePrepareAliasAccountScope(sourceAccount, native.options, peer.options)
+			if !ok {
+				continue
+			}
+			if !isNativePhase1Target(native.options, acct, target) {
+				continue
+			}
+			resolvedTarget, ok := resolveConnectorResolvedTarget(peer.options, acct, target)
+			if !ok {
+				continue
+			}
+			nativeKind, ok1 := resolveConnectorTargetKind(native.options, acct)
+			peerKind, ok2 := resolveConnectorTargetKind(peer.options, acct)
+			if !ok1 || !ok2 || nativeKind != peerKind {
+				continue
+			}
+			h.recordOutboundTargetAlias(ctx, db.OutboundTargetAlias{
+				AccountScope: acct,
+				Kind:         nativeKind,
+				Left: db.OutboundTargetAliasEndpoint{
+					Connector: native.connectorID,
+					Target:    target,
+				},
+				Right: db.OutboundTargetAliasEndpoint{
+					Connector: peer.connectorID,
+					Target:    resolvedTarget,
+				},
+				EvidenceSource: connectorwire.AliasEvidencePrepareResolved,
+			})
+		}
+	}
+}
+
+func (h *Manager) captureSendReceiptTargetAlias(ctx context.Context, connID, optKey, target, reqAccountScope string, chatScope connectorwire.OutboundChatScope, rawTarget, receiptTarget map[string]string) {
+	if h == nil || h.store == nil || len(receiptTarget) == 0 {
+		return
+	}
+	if _, ok := h.store.(outboundTargetAliasStore); !ok {
+		return
+	}
+	// Reject any plugin attempting to forge cross-connector aliasing via receipt metadata;
+	// send_receipt aliasing is strictly same-connector only.
+	if forgedPeer := strings.TrimSpace(rawTarget["peer_connector"]); forgedPeer != "" && forgedPeer != connID {
+		return
+	}
+	conv := sanitizeOutboundCanonicalTarget(receiptTarget["conversation"])
+	if conv == "" || conv == target {
+		return
+	}
+	// Server-verified chatScope is the sole authority for target_kind; fail closed on unknown
+	// or any disagreement from receipt metadata.
+	kind, ok := connectorwire.TargetKindFromChatScope(chatScope)
+	if !ok {
+		return
+	}
+	if rawKind := strings.TrimSpace(rawTarget["target_kind"]); rawKind != "" && connectorwire.TargetKind(rawKind) != kind {
+		return
+	}
+	if rawScope := strings.TrimSpace(rawTarget["chat_scope"]); rawScope != "" {
+		rk, ok := connectorwire.TargetKindFromChatScope(connectorwire.OutboundChatScope(rawScope))
+		if !ok || rk != kind {
+			return
+		}
+	}
+	// Server-derived account scope is authoritative: never let an untrusted receipt spoof a
+	// different account namespace or inject an explicit account when server scope is default.
+	srvReq := sanitizeOutboundSourceAccount(reqAccountScope)
+	srvOpt := outboundvoice.ExtractOptionAccount(optKey)
+	if srvReq != "" && srvOpt != "" && srvReq != srvOpt {
+		return
+	}
+	serverScope := cmp.Or(srvReq, srvOpt)
+	effectiveScope := cmp.Or(serverScope, "default")
+	for _, key := range []string{"account_scope", "account_id", "account"} {
+		rawVal := strings.TrimSpace(rawTarget[key])
+		if rawVal == "" {
+			continue
+		}
+		cleanVal := sanitizeOutboundSourceAccount(rawVal)
+		if cleanVal == "" || cleanVal != effectiveScope {
+			return
+		}
+	}
+	h.recordOutboundTargetAlias(ctx, db.OutboundTargetAlias{
+		AccountScope: effectiveScope,
+		Kind:         kind,
+		Left: db.OutboundTargetAliasEndpoint{
+			Connector: connID,
+			Target:    target,
+		},
+		Right: db.OutboundTargetAliasEndpoint{
+			Connector: connID,
+			Target:    conv,
+		},
+		EvidenceSource: connectorwire.AliasEvidenceSendReceipt,
+	})
+}
+
+func (h *Manager) recordOutboundTargetAlias(ctx context.Context, edge db.OutboundTargetAlias) {
+	st, ok := h.store.(outboundTargetAliasStore)
+	if !ok {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if _, _, err := st.UpsertOutboundTargetAlias(writeCtx, edge); err != nil && !errors.Is(err, db.ErrInvalidTargetAlias) {
+		h.logf("extmgr: record outbound target alias (%s/%s): %v", edge.AccountScope, edge.Kind, err)
+	}
 }
 
 func degradedOutboundOption(c connector.Connector, err error, dispatchTarget string) assistantwire.InboxOutboundOption {
@@ -670,7 +1019,8 @@ func sanitizeOutboundRecallAction(raw string) string {
 
 func isReservedOutboundTargetKey(key string) bool {
 	switch strings.ToLower(key) {
-	case "command", "chat", "identity", "connector":
+	case "command", "chat", "identity", "connector", "chat_scope",
+		"account_scope", "target_kind", "reply_to", "reply_in_thread", "thread_id":
 		return true
 	default:
 		return false

@@ -1015,6 +1015,7 @@ type fleetTest struct {
 }
 
 func (s *Service) snapshotWithCards(ctx context.Context) Snapshot {
+	s.loadWorkReport(ctx) // snapshot only reads the work: publishSnapshot loads it first
 	return s.addSnapshotCards(ctx, s.snapshot(ctx))
 }
 

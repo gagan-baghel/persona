@@ -228,6 +228,7 @@ func (n *Node) codexDesktopModes(ctx context.Context, id string, src codexSource
 				return false
 			}
 			cur.DesktopPendingModel, cur.DesktopPendingEffort = "", ""
+			cur.DesktopSeedRetry = nil
 			return true
 		})
 	}

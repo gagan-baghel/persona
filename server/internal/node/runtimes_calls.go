@@ -620,13 +620,21 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		_, err := call("session.seen", map[string]any{"session_id": p.SessionID})
 		return okResult(err), err, true
 	case "session.rename":
-		if p.Title == nil || strings.TrimSpace(*p.Title) == "" {
+		if p.Title == nil {
 			return okResult(nil), nil, true // a tab name: these sessions have no tab
+		}
+		nextTitle := strings.Join(strings.Fields(*p.Title), " ")
+		if nextTitle == "" {
+			return okResult(nil), nil, true
 		}
 		if !caps.Rename {
 			return nil, errRuntimeUnsupported(label, "改名"), true
 		}
-		_, err := call("session.rename", map[string]any{"session_id": p.SessionID, "title": strings.TrimSpace(*p.Title)})
+		_, err := call("session.rename", map[string]any{"session_id": p.SessionID, "title": nextTitle})
+		if err == nil {
+			h.setSessionManualTitle(p.SessionID, nextTitle)
+			n.publishSessionsSoon()
+		}
 		return okResult(err), err, true
 	case "session.screen":
 		status := proto.StatusUnknown

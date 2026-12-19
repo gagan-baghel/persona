@@ -28,16 +28,16 @@ func TestUpgradeRiskGatesActionAndUnconfirmedInstallation(t *testing.T) {
 	}
 	client := proto.HubUpgradeCheck{Category: proto.HubUpgradeCategoryClient, Code: proto.HubUpgradeCodeClientIncompatible,
 		Severity: proto.HubUpgradeSeverityWarning, Affected: []proto.HubUpgradeAffected{proto.HubUpgradeAffectedOfflineClients}, NextStep: proto.HubUpgradeNextStepUpdateClient}
-	updater.setPreflightLocked(candidate, preflightResult{checks: []proto.HubUpgradeCheck{client}})
+	updater.setPreflightLocked(candidate, newPreflightResult([]proto.HubUpgradeCheck{client}))
 	if view := updater.view(); !view.CanUpdate || updater.wantsAuto() || !preflightBlocked(view.Upgrade.Checks) || view.Error != "" {
 		t.Fatalf("offline warning must allow the action but not the install: %+v", view)
 	}
-	updater.setPreflightLocked(candidate, preflightResult{checks: []proto.HubUpgradeCheck{client, topologyFinding("upgrade_database")}})
+	updater.setPreflightLocked(candidate, newPreflightResult([]proto.HubUpgradeCheck{client, topologyFinding("upgrade_database")}))
 	if view := updater.view(); view.CanUpdate || updater.wantsAuto() || view.Upgrade.Risk != proto.HubUpgradeRiskHardBlock || view.Error == "" {
 		t.Fatalf("mixed risk allowed an update: %+v", view)
 	}
 	server.build.Channel = update.Dev
-	updater.setPreflightLocked(candidate, preflightResult{checks: []proto.HubUpgradeCheck{client}})
+	updater.setPreflightLocked(candidate, newPreflightResult([]proto.HubUpgradeCheck{client}))
 	if updater.view().CanUpdate {
 		t.Fatal("a warning enabled self-update on an unsupported channel")
 	}
@@ -137,7 +137,7 @@ printf '%s\n' '{"format":1,"checks":[{"category":"client","code":"client_incompa
 	}
 	candidate := &update.Published{Manifest: &update.Manifest{Protocol: proto.Protocol, HubPreflight: json.RawMessage(`{"format":1,"client":{"min_client_protocol":3}}`)}}
 	result := server.upd.candidatePreflight(t.Context(), candidate, program)
-	if result.problem != "" || len(result.clients) != 1 || result.clients[0].Name != device.Name || len(result.checks) != 1 || result.checks[0].Severity != proto.HubUpgradeSeverityBlocking {
+	if result.Problem() != "" || len(result.Clients()) != 1 || result.Clients()[0].Name != device.Name || len(result.Checks()) != 1 || result.Checks()[0].Severity != proto.HubUpgradeSeverityBlocking {
 		t.Fatalf("anonymous candidate check: %+v", result)
 	}
 }

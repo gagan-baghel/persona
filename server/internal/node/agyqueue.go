@@ -3,11 +3,10 @@ package node
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
@@ -20,7 +19,7 @@ import (
 var agyQueuePollEvery = 2 * time.Second
 
 // agyAttachedImagesBlockRE strips Persona's attached_images block when comparing a TUI preview to the full prompt text.
-var agyAttachedImagesBlockRE = lazyre.New(`(?s)<attached_images>.*?</attached_images>`)
+var agyAttachedImagesBlockRE = agy.AttachedImagesBlockRE
 
 type agyQueuedItem struct {
 	mu    sync.Mutex // guards watch (and serializes watch.took() / watch.lost outside agyQueues.mu)
@@ -69,39 +68,15 @@ func (q *agyQueues) paneQueueLocked(pane, id, conversation string) *agyPaneQueue
 	return p
 }
 
-func normalizeAgyQueueText(s string) string {
-	s = agyAttachedImagesBlockRE.ReplaceAllString(s, " ")
-	s = agyUserText(s)
-	return strings.Join(strings.Fields(s), " ")
-}
+func normalizeAgyQueueText(s string) string { return agy.NormalizeQueueText(s) }
 
 // agyPreviewMatchesText reports whether a TUI queue preview (possibly truncated with "..." or "…") represents fullText.
 func agyPreviewMatchesText(preview, fullText string) bool {
-	p := strings.TrimSpace(preview)
-	p = strings.TrimSuffix(p, "...")
-	p = strings.TrimSuffix(p, "…")
-	p = strings.Join(strings.Fields(p), " ")
-	if p == "" {
-		return false
-	}
-	full := normalizeAgyQueueText(fullText)
-	if full == "" {
-		return false
-	}
-	lp, lf := strings.ToLower(p), strings.ToLower(full)
-	return strings.HasPrefix(lf, lp) || strings.Contains(lf, lp)
+	return agy.PreviewMatchesText(preview, fullText)
 }
 
 func agyScreenShowsQueued(lines []string, text string, beforeCount int) bool {
-	if len(lines) == 0 {
-		return false
-	}
-	for _, line := range lines {
-		if agyPreviewMatchesText(line, text) {
-			return true
-		}
-	}
-	return beforeCount >= 0 && len(lines) > beforeCount
+	return agy.ScreenShowsQueued(lines, text, beforeCount)
 }
 
 // recordAgyQueued records a prompt accepted into agy's TUI queue while busy.
@@ -215,29 +190,11 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 }
 
 func combineAgyQueued(tracked []*agyQueuedItem, screenQueued []string) []string {
-	if len(tracked) == 0 && len(screenQueued) == 0 {
-		return nil
+	texts := make([]string, len(tracked))
+	for i, item := range tracked {
+		texts[i] = item.text
 	}
-	out := make([]string, 0, len(tracked)+len(screenQueued))
-	usedScreen := make([]bool, len(screenQueued))
-	for _, item := range tracked {
-		out = append(out, item.text)
-		for i, preview := range screenQueued {
-			if !usedScreen[i] && agyPreviewMatchesText(preview, item.text) {
-				usedScreen[i] = true
-				break
-			}
-		}
-	}
-	for i, preview := range screenQueued {
-		if !usedScreen[i] {
-			out = append(out, preview)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return agy.CombineQueued(texts, screenQueued)
 }
 
 func (n *Node) pollAgyPaneQueue(pane string, p *agyPaneQueue, gen uint64) {

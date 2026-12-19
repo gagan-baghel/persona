@@ -1,5 +1,5 @@
-// Package agysubagent extracts Antigravity subagent lifecycles and parent-child
-// authorization sets from parsed Antigravity transcripts.
+// Package agysubagent extracts Antigravity subagent lifecycles, background command/step
+// normalization helpers, and parent-child authorization sets from parsed Antigravity transcripts.
 //
 //persona:layer library
 package agysubagent
@@ -633,9 +633,7 @@ func pairSlot(slots []pendingCall, seq, plannerSeq int, plannerHasIndex, stepHas
 	return -1
 }
 
-func stripDefaultAPI(name string) string {
-	return strings.TrimPrefix(strings.TrimSpace(name), "default_api:")
-}
+func stripDefaultAPI(name string) string { return AgyToolName(name) }
 
 func decodeArgs(raw json.RawMessage) map[string]json.RawMessage {
 	var args map[string]json.RawMessage
@@ -727,9 +725,7 @@ func resolveGenericOutput(step Step, curNum int, readExternal func(int) string) 
 	return out, !truncated
 }
 
-func normalizeStepStatus(status string) string {
-	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(status)), "CORTEX_STEP_STATUS_")
-}
+func normalizeStepStatus(status string) string { return AgyStepStatus(status) }
 
 func isLiveStepStatus(status string) bool {
 	switch normalizeStepStatus(status) {

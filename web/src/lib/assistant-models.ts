@@ -13,7 +13,7 @@ import { conversationKey, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, 
 import { effortOfModel, LAUNCHER_DEFAULT_MODEL_ID } from "./launcher-model-reads";
 import type { LauncherDefault, UnavailableLauncher } from "./launcher-models";
 import { resolveAgyEffortVariant } from "./model-variant-groups";
-import { providerTitle } from "./provider-names";
+import { providerTitle } from "./provider-titles";
 import { AUTO_EFFORT, currentModelRow, defaultRunsName, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
 import { speedId, startSpeedTier } from "./session-speed";
 import type { ModelPick, Session } from "./types";

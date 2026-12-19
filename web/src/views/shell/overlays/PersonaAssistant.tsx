@@ -34,7 +34,7 @@ import { useComposerAction } from "../../../core/ChatSlots";
 import { StartSessionButton } from "../../StartSessionButton";
 import { conversationTitle } from "../../assistant/conversations";
 import { t } from "../../../i18n";
-import { useAssistantTitle, useShownOffline } from "../../ManagerParts";
+import { useAssistantTitle, useShownOffline } from "../../manager-hooks";
 import { chosenManager, defaultManager, noteRoutedConversation, ownerHeaders, sameManager, shownManager, useShownManager } from "../../../lib/manager-choice";
 import { rosterMain, useRoster } from "../../../lib/managers";
 import type { AssistantInfo, Session } from "../../../lib/types";

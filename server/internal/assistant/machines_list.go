@@ -23,9 +23,8 @@ type (
 	machineFacts = placementrank.MachineFacts
 )
 
-func known(v any) machineFact                    { return placementrank.KnownFact(v) }
-func unknown(reason string) machineFact          { return placementrank.UnknownFact(reason) }
-func explained(v any, reason string) machineFact { return placementrank.ExplainedFact(v, reason) }
+func known(v any) machineFact           { return placementrank.KnownFact(v) }
+func unknown(reason string) machineFact { return placementrank.UnknownFact(reason) }
 
 func (s *Service) silentNode(d Device, sample *proto.MetricSample, now time.Time) (bool, time.Duration) {
 	if !d.Reachable || sample == nil {

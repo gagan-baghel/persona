@@ -390,6 +390,43 @@ func TestResumeRetriesLimitsConcurrencyAndCancellation(t *testing.T) {
 	p.Size = MaxSize + 1
 	if _, err := m.Begin(p); err == nil {
 		t.Fatal("unbounded upload accepted")
+	} else if !strings.Contains(err.Error(), fmt.Sprintf("%d", MaxSize+1)) ||
+		!strings.Contains(err.Error(), fmt.Sprintf("%d", MaxSize)) {
+		t.Fatalf("oversized Begin error must name the size and limit, got %q", err)
+	}
+}
+
+func TestBeginSizeDiagnosticNamesActualSizeAndLimit(t *testing.T) {
+	m, data, _ := testManager(t)
+	p := spec(data, "next")
+
+	p.Size = MaxSize + 1<<20 // one MiB over the cap
+	_, err := m.Begin(p)
+	if err == nil {
+		t.Fatal("oversized upload accepted")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		fmt.Sprintf("%d bytes", p.Size),
+		fmt.Sprintf("%d bytes", MaxSize),
+		fmt.Sprintf("%d MiB", MaxSize>>20),
+		"exceeds the maximum",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q does not contain %q", msg, want)
+		}
+	}
+
+	p.Size = 0
+	if _, err := m.Begin(p); err == nil || !strings.Contains(err.Error(), "size must be greater than zero") {
+		t.Fatalf("zero size error = %v, want a positive-size diagnostic", err)
+	}
+
+	// A size within the cap still fails only on a malformed identity/version, never on the size guard.
+	p.Size = MaxSize
+	p.SHA256 = "not-a-hash"
+	if _, err := m.Begin(p); err == nil || strings.Contains(err.Error(), "exceeds the maximum") {
+		t.Fatalf("malformed hash error = %v, want the sha/version validation", err)
 	}
 }
 
@@ -1128,6 +1165,9 @@ func TestDeclaredSupervisorNeedsPsThatReportsStartTimes(t *testing.T) {
 	}
 	if got := i18n.T(i18n.ZhHans, "devices-deploy.node_mac_app_bundle"); got != macAppBundleUpdate {
 		t.Fatalf("hub catalog has %q for the node's %q", got, macAppBundleUpdate)
+	}
+	if got := i18n.T(i18n.ZhHans, "devices-deploy.node_systemd_system_unsupported"); got != systemdSystemUnsupervised {
+		t.Fatalf("hub catalog has %q for the node's %q", got, systemdSystemUnsupervised)
 	}
 }
 

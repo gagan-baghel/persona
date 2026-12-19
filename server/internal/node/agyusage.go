@@ -66,7 +66,7 @@ func (d agyMetaDirs) matches(previous agyMetaDirs) bool {
 
 func (e *agyMetaEntry) reusable(path string, info os.FileInfo, now time.Time) bool {
 	return e != nil && info != nil && e.path == path && sameAgyFile(info, e.file) && now.Sub(info.ModTime()) > time.Second &&
-		(e.meta.background.nextExpiry.IsZero() || now.Before(e.meta.background.nextExpiry))
+		(e.meta.background.NextExpiry().IsZero() || now.Before(e.meta.background.NextExpiry()))
 }
 
 type agyMetaFiles struct {
@@ -604,7 +604,7 @@ func (n *Node) mergeAgyTranscriptIn(s *proto.Session, conversation string, pass 
 		return
 	}
 	if u, ok := n.agyTranscriptMetaForList(conversation, pass); ok {
-		u.background.apply(s)
+		u.background.Apply(s)
 		n.applyAgyActivity(s, u.Turn()) // the newest landed step, as a transcript row's activity (#26900)
 		if s.Model == "" && u.Model() != "" {
 			s.Model = u.Model()

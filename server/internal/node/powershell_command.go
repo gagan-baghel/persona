@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/herdr"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // localShellQuote quotes a value for this node's login shell. POSIX quoting stays
@@ -76,7 +76,7 @@ func powerShellStartScript(path, command, prelude string) string {
 }
 
 func powerShellCodexCommand(command string, args []string) string {
-	return nodekit.PowerShellCodexPrelude + command + localShellArgs(args)
+	return codexstart.PowerShellCodexPrelude + command + localShellArgs(args)
 }
 
 func localEnvironment(name, value, command string) string {

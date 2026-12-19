@@ -169,6 +169,9 @@ func (e *Engine) checkMerge(t *Topic, n int, mergeInto string, all []*Topic, l o
 	if len(t.LockedFields) > 0 || t.Locked {
 		flags = append(flags, "held fields")
 	}
+	if len(normalizeSensitiveCategories(t.SensitiveCategories)) > 0 || len(normalizeSensitiveCategories(into.SensitiveCategories)) > 0 {
+		flags = append(flags, "sensitive categories")
+	}
 	if hedged(why) {
 		flags = append(flags, "doubtful reason")
 	}

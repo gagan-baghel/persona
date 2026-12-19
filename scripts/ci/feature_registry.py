@@ -33,6 +33,7 @@ TOP_LEVEL_KEYS = frozenset({"schema_version", "features"})
 LIVE_REQUIRED = frozenset({"id", "summary", "stage", "audience", "scope", "clients", "refs"})
 LIVE_OPTIONAL = frozenset({
     "stored", "lock", "file_default", "requires", "kind", "cost", "data_when_off", "beta_since", "stable_since",
+    "labs_window",
 })
 REMOVED_REQUIRED = frozenset({"id", "summary", "stage", "removed"})
 REMOVED_OPTIONAL = frozenset({"refs"})
@@ -50,6 +51,13 @@ SETTINGS_CODE = Path("server")
 ENV_RE = re.compile(r"^PERSONA_[A-Z0-9_]+$")
 RELEASE_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 LEDGER_RE = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$")
+# The accountable area or team handle for a Labs trial: a privacy-safe lowercase slug, never a person's name.
+OWNER_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+# A named settings destination: dotted slug segments, each kebab- or snake-case, such as agents.highlights or
+# appearance.sidebar-keep-place. It is an abstract key clients resolve to their own settings page and anchor.
+SETTINGS_TARGET_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$")
+# The exact keys a labs_window block may hold. Every one is required when the block is declared.
+LABS_WINDOW_KEYS = frozenset({"owner", "labs_until", "settings_target"})
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -104,6 +112,37 @@ def _check_lock(where, value, errors):
         errors.append(f"{where}.manager_json must be a dotted manager.json key such as assistant.example")
     if key == "env" and not ENV_RE.match(value[key]):
         errors.append(f"{where}.env must be a PERSONA_ environment variable")
+
+
+def _check_labs_window(where, window, beta, errors):
+    """Validate the optional Labs discovery window block.
+
+    The block is opt-in: an entry without it keeps its old behavior. When present it must name the owner, the calendar
+    day the Labs showcase ends and the named advanced settings target it settles into; no other key is accepted.
+    """
+    where = f"{where}.labs_window"
+    if not isinstance(window, dict):
+        errors.append(f"{where} must be a mapping with owner, labs_until and settings_target")
+        return
+    unknown = sorted(set(window) - LABS_WINDOW_KEYS)
+    missing = sorted(LABS_WINDOW_KEYS - set(window))
+    if unknown:
+        errors.append(f"{where}: unknown keys {', '.join(unknown)}")
+    if missing:
+        errors.append(f"{where}: missing {', '.join(missing)}")
+    if unknown or missing:
+        return
+    owner = window["owner"]
+    if not _text(owner) or not OWNER_RE.match(owner):
+        errors.append(f"{where}.owner must be a lowercase slug such as agents or web")
+    until = window["labs_until"]
+    if not _is_date(until):
+        errors.append(f"{where}.labs_until must be a calendar date (YYYY-MM-DD)")
+    elif _is_date(beta) and until < beta:
+        errors.append(f"{where}.labs_until is before beta_since")
+    target = window["settings_target"]
+    if not _text(target) or not SETTINGS_TARGET_RE.match(target):
+        errors.append(f"{where}.settings_target must be a dotted named destination such as agents.highlights")
 
 
 def _check_live(where, entry, stage, errors):
@@ -162,6 +201,8 @@ def _check_live(where, entry, stage, errors):
                 errors.append(f"{where}: stable_since.date is before beta_since")
             if not isinstance(stable["release"], str) or not RELEASE_RE.match(stable["release"]):
                 errors.append(f"{where}.stable_since.release must be a stable release tag such as v1.2.3")
+    if "labs_window" in entry:
+        _check_labs_window(where, entry["labs_window"], beta, errors)
 
 
 def _check_removed(where, entry, errors):

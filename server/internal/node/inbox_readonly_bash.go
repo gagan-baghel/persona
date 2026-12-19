@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/node/secgate"
+	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -28,7 +29,7 @@ func (n *Node) inboxBashHost() secgate.InboxBashHost {
 		}),
 		secgate.WithInboxResolveExisting(realPath),
 		secgate.WithInboxSecretPathDenied(n.inboxSecretPathDeniedWithMode),
-		secgate.WithInboxEnvManaged(func(name string) bool { return isCustomRuleExecEnvName(name) || larkShellManaged(name) }),
+		secgate.WithInboxEnvManaged(func(name string) bool { return cmdrules.IsExecEnvName(name) || larkShellManaged(name) }),
 		secgate.WithInboxInspectSortArgs(inspectSortArgs),
 		secgate.WithInboxReadGuarded(readGuarded),
 		secgate.WithInboxSearchCovers(searchCovers),

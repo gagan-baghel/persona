@@ -90,6 +90,8 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
   switch (line.kind) {
     case "supervision":
       return <SupervisionLine line={line} mid={mid} sid={sid} launcher={launcher} streaming={streaming} expandFold={expandFold} assistant={assistant} trace={trace} dockTurnClock={dockTurnClock} liveLabel={liveLabel} />;
+    case "background_fold":
+      return null;
     case "segment":
       return (
         <SegmentView

@@ -47,16 +47,13 @@ func (c *Component) ListLaunchersWith(ctx context.Context, d assistantwire.Devic
 	if opts.Refresh() {
 		// Retry starts a real scan. Reserve part of the same budget for the last node snapshot if the scan is slow
 		// or fails. Execution recovery uses machineLaunchersOn and requires a successful scan.
-		reserve := min(time.Second, LauncherSyncTimeout/2)
-		rctx, stop := context.WithTimeout(cctx, LauncherSyncTimeout-reserve)
+		rctx, stop := context.WithTimeout(cctx, LauncherSyncTimeout-min(PickerSlack(), LauncherSyncTimeout/2))
 		err = c.CachedLauncherList(rctx, d.ID, launcherlist.ReadIn("").WithRefresh(true), &res)
 		stop()
-		if err != nil && cctx.Err() == nil {
-			var cached LauncherListing
-			cacheErr := c.host.Call(cctx, d.ID, assistantwire.DeviceLaunchersList, map[string]any{"cache_only": true}, &cached)
-			if cacheErr == nil && len(cached.Launchers) > 0 {
-				return cached, nil
-			}
+		var held LauncherListing
+		if err != nil && cctx.Err() == nil &&
+			c.host.Call(cctx, d.ID, assistantwire.DeviceLaunchersList, map[string]any{"cache_only": true}, &held) == nil && len(held.Launchers) > 0 {
+			return held, nil
 		}
 	} else {
 		err = c.CachedLauncherList(cctx, d.ID, opts, &res)
@@ -506,8 +503,8 @@ func (c *Component) pickerLaunchersFrom(ctx context.Context, machine string, ls 
 }
 
 // AssistantPickerLaunchers bounds live shell discovery to the launcher sync deadline. If the shell is slow to start,
-// the machine's last known shell launchers and scoped Persona providers can still populate the main chat's menu,
-// including providers that cannot run here and why.
+// what the node already holds (its runtimes connected now included), the machine's last known shell launchers and
+// scoped Persona providers can still populate the main chat's menu, including providers that cannot run here and why.
 func (c *Component) AssistantPickerLaunchers(ctx context.Context, d assistantwire.Device, refresh bool, lang i18n.Lang) (picker, fits []assistantwire.ConfiguredLauncher, unavailable []UnavailableLauncher, err error) {
 	var syncErr error
 	if d.ExternalInventory {
@@ -522,26 +519,25 @@ func (c *Component) AssistantPickerLaunchers(ctx context.Context, d assistantwir
 			if ctx.Err() != nil || apierr.NodeCode(syncErr) != "timeout" {
 				return nil, nil, nil, syncErr
 			}
-			listing = LauncherListing{} // the saved snapshot was requested without an engine host
+			// cache_only: the node's last scan and its runtimes connected now (a refresh asked it already). Saved runtimes are
+			// not proof of a connection; last-seen shell launchers fill in only when the node names none, which approximates
+			// "no scan yet" (a scan would drop a removed alias, but one that found no shell launcher lets them back too).
+			if !refresh { // listing is empty: the read failed
+				cctx, cancel := context.WithTimeout(ctx, PickerSlack())
+				_ = c.host.Call(cctx, d.ID, assistantwire.DeviceLaunchersList, map[string]any{"cache_only": true}, &listing)
+				cancel()
+			}
+			shell := func(l proto.Launcher) bool { return l.Source == "" || MachineSource(l.Source) }
 			lastSeen, _ := c.ZshrcLaunchersLastSeen(ctx)
-			if i := slices.IndexFunc(lastSeen, func(m ZshrcLaunchers) bool { return m.MachineID == d.ID }); i >= 0 {
-				// A saved runtime advertisement does not establish that the runtime is still connected.
+			if i := slices.IndexFunc(lastSeen, func(m ZshrcLaunchers) bool { return m.MachineID == d.ID }); i >= 0 && !slices.ContainsFunc(listing.Launchers, shell) {
 				for _, l := range lastSeen[i].Launchers {
-					if l.Source == "" || MachineSource(l.Source) {
+					if shell(l) && !slices.ContainsFunc(listing.Launchers, func(h proto.Launcher) bool { return h.Name == l.Name }) {
 						listing.Launchers = append(listing.Launchers, l)
 					}
 				}
 			}
 		}
-		res := MachineLauncherListing{
-			Launchers:   make([]proto.LauncherEnvelope, 0, len(listing.Launchers)),
-			HostRuntime: listing.HostRuntime,
-		}
-		for _, l := range listing.Launchers {
-			res.Launchers = append(res.Launchers, proto.LauncherEnvelope(l))
-		}
-		launchers, _ := c.MachineLaunchersFrom(ctx, d.ID, res, true)
-		picker = c.pickerLaunchersFrom(ctx, d.ID, launchers)
+		picker = c.pickerLaunchersSeen(ctx, d.ID, listing.Launchers, true) // no engine host: never a host runtime
 	}
 	fits, err = c.AssistantLaunchersOf(ctx, d.ID, picker)
 	if err != nil {

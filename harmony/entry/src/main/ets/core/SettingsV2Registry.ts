@@ -194,7 +194,7 @@ function categoryMultilingualTerms(id: SettingsV2CategoryId): string[] {
     case 'assistant': return ['assistant', '助手', 'アシスタント', 'profile', 'avatar', '头像', 'アバター', 'managers', '多助手'];
     case 'memory': return ['memory', '记忆', 'メモリ', 'about me', 'notes', '关于我', '私について', 'weekly review', '每周回顾'];
     case 'knowledge': return ['knowledge', '知识库', 'ナレッジ', 'topics', 'documents', '主题'];
-    case 'automation': return ['automation', '自动化', '自動化', 'schedules', 'routines', '定时任务', 'triage', 'watches', 'follow-up', 'orchestration', 'autonomous', '自主'];
+    case 'automation': return ['automation', '自动化', '自動化', 'schedules', 'routines', '定时任务', 'triage', 'watches', 'follow-up', 'orchestration', 'autonomous', '自主', 'done close', 'idle close', 'inbox automation', 'command source', 'run-script', 'zero-token', 'unread quiet', '已完成自动关闭', '空闲关闭', '收件箱自动化', '命令源', '脚本自动化', '未读折叠', '完了後停止', 'コマンドソース', 'スクリプト自動化', '未読折りたたみ'];
     case 'safety': return ['safety', 'permissions', '安全', '权限', '権限', 'approval', 'privacy', '隐私', 'ledger', 'authorizations'];
     case 'models': return ['models', '模型', 'モデル', 'launchers', 'providers', '启动器', 'ランチャー'];
     case 'agents': return ['agents', 'agent', 'エージェント', 'claude', 'codex', 'agy', 'antigravity', 'folders', 'cli'];
@@ -269,7 +269,7 @@ const ENTRIES: SettingsV2EntryMeta[] = [
   { id: 'triage', category: 'automation', titleKey: 'triage', assistantScoped: true, requiresPairedHub: true,
     searchTerms: ['triage', 'session triage', '会话分流', 'トリアージ'] },
   { id: 'phone_agent_followup', category: 'automation', titleKey: 'phone_agent_followup', assistantScoped: true, requiresPairedHub: true,
-    searchTerms: ['follow-up', 'followup', 'orchestration', 'autonomous', 'manual mark as read', 'command watches', 'park watch', 'auto approve', 'landing check', 'structured handoff', 'cursor', 'cursor-agent', 'discovered tools', '跟进', '编排', '全自主', '手动标为已读', '命令监控', '免审批', '验收落地', '结构化交接', '发现的工具', 'フォローアップ', 'オーケストレーション', 'コマンド監視', '引き継ぎ', '検出されたツール'] },
+    searchTerms: ['follow-up', 'followup', 'orchestration', 'autonomous', 'manual mark as read', 'command watches', 'park watch', 'auto approve', 'landing check', 'structured handoff', 'cursor', 'cursor-agent', 'discovered tools', 'stop completed agents', 'done close', 'idle close', 'completed idle', 'unread quiet', 'background unread', 'routine task unread', 'auto-settle unread', 'title prefix', 'inbox automation', 'command source', 'run-script', 'zero-token', '跟进', '编排', '全自主', '手动标为已读', '命令监控', '免审批', '验收落地', '结构化交接', '发现的工具', '已完成自动关闭', '空闲关闭', '未读折叠', '后台未读', '定时任务未读', '自动归拢', '收件箱自动化', '命令源', '脚本自动化', 'フォローアップ', 'オーケストレーション', 'コマンド監視', '引き継ぎ', '検出されたツール', '完了したAgentを自動停止', '完了後停止', '未読折りたたみ', 'バックグラウンド未読', 'コマンドソース', 'スクリプト自動化'] },
   { id: 'assistant_watches', category: 'automation', titleKey: 'assistant_watches_title', assistantScoped: true, requiresPairedHub: true,
     searchTerms: ['watches', 'watching for you', '盯事', '持续关注', '監視'] },
 

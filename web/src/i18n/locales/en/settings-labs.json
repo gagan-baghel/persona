@@ -42,6 +42,7 @@
   "default_dev": "Default: on only with In development.",
   "kept_previous": "The new version is now standard. You're still on the previous one.",
   "kept_previous_use_new": "Use the new version",
+  "window_target_hint": "Moves to {destination} after its Labs window.",
   "area_agents": "Agents",
   "area_knowledge": "Knowledge",
   "trial": "Trial",

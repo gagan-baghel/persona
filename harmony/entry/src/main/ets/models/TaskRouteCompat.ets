@@ -131,6 +131,10 @@ export function isRouteAbsenceFailure(evidence: RouteAbsenceEvidence | undefined
   const body = parseErrorBody(raw);
   if (body) {
     if (body.code && PRE_HANDLER_FALLBACK_CODES.includes(body.code)) return true;
+    if (status === 404 && body.code === '' && body.error === '') {
+      const parsedObj = asRecord(safeJsonParse(raw));
+      if (parsedObj && Object.keys(parsedObj).length === 0) return true;
+    }
     if (status === 404 && (body.code === 'not_found' || body.code === '')) {
       return GENERIC_NOT_FOUND_TEXT.includes(body.error);
     }
@@ -141,7 +145,9 @@ export function isRouteAbsenceFailure(evidence: RouteAbsenceEvidence | undefined
   }
 
   // The raw Go mux answer is text/plain; HttpFailure keeps the bytes in rawBody (and its errorCode
-  // maps the non-JSON body to code 'http_error').
+  // maps the non-JSON body to code 'http_error'). An explicit empty JSON object `{}` 404 is treated
+  // as pre-handler route absence above (#34614); a bare 404 with no body fails closed because it
+  // cannot be distinguished from a handler refusal without a retained response body.
   const trimmed = raw.trim();
   if (status === 404) return GENERIC_NOT_FOUND_TEXT.includes(trimmed);
   if (status === 405) return GENERIC_METHOD_NOT_ALLOWED_TEXT.includes(trimmed);
@@ -210,6 +216,17 @@ export function legacyPathForTaskPath(taskPath: string, method: string = 'GET'):
     return undefined;
   }
   const rest = segments.slice(1);
+  if (rest[0] === 'rounds' && rest.length === 1 && (verb === 'GET' || verb === 'HEAD')) {
+    // GET /tasks/{id}/rounds is the canonical twin of legacy GET /todos/{id}/timeline (#34925, #35250).
+    // Never map /tasks/{id}/timeline (Core lifecycle events) onto /todos/{id}/timeline (conversation rounds).
+    return TODO_PREFIX + '/' + segments[0] + '/timeline' + query;
+  }
+  if (rest[0] === 'deliverables' && rest.length === 1 && (verb === 'GET' || verb === 'HEAD')) {
+    return TODO_PREFIX + '/' + segments[0] + '/deliverables' + query;
+  }
+  if (rest[0] === 'thread' && rest.length === 1 && verb === 'DELETE') {
+    return TODO_PREFIX + '/' + segments[0] + '/thread' + query;
+  }
   if (!hasLegacyTwinTail(rest)) return undefined;
 
   let legacyTail = tail;
@@ -302,8 +319,11 @@ export function canonicalMutationPath(path: string, method: string = '', scopeMa
     const segments = tail.split('/').filter((segment: string): boolean => segment.length > 0);
     // Bare /todos/{id} write (no sub-resource): map to /tasks/{id}. The collection itself has an
     // empty segment list and stays on /todos because create classification is not migrated.
+    // DELETE /todos/{id}/thread twins DELETE /tasks/{id}/thread without leaking GET /tasks/{id}/thread.
     if (segments.length === 1) {
       canonicalPath = TASK_PREFIX + '/' + segments[0] + split.query;
+    } else if (segments.length === 2 && segments[1] === 'thread' && verb === 'DELETE') {
+      canonicalPath = TASK_PREFIX + '/' + segments[0] + '/thread' + split.query;
     }
   }
   return normalizeScopeManagerQuery(canonicalPath, scopeManager);

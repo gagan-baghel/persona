@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -243,6 +244,36 @@ func TestMachinePersonaSessionFilterIsolationInheritanceAndReconnect(t *testing.
 	gotOlder, _ := rawSecondLoad.(map[string]any)["older_persona_starts"].([]string)
 	if !slices.Equal(gotOlder, []string{second.cfg.ID + "-old-start"}) {
 		t.Fatalf("second state.load older_persona_starts = %v, want [%s-old-start]", gotOlder, second.cfg.ID)
+	}
+}
+
+// The switch's push and a connection's handoff both send node.configure under configureMu and personaFilterMu, and
+// take them in the same order: pushing through m.call while holding personaFilterMu would wait for configureMu, held
+// by a handoff that waits for personaFilterMu, and neither would ever send.
+func TestPersonaSessionFilterPushAndHandoffDoNotDeadlock(t *testing.T) {
+	d, store, m, _ := dirsHub(t)
+	d.opts.Store = personaFilterTestStore{dirsStore{store}}
+	connectDirsNode(t, m)
+	supportPersonaFilter(m)
+	m.mu.Lock()
+	m.info.Capabilities = append(slices.Clone(nodeproto.Required), nodeproto.PersonaStartedSessionsOnly)
+	peer := m.peer
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 300 {
+			wg.Add(2)
+			go func() { defer wg.Done(); m.configureConnectedNode(t.Context(), peer, time.Now(), true) }()
+			go func() { defer wg.Done(); m.applyPersonaSessionFilter(t.Context()) }()
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the switch's push and a handoff wait for each other")
 	}
 }
 

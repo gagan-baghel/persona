@@ -12,6 +12,7 @@ export type ChatDayRow =
 /** When a line happened, for the day dividers. Mirrors lib/feed's lineTime for the machine transcript's lines. */
 export function chatLineTime(line: ChatLine): number | undefined {
   if (line.kind === "supervision") return line.lines.map(chatLineTime).find((at) => at !== undefined);
+  if (line.kind === "background_fold") return Date.parse(line.item.ts ?? line.item.fold?.until ?? "") || undefined;
   if (line.kind === "segment") return Date.parse(line.seg.user?.ts ?? line.seg.start ?? "") || undefined;
   if (line.kind === "notice" || line.kind === "apiError" || line.kind === "compact") return Date.parse(line.item.ts ?? "") || undefined;
   return undefined;

@@ -50,6 +50,18 @@ func (f FollowUp) HandoffBound(next string) bool {
 		taskapp.FindingTextBinding(f.title, next) || taskapp.FindingTextBinding(f.notes, next)
 }
 
+// CriteriaSatisfy reports whether a bound follow-up already holds
+// supervisor-verified criteria covering next (even before DoneAt is set).
+func (f FollowUp) CriteriaSatisfy(next string) bool {
+	if !f.usable() || !f.HandoffBound(next) {
+		return false
+	}
+	if taskapp.FindingDoneWhenHas(f.doneWhen, next) {
+		return taskapp.FindingActionMet(f.criteria, next)
+	}
+	return taskapp.FindingCriteriaSupervisorMet(f.criteria)
+}
+
 // CompletedMet reports whether a finished follow-up proves the exact next
 // action, matching the root's completedFollowUpActionMet.
 func (f FollowUp) CompletedMet(next string) bool {
@@ -59,7 +71,7 @@ func (f FollowUp) CompletedMet(next string) bool {
 	if taskapp.FindingDoneWhenHas(f.doneWhen, next) {
 		return taskapp.FindingActionMet(f.criteria, next)
 	}
-	return f.doneBy == db.DoneByReview && taskapp.FindingCriteriaSupervisorMet(f.criteria)
+	return f.doneBy != db.DoneByAuto && taskapp.FindingCriteriaSupervisorMet(f.criteria)
 }
 
 // OpenCovered reports whether an open follow-up may satisfy a finding, with

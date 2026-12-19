@@ -42,6 +42,7 @@
   "default_dev": "默认：只在「开发中」时开。",
   "kept_previous": "新版已正式推出，你还在用原来的样子。",
   "kept_previous_use_new": "改用新版",
+  "window_target_hint": "实验室展示期结束后将移至「{destination}」。",
   "area_agents": "Agent",
   "area_knowledge": "知识库",
   "trial": "试用",

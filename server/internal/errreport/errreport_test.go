@@ -106,6 +106,35 @@ func TestScrubOneTimeCodes(t *testing.T) {
 	}
 }
 
+// A host written without a scheme goes where it can only be a host: before a port, after an HTTP method and in a
+// resolver's error. A source file's position, a module path and a dotted name are no host.
+func TestScrubBareHosts(t *testing.T) {
+	sc := NewScrubber()
+	for in, want := range map[string]string{
+		"plugin gw: GET gw.example.org:443/api/v1/code?user=7 failed after 30s: Bad Gateway": "plugin gw: GET <host>:443/api/v1/code failed after 30s: Bad Gateway",
+		"dial tcp api.example.com:443: i/o timeout":                                          "dial tcp <host>:443: i/o timeout",
+		"proxy files.example.net:8080 refused":                                               "proxy <host>:8080 refused",
+		"GET files.example.net/a/b#top -> 404":                                               "GET <host>/a/b -> 404",
+		"POST api.example.com failed":                                                        "POST <host> failed",
+		"dial tcp: lookup api.example.com: no such host":                                     "dial tcp: lookup <host>: no such host",
+		"mail me@example.com:22 bounced":                                                     "mail <email>:22 bounced",
+		"https://a.example.com:8443/x?y=1":                                                   "https://<host>/x",
+		// no host
+		"main.go:42: boom":                                     "main.go:42: boom",
+		"server/internal/hub/hub.go:123 +0x1f":                 "server/internal/hub/hub.go:123 +0x1f",
+		"at app.js:10:5 and View.swift:12":                     "at app.js:10:5 and View.swift:12",
+		"github.com/nwverse/persona/server/internal/x.(*T).Do": "github.com/nwverse/persona/server/internal/x.(*T).Do",
+		"rpc call method=launchers.models result=deadline":     "rpc call method=launchers.models result=deadline",
+		"json.Unmarshal: unexpected end at 12:30:45":           "json.Unmarshal: unexpected end at 12:30:45",
+		"[a1b2c3d4] GET /api/v1/channels -> 502 (10ms)":        "[a1b2c3d4] GET /api/v1/channels -> 502 (10ms)",
+		"localhost:5180 is up":                                 "localhost:5180 is up",
+	} {
+		if got := sc.Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestScrubMessageEscapedQuotes(t *testing.T) {
 	s := NewScrubber()
 	cases := []struct {
@@ -305,6 +334,12 @@ func TestFingerprintFoldsIDsDurationsAndRoutes(t *testing.T) {
 		{"rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=deadline took=3.001s via=ssh"},
 		{"kb: archive lane: 1m32s, 4 model call(s), 2 failed", "kb: archive lane: 23s, 1 model call(s), 1 failed"},
 		{"upstream slow: 1h2m3.5s", "upstream slow: 450ms"},
+		// the call log's unlogged count and, on a slow call, its connection's figures in whatever unit
+		{"rpc call method=git.review result=error took=8ms via=ssh code=not_git", "rpc call method=git.review result=error took=9ms via=ssh code=not_git repeats_not_logged=4"},
+		{"rpc call method=session.items result=offline took=0s via=ssh", "rpc call method=session.items result=offline took=0s via=ssh offline_not_logged=2"},
+		{"rpc call method=launchers.models result=deadline took=3.001s via=ssh lanes=on queued=0/0/0 bytes=0B/0B/0B maxwait=0s/0s/0s sent=12/0/3 window=90KiB inflight=0B rtt=41ms queued=0s",
+			"rpc call method=launchers.models result=deadline took=3.002s via=local lanes=on queued=1/0/0 bytes=8192B/0B/0B maxwait=2ms/0s/0s sent=7/1/0 window=8192B inflight=512B rtt=1ms queued=3ms resume=on kept=1KiB resent=2"},
+		{"rpc call method=launchers.models result=deadline took=3.001s via=ssh lanes=off err=\"<redacted>\"", "rpc call method=launchers.models result=deadline took=3.001s via=ssh err=\"<redacted>\""},
 	} {
 		if fp(same[0]) != fp(same[1]) {
 			t.Errorf("one problem, two fingerprints:\n%q\n%q", same[0], same[1])
@@ -313,6 +348,10 @@ func TestFingerprintFoldsIDsDurationsAndRoutes(t *testing.T) {
 	for _, apart := range [][2]string{
 		{"[17387d82] GET /api/v1/channels -> 502 (12ms)", "[17387d82] GET /api/v1/todos -> 502 (12ms)"},
 		{"rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=error took=3s via=local"},
+		// what stays: the method, the code, whether the call went out, and the error after the connection's figures
+		{"rpc call method=git.review result=error took=8ms code=not_git repeats_not_logged=4", "rpc call method=git.review result=error took=8ms code=not_found repeats_not_logged=4"},
+		{"rpc call method=session.send result=error took=5s sent=false code=agy_pool_full", "rpc call method=session.send result=error took=5s sent=true code=agy_pool_full"},
+		{"rpc call method=session.send result=deadline took=5s lanes=on rtt=41ms err=\"a\"", "rpc call method=session.send result=deadline took=5s lanes=on rtt=41ms err=\"b\""},
 	} {
 		if fp(apart[0]) == fp(apart[1]) {
 			t.Errorf("two problems, one fingerprint:\n%q\n%q", apart[0], apart[1])

@@ -71,9 +71,6 @@ data class SpatialAgentModesState(
     fun isUncertain(op: String, key: SessionKey?): Boolean =
         key != null && SpatialAgentModesModel.operationKey(op, key) in uncertainOperations
 
-    fun hasAnyUncertain(key: SessionKey?): Boolean =
-        key != null && (isUncertain(SpatialAgentModesModel.OP_MODES, key) || isUncertain(SpatialAgentModesModel.OP_ATTACH, key))
-
     fun errorFor(key: SessionKey?): String? = key?.let(errorsBySession::get)
 
     fun hasPartialNotice(key: SessionKey?): Boolean = key != null && partialNoticeBySession[key] == true
@@ -82,12 +79,6 @@ data class SpatialAgentModesState(
 
     fun launchersFor(machineId: String, host: String? = null): List<AgentLauncher>? =
         launchersByMachine[SpatialAgentModesModel.machineCatalogKey(machineId, host)]
-
-    fun isLoadingLaunchers(machineId: String, host: String? = null): Boolean =
-        SpatialAgentModesModel.machineCatalogKey(machineId, host) in launchersLoadingMachines
-
-    fun launchersError(machineId: String, host: String? = null): String? =
-        launchersErrorByMachine[SpatialAgentModesModel.machineCatalogKey(machineId, host)]
 
     fun modelListFor(machineId: String, launcher: String, host: String? = null): ModelList =
         modelsByLauncherKey[SpatialAgentModesModel.launcherModelKey(machineId, launcher, host)] ?: ModelList()
@@ -916,10 +907,11 @@ internal class SpatialAgentModesCoordinator(
         }
     }
 
-    fun setPermissionMode(sessionKey: SessionKey, mode: String) {
+    fun setPermissionMode(sessionKey: SessionKey, mode: String, expectedHubGen: Long? = null) {
         val clean = mode.trim()
         if (clean.isEmpty()) return
         val session = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (isPreservedStubLocked(sessionKey)) return
             val row = state.value.sessions.firstOrNull { it.key == sessionKey } ?: return
             val allowed = SpatialAgentModesModel.permissionModeOptions(row)
@@ -939,6 +931,7 @@ internal class SpatialAgentModesCoordinator(
         executeModeSteps(
             sessionKey = sessionKey,
             op = SpatialAgentModesModel.OP_MODES,
+            expectedHubGen = expectedHubGen,
             buildStepsLocked = { listOf(ChatAction.Modes(permissionMode = clean)) },
             demoApply = { row ->
                 SpatialAgentModesModel.applyConfirmedAction(
@@ -952,7 +945,7 @@ internal class SpatialAgentModesCoordinator(
         )
     }
 
-    fun setModelAndEffort(sessionKey: SessionKey, modelId: String, effort: String?) {
+    fun setModelAndEffort(sessionKey: SessionKey, modelId: String, effort: String?, expectedHubGen: Long? = null) {
         val cleanModel = modelId.trim()
         if (cleanModel.isEmpty()) return
         var demoPlan: List<ModeStep> = emptyList()
@@ -960,6 +953,7 @@ internal class SpatialAgentModesCoordinator(
         executeModeSteps(
             sessionKey = sessionKey,
             op = SpatialAgentModesModel.OP_MODES,
+            expectedHubGen = expectedHubGen,
             buildStepsLocked = { row ->
                 val ui = state.value
                 val host = AgentModelPanel.modelHost(row)
@@ -1009,12 +1003,13 @@ internal class SpatialAgentModesCoordinator(
         )
     }
 
-    fun setEffortOnly(sessionKey: SessionKey, effort: String) {
+    fun setEffortOnly(sessionKey: SessionKey, effort: String, expectedHubGen: Long? = null) {
         val clean = ModelPanel.normalizeEffort(effort) ?: return
         var demoStopped = false
         executeModeSteps(
             sessionKey = sessionKey,
             op = SpatialAgentModesModel.OP_MODES,
+            expectedHubGen = expectedHubGen,
             buildStepsLocked = { row ->
                 val ui = state.value
                 val host = AgentModelPanel.modelHost(row)
@@ -1030,11 +1025,12 @@ internal class SpatialAgentModesCoordinator(
         )
     }
 
-    fun setSpeedTier(sessionKey: SessionKey, speedId: String) {
+    fun setSpeedTier(sessionKey: SessionKey, speedId: String, expectedHubGen: Long? = null) {
         var resolvedTier = ""
         executeModeSteps(
             sessionKey = sessionKey,
             op = SpatialAgentModesModel.OP_MODES,
+            expectedHubGen = expectedHubGen,
             buildStepsLocked = { row ->
                 val step = SessionSpeed.step(row, speedId) ?: return@executeModeSteps null
                 resolvedTier = step.serviceTier
@@ -1045,10 +1041,11 @@ internal class SpatialAgentModesCoordinator(
         )
     }
 
-    fun setUltracode(sessionKey: SessionKey, enabled: Boolean) {
+    fun setUltracode(sessionKey: SessionKey, enabled: Boolean, expectedHubGen: Long? = null) {
         executeModeSteps(
             sessionKey = sessionKey,
             op = SpatialAgentModesModel.OP_MODES,
+            expectedHubGen = expectedHubGen,
             buildStepsLocked = { row ->
                 if (!SpatialAgentModesModel.canToggleUltracode(row, state.value.hubFeatures)) return@executeModeSteps null
                 // Allow sending the observed value while `ultracodePending` is true to cancel a queued toggle (Astra P2-#7).
@@ -1062,10 +1059,11 @@ internal class SpatialAgentModesCoordinator(
         )
     }
 
-    fun dismissUltracodeLost(sessionKey: SessionKey) {
+    fun dismissUltracodeLost(sessionKey: SessionKey, expectedHubGen: Long? = null) {
         executeModeSteps(
             sessionKey = sessionKey,
             op = SpatialAgentModesModel.OP_MODES,
+            expectedHubGen = expectedHubGen,
             buildStepsLocked = { row ->
                 if (row.ultracodeLostAt == null) return@executeModeSteps null
                 listOf(ChatAction.Modes(dismissUltracodeLost = true))
@@ -1075,10 +1073,11 @@ internal class SpatialAgentModesCoordinator(
         )
     }
 
-    fun attachSession(sessionKey: SessionKey) {
+    fun attachSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
         executeModeSteps(
             sessionKey = sessionKey,
             op = SpatialAgentModesModel.OP_ATTACH,
+            expectedHubGen = expectedHubGen,
             buildStepsLocked = { row ->
                 if (!row.canAttach) return@executeModeSteps null
                 listOf(ChatAction.Attach)
@@ -1246,6 +1245,7 @@ internal class SpatialAgentModesCoordinator(
     private fun executeModeSteps(
         sessionKey: SessionKey,
         op: String,
+        expectedHubGen: Long? = null,
         buildStepsLocked: (Session) -> List<ChatAction>?,
         demoApply: (Session) -> Session,
         demoApplied: String,
@@ -1256,6 +1256,7 @@ internal class SpatialAgentModesCoordinator(
         val activeScope: CoroutineScope
         val opKey = SpatialAgentModesModel.operationKey(op, sessionKey)
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             if (isPreservedStubLocked(sessionKey)) return

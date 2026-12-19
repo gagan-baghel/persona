@@ -217,6 +217,7 @@ internal class SpatialAgentLifecycleCoordinator(
     private val onRegisterDemoSyntheticSessionLocked: (SessionKey, List<Item>) -> Unit = { _, _ -> },
     private val onUpdatePreservedSessionTitleLocked: (SessionKey, String) -> Unit = { _, _ -> },
     private val stubGenerationLocked: (SessionKey) -> Long = { 0L },
+    private val onPromotedStubRestored: (expectedHubGen: Long, key: SessionKey) -> Unit = { _, _ -> },
 ) {
     internal var agentOperationsOverride: AgentOperations? = null
     internal var agentArchivesOverride: AgentArchives? = null
@@ -275,8 +276,17 @@ internal class SpatialAgentLifecycleCoordinator(
         data class Restore(override val key: SessionKey) : ExpectedEdit {
             override val opKey: String = SpatialAgentLifecycleModel.operationKey(SpatialAgentLifecycleModel.OP_RESTORE, key)
             override val removes: Boolean = false
-            override fun matches(row: Session?, incoming: List<Session>): Boolean = row != null && !row.archived
+            override fun matches(row: Session?, incoming: List<Session>): Boolean =
+                row != null && isActiveRestoredRow(row, key)
         }
+    }
+
+    private companion object {
+        fun isActiveRestoredRow(row: Session, key: SessionKey): Boolean =
+            row.key == key &&
+                !row.archived &&
+                row.sourceKind != SpatialSessionStreamCoordinator.READ_ONLY_ARCHIVED_STUB_SOURCE_KIND &&
+                !SpatialSwarmBoardModel.isReadOnlySwarmStub(row)
     }
 
     /** Serializes preference refreshes, mutations, AND publication (never acquired while holding [hubStorageLock]). */
@@ -330,7 +340,7 @@ internal class SpatialAgentLifecycleCoordinator(
     }
 
     private fun isDemoModeLocked(): Boolean =
-        activeDemoHubLocked() != null &&
+        (activeDemoHubLocked() != null || state.value.workspaceMode == WorkspaceMode.Demo) &&
             activeLiveConnectionLocked() == null &&
             agentOperationsOverride == null &&
             agentArchivesOverride == null
@@ -483,8 +493,8 @@ internal class SpatialAgentLifecycleCoordinator(
         val nextPendingRemovals = currentLifecycle.pendingRemovals - resolvedRemovals
         val nextUncertain = currentLifecycle.uncertainOperations - resolvedUncertainKeys
 
-        // Prune any archived row that re-appeared as an active (non-archived) session in authoritative Hub state.
-        val activeRestoredKeys = incoming.asSequence().filter { !it.archived }.map { it.key }.toHashSet()
+        // Prune any archived row that re-appeared as an active (non-archived, non-placeholder) session in authoritative Hub state.
+        val activeRestoredKeys = incoming.asSequence().filter { isActiveRestoredRow(it, it.key) }.map { it.key }.toHashSet()
         val prunedArchived = if (activeRestoredKeys.isEmpty() || currentLifecycle.archivedSessions.isEmpty()) {
             currentLifecycle.archivedSessions
         } else {
@@ -844,17 +854,20 @@ internal class SpatialAgentLifecycleCoordinator(
         }
     }
 
-    fun togglePin(sessionKey: SessionKey) = togglePreference(sessionKey, pin = true)
+    fun togglePin(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        togglePreference(sessionKey, pin = true, expectedHubGen = expectedHubGen)
 
-    fun toggleMute(sessionKey: SessionKey) = togglePreference(sessionKey, pin = false)
+    fun toggleMute(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        togglePreference(sessionKey, pin = false, expectedHubGen = expectedHubGen)
 
-    private fun togglePreference(sessionKey: SessionKey, pin: Boolean) {
+    private fun togglePreference(sessionKey: SessionKey, pin: Boolean, expectedHubGen: Long? = null) {
         val hubGen: Long
         val stubGen: Long
         val session: Session
         val ops: AgentOperations?
         val activeScope: CoroutineScope
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             session = ui.sessions.firstOrNull { it.key == sessionKey && !it.assistant && !it.archived } ?: return
@@ -996,7 +1009,7 @@ internal class SpatialAgentLifecycleCoordinator(
         registerMutationJob(hubGen, sessionKey, job)
     }
 
-    fun renameAgentSession(sessionKey: SessionKey, rawTitle: String) {
+    fun renameAgentSession(sessionKey: SessionKey, rawTitle: String, expectedHubGen: Long? = null) {
         val hubGen: Long
         val session: Session
         val previousTitle: String
@@ -1007,6 +1020,7 @@ internal class SpatialAgentLifecycleCoordinator(
         val stubGen: Long
         val opKey = SpatialAgentLifecycleModel.operationKey(SpatialAgentLifecycleModel.OP_RENAME, sessionKey)
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             session = ui.sessions.firstOrNull { it.key == sessionKey } ?: return
@@ -1162,7 +1176,7 @@ internal class SpatialAgentLifecycleCoordinator(
         registerMutationJob(hubGen, sessionKey, job)
     }
 
-    fun forkAgentSession(sessionKey: SessionKey) {
+    fun forkAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
         val hubGen: Long
         val session: Session
         val effectiveTitle: String
@@ -1174,6 +1188,7 @@ internal class SpatialAgentLifecycleCoordinator(
         val opKey = SpatialAgentLifecycleModel.operationKey(SpatialAgentLifecycleModel.OP_FORK, sessionKey)
         var demoForkedKey: SessionKey? = null
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             session = ui.sessions.firstOrNull { it.key == sessionKey } ?: return
@@ -1329,11 +1344,13 @@ internal class SpatialAgentLifecycleCoordinator(
         registerMutationJob(hubGen, sessionKey, job)
     }
 
-    fun closeAgentSession(sessionKey: SessionKey) = removeAgentSession(sessionKey, delete = false)
+    fun closeAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        removeAgentSession(sessionKey, delete = false, expectedHubGen = expectedHubGen)
 
-    fun deleteAgentSession(sessionKey: SessionKey) = removeAgentSession(sessionKey, delete = true)
+    fun deleteAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        removeAgentSession(sessionKey, delete = true, expectedHubGen = expectedHubGen)
 
-    private fun removeAgentSession(sessionKey: SessionKey, delete: Boolean) {
+    private fun removeAgentSession(sessionKey: SessionKey, delete: Boolean, expectedHubGen: Long? = null) {
         val hubGen: Long
         val session: Session
         val ops: AgentOperations?
@@ -1345,6 +1362,7 @@ internal class SpatialAgentLifecycleCoordinator(
         val expected: ExpectedEdit = if (delete) ExpectedEdit.Delete(sessionKey) else ExpectedEdit.Close(sessionKey)
         var demoRemoved = false
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             session = ui.sessions.firstOrNull { it.key == sessionKey } ?: return
@@ -1495,7 +1513,7 @@ internal class SpatialAgentLifecycleCoordinator(
         registerMutationJob(hubGen, sessionKey, job)
     }
 
-    fun archiveAgentSession(sessionKey: SessionKey) {
+    fun archiveAgentSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
         val hubGen: Long
         val session: Session
         val archivesApi: AgentArchives?
@@ -1506,6 +1524,7 @@ internal class SpatialAgentLifecycleCoordinator(
         val expected = ExpectedEdit.Archive(sessionKey)
         var demoArchived = false
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
             val ui = state.value
             session = ui.sessions.firstOrNull { it.key == sessionKey } ?: return
@@ -1677,6 +1696,7 @@ internal class SpatialAgentLifecycleCoordinator(
         val startAuthSeq: Long
         val opKey = SpatialAgentLifecycleModel.operationKey(SpatialAgentLifecycleModel.OP_RESTORE, sessionKey)
         val expected = ExpectedEdit.Restore(sessionKey)
+        var demoPromotedSwarmStub = false
         synchronized(hubStorageLock) {
             hubGen = currentGenLocked()
             val ui = state.value
@@ -1722,8 +1742,12 @@ internal class SpatialAgentLifecycleCoordinator(
                 if (seedItems != null) {
                     onRegisterDemoSyntheticSessionLocked(sessionKey, seedItems)
                 }
+                onClearPreservedSessionStubLocked(sessionKey)
+                demoPromotedSwarmStub = state.value.sessions.any {
+                    it.key == sessionKey && SpatialSwarmBoardModel.isReadOnlySwarmStub(it)
+                }
                 state.update { current ->
-                    val hasActiveRow = current.sessions.any { it.key == sessionKey && !it.archived }
+                    val hasActiveRow = current.sessions.any { isActiveRestoredRow(it, sessionKey) }
                     val nextSessions = when {
                         hasActiveRow -> current.sessions
                         current.sessions.any { it.key == sessionKey } ->
@@ -1744,20 +1768,26 @@ internal class SpatialAgentLifecycleCoordinator(
                         ).withSessionSuccess(sessionKey),
                     )
                 }
-                return
+                archivesApi = null
+                activeScope = defaultScope
+                startAuthSeq = 0L
+            } else {
+                archivesApi = activeArchivesLocked(hubGen) ?: return
+                activeScope = activeScopeLocked() ?: defaultScope
+                startAuthSeq = latestAuthSeqForLocked(sessionKey)
+                state.update { current ->
+                    val lc = current.agentLifecycle
+                    current.copy(
+                        agentLifecycle = lc.copy(
+                            busySessionKeys = lc.busySessionKeys + sessionKey,
+                            archivesError = null,
+                        ),
+                    )
+                }
             }
-            archivesApi = activeArchivesLocked(hubGen) ?: return
-            activeScope = activeScopeLocked() ?: defaultScope
-            startAuthSeq = latestAuthSeqForLocked(sessionKey)
-            state.update { current ->
-                val lc = current.agentLifecycle
-                current.copy(
-                    agentLifecycle = lc.copy(
-                        busySessionKeys = lc.busySessionKeys + sessionKey,
-                        archivesError = null,
-                    ),
-                )
-            }
+        }
+        if (demoPromotedSwarmStub && isCurrentHubGen(hubGen)) {
+            onPromotedStubRestored(hubGen, sessionKey)
         }
         val liveArchives = archivesApi ?: return
         val job = activeScope.launch {
@@ -1765,6 +1795,7 @@ internal class SpatialAgentLifecycleCoordinator(
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err
             var refreshBoth = false
+            var promotedSwarmStub = false
             synchronized(hubStorageLock) {
                 if (!isCurrentHubGen(hubGen)) return@launch
                 activeMutationJobs.remove(sessionKey)
@@ -1775,7 +1806,14 @@ internal class SpatialAgentLifecycleCoordinator(
                     if (result.isSuccess) {
                         refreshBoth = true
                         pendingRemovalEdits.remove(sessionKey)
-                        val hasActiveRow = current.sessions.any { it.key == sessionKey && !it.archived }
+                        onClearPreservedSessionStubLocked(sessionKey)
+                        val hadSwarmStub = current.sessions.any {
+                            it.key == sessionKey && SpatialSwarmBoardModel.isReadOnlySwarmStub(it)
+                        }
+                        val hasActiveRow = current.sessions.any { isActiveRestoredRow(it, sessionKey) }
+                        if (hadSwarmStub && !hasActiveRow) {
+                            promotedSwarmStub = true
+                        }
                         val restored = archived.copy(archived = false, updatedAt = Instant.now().toString())
                         val nextSessions = when {
                             hasActiveRow -> current.sessions
@@ -1800,7 +1838,15 @@ internal class SpatialAgentLifecycleCoordinator(
                         if (alreadyConfirmed) {
                             refreshBoth = true
                             pendingRemovalEdits.remove(sessionKey)
+                            onClearPreservedSessionStubLocked(sessionKey)
+                            val restored = archived.copy(archived = false, updatedAt = Instant.now().toString())
+                            val nextSessions = if (currentRow?.sourceKind == SpatialSessionStreamCoordinator.READ_ONLY_ARCHIVED_STUB_SOURCE_KIND) {
+                                current.sessions.map { if (it.key == sessionKey) restored else it }
+                            } else {
+                                current.sessions
+                            }
                             current.copy(
+                                sessions = nextSessions,
                                 agentLifecycle = lc.copy(
                                     archivedSessions = lc.archivedSessions.filterNot { it.key == sessionKey },
                                     busySessionKeys = lc.busySessionKeys - sessionKey,
@@ -1823,6 +1869,9 @@ internal class SpatialAgentLifecycleCoordinator(
                         }
                     }
                 }
+            }
+            if (promotedSwarmStub && isCurrentHubGen(hubGen)) {
+                onPromotedStubRestored(hubGen, sessionKey)
             }
             if (refreshBoth) {
                 onRequestSnapshotRefresh(hubGen, null)

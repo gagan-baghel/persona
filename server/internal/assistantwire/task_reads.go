@@ -2,6 +2,7 @@ package assistantwire
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -36,7 +37,16 @@ const (
 	RouteTaskTimeline = "GET /api/v1/tasks/{id}/timeline"
 	RouteTaskImage    = "GET /api/v1/tasks/{id}/images/{image}"
 
-	TaskRevisionHeader           = "X-Persona-Tasks-Revision"
+	TaskRevisionHeader = "X-Persona-Tasks-Revision"
+	// TaskOwnerRowsHeader marks a GET /api/v1/tasks answer that honored include=owner_rows and therefore contains the
+	// standalone concern and ask/question rows the default strict projection omits. A peer that ignores the parameter
+	// (an N-1 hub) returns 200 without this header, so a cross-domain reader can tell an incomplete answer from a
+	// complete one and fall back to the full /todos ledger.
+	TaskOwnerRowsHeader = "X-Persona-Tasks-Owner-Rows"
+	// TaskIncludeOwnerRows is the closed value of the `include` query parameter that adds owner-only interaction rows
+	// (standalone concerns and expired ask questions) to the Core Task list. The default list stays pure.
+	TaskIncludeOwnerRows = "owner_rows"
+
 	CodeTaskNotFound             = "task_not_found"
 	CodeTaskContractsUnavailable = "tasks_contracts_unavailable"
 	CodeTaskRevisionUnavailable  = "task_revision_unavailable"
@@ -116,6 +126,44 @@ type TaskPage struct {
 	filter TaskListFilter
 	// words is the search, trimmed and lowercased; "" is none.
 	words string
+	// ownerRows is the include=owner_rows opt-in for standalone concern/ask rows.
+	ownerRows bool
+}
+
+// OwnerRows reports whether the page explicitly opts into owner-only interaction rows.
+func (p TaskPage) OwnerRows() bool { return p.ownerRows }
+
+// CacheKey separates cached snapshots of the default and owner-row projections.
+func (p TaskPage) CacheKey() string {
+	if p.ownerRows {
+		return TaskIncludeOwnerRows
+	}
+	return ""
+}
+
+// ownerKey is the cursor discriminator for the owner-row opt-in.
+func (p TaskPage) ownerKey() string {
+	if p.ownerRows {
+		return TaskIncludeOwnerRows
+	}
+	return ""
+}
+
+type ownerRowsCtxKey struct{}
+
+// WithOwnerRows carries the include=owner_rows opt-in into the read projection,
+// which otherwise has no request parameter threading through its cache boundary.
+func WithOwnerRows(ctx context.Context, on bool) context.Context {
+	if !on {
+		return ctx
+	}
+	return context.WithValue(ctx, ownerRowsCtxKey{}, true)
+}
+
+// OwnerRowsEnabled reports whether the request opted into owner-only interaction rows.
+func OwnerRowsEnabled(ctx context.Context) bool {
+	on, _ := ctx.Value(ownerRowsCtxKey{}).(bool)
+	return on
 }
 
 // taskSearchMax caps `q`, in characters: a title's worth.
@@ -128,6 +176,8 @@ type taskPageKey struct {
 	// Search names the words of the read that made the cursor (taskSearchKey); absent without a search. A cursor goes
 	// on only with the same words, so pages of one search never mix with another's.
 	Search string `json:"q,omitempty"`
+	// OwnerRows records the include=owner_rows projection the cursor was made from; pages never mix the two sets.
+	OwnerRows string `json:"owner,omitempty"`
 }
 
 // taskSearchKey is the words' short digest for a cursor, which must stay small whatever was searched.
@@ -151,6 +201,8 @@ var errTaskCursor = errors.New("cursor is invalid")
 
 var errTaskSearch = errors.New("q must be at most 200 characters")
 
+var errTaskInclude = errors.New("include must be owner_rows")
+
 // The API localizes the standard status text and identifies the field in the error code.
 var errTaskFilter = errors.New(http.StatusText(http.StatusBadRequest))
 
@@ -159,6 +211,17 @@ func ReadTaskPage(q url.Values) (TaskPage, error) {
 	page := TaskPage{limit: 50, filter: TaskListFilter(q.Get("filter"))}
 	if !page.filter.Valid() {
 		return TaskPage{}, errTaskFilter
+	}
+	if raw := strings.TrimSpace(q.Get("include")); raw != "" {
+		for _, token := range strings.Split(raw, ",") {
+			switch strings.TrimSpace(token) {
+			case TaskIncludeOwnerRows:
+				page.ownerRows = true
+			case "":
+			default:
+				return TaskPage{}, errTaskInclude
+			}
+		}
 	}
 	page.words = strings.ToLower(strings.TrimSpace(q.Get("q")))
 	if utf8.RuneCountInString(page.words) > taskSearchMax {
@@ -179,7 +242,7 @@ func ReadTaskPage(q url.Values) (TaskPage, error) {
 		raw, err := base64.RawURLEncoding.DecodeString(cursor)
 		var key taskPageKey
 		if err != nil || json.Unmarshal(raw, &key) != nil || key.ID == "" || key.Manager == "" || key.UpdatedAt.IsZero() ||
-			key.Search != taskSearchKey(page.words) {
+			key.Search != taskSearchKey(page.words) || key.OwnerRows != page.ownerKey() {
 			return TaskPage{}, errTaskCursor
 		}
 		page.after = &key
@@ -195,6 +258,8 @@ func TaskPageErrorCode(err error) string {
 		return "invalid_task_cursor"
 	case errors.Is(err, errTaskSearch):
 		return "invalid_task_search"
+	case errors.Is(err, errTaskInclude):
+		return "invalid_task_include"
 	default:
 		return "invalid_task_limit"
 	}
@@ -224,6 +289,7 @@ func (p TaskPage) Slice(rows []TaskSummary, more bool) ([]TaskSummary, TaskPageC
 	if more && len(rows) != 0 {
 		last := taskKey(rows[len(rows)-1])
 		last.Search = taskSearchKey(p.words)
+		last.OwnerRows = p.ownerKey()
 		key, _ := json.Marshal(last)
 		return rows, TaskPageCursor(base64.RawURLEncoding.EncodeToString(key))
 	}

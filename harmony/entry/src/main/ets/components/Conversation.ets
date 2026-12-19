@@ -163,7 +163,7 @@ import { ButtonStyles } from '../design/Controls';
 import { nativeSheetInset } from '../platform/NativeInsets';
 import { ContextPicker } from './ContextPicker';
 import type { ClientViewLease } from '../models/ClientModel';
-import { measuredReadingBoundary, parseReadingAnchor, readingAnchorIndex, readingSizeClassChanges } from '../core/ConversationReading';
+import { DirectionReadingCoordinator, DirectionReadingMemory, measuredReadingBoundary, readingAnchorIndex, readingSizeClassChanges } from '../core/ConversationReading';
 import type { ReadingAnchor, ReadingBoundary, RelatedReadingPosition } from '../core/ConversationReading';
 import { workingTurnLabel } from '../core/PhoneDate';
 import { Motion } from '../design/Motion';
@@ -191,7 +191,7 @@ import { ImportantTurnsSheet } from './ImportantTurnsSheet';
 import type { HighlightTurnItem } from '../core/TimelineHighlights';
 import { TimelineHighlightsStore, type HighlightJumpHost } from '../models/TimelineHighlightsStore';
 import { composerQueueRow, RelayDelivery, relayDeliveryKey } from '../models/RelayDelivery';
-import { extractComposerQueue } from '../core/ComposerQueue';
+import { extractComposerQueue, hasVisibleComposerQueue } from '../core/ComposerQueue';
 import type { ComposerQueueState } from '../core/ComposerQueue';
 import { ComposerTopStrip, showRelayNotice } from './ComposerTopStrip';
 import { isVerifiedStarSource } from '../core/StarredMessages';
@@ -755,9 +755,8 @@ export struct Conversation {
   private readingPrefix(): number {
     return (this.model.selected.kind === 'conversation' ? 1 : 0) + 2;
   }
-  private saveReading(): void {
-    if (!this.readingRestoring && this.readingLease?.valid()) this.readingLease.write(JSON.stringify(this.lastManualAnchor || this.anchor)).catch(() => {});
-  }
+  private readingGuard: DirectionReadingCoordinator = new DirectionReadingCoordinator();
+  private saveReading(): void { const lease = this.readingLease; if (!this.readingRestoring) this.readingGuard.save(this.lastManualAnchor || this.anchor, (p: string) => { if (lease?.valid()) lease.write(p).catch(() => {}); }); }
   @Local dismissedNextStep: string = '';
   @Local answeredNextStepId: string = '';
   @Local nextStepAnswer: string = '';
@@ -832,15 +831,16 @@ export struct Conversation {
       this.syncTimeline();
     }).catch(() => {}).finally(() => { if (current()) this.nextStepStateReady = true; });
     this.readingLease = undefined; this.readingCursors.clear(); this.readingFetching = false;
-    this.readingAnchorReady = true; this.readingFailed = false; this.readingRestoring = false;
+    this.readingAnchorReady = true; this.readingFailed = false; this.readingRestoring = false; this.readingGuard.reset();
     if (this.model.selected.kind === 'conversation') {
+      const start = this.readingGuard.begin(key, DirectionReadingMemory.key(this.model.scope(), this.model.profile.manager || '', this.model.target()), !!(this.searchHitId || this.decisionTool !== undefined), DirectionReadingCoordinator.parseClearFloor(this.model.selected.data()['clear_floor_seq']), this.model.transcriptHistory());
+      if (start.remembered) { this.anchor = start.remembered; this.atEnd = start.remembered.atEnd; if (start.remembered.id && !start.remembered.atEnd) this.lastManualAnchor = start.remembered; } else if (start.cancelled) { this.anchor = { id: '', offset: 0, atEnd: true }; this.lastManualAnchor = undefined; this.atEnd = true; }
       const lease = this.model.captureView('reading:' + this.model.target());
       this.readingLease = lease; this.readingCursors.clear(); this.readingFetching = false; this.readingRestoring = true; this.readingAnchorReady = false; this.readingFailed = false;
       lease.read().then((value: string) => {
         if (epoch !== this.readingEpoch || key !== this.readingKey || !lease.valid()) return;
-        this.anchor = parseReadingAnchor(value); this.atEnd = this.anchor.atEnd; this.readingAnchorReady = true;
-        if (this.anchor.id && !this.atEnd) this.lastManualAnchor = { id: this.anchor.id, offset: this.anchor.offset, atEnd: false };
-        this.scheduleReading();
+        const loaded = this.readingGuard.applyLoaded(key, value, start.remembered, DirectionReadingCoordinator.parseClearFloor(this.model.selected.data()['clear_floor_seq']), this.model.transcriptHistory(), start.hasMemory);
+        this.anchor = loaded.anchor; this.atEnd = loaded.anchor.atEnd; this.readingAnchorReady = true; this.lastManualAnchor = loaded.anchor.id && !loaded.anchor.atEnd ? loaded.anchor : undefined; this.scheduleReading();
       }).catch(() => {
         if (epoch !== this.readingEpoch || key !== this.readingKey || !lease.valid()) return;
         this.readingFailed = true;
@@ -3342,7 +3342,7 @@ export struct Conversation {
     this.onLongDraftHeader(false);
     this.retirePhoto();
     this.retireAnnotation();
-    this.onPrimaryStop(false); this.readingKey = ''; this.readingEpoch++;
+    this.onPrimaryStop(false); this.saveReading(); this.readingKey = ''; this.readingEpoch++;
     this.model.pauseTranscriptAutoRetry();
     if (this.feedTimer !== -1) clearTimeout(this.feedTimer); this.feedTimer = -1; this.feed.close(); this.feedKey = '';
     this.attachmentKey = ''; this.attachments.close(); this.invalidateRevisionMenuContext(); this.revisionContextKey = '';
@@ -5586,7 +5586,7 @@ export struct Conversation {
   }
   @Computed get composerQueueState(): ComposerQueueState {
     if (!this.model.selected.id) return extractComposerQueue({});
-    return extractComposerQueue(composerQueueRow(this.model).readData());
+    return extractComposerQueue(composerQueueRow(this.model).readData(), typeof this.model.pendingQueuedFollowUpCount === 'function' ? this.model.pendingQueuedFollowUpCount() : 0);
   }
 
   @Computed get relayKey(): string { return this.composerAvailable() ? relayDeliveryKey(this.model) : ''; }
@@ -5872,7 +5872,7 @@ export struct Conversation {
 
   @Builder composerContent() {
     Column({ space: Tokens.gap }) {
-      if (this.composerQueueState.items.length > 0) {
+      if (hasVisibleComposerQueue(this.composerQueueState)) {
         ComposerTopStrip({
           queue: this.composerQueueState,
           relayKey: this.relayKey,

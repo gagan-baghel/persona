@@ -545,7 +545,7 @@ func TestRuntimeListFollowsRevs(t *testing.T) {
 func fullIndexItems(mid string, list []proto.Session, encoded []sentSession) []sessionlist.Item {
 	full := make(map[string]json.RawMessage, len(encoded))
 	for _, row := range encoded {
-		full[row.id] = row.raw
+		full[row.ID] = row.Raw
 	}
 	var items []sessionlist.Item
 	indexed := map[string]bool{} // the rows indexed: those a row can be folded under

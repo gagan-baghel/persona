@@ -92,9 +92,12 @@ internal class SpatialConnectionCoordinator(
     private val agentModesCoordinator: SpatialAgentModesCoordinator,
     private val terminalPanesCoordinator: SpatialTerminalPanesCoordinator,
     private val swarmBoardCoordinator: SpatialSwarmBoardCoordinator,
+    private val machineMetricsCoordinator: SpatialMachineMetricsCoordinator,
+    private val serverSettingsCoordinator: SpatialServerSettingsCoordinator,
     private val messageSendCoordinator: SpatialMessageSendCoordinator,
     private val sessionStreamCoordinator: SpatialSessionStreamCoordinator,
-    private val onCancelVoiceListening: () -> Unit,
+    private val onPrepareCancelVoiceLocked: () -> Long,
+    private val onFinalizeCancelVoice: (Long) -> Unit,
     private val onEnsureTerminalPreview: (SessionKey, Long?, Boolean) -> Unit,
     private val onRefreshSessionReview: (SessionKey) -> Unit,
 ) {
@@ -121,10 +124,16 @@ internal class SpatialConnectionCoordinator(
 
     private data class Quadruple<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
+    internal data class TeardownResources(
+        val demoHub: DemoHub?,
+        val liveConnection: OkHttpHubConnection?,
+        val voiceCutoffToken: Long,
+    )
+
     private data class LiveHubActivation(
         val generation: Long,
         val connection: OkHttpHubConnection,
-        val previousResources: Pair<DemoHub?, OkHttpHubConnection?>,
+        val previousResources: TeardownResources,
     )
 
     internal data class SnapshotReconcileResult(
@@ -303,20 +312,45 @@ internal class SpatialConnectionCoordinator(
         }
     }
 
-    fun enterDemo(context: Context) {
+    fun enterDemo(context: Context, relocalizingDemo: Boolean = false) {
         val app = context.applicationContext
         runtime.appContext = app
         val demoGen: Long
+        val demoSessionGens: Set<Long>
         val childScope: CoroutineScope
-        val previousResources: Pair<DemoHub?, OkHttpHubConnection?>
+        val previousResources: TeardownResources
         synchronized(runtime.hubStorageLock) {
-            previousResources = teardownActiveHubLocked(cancelPairing = true)
+            val preservedDemoGens = if (relocalizingDemo &&
+                (state.value.workspaceMode == WorkspaceMode.Demo || runtime.activeDemoSessionGens.isNotEmpty())
+            ) {
+                runtime.activeDemoSessionGens.ifEmpty { setOf(runtime.lifecycleGen) }
+            } else {
+                emptySet()
+            }
+            val preservedDemoDrafts = if (preservedDemoGens.isNotEmpty()) {
+                (runtime.pendingRelocalizedDemoDrafts + state.value.drafts.filterValues { it.isNotEmpty() })
+            } else {
+                emptyMap()
+            }
+            val preservedDemoPreset = if (preservedDemoGens.isNotEmpty()) {
+                state.value.activeDeskPreset ?: runtime.pendingRelocalizedDemoPreset
+            } else {
+                null
+            }
+            previousResources = teardownActiveHubLocked(
+                cancelPairing = true,
+                preserveFocusEpochs = preservedDemoGens.isNotEmpty(),
+            )
             demoGen = runtime.lifecycleGen
+            demoSessionGens = preservedDemoGens + demoGen
+            runtime.activeDemoSessionGens = demoSessionGens
+            runtime.pendingRelocalizedDemoDrafts = preservedDemoDrafts
+            runtime.pendingRelocalizedDemoPreset = preservedDemoPreset
             childScope = runtime.createHubCoroutineScopeLocked(defaultScope)
         }
-        onCancelVoiceListening()
-        previousResources.first?.close()
-        previousResources.second?.close()
+        onFinalizeCancelVoice(previousResources.voiceCutoffToken)
+        previousResources.demoHub?.close()
+        previousResources.liveConnection?.close()
         val localizedContext = SpatialLocale.wrapContext(context)
         childScope.launch {
             val demo = DemoHub.fromAssets(localizedContext, childScope)
@@ -385,14 +419,8 @@ internal class SpatialConnectionCoordinator(
                     updatedAt = demoNow.minusSeconds(86_400L).toString(),
                 ),
             )
-            val demoLoads = machines.filter { it.online }.mapIndexed { index, machine ->
-                machine.id to MetricSample(
-                    t = demoNow.epochSecond,
-                    cpu = if (index == 0) 34.0 else 61.0,
-                    memUsed = if (index == 0) 18L * 1024L * 1024L * 1024L else 12L * 1024L * 1024L * 1024L,
-                    memTotal = 32L * 1024L * 1024L * 1024L,
-                )
-            }.toMap()
+            val demoMachineMetrics = SpatialMachineTelemetryModel.demoMetrics(machines, demoNow)
+            val demoLoads = demoMachineMetrics.mapNotNull { (id, metrics) -> metrics.latest?.let { id to it } }.toMap()
             val initialAssistant = sessions.firstOrNull { it.assistant && it.sessionId == mainId }
                 ?: sessions.firstOrNull { it.assistant }
             val demoAssistantItems = initialAssistant?.key?.let { key ->
@@ -419,25 +447,48 @@ internal class SpatialConnectionCoordinator(
             }
             synchronized(runtime.hubStorageLock) {
                 if (runtime.lifecycleGen != demoGen || runtime.activeDemoHub !== demo) return@launch
+                val survivingKeys = sessions.mapTo(HashSet()) { it.key }
+                val pendingDemoDrafts = runtime.pendingRelocalizedDemoDrafts
+                val restoredDemoPreset = runtime.pendingRelocalizedDemoPreset
+                val preserveRelocalizedState = demoSessionGens.size > 1
+                runtime.pendingRelocalizedDemoDrafts = emptyMap()
+                runtime.pendingRelocalizedDemoPreset = null
                 state.update { current ->
+                    val restoredDrafts = if (preserveRelocalizedState) {
+                        (pendingDemoDrafts + current.drafts.filterValues { it.isNotEmpty() })
+                            .filterKeys { it in survivingKeys }
+                    } else {
+                        emptyMap()
+                    }
                     SpatialUiState(
                         workspaceMode = WorkspaceMode.Demo,
+                        demoSessionGens = demoSessionGens,
                         primaryDestination = current.primaryDestination,
                         selectedLanguageTag = current.selectedLanguageTag,
                         spatialAppearance = current.spatialAppearance,
                         sidebarCollapsed = savedDemoWorkspace?.sidebarCollapsed ?: current.sidebarCollapsed,
                         overviewWindowOpen = current.overviewWindowOpen,
+                        overviewExcludedByFocus = runtime.overviewExcludedByFocus,
+                        overviewFocusEpoch = runtime.overviewFocusEpoch,
+                        detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
+                        remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
                         savedWorkspace = savedDemoWorkspace,
+                        activeDeskPreset = restoredDemoPreset,
                         machines = machines,
                         sessions = sessions,
                         mainAssistantSessionId = mainId,
                         selectedAssistantSessionKey = initialAssistant?.key,
                         selectedAgentSessionKey = initialAgent?.key,
+                        drafts = restoredDrafts,
                         pendingInteractions = interactions,
                         remoteScreenTargets = initialScreen?.let { mapOf(it.machineId to it) }.orEmpty(),
                         remoteScreenCredentials = RemoteScreenTargets.demoCredentials,
-                        activeRemoteScreenMachineId = initialScreen?.machineId,
+                        activeRemoteScreenMachineId = runtime.restoreActiveRemoteScreenAfterRelocalizationLocked(
+                            onlineIds = machines.asSequence().filter { it.online }.map { it.id }.toHashSet(),
+                        ),
+                        remoteScreenRouteEpoch = runtime.remoteScreenRouteEpoch,
                         swarmBoard = SpatialSwarmBoardState(hubGeneration = demoGen),
+                        serverSettings = SpatialServerSettingsState(hubGeneration = demoGen),
                         hubParity = HubParitySnapshot(
                             inboxItems = demoInbox,
                             todos = demoTodos,
@@ -445,7 +496,9 @@ internal class SpatialConnectionCoordinator(
                             extensions = SpatialParityCodecs.demoExtensions(localizedContext),
                             subscriptions = SpatialParityCodecs.demoSubscriptions(),
                             machineLoads = demoLoads,
+                            machineMetrics = demoMachineMetrics,
                         ),
+                        machineTelemetry = SpatialMachineTelemetryState(hubGeneration = demoGen),
                         knowledge = SpatialKnowledgeState(
                             selectedKind = KnowledgeKind.Projects,
                             entries = SpatialKnowledgeFilesModel.demoEntries(KnowledgeKind.Projects),
@@ -512,16 +565,22 @@ internal class SpatialConnectionCoordinator(
                     spatialAppearance = it.spatialAppearance,
                     sidebarCollapsed = it.sidebarCollapsed,
                     overviewWindowOpen = it.overviewWindowOpen,
+                    overviewExcludedByFocus = runtime.overviewExcludedByFocus,
+                    overviewFocusEpoch = runtime.overviewFocusEpoch,
+                    detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
+                    remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
                     savedWorkspace = null,
                     workspaceMode = WorkspaceMode.Unpaired,
                     swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
+                    machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
+                    serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
                 )
             }
             resources
         }
-        onCancelVoiceListening()
-        previousResources.first?.close()
-        previousResources.second?.close()
+        onFinalizeCancelVoice(previousResources.voiceCutoffToken)
+        previousResources.demoHub?.close()
+        previousResources.liveConnection?.close()
         probeLocalMacHub()
     }
 
@@ -693,9 +752,9 @@ internal class SpatialConnectionCoordinator(
                 landOnAssistant = isAutoPair,
             )
         } ?: return
-        onCancelVoiceListening()
-        activation.previousResources.first?.close()
-        activation.previousResources.second?.close()
+        onFinalizeCancelVoice(activation.previousResources.voiceCutoffToken)
+        activation.previousResources.demoHub?.close()
+        activation.previousResources.liveConnection?.close()
         if (runtime.isCurrentLiveConnection(activation.generation, activation.connection)) {
             activation.connection.reconnect()
         }
@@ -759,16 +818,22 @@ internal class SpatialConnectionCoordinator(
                     spatialAppearance = it.spatialAppearance,
                     sidebarCollapsed = it.sidebarCollapsed,
                     overviewWindowOpen = it.overviewWindowOpen,
+                    overviewExcludedByFocus = runtime.overviewExcludedByFocus,
+                    overviewFocusEpoch = runtime.overviewFocusEpoch,
+                    detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
+                    remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
                     savedWorkspace = null,
                     workspaceMode = WorkspaceMode.Unpaired,
                     swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
+                    machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
+                    serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
                 )
             }
             resources
         }
-        onCancelVoiceListening()
-        previousResources.first?.close()
-        previousResources.second?.close()
+        onFinalizeCancelVoice(previousResources.voiceCutoffToken)
+        previousResources.demoHub?.close()
+        previousResources.liveConnection?.close()
         previousHubId?.let { sshTunnel.ways.close(it) }
         probeLocalMacHub()
     }
@@ -876,6 +941,7 @@ internal class SpatialConnectionCoordinator(
         runtime.activeHubUrl = activeAddress
         runtime.activeCandidates = allowedUrls.drop(1)
         runtime.activeToken = token
+        runtime.activeDeviceId = deviceId
         runtime.activeFingerprint = fingerprint
         runtime.activeSystemOrigins = systemOrigins
 
@@ -890,11 +956,18 @@ internal class SpatialConnectionCoordinator(
                 spatialAppearance = current.spatialAppearance,
                 sidebarCollapsed = savedHubWorkspace?.sidebarCollapsed ?: current.sidebarCollapsed,
                 overviewWindowOpen = current.overviewWindowOpen,
+                overviewExcludedByFocus = runtime.overviewExcludedByFocus,
+                overviewFocusEpoch = runtime.overviewFocusEpoch,
+                detachedFocusEpoch = sessionStreamCoordinator.detachedFocusEpochLocked(),
                 savedWorkspace = savedHubWorkspace,
+                activeDeskPreset = null,
                 hubWebAccess = initialWebAccess,
                 localHubProbe = current.localHubProbe.copy(probing = false),
-                remoteScreenCredentials = RemoteScreenTargets.credentialsFor(activeAddress, token, fingerprint, systemOrigins),
+                remoteScreenCredentials = RemoteScreenTargets.credentialsFor(initialWebAccess, activeAddress, token, fingerprint, systemOrigins),
+                remoteScreenFocusEpoch = runtime.remoteScreenFocusEpoch,
                 swarmBoard = SpatialSwarmBoardState(hubGeneration = hubGen),
+                machineTelemetry = SpatialMachineTelemetryState(hubGeneration = hubGen),
+                serverSettings = SpatialServerSettingsState(hubGeneration = hubGen),
             )
         }
 
@@ -911,6 +984,10 @@ internal class SpatialConnectionCoordinator(
                 var reviewsToRefresh = emptyList<SessionKey>()
                 synchronized(runtime.hubStorageLock) {
                     if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return@collect
+                    val revoked = connState == ConnectionState.Revoked
+                    if (revoked) {
+                        serverSettingsCoordinator.clearLocked()
+                    }
                     val refreshedWeb = runtime.resolveHubWebAccessLocked()
                     state.update { current ->
                         val mode = current.workspaceMode as? WorkspaceMode.Live ?: return@update current
@@ -920,10 +997,24 @@ internal class SpatialConnectionCoordinator(
                                 .filter { (_, st) -> st.status?.running == true || st.error != null || st.pickerOpen }
                                 .map { it.key }
                         }
+                        val updatedCreds = RemoteScreenTargets.credentialsFor(refreshedWeb, liveUrl, token, fingerprint, systemOrigins)
+                        val updatedTargets = RemoteScreenTargets.rehydrateForRoute(
+                            targets = current.remoteScreenTargets,
+                            credentials = updatedCreds,
+                        )
+                        runtime.invalidateRemoteScreenPhasesForRouteChangeLocked(
+                            previousTargets = current.remoteScreenTargets,
+                            updatedTargets = updatedTargets,
+                            previousCredentials = current.remoteScreenCredentials,
+                            updatedCredentials = updatedCreds,
+                        )
                         current.copy(
                             workspaceMode = mode.copy(hubAddress = liveUrl, connectionState = connState),
                             hubWebAccess = refreshedWeb,
-                            remoteScreenCredentials = RemoteScreenTargets.credentialsFor(liveUrl, token, fingerprint, systemOrigins),
+                            remoteScreenCredentials = updatedCreds,
+                            remoteScreenTargets = updatedTargets,
+                            remoteScreenRouteEpoch = runtime.remoteScreenRouteEpoch,
+                            serverSettings = if (revoked) SpatialServerSettingsState(hubGeneration = hubGen) else current.serverSettings,
                         )
                     }
                 }
@@ -966,18 +1057,34 @@ internal class SpatialConnectionCoordinator(
         routeStateJob?.cancel()
         routeStateJob = childScope.launch {
             connection.route.collect { route ->
-                val url = route?.endpoint?.url ?: return@collect
+                val url = route?.endpoint?.url
                 synchronized(runtime.hubStorageLock) {
                     if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return@collect
-                    agentModesCoordinator.onHubRouteChangedLocked(hubGen, url)
-                    val refreshedWeb = runtime.resolveHubWebAccessLocked()
-                    state.update { current ->
-                        val mode = current.workspaceMode as? WorkspaceMode.Live ?: return@update current
-                        current.copy(
-                            workspaceMode = mode.copy(hubAddress = url),
-                            hubWebAccess = refreshedWeb,
-                            remoteScreenCredentials = RemoteScreenTargets.credentialsFor(url, token, fingerprint, systemOrigins),
-                        )
+                    serverSettingsCoordinator.onHubRouteChangedLocked(hubGen)
+                    if (url != null) {
+                        agentModesCoordinator.onHubRouteChangedLocked(hubGen, url)
+                        val refreshedWeb = runtime.resolveHubWebAccessLocked()
+                        val updatedCredentials = RemoteScreenTargets.credentialsFor(refreshedWeb, url, token, fingerprint, systemOrigins)
+                        state.update { current ->
+                            val mode = current.workspaceMode as? WorkspaceMode.Live ?: return@update current
+                            val updatedTargets = RemoteScreenTargets.rehydrateForRoute(
+                                targets = current.remoteScreenTargets,
+                                credentials = updatedCredentials,
+                            )
+                            runtime.invalidateRemoteScreenPhasesForRouteChangeLocked(
+                                previousTargets = current.remoteScreenTargets,
+                                updatedTargets = updatedTargets,
+                                previousCredentials = current.remoteScreenCredentials,
+                                updatedCredentials = updatedCredentials,
+                            )
+                            current.copy(
+                                workspaceMode = mode.copy(hubAddress = url),
+                                hubWebAccess = refreshedWeb,
+                                remoteScreenCredentials = updatedCredentials,
+                                remoteScreenTargets = updatedTargets,
+                                remoteScreenRouteEpoch = runtime.remoteScreenRouteEpoch,
+                            )
+                        }
                     }
                 }
             }
@@ -1018,10 +1125,14 @@ internal class SpatialConnectionCoordinator(
         state.update { current ->
             val selected = current.selectedAssistantSessionKey ?: initialAssistant?.key
             newlySelectedAssistant = selected.takeIf { current.selectedAssistantSessionKey == null }
-            val refreshed = current.copy(
-                machines = machines ?: current.machines,
-                sessions = mergedSessions ?: current.sessions,
-                mainAssistantSessionId = mainAssistantId?.takeIf(String::isNotBlank) ?: current.mainAssistantSessionId,
+            val withMachines = if (machines != null) {
+                runtime.reconcileMachinesForRemoteScreenLocked(current, machines)
+            } else {
+                current
+            }
+            val refreshed = withMachines.copy(
+                sessions = mergedSessions ?: withMachines.sessions,
+                mainAssistantSessionId = mainAssistantId?.takeIf(String::isNotBlank) ?: withMachines.mainAssistantSessionId,
                 selectedAssistantSessionKey = selected,
             )
             val updated = if (interactions == null) refreshed else refreshed.withPendingInteractions(interactions)
@@ -1068,10 +1179,17 @@ internal class SpatialConnectionCoordinator(
         inboxTransport: HttpInboxAssistantTransport,
         driftRetryAttempt: Int = 0,
     ): Boolean {
-        val (fetchSnapshotSeq, startEventSeq, startInteractionsSeq) = synchronized(runtime.hubStorageLock) {
+        val fetchSnapshotSeq: Long
+        val startMachinesSeq: Long
+        val startEventSeq: Long
+        val startInteractionsSeq: Long
+        synchronized(runtime.hubStorageLock) {
             if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return false
             snapshotSeq += 1L
-            Triple(snapshotSeq, runtime.sessionsEventSeq, runtime.interactionsEventSeq)
+            fetchSnapshotSeq = snapshotSeq
+            startMachinesSeq = runtime.machinesEventSeq
+            startEventSeq = runtime.sessionsEventSeq
+            startInteractionsSeq = runtime.interactionsEventSeq
         }
         // Parallel snapshot hydration cuts reconnect latency up to 4x vs sequential fetches.
         val (machines, sessions, interactions, assistantInfo) = coroutineScope {
@@ -1105,8 +1223,10 @@ internal class SpatialConnectionCoordinator(
                 replayed
             }
             sessionsReconciled = authoritativeSessions != null
+            // Skip older HTTP machines list if a newer live MachinesEvent already arrived while the fetch was in flight.
+            val authoritativeMachines = if (runtime.machinesEventSeq == startMachinesSeq) machines else null
             reconcileLiveSnapshotLocked(
-                machines = machines,
+                machines = authoritativeMachines,
                 sessions = authoritativeSessions,
                 interactions = authoritativeInteractions,
                 mainAssistantId = mainAssistantId,
@@ -1199,13 +1319,20 @@ internal class SpatialConnectionCoordinator(
     }
 
     /** Caller MUST hold `runtime.hubStorageLock`. */
-    fun teardownActiveHubLocked(cancelPairing: Boolean = true): Pair<DemoHub?, OkHttpHubConnection?> {
+    fun teardownActiveHubLocked(
+        cancelPairing: Boolean = true,
+        preserveFocusEpochs: Boolean = false,
+    ): TeardownResources {
         pendingExternalPairing = null
         runtime.lifecycleGen += 1
+        runtime.activeDemoSessionGens = emptySet()
+        runtime.pendingRelocalizedDemoDrafts = emptyMap()
+        runtime.pendingRelocalizedDemoPreset = null
+        val voiceCutoffToken = onPrepareCancelVoiceLocked()
         if (cancelPairing) pairing.cancel()
         localProbeJob?.cancel()
         localProbeJob = null
-        sessionStreamCoordinator.clearForTeardownLocked()
+        sessionStreamCoordinator.clearForTeardownLocked(preserveFocusEpoch = preserveFocusEpochs)
         parityCoordinator.clearLocked()
         noticeCollectorJob?.cancel()
         connectionStateJob?.cancel()
@@ -1226,10 +1353,11 @@ internal class SpatialConnectionCoordinator(
         featureStateJob = null
         // Clear decoded chat images so prior hub media never persists in RAM across disconnect/switch/demo exit.
         SpatialImageCache.clear()
-        // Drop photos held or in-flight from the replaced workspace.
+        // Drop photos held, in-flight, or deferred from the replaced workspace.
         (state.value.pendingPhotos.values.flatten() + state.value.sendingPhotos.values.flatten())
             .forEach(photoCoordinator::deleteLocalPhoto)
-        val previousResources = runtime.clearHandlesForTeardownLocked()
+        messageSendCoordinator.clearDeferredRestoresLocked()
+        val previousResources = runtime.clearHandlesForTeardownLocked(preserveFocusEpochs = preserveFocusEpochs)
         approvalCoordinator.clearForTeardownLocked()
         knowledgeAndFilesCoordinator.clearLocked()
         savedPromptsCoordinator.clearLocked()
@@ -1238,20 +1366,30 @@ internal class SpatialConnectionCoordinator(
         agentModesCoordinator.clearLocked()
         terminalPanesCoordinator.clearLocked()
         swarmBoardCoordinator.clearLocked()
+        machineMetricsCoordinator.clearLocked()
+        serverSettingsCoordinator.clearLocked()
         state.update {
             it.copy(
+                demoSessionGens = emptySet(),
                 machines = emptyList(),
                 sessions = emptyList(),
                 mainAssistantSessionId = null,
                 selectedAssistantSessionKey = null,
                 selectedAgentSessionKey = null,
                 selectedMachineFilterId = null,
+                drafts = emptyMap(),
+                activeDictationOwner = null,
                 itemsBySession = emptyMap(),
                 itemsLoadBySession = emptyMap(),
                 pendingInteractions = emptyList(),
                 terminalSnapshots = emptyMap(),
                 subwindowMode = SubwindowMode.None,
                 poppedAgentWindowKey = null,
+                savedWorkspace = null,
+                hubParity = HubParitySnapshot(),
+                remoteScreenTargets = emptyMap(),
+                remoteScreenCredentials = null,
+                activeRemoteScreenMachineId = null,
                 approvalReceipt = null,
                 hubFeatures = emptySet(),
                 sessionReviews = emptyMap(),
@@ -1263,6 +1401,9 @@ internal class SpatialConnectionCoordinator(
                 agentModes = SpatialAgentModesState(),
                 terminalPanes = SpatialTerminalPanesState(),
                 swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
+                machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
+                activeDeskPreset = null,
+                serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
                 inboxThreads = emptyMap(),
                 inboxDoneHistory = emptyList(),
                 inboxDoneHistoryLoading = false,
@@ -1277,7 +1418,11 @@ internal class SpatialConnectionCoordinator(
             sessionStreamCoordinator.clearTrackedSessionsLocked()
             messageSendCoordinator.clearRetryOpIdsLocked()
         }
-        return previousResources
+        return TeardownResources(
+            demoHub = previousResources.first,
+            liveConnection = previousResources.second,
+            voiceCutoffToken = voiceCutoffToken,
+        )
     }
 
     private fun persistPairedHub(
@@ -1322,9 +1467,9 @@ internal class SpatialConnectionCoordinator(
                 systemOrigins = stored.systemOrigins,
             ) ?: return false
         }
-        onCancelVoiceListening()
-        activation.previousResources.first?.close()
-        activation.previousResources.second?.close()
+        onFinalizeCancelVoice(activation.previousResources.voiceCutoffToken)
+        activation.previousResources.demoHub?.close()
+        activation.previousResources.liveConnection?.close()
         if (runtime.isCurrentLiveConnection(activation.generation, activation.connection)) {
             activation.connection.reconnect()
         }

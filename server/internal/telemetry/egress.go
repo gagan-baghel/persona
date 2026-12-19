@@ -30,8 +30,9 @@ func NewEgress(names ...string) *Egress {
 
 var (
 	// a route template as a program's mux has it, its method first or not (HTTP: what an extension relays, extmgr's
-	// httpRoute): segments of lowercase words, versions and {params}, never an id (no digits but a version's), or "/"
-	routeShape = lazyre.New(`^(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|HTTP) )?(?:(?:/(?:[a-z][a-z._-]*|v[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*(?:\.\.\.)?\}))+/?|/)$`)
+	// httpRoute): segments of lowercase words, versions and {params} (":id" as the web app writes one), never an id (no
+	// digits but a version's), or "/"
+	routeShape = lazyre.New(`^(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|HTTP) )?(?:(?:/(?:[a-z][a-z._-]*|v[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*(?:\.\.\.)?\}|:id))+/?|/)$`)
 	token      = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 	instanceID = lazyre.New(`^[0-9a-f]{16,32}$`)
 	// a URL as scrubbing leaves it (scheme://<host>/path): the whole of it goes
@@ -60,29 +61,46 @@ func (e *Egress) SpanName(name string) string {
 	return Unlisted
 }
 
+// webSpanName is the name one of the web app's spans (web.go) leaves with: a page's type, an operation's name, a
+// request's method and route template, long_frame; Unlisted otherwise.
+func (e *Egress) webSpanName(name string) string {
+	if name == webLongFrame || e.route(name) && strings.Contains(name, " ") ||
+		e != nil && (webFits(kindPage, name) || webFits(kindOp, name)) && e.scrub.Text(name) == name {
+		return name
+	}
+	return Unlisted
+}
+
 // route says whether v is a route template or a short word naming one (what a push or a bus frame went by), and
 // names no machine.
 func (e *Egress) route(v string) bool {
 	return e != nil && (routeShape.MatchString(v) || token.MatchString(v)) && e.scrub.Text(v) == v
 }
 
-// String says whether the attribute key = v may leave: key is on the allowlist and v fits its kind.
+// String says whether the attribute key = v may leave: key is on the allowlist, v fits its kind, and a value that is
+// not one of a closed set or an id names no machine.
 func (e *Egress) String(name, v string) bool {
 	k, ok := keys[name]
-	if !ok || e == nil {
+	if !ok || e == nil || !k.fits(v) {
 		return false
 	}
+	return k.kind == kindEnum || k.kind == kindID || e.scrub.Text(v) == v
+}
+
+// fits says whether v has the shape of k's kind: one of its closed set, a route template, a short word, an id, or one
+// of the web app's names (web.go).
+func (k key) fits(v string) bool {
 	switch k.kind {
 	case kindEnum:
 		return slices.Contains(k.values, v)
 	case kindRoute:
-		return e.route(v)
+		return routeShape.MatchString(v) || token.MatchString(v)
 	case kindToken:
-		return token.MatchString(v) && e.scrub.Text(v) == v
+		return token.MatchString(v)
 	case kindID:
 		return instanceID.MatchString(v)
 	}
-	return false
+	return webFits(k.kind, v)
 }
 
 // Int says whether an integer attribute key may leave.

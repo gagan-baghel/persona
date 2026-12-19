@@ -363,10 +363,8 @@ func managedSettingsEnv(l proto.ManagedLauncher) map[string]string {
 	return unpinnedOutput(pinnedEnv(providerEnv(l, "", "", false)))
 }
 
-var (
-	agentExecutableMu    sync.Mutex
-	agentExecutableCache = map[string]string{}
-)
+// agentExecutables: where the login shell found each CLI, and did not (#35407); shellAgentPathFunc: a test hook.
+var agentExecutables, shellAgentPathFunc = launchhook.NewExecutableBook(launcherListTTL, launcherRetry, 15*time.Second), shellAgentPath
 
 // agentSystemDirs are the system-wide install directories agentExecutable and commonNodePaths look in (Homebrew,
 // /usr/local). A test that must not find the machine's own install points them elsewhere, as it does PATH and HOME.
@@ -428,27 +426,11 @@ func agentExecutable(bin string) (string, error) {
 	if p := agentExecutableOnDisk(bin); p != "" {
 		return p, nil
 	}
-	agentExecutableMu.Lock()
-	cached := agentExecutableCache[bin]
-	agentExecutableMu.Unlock()
-	if cached != "" {
-		if st, err := os.Stat(cached); err == nil && !st.IsDir() && (st.Mode().Perm()&0111 != 0 || runtime.GOOS == "windows") {
-			return cached, nil
-		}
-		agentExecutableMu.Lock()
-		delete(agentExecutableCache, bin)
-		agentExecutableMu.Unlock()
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if path := shellAgentPath(ctx, bin); path != "" {
-		if st, err := os.Stat(path); err == nil && !st.IsDir() && (st.Mode().Perm()&0111 != 0 || runtime.GOOS == "windows") {
-			agentExecutableMu.Lock()
-			agentExecutableCache[bin] = path
-			agentExecutableMu.Unlock()
-			return path, nil
-		}
+	launcherCache.Lock() // a list read again (a refresh) or an extra PATH change looks in the login shell again
+	listed := launchhook.ListedAs(launcherCache.generation, launcherCache.invalidated)
+	launcherCache.Unlock()
+	if path := agentExecutables.Find(bin, listed, time.Now(), shellAgentPathFunc); path != "" {
+		return path, nil
 	}
 
 	if bin == "codex" {
@@ -460,26 +442,17 @@ func agentExecutable(bin string) (string, error) {
 	return "", fmt.Errorf("%s not found in PATH or the usual install locations (node service environment; add its bin directory to PATH and restart the node, or symlink into ~/.local/bin)", bin)
 }
 
-func shellAgentPath(ctx context.Context, bin string) string {
-	const begin, end = "\x01persona-agent-path-begin\x01", "\x01persona-agent-path-end\x01"
-	script := `if __persona_agent_path=$(builtin command -v ` + shellQuote(bin) + `); then
-  builtin printf '\001persona-agent-path-begin\001%s\001persona-agent-path-end\001' "$__persona_agent_path"
-fi`
+// shellAgentPath is where the login shell finds bin, settled when it ran the lookup to the end ("" then: no bin).
+func shellAgentPath(ctx context.Context, bin string) (string, bool) {
+	quoted := shellQuote(bin)
 	if runtime.GOOS == "windows" {
-		script = "$personaAgentPath = " + localCommandPath(bin) + "; [Console]::Out.Write(" +
-			powerShellQuote(begin) + " + $personaAgentPath + " + powerShellQuote(end) + ")"
+		quoted = powerShellQuote(bin)
 	}
-	out, err := launcherShellOutput(ctx, script)
+	out, err := launcherShellOutput(ctx, launchhook.AgentPathScript(runtime.GOOS == "windows", quoted))
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return ""
+		return "", false // exited early or timed out: nothing is known
 	}
-	// An rc child can hold stdout open even when the lookup never ran. Require its completed result.
-	_, body, began := strings.Cut(string(out), begin)
-	path, _, ended := strings.Cut(body, end)
-	if !began || !ended || strings.ContainsAny(path, "\r\n") || !filepath.IsAbs(path) {
-		return ""
-	}
-	return path
+	return launchhook.ParseAgentPath(string(out))
 }
 
 func claudeExecutable() (string, error) { return agentExecutable("claude") }

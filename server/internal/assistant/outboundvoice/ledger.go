@@ -51,6 +51,7 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 		Identity       string `json:"identity"`
 		SenderIdentity string `json:"sender_identity"`
 		ChatScope      string `json:"chat_scope"`
+		TargetKind     string `json:"target_kind"`
 	}
 	if len(row.Target) > 0 {
 		_ = json.Unmarshal(row.Target, &target)
@@ -58,9 +59,11 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 	id := strings.ToLower(strings.TrimSpace(target.Identity))
 	senderID := strings.ToLower(strings.TrimSpace(target.SenderIdentity))
 	scope := strings.ToLower(strings.TrimSpace(target.ChatScope))
+	kind := strings.ToLower(strings.TrimSpace(target.TargetKind))
 	if id == string(connectorwire.OutboundIdentityBot) ||
 		senderID == string(connectorwire.OutboundIdentityBot) ||
-		scope == string(connectorwire.OutboundChatScopeBotDM) {
+		scope == string(connectorwire.OutboundChatScopeBotDM) ||
+		kind == string(connectorwire.TargetKindBotP2P) {
 		return true
 	}
 	var through struct {

@@ -104,7 +104,7 @@ func renderSection(
 	}
 	switch section {
 	case "meta":
-		return FitKBGet(prefix+renderKBGetMeta(e, kind, d, reviewText, priority...), d.Path)
+		return FitKBGet(prefix+renderKBGetMeta(e, kind, d, reviewText, restricted, priority...), d.Path)
 	case "summary":
 		return FitKBGet(prefix+renderKBGetSummary(e, kind, d, limit, offset, minutesActions, recapActions), d.Path)
 	case "log":
@@ -114,10 +114,24 @@ func renderSection(
 	case "messages":
 		return FitKBGet(prefix+renderKBGetMessages(kind, d, limit, offset, loc), d.Path)
 	case "compact":
-		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, reviewText, minutesActions, recapActions, priority...), d.Path)
+		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, reviewText, minutesActions, recapActions, restricted, priority...), d.Path)
 	default:
 		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, priority...), d.Path)
 	}
+}
+
+func projectTreeTextFor(e *kb.Engine, kind, id string, restricted bool) string {
+	if kind != kb.KindProject {
+		return ""
+	}
+	t, ok := e.ProjectTreeOf(id)
+	if !ok {
+		return ""
+	}
+	if restricted {
+		t = kb.FilterProjectTree(t, hideForGrant(e, nil))
+	}
+	return ProjectTreeText(t)
 }
 
 func formatMetaJSON(kind string, d *kb.Detail, priority ...[]string) (meta []byte, folded string) {
@@ -248,11 +262,7 @@ func renderKBGetFullRaw(
 		review = ""
 	}
 	fmt.Fprintf(&b, "Path: %s\n\nmeta.json:\n%s%s\n", d.Path, meta, folded)
-	if kind == kb.KindProject {
-		if t, ok := e.ProjectTreeOf(d.ID); ok {
-			b.WriteString(ProjectTreeText(t))
-		}
-	}
+	b.WriteString(projectTreeTextFor(e, kind, d.ID, restricted))
 	if d.Summary != "" {
 		fmt.Fprintf(&b, "\nsummary.md:\n%s\n", d.Summary)
 	}
@@ -313,15 +323,11 @@ func renderKBGetFullRaw(
 	return b.String()
 }
 
-func renderKBGetMeta(e *kb.Engine, kind string, d *kb.Detail, reviewText string, priority ...[]string) string {
+func renderKBGetMeta(e *kb.Engine, kind string, d *kb.Detail, reviewText string, restricted bool, priority ...[]string) string {
 	meta, folded := formatMetaJSON(kind, d, priority...)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Path: %s\n\nmeta.json:\n%s%s\n", d.Path, meta, folded)
-	if kind == kb.KindProject {
-		if t, ok := e.ProjectTreeOf(d.ID); ok {
-			b.WriteString(ProjectTreeText(t))
-		}
-	}
+	b.WriteString(projectTreeTextFor(e, kind, d.ID, restricted))
 	if reviewText != "" {
 		fmt.Fprintf(&b, "\n%s\n", reviewText)
 	}
@@ -541,6 +547,7 @@ func renderKBGetCompact(
 	reviewText string,
 	minutesActions func(id string, m *kb.Minutes) string,
 	recapActions func(id string, rc *kb.DayRecap) string,
+	restricted bool,
 	priority ...[]string,
 ) string {
 	meta, foldNotes := compactMetaJSON(d.Meta, d.Links, priority...)
@@ -550,11 +557,7 @@ func renderKBGetCompact(
 		b.WriteString(foldNotes)
 	}
 	b.WriteByte('\n')
-	if kind == kb.KindProject {
-		if t, ok := e.ProjectTreeOf(d.ID); ok {
-			b.WriteString(ProjectTreeText(t))
-		}
-	}
+	b.WriteString(projectTreeTextFor(e, kind, d.ID, restricted))
 	if reviewText != "" {
 		fmt.Fprintf(&b, "\n%s\n", reviewText)
 	}

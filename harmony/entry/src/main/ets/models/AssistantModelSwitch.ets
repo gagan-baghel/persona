@@ -18,14 +18,17 @@ import type {
   AssistantLauncherOption,
   AssistantModelOption,
   AssistantPickState,
-  AssistantSessionSnapshot
+  AssistantSessionSnapshot,
+  SegmentCarryMode
 } from '../core/AssistantModelSwitchLogic';
 import {
   ASSISTANT_MODEL_PICK_PIN_FEATURE,
   ASSISTANT_SEGMENTS_FEATURE,
   buildModelPickBody,
   buildModelPickPinBody,
+  buildNewSegmentRequest,
   buildStrictSwitchRequest,
+  classifyNewSegmentHttpFailure,
   defaultRuleForConversation,
   effectiveAssistantSetup,
   isExplicitSwitchHandoffRequired,
@@ -34,6 +37,7 @@ import {
   isSuccessSwitchPhase,
   isTerminalSwitchPhase,
   isUncertainSwitchPhase,
+  isValidSegmentCarry,
   launcherEngine,
   launcherSupervisionPolicy,
   mapModelPickError,
@@ -210,6 +214,21 @@ export class AssistantModelSwitchController {
   @Trace switchUncertain: boolean = false;
   @Trace missingSavedLauncher: string = '';
 
+  @Trace newSegmentBusy: boolean = false;
+  @Trace newSegmentCarry: string = '';
+  @Trace newSegmentOpId: string = '';
+  @Trace newSegmentPinnedEpoch: number = 0;
+  @Trace newSegmentError: string = '';
+  @Trace newSegmentDoneRevision: number = 0;
+  @Trace newSegmentEpochInvalidated: boolean = false;
+  private newSegmentOpSeq: number = 0;
+  private newSegmentRefreshSeq: number = 0;
+  private pendingNewSegmentOpId: string = '';
+  private pendingNewSegmentRow: ResourceRow | undefined = undefined;
+  private pendingNewSegmentGen: number = 0;
+  private pendingNewSegmentScope: string = '';
+  private pendingNewSegmentOpSeq: number = 0;
+
   @Trace confirmSwitchOpen: boolean = false;
   @Trace pendingSwitchTargetLauncher: string = '';
   @Trace pendingSwitchTargetLabel: string = '';
@@ -248,6 +267,9 @@ export class AssistantModelSwitchController {
     this.clearPoll();
     this.loading = false;
     this.saving = false;
+    this.newSegmentBusy = false;
+    this.pendingNewSegmentOpId = '';
+    this.pendingNewSegmentRow = undefined;
     this.modelsLoading = false;
     this.confirmSwitchOpen = false;
   }
@@ -309,6 +331,218 @@ export class AssistantModelSwitchController {
     this.frozenSwitchPayload = undefined;
     this.frozenSwitchOpId = '';
     this.uncertainOperationId = '';
+    this.resetNewSegmentState();
+  }
+
+  resetNewSegmentState(): void {
+    this.newSegmentOpSeq++;
+    this.newSegmentRefreshSeq++;
+    this.newSegmentBusy = false;
+    this.newSegmentCarry = '';
+    this.newSegmentOpId = '';
+    this.newSegmentPinnedEpoch = 0;
+    this.newSegmentError = '';
+    this.newSegmentEpochInvalidated = false;
+    this.pendingNewSegmentOpId = '';
+    this.pendingNewSegmentRow = undefined;
+    this.pendingNewSegmentGen = 0;
+    this.pendingNewSegmentScope = '';
+    this.pendingNewSegmentOpSeq = 0;
+  }
+
+  private clearNewSegmentRetryAttempt(): void {
+    this.newSegmentCarry = '';
+    this.newSegmentOpId = '';
+    this.newSegmentPinnedEpoch = 0;
+    this.pendingNewSegmentOpId = '';
+    this.pendingNewSegmentRow = undefined;
+    this.pendingNewSegmentGen = 0;
+    this.pendingNewSegmentScope = '';
+    this.pendingNewSegmentOpSeq = 0;
+  }
+
+  private settleNewSegmentSuccess(nextEpoch: number): void {
+    const pinned = this.newSegmentPinnedEpoch;
+    if (nextEpoch >= 1) this.segmentEpoch = Math.floor(nextEpoch);
+    else if (pinned >= 1) this.segmentEpoch = Math.max(this.segmentEpoch, pinned + 1);
+    else if (this.segmentEpoch >= 1) this.segmentEpoch = this.segmentEpoch + 1;
+    this.switchPending = false;
+    this.switchUncertain = false;
+    this.uncertainOperationId = '';
+    this.frozenSwitchPayload = undefined;
+    this.frozenSwitchOpId = '';
+    this.resetNewSegmentState();
+    this.notice = 'assistant_new_segment_done';
+    this.newSegmentDoneRevision++;
+  }
+
+  private async syncAfterNewSegmentSuccess(
+    client: ClientModel,
+    row: ResourceRow,
+    seq: number,
+    gen: number,
+    scope: string
+  ): Promise<void> {
+    try {
+      await client.refresh();
+      if (this.current(seq) && client.owns(gen, scope) && this.sameConversation(client, row)) {
+        await client.loadChat(row);
+      }
+    } catch (_) {
+      // Refresh/reload errors must never convert a committed segment rotation into a failed mutation.
+    }
+  }
+
+  async startNewSegment(
+    client: ClientModel,
+    row: ResourceRow,
+    carry: SegmentCarryMode,
+    blocked: boolean = false
+  ): Promise<boolean> {
+    if (!isValidSegmentCarry(carry)) {
+      if (!this.newSegmentBusy) this.newSegmentError = 'assistant_new_segment_unavailable';
+      return false;
+    }
+    if ((this.switchUncertain || !!this.uncertainOperationId) &&
+      (!this.newSegmentOpId || this.uncertainOperationId !== this.newSegmentOpId)) {
+      if (!this.newSegmentBusy) this.newSegmentError = 'assistant_new_segment_busy';
+      return false;
+    }
+    if (blocked || this.newSegmentBusy || this.switchPending || this.saving || this.newSegmentEpochInvalidated) {
+      if (!this.newSegmentBusy) this.newSegmentError = 'assistant_new_segment_busy';
+      return false;
+    }
+    if (!this.segmentsEnabled || !Number.isSafeInteger(this.segmentEpoch) || this.segmentEpoch < 1) {
+      this.newSegmentError = 'assistant_new_segment_unavailable';
+      return false;
+    }
+    if (this.newSegmentCarry && this.newSegmentCarry !== carry) {
+      this.newSegmentError = 'assistant_new_segment_busy';
+      return false;
+    }
+    const cid = this.conversationId(row);
+    const machineId = (row.machine || client.mainMachineId || '').trim();
+    const seq = this.sequence;
+    const gen = client.connectionGeneration();
+    const scope = client.scope();
+    if (!cid || !machineId || !this.current(seq) || !this.sameConversation(client, row)) {
+      this.newSegmentError = 'assistant_new_segment_unavailable';
+      return false;
+    }
+    const epoch = this.newSegmentPinnedEpoch >= 1 ? this.newSegmentPinnedEpoch : this.segmentEpoch;
+    const opId = this.newSegmentOpId || util.generateRandomUUID();
+    const reqBody = buildNewSegmentRequest({
+      machineId,
+      operationId: opId,
+      expectedEpoch: epoch,
+      carry
+    });
+    if (!reqBody) {
+      this.newSegmentError = 'assistant_new_segment_unavailable';
+      return false;
+    }
+    const myOpSeq = ++this.newSegmentOpSeq;
+    this.newSegmentBusy = true;
+    this.newSegmentError = '';
+    this.newSegmentOpId = opId;
+    this.newSegmentCarry = carry;
+    this.newSegmentPinnedEpoch = epoch;
+    let committedSuccess = false;
+    try {
+      const repo = client.repo();
+      const resp = await repo.call(
+        '/api/v1/assistant/conversations/' + segment(cid) + '/new-segment',
+        'POST',
+        reqBody,
+        opId
+      );
+      if (!this.current(seq) || this.newSegmentOpSeq !== myOpSeq || !client.owns(gen, scope) || !this.sameConversation(client, row)) {
+        return false;
+      }
+      const phase = Wire.text(resp, 'phase', 'preparing');
+      const rawEpoch = resp['epoch'];
+      const nextEpoch = typeof rawEpoch === 'number' && Number.isSafeInteger(rawEpoch) && rawEpoch >= 1 ? rawEpoch : 0;
+      if (nextEpoch >= 1) this.segmentEpoch = Math.floor(nextEpoch);
+      const returnedOpId = Wire.text(resp, 'operation_id', opId) || opId;
+      this.activeSwitchOp = returnedOpId;
+      this.activeSwitchPhase = phase;
+      this.switchUncertain = isUncertainSwitchPhase(phase);
+      if (isSuccessSwitchPhase(phase)) {
+        committedSuccess = true;
+        this.settleNewSegmentSuccess(nextEpoch);
+      } else if (this.switchUncertain) {
+        this.newSegmentOpId = returnedOpId;
+        this.uncertainOperationId = returnedOpId;
+        this.switchPending = false;
+        this.pendingNewSegmentOpId = '';
+        this.pendingNewSegmentRow = undefined;
+        this.newSegmentError = 'assistant_model_switch_uncertain';
+        return false;
+      } else if (isTerminalSwitchPhase(phase)) {
+        this.switchPending = false;
+        this.switchUncertain = false;
+        if (this.uncertainOperationId === opId || this.uncertainOperationId === returnedOpId) {
+          this.uncertainOperationId = '';
+        }
+        const msg = Wire.text(resp, 'error') || 'failed';
+        this.clearNewSegmentRetryAttempt();
+        this.newSegmentError = msg;
+        return false;
+      } else {
+        if (this.uncertainOperationId === opId) this.uncertainOperationId = returnedOpId;
+        this.newSegmentOpId = returnedOpId;
+        this.switchPending = true;
+        this.pendingNewSegmentOpId = returnedOpId;
+        this.pendingNewSegmentRow = row;
+        this.pendingNewSegmentGen = gen;
+        this.pendingNewSegmentScope = scope;
+        this.pendingNewSegmentOpSeq = myOpSeq;
+        this.schedulePoll(repo, cid, machineId, returnedOpId, seq, myOpSeq, gen, scope, row);
+        return true;
+      }
+    } catch (e) {
+      if (!this.current(seq) || this.newSegmentOpSeq !== myOpSeq || !client.owns(gen, scope) || !this.sameConversation(client, row)) {
+        return false;
+      }
+      const errObj = e as Object as Record<string, Object>;
+      const kind = classifyNewSegmentHttpFailure({
+        status: Wire.number(errObj, 'status', 0),
+        resultUnknown: Wire.bool(errObj, 'resultUnknown'),
+        resultPending: Wire.bool(errObj, 'resultPending')
+      });
+      this.pendingNewSegmentOpId = '';
+      this.pendingNewSegmentRow = undefined;
+      this.pendingNewSegmentGen = 0;
+      this.pendingNewSegmentScope = '';
+      this.pendingNewSegmentOpSeq = 0;
+      if (kind === 'definitive' || kind === 'definitive_409') {
+        if (this.uncertainOperationId === opId) {
+          this.uncertainOperationId = '';
+          this.switchUncertain = false;
+        }
+        this.clearNewSegmentRetryAttempt();
+        if (kind === 'definitive_409') {
+          this.newSegmentEpochInvalidated = true;
+          const rSeq = ++this.newSegmentRefreshSeq;
+          void this.loadSegmentsState(client.repo(), cid, machineId, seq, rSeq, myOpSeq);
+        }
+      } else {
+        this.switchUncertain = true;
+        this.uncertainOperationId = opId;
+        this.activeSwitchOp = opId;
+      }
+      this.newSegmentError = mapAssistantSwitchError(errObj);
+      return false;
+    } finally {
+      if (seq === this.sequence && this.newSegmentOpSeq === myOpSeq && !this.pendingNewSegmentOpId) {
+        this.newSegmentBusy = false;
+      }
+    }
+    if (committedSuccess) {
+      await this.syncAfterNewSegmentSuccess(client, row, seq, gen, scope);
+      return true;
+    }
+    return false;
   }
 
   private clearPoll(): void {
@@ -469,24 +703,43 @@ export class AssistantModelSwitchController {
     }
   }
 
-  private async loadSegmentsState(repo: HubRepository, cid: string, machineId: string, seq: number): Promise<void> {
+  private async loadSegmentsState(
+    repo: HubRepository,
+    cid: string,
+    machineId: string,
+    seq: number,
+    refreshSeq: number = -1,
+    opSeq: number = -1
+  ): Promise<void> {
+    const ownedRecovery = (): boolean => refreshSeq < 0 || (refreshSeq === this.newSegmentRefreshSeq && opSeq === this.newSegmentOpSeq);
     try {
       const globalSeg = await repo.call('/api/v1/assistant/segments');
-      if (!this.current(seq)) return;
+      if (!this.current(seq) || !ownedRecovery()) return;
       this.segmentsSupported = true;
       this.segmentsEnabled = Wire.bool(globalSeg, 'enabled');
     } catch (_) {
-      if (!this.current(seq)) return;
+      if (!this.current(seq) || !ownedRecovery()) return;
       this.segmentsSupported = false;
       this.segmentsEnabled = false;
     }
 
     try {
       const chatSeg = await repo.call('/api/v1/assistant/conversations/' + segment(cid) + '/segments?machine_id=' + segment(machineId));
-      if (!this.current(seq)) return;
+      if (!this.current(seq) || !ownedRecovery()) return;
       this.segmentsEnabled = Wire.bool(chatSeg, 'enabled');
-      const epoch = Wire.number(chatSeg, 'epoch', 1);
-      this.segmentEpoch = epoch >= 1 ? Math.floor(epoch) : 1;
+      if (refreshSeq >= 0) {
+        const rawEpoch = chatSeg['epoch'];
+        if (typeof rawEpoch === 'number' && Number.isSafeInteger(rawEpoch) && rawEpoch >= 1) {
+          this.segmentEpoch = rawEpoch;
+          this.newSegmentEpochInvalidated = false;
+        } else {
+          this.newSegmentEpochInvalidated = true;
+          this.newSegmentError = 'assistant_new_segment_unavailable';
+        }
+      } else {
+        const epoch = Wire.number(chatSeg, 'epoch', 1);
+        this.segmentEpoch = epoch >= 1 ? Math.floor(epoch) : 1;
+      }
       this.supervisionRequired = Wire.bool(chatSeg, 'supervision_required');
       const sw = Wire.object(chatSeg, 'switch');
       this.activeSwitchOp = Wire.text(sw, 'operation_id');
@@ -508,6 +761,9 @@ export class AssistantModelSwitchController {
         this.schedulePoll(repo, cid, machineId, this.activeSwitchOp, seq);
       }
     } catch (_) {
+      if (refreshSeq >= 0 && this.current(seq) && ownedRecovery()) {
+        this.newSegmentError = 'assistant_new_segment_unavailable';
+      }
       // Older hub without per-conversation segments endpoint keeps segments optional.
     }
   }
@@ -1077,16 +1333,69 @@ export class AssistantModelSwitchController {
     }
   }
 
-  private schedulePoll(repo: HubRepository, cid: string, machineId: string, opId: string, seq: number): void {
+  private schedulePoll(
+    repo: HubRepository,
+    cid: string,
+    machineId: string,
+    opId: string,
+    seq: number,
+    pollOpSeq: number = 0,
+    pollGen: number = 0,
+    pollScope: string = '',
+    pollRow?: ResourceRow,
+    mismatchCount: number = 0
+  ): void {
     this.clearPoll();
     this.pollTimer = setTimeout(async () => {
       this.pollTimer = -1;
-      if (!this.current(seq)) return;
+      const isSegPoll = pollOpSeq > 0;
+      const ownsPoll = (): boolean => {
+        if (!this.current(seq)) return false;
+        if (!isSegPoll) return true;
+        return this.pendingNewSegmentOpId === opId &&
+          this.newSegmentOpSeq === pollOpSeq &&
+          !!this.owner &&
+          !!pollRow &&
+          this.owner.owns(pollGen, pollScope) &&
+          this.sameConversation(this.owner, pollRow);
+      };
+      const clearPendingSegPoll = (): void => {
+        if (isSegPoll && this.current(seq) && this.pendingNewSegmentOpId === opId && this.newSegmentOpSeq === pollOpSeq) {
+          this.switchPending = false;
+          this.pendingNewSegmentOpId = '';
+          this.pendingNewSegmentRow = undefined;
+          this.pendingNewSegmentGen = 0;
+          this.pendingNewSegmentScope = '';
+          this.pendingNewSegmentOpSeq = 0;
+          this.newSegmentBusy = false;
+        }
+      };
+      if (!ownsPoll()) { clearPendingSegPoll(); return; }
       try {
         const res = await repo.call(
           '/api/v1/assistant/conversations/' + segment(cid) + '/switch/' + segment(opId) + '?machine_id=' + segment(machineId)
         );
-        if (!this.current(seq)) return;
+        if (!ownsPoll()) { clearPendingSegPoll(); return; }
+        const respOpId = Wire.text(res, 'operation_id').trim();
+        if (isSegPoll && (!respOpId || respOpId !== opId)) {
+          if (mismatchCount < 3) {
+            this.schedulePoll(repo, cid, machineId, opId, seq, pollOpSeq, pollGen, pollScope, pollRow, mismatchCount + 1);
+            return;
+          }
+          this.switchUncertain = true;
+          this.switchPending = false;
+          this.uncertainOperationId = opId;
+          this.newSegmentOpId = opId;
+          this.error = 'assistant_model_switch_uncertain';
+          this.pendingNewSegmentOpId = '';
+          this.pendingNewSegmentRow = undefined;
+          this.pendingNewSegmentGen = 0;
+          this.pendingNewSegmentScope = '';
+          this.pendingNewSegmentOpSeq = 0;
+          this.newSegmentBusy = false;
+          this.newSegmentError = 'assistant_model_switch_uncertain';
+          return;
+        }
         const phase = Wire.text(res, 'phase');
         this.activeSwitchPhase = phase;
         this.activeSwitchError = Wire.text(res, 'error');
@@ -1095,20 +1404,68 @@ export class AssistantModelSwitchController {
           this.switchPending = false;
           this.uncertainOperationId = opId;
           this.error = 'assistant_model_switch_uncertain';
+          if (isSegPoll) {
+            this.newSegmentOpId = opId;
+            this.pendingNewSegmentOpId = '';
+            this.pendingNewSegmentRow = undefined;
+            this.pendingNewSegmentGen = 0;
+            this.pendingNewSegmentScope = '';
+            this.pendingNewSegmentOpSeq = 0;
+            this.newSegmentBusy = false;
+            this.newSegmentError = 'assistant_model_switch_uncertain';
+          }
           return;
         }
         if (isTerminalSwitchPhase(phase)) {
+          if (isSegPoll) {
+            const ownerRef = this.owner;
+            if (isSuccessSwitchPhase(phase)) {
+              const rawEpoch = res['epoch'];
+              const nextEpoch = typeof rawEpoch === 'number' && Number.isSafeInteger(rawEpoch) && rawEpoch >= 1 ? rawEpoch : 0;
+              this.settleNewSegmentSuccess(nextEpoch);
+              if (ownerRef && pollRow) {
+                void this.syncAfterNewSegmentSuccess(ownerRef, pollRow, seq, pollGen, pollScope);
+              }
+            } else {
+              const errMsg = this.activeSwitchError || 'failed';
+              this.switchPending = false;
+              if (this.uncertainOperationId === opId) {
+                this.uncertainOperationId = '';
+                this.switchUncertain = false;
+              }
+              this.clearNewSegmentRetryAttempt();
+              this.newSegmentBusy = false;
+              this.newSegmentError = errMsg;
+            }
+            return;
+          }
           this.switchPending = false;
           this.uncertainOperationId = '';
           this.frozenSwitchPayload = undefined;
           this.frozenSwitchOpId = '';
-          if (isSuccessSwitchPhase(phase)) this.notice = 'assistant_model_switched_notice';
+          if (isSuccessSwitchPhase(phase)) {
+            this.notice = 'assistant_model_switched_notice';
+          }
           else if (this.activeSwitchError) this.error = this.activeSwitchError;
           return;
         }
-        this.schedulePoll(repo, cid, machineId, opId, seq);
-      } catch (_) {
-        if (seq === this.sequence) this.switchPending = false;
+        this.schedulePoll(repo, cid, machineId, opId, seq, pollOpSeq, pollGen, pollScope, pollRow);
+      } catch (err) {
+        if (!ownsPoll()) { clearPendingSegPoll(); return; }
+        this.switchPending = false;
+        if (isSegPoll) {
+          this.switchUncertain = true;
+          this.uncertainOperationId = opId;
+          this.newSegmentOpId = opId;
+          this.pendingNewSegmentOpId = '';
+          this.pendingNewSegmentRow = undefined;
+          this.pendingNewSegmentGen = 0;
+          this.pendingNewSegmentScope = '';
+          this.pendingNewSegmentOpSeq = 0;
+          this.newSegmentBusy = false;
+          const mapped = err && typeof err === 'object' ? mapAssistantSwitchError(err as Object as Record<string, Object>) : '';
+          this.newSegmentError = mapped || 'assistant_model_switch_uncertain';
+        }
       }
     }, 1000);
   }

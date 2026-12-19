@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -15,10 +16,7 @@ import (
 
 // ---- the brief of a task_plan task (#3822) ----
 
-// briefRequired refuses a plan's task that does not say what done is: a writable task needs done_when (one criterion
-// that can be checked, at least), a read-only one a goal. The hub supplies an automatic estimate for every task_plan
-// task; expect_minutes is only an optional override. A continuation takes its brief instead and says why.
-// The refusal names what is missing.
+// briefRequired refuses a plan's task without done_when (writable) or goal (read-only); continuations keep their brief.
 func briefRequired(t *PlanTask) error {
 	_, err := briefRequiredForPolicy(t, false)
 	return err
@@ -173,7 +171,7 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 		} else if !planning {
 			t.ReadonlyOwnerApproved = s.freshReadonlyContinuation(ctx, taskapp.AuditedStartMachine(ctx), conversation, todo, t)
 			if !t.ReadonlyOwnerApproved {
-				return i18n.Err("assistant-tasks.readonly_scope_owner", i18n.Args{"todo": id})
+				return i18n.Err(dispatchmatch.ReadonlyScopeOwnerErrorKey(todo.closedForGood()), i18n.Args{"todo": id})
 			}
 		}
 	}
@@ -221,7 +219,7 @@ func (s *Service) planBriefsFromOrigin(ctx context.Context, machine, conversatio
 				return fmt.Errorf("task %d: the scope of %s changed; read its brief and plan the continuation again", i+1, prev.ID)
 			}
 			if contract.changesFrom(brief) != (taskContract{}) {
-				return fmt.Errorf("task %d: a continuation keeps its task contract. Use task_scope to change work_mode or completion_mode first", i+1)
+				return dispatchmatch.ContinuationContractError(i+1, prev.ID, true, prev.closedForGood())
 			}
 			// Its own prompt stays its own; what done means is the brief's, as its scope changes left it.
 			// A continuation of an automatic brief keeps its current estimate. A manual or legacy brief becomes
@@ -247,10 +245,10 @@ func (s *Service) planBriefsFromOrigin(ctx context.Context, machine, conversatio
 		rec := *origin
 		if current, ok := s.committedBriefOfTodo(t.ReuseTodo); ok {
 			if contract.changesFrom(current) != (taskContract{}) {
-				return fmt.Errorf("task %d: this to-do already has a task contract. Use task_scope to change work_mode or completion_mode", i+1)
+				reused, _ := s.todoNow(t.ReuseTodo)
+				return dispatchmatch.ContinuationContractError(i+1, t.ReuseTodo, false, reused.closedForGood())
 			}
-			rec.taskContract = taskContract{WorkMode: current.WorkModeNow, CompletionMode: current.CompletionModeNow,
-				WorkModeDeclared: current.workModeDeclared()}
+			rec.taskContract = taskContract{WorkMode: current.WorkModeNow, CompletionMode: current.CompletionModeNow, WorkModeDeclared: current.workModeDeclared()}
 		} else {
 			if err := taskapp.ValidateDeliveryMode(s.deliveryGate(ctx), "", contract.CompletionMode); err != nil {
 				return fmt.Errorf("task %d: %w", i+1, err)

@@ -11,17 +11,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-type waitErrStore struct{ failingSupervisionStore }
-
-func (waitErrStore) ConversationDeletion(context.Context, string, string) (json.RawMessage, bool, error) {
-	return nil, false, nil
-}
 
 func newWaitUntilFixture(t *testing.T) (*Service, *fakeHub, Todo) {
 	t.Helper()
@@ -69,12 +64,10 @@ func enableWaitUntilForTest(t *testing.T, s *Service) {
 		t.Fatal(err)
 	}
 }
-
 func waitUntilTestArgs(until string) json.RawMessage {
 	b, _ := json.Marshal(until)
 	return json.RawMessage(`{"reason":"PR 12 merges","until":` + string(b) + `,"url":"` + externalPRSource + `","pr_event":"merged"}`)
 }
-
 func TestWaitUntilDisabledAndCallerBound(t *testing.T) {
 	s, _, task := newSupervisedService(t)
 	ctx := context.Background()
@@ -371,7 +364,7 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 				expireWaitUntil(t, s, task.ID)
 				s.sweepAgentWaits(ctx, time.Now())
 			}
-			f.beforeSend = func() { s.setStore(func() Store { return overrideDB(new(db.DB), waitErrStore{}) }) }
+			f.beforeSend = func() { s.setStore(func() Store { return overrideDB(new(db.DB), platformtest.WaitErrStore{}) }) }
 			s.sweepAgentWaits(ctx, time.Now())
 			s.setStore(nil)
 			s.sweepAgentWaits(ctx, time.Now())

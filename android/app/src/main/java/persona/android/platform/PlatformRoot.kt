@@ -41,8 +41,9 @@ fun PlatformRoot(
     val updateState = persona.feature.settings.rememberAppUpdateState(services)
     val updateScope = rememberCoroutineScope()
     val compat by services.connection.compatibility.collectAsState()
-    LaunchedEffect(updateState, compat, hub, session?.demo) {
-        if (hub != null && session?.demo == null && compat == persona.core.contracts.api.HubCompat.AppTooOld) {
+    val appTooOld = compat == persona.core.contracts.api.HubCompat.AppTooOld
+    LaunchedEffect(updateState, appTooOld, hub, session?.demo) {
+        if (hub != null && session?.demo == null && appTooOld) {
             updateState.check(manual = true)
         }
     }
@@ -53,12 +54,31 @@ fun PlatformRoot(
             }
         },
     ) {
-        persona.feature.settings.AppUpdateHost(updateState, services.updates,
-            enabled = hub != null && session?.demo == null && !checklist && !openTest) {
+        persona.feature.settings.AppUpdateHost(
+            controller = updateState,
+            updates = services.updates,
+            enabled = appUpdateHostEnabled(
+                hasHub = hub != null,
+                isDemo = session?.demo != null,
+                checklist = checklist,
+                openTest = openTest,
+                compat = compat,
+            ),
+            appTooOld = appTooOld,
+        ) {
             PlatformRootContent(hub, openNavigation, services, shell, pairing, checklist, openTest) { checklist = false }
         }
     }
 }
+
+/** Keeps the in-app update card visible even during onboarding when the Hub rejects this APK as too old. */
+internal fun appUpdateHostEnabled(
+    hasHub: Boolean,
+    isDemo: Boolean,
+    checklist: Boolean,
+    openTest: Boolean,
+    compat: persona.core.contracts.api.HubCompat,
+): Boolean = hasHub && !isDemo && !openTest && (!checklist || compat == persona.core.contracts.api.HubCompat.AppTooOld)
 
 @Composable
 private fun PlatformRootContent(

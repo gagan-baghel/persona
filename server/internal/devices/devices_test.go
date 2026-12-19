@@ -52,11 +52,14 @@ type testNode struct {
 	fileStarted, fileCancelled chan struct{}
 	// lanes: it can frame its connection when asked, as a node does (rpc.Peer.EnableLanes).
 	lanes bool
+	// traces: "method traceparent" of each call that carried a trace, which it accepts as a node does.
+	traces []string
 }
 
 func (n *testNode) dial(context.Context) (net.Conn, error) {
 	managerSide, nodeSide := net.Pipe()
 	p := rpc.New("n", nodeSide)
+	p.AcceptTrace = true
 	if n.lanes {
 		p.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
 	}
@@ -69,6 +72,9 @@ func (n *testNode) dial(context.Context) (net.Conn, error) {
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		n.calls = append(n.calls, method+" "+string(params))
+		if trace := rpc.CallerTrace(ctx); trace != "" {
+			n.traces = append(n.traces, method+" "+trace)
+		}
 		if n.unknown[method] {
 			return nil, errors.New("unknown method " + method)
 		}

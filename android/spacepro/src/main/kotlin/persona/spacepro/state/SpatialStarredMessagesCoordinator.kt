@@ -132,6 +132,7 @@ internal class SpatialStarredMessagesCoordinator(
     private val activeDemoHubLocked: () -> DemoHub?,
     private val isCurrentHubGen: (Long) -> Boolean,
     private val onNavigateToVerifiedMessage: (StarredSnapshot, Long) -> Unit,
+    private val onItemsMergedLocked: (SessionKey, List<Item>) -> Unit = { _, _ -> },
 ) {
     internal var apiOverride: StarredMessagesApi? = null
     internal var apiFactoryOverride: ((manager: String?) -> StarredMessagesApi?)? = null
@@ -274,22 +275,26 @@ internal class SpatialStarredMessagesCoordinator(
     }
 
     /** Retries the last failed star/unstar mutation if one is recorded, otherwise refreshes the list. */
-    fun retryFailedMutationOrRefresh() {
-        val retryOp = synchronized(hubStorageLock) { lastFailedMutation }
+    fun retryFailedMutationOrRefresh(expectedHubGen: Long? = null) {
+        val retryOp = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            lastFailedMutation
+        }
         if (retryOp != null) {
             retryOp()
         } else {
-            refreshStarredList(clearMutationError = true)
+            refreshStarredList(clearMutationError = true, expectedHubGen = expectedHubGen)
         }
     }
 
-    fun refreshStarredIndex() {
+    fun refreshStarredIndex(expectedHubGen: Long? = null) {
         val hubGen: Long
         val manager: String?
         val api: StarredMessagesApi?
         val activeScope: CoroutineScope
         val seq: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (isDemoModeLocked()) return
             val ui = state.value
             hubGen = currentGenLocked()
@@ -405,13 +410,14 @@ internal class SpatialStarredMessagesCoordinator(
         }
     }
 
-    fun refreshStarredList(clearMutationError: Boolean = false) {
+    fun refreshStarredList(clearMutationError: Boolean = false, expectedHubGen: Long? = null) {
         val hubGen: Long
         val manager: String?
         val api: StarredMessagesApi?
         val activeScope: CoroutineScope
         val seq: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             if (isDemoModeLocked()) {
                 if (clearMutationError && state.value.starredMessages.mutationError != null) {
                     state.update { it.copy(starredMessages = it.starredMessages.copy(mutationError = null)) }
@@ -534,23 +540,35 @@ internal class SpatialStarredMessagesCoordinator(
         }
     }
 
-    fun toggleStar(session: Session, row: TranscriptRow.MessageRow, speakerFallback: String) {
+    fun toggleStar(
+        session: Session,
+        row: TranscriptRow.MessageRow,
+        speakerFallback: String,
+        expectedHubGen: Long? = null,
+    ) {
         val source = SpatialStarredMessagesModel.sourceForRow(session, row) ?: return
-        val existingId = synchronized(hubStorageLock) { state.value.starredMessages.refs[source] }
+        val existingId = synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            state.value.starredMessages.refs[source]
+        }
         if (existingId != null) {
-            unstarSource(source, existingId)
+            unstarSource(source, existingId, expectedHubGen = expectedHubGen)
         } else {
             val draft = SpatialStarredMessagesModel.draftForRow(session, row, speakerFallback) ?: return
-            starDraft(draft, needsFullText = row.fullSize != null)
+            starDraft(draft, needsFullText = row.fullSize != null, expectedHubGen = expectedHubGen)
         }
     }
 
-    fun unstarSnapshot(snapshot: StarredSnapshot) {
+    fun unstarSnapshot(snapshot: StarredSnapshot, expectedHubGen: Long? = null) {
         val id = snapshot.id?.takeIf(String::isNotBlank) ?: return
-        unstarSource(snapshot.source, id)
+        unstarSource(snapshot.source, id, expectedHubGen = expectedHubGen)
     }
 
-    private fun starDraft(draft: StarredSnapshot, needsFullText: Boolean) {
+    private fun starDraft(
+        draft: StarredSnapshot,
+        needsFullText: Boolean,
+        expectedHubGen: Long? = null,
+    ) {
         val source = draft.source
         if (!source.isVerified) return
         val hubGen: Long
@@ -560,6 +578,7 @@ internal class SpatialStarredMessagesCoordinator(
         val activeScope: CoroutineScope
         val epoch: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             val ui = state.value
             val starred = ui.starredMessages
             if (!starred.supported || !starred.canWrite || source in starred.pendingSources) return
@@ -660,7 +679,7 @@ internal class SpatialStarredMessagesCoordinator(
                     if (result.isSuccess) {
                         lastFailedMutation = null
                     } else {
-                        lastFailedMutation = { starDraft(draft, needsFullText) }
+                        lastFailedMutation = { starDraft(draft, needsFullText, expectedHubGen = hubGen) }
                     }
                     val message = if (err?.message == "starred_original_unavailable") {
                         "starred_original_unavailable"
@@ -679,7 +698,11 @@ internal class SpatialStarredMessagesCoordinator(
         }
     }
 
-    private fun unstarSource(source: StarredSource, targetId: String) {
+    private fun unstarSource(
+        source: StarredSource,
+        targetId: String,
+        expectedHubGen: Long? = null,
+    ) {
         val hubGen: Long
         val manager: String?
         val api: StarredMessagesApi?
@@ -687,6 +710,7 @@ internal class SpatialStarredMessagesCoordinator(
         val activeScope: CoroutineScope
         val epoch: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             val ui = state.value
             val starred = ui.starredMessages
             if (!starred.supported || !starred.canWrite || source in starred.pendingSources) return
@@ -762,7 +786,7 @@ internal class SpatialStarredMessagesCoordinator(
                     )
                 },
                 onFailure = { current ->
-                    lastFailedMutation = { unstarSource(source, targetId) }
+                    lastFailedMutation = { unstarSource(source, targetId, expectedHubGen = hubGen) }
                     current.copy(
                         starredMessages = current.starredMessages.copy(
                             pendingSources = current.starredMessages.pendingSources - source,
@@ -812,8 +836,8 @@ internal class SpatialStarredMessagesCoordinator(
         when {
             managerDrifted -> onActiveAssistantChanged()
             else -> {
-                if (triggerIndex) refreshStarredIndex()
-                if (triggerList) refreshStarredList()
+                if (triggerIndex) refreshStarredIndex(expectedHubGen = hubGen)
+                if (triggerList) refreshStarredList(expectedHubGen = hubGen)
             }
         }
     }
@@ -823,7 +847,7 @@ internal class SpatialStarredMessagesCoordinator(
      * item into `itemsBySession` so stars outside the recent tail window can be scrolled to immediately,
      * and cancels stale concurrent jump requests cleanly.
      */
-    fun openStarredSnapshot(snapshot: StarredSnapshot) {
+    fun openStarredSnapshot(snapshot: StarredSnapshot, expectedHubGen: Long? = null) {
         val source = snapshot.source
         val hubGen: Long
         val manager: String?
@@ -832,6 +856,7 @@ internal class SpatialStarredMessagesCoordinator(
         val activeScope: CoroutineScope
         val seq: Long
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             val ui = state.value
             hubGen = currentGenLocked()
             manager = currentManagerLocked(ui)
@@ -892,6 +917,7 @@ internal class SpatialStarredMessagesCoordinator(
                             ),
                         )
                     }
+                    onItemsMergedLocked(source.sessionKey, listOf(fullItem))
                 } else {
                     val failure = err as? HubFailure
                     val unavailable = fullItem != null ||

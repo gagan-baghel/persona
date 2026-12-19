@@ -272,3 +272,21 @@ func VerifyReleaseNotes(intent releaseIntent, notes string) error {
 	}
 	return nil
 }
+
+// ProjectReleaseNotesForHub hides the leading bilingual bridge opening from a Hub's local update view once that
+// Hub no longer needs it. The published latest.json and GitHub release notes keep the opening unchanged for older
+// Hubs; this only projects the view. The opening is matched with the same bridgeOpening template the publisher
+// renders, so the wording stays single-sourced. The notes are returned untouched unless the opening is present,
+// the running Hub is a release version at or above recommendedBridgeVersion, and the Hub is not in a bridge
+// hard-block state. Unparseable or development versions fail closed and keep the full instructions.
+func ProjectReleaseNotesForHub(notes, currentVersion string, bridgeBlocked bool) string {
+	if bridgeBlocked || !update.AtLeastVersion(currentVersion, recommendedBridgeVersion) {
+		return notes
+	}
+	opening := bridgeOpening(recommendedBridgeVersion)
+	rest, ok := strings.CutPrefix(notes, opening)
+	if !ok {
+		return notes
+	}
+	return strings.TrimPrefix(rest, "\n\n")
+}

@@ -21,13 +21,13 @@ func ScreenshotImage(path string) *proto.Image {
 	if err != nil || len(data) == 0 {
 		return nil
 	}
-	return screenshotFromBytes(data)
+	return ScreenshotFromBytes(data)
 }
 
-// screenshotFromBytes encodes raw screenshot bytes (PNG or JPEG) straight from memory without touching disk.
+// ScreenshotFromBytes encodes raw screenshot bytes (PNG or JPEG) straight from memory without touching disk.
 // It converts to JPEG (quality 85) whenever JPEG is smaller, skipping the expensive full-frame white-matte
 // compositing when the source image is already opaque.
-func screenshotFromBytes(data []byte) *proto.Image {
+func ScreenshotFromBytes(data []byte) *proto.Image {
 	if len(data) == 0 {
 		return nil
 	}
@@ -35,12 +35,12 @@ func screenshotFromBytes(data []byte) *proto.Image {
 	if err != nil {
 		return &proto.Image{Mime: http.DetectContentType(data), Data: base64.StdEncoding.EncodeToString(data)}
 	}
-	return encodeImage(img, data)
+	return EncodeImage(img, data)
 }
 
-// encodeImage encodes img as JPEG (quality 85) when that is smaller than origBytes (or smaller than PNG when origBytes
+// EncodeImage encodes img as JPEG (quality 85) when that is smaller than origBytes (or smaller than PNG when origBytes
 // is nil), preserving transparent pixels over a white matte only when the image actually contains transparency.
-func encodeImage(img image.Image, origBytes []byte) *proto.Image {
+func EncodeImage(img image.Image, origBytes []byte) *proto.Image {
 	if img == nil {
 		return nil
 	}
@@ -94,8 +94,8 @@ func encodeImage(img image.Image, origBytes []byte) *proto.Image {
 	return nil
 }
 
-// encodeImageLossless encodes img as lossless PNG for high-fidelity regions (such as on-demand zoom_region crops).
-func encodeImageLossless(img image.Image) *proto.Image {
+// EncodeImageLossless encodes img as lossless PNG for high-fidelity regions (such as on-demand zoom_region crops).
+func EncodeImageLossless(img image.Image) *proto.Image {
 	if img == nil {
 		return nil
 	}
@@ -147,8 +147,8 @@ type subImager interface {
 	SubImage(r image.Rectangle) image.Image
 }
 
-// cropImage extracts rectangle r from img using zero-copy SubImage when supported.
-func cropImage(img image.Image, r image.Rectangle) image.Image {
+// CropImage extracts rectangle r from img using zero-copy SubImage when supported.
+func CropImage(img image.Image, r image.Rectangle) image.Image {
 	r = r.Intersect(img.Bounds())
 	if r.Empty() {
 		return nil

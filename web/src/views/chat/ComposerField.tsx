@@ -46,6 +46,16 @@ export function ComposerField({ inputRef, value, resetKey, label, placeholder, d
       }
     },
   }));
+  // React keeps a controlled textarea's defaultValue, its text child, equal to its value, so every key replaced that text
+  // node. Chrome answers a structural change by re-checking the page's `:has()` rules up the tree and restyled the whole
+  // chat under them, about 2,000 elements a key in a long chat (#35531). Nothing here uses the field's default (no form
+  // reset): it reads the live value, so React finds them equal and leaves the text child alone.
+  useLayoutEffect(() => {
+    const el = plain.current;
+    if (!el) return;
+    Object.defineProperty(el, "defaultValue", { configurable: true, get: () => el.value, set: () => {} });
+    return () => { Reflect.deleteProperty(el, "defaultValue"); };
+  }, [inline]);
   useLayoutEffect(() => {
     if (!replacing.current) return;
     replacing.current = false;

@@ -441,7 +441,8 @@ func handle(ctx context.Context, version string, req request) (any, *rpcError) {
 		} else {
 			instructions = "Persona tools reach the user's iPhone (phone_* tools: contacts, calendar, reminders, location, health, photos, " +
 				"clipboard, notifications) and email accounts (mail_* tools). phone_* tools need the Persona app to be open on the iPhone. " +
-				"mail_send asks the user to approve on the phone before sending."
+				"mail_send asks the user to approve on the phone before sending. " +
+				`Always target the canonical MCP server name "persona" rather than older hashed aliases such as persona_<hash>.`
 			instructions = initializeInstructions(ctx, instructions, p.ClientInfo.Name)
 		}
 		return map[string]any{

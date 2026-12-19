@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
@@ -456,7 +457,17 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 	if surface == "" {
 		surface = inboxSurfaceReply
 	}
+	sendReplyTo := spec.replyTo
+	if chosen.Connector != spec.channel {
+		// Never forward a connector-private reply_to reference across
+		// connectors. Plain quote-replies send as a new chat message;
+		// reply_in_thread=true fails closed in extmgr if ever reached.
+		sendReplyTo = ""
+	}
+	accountScope := approvaldurable.ResolveOptionAccountScope(spec.sourceAccount, chosen.OptionKey)
+	targetKind, _ := connectorwire.TargetKindFromChatScope(chosen.ChatScope)
 	approval := outboundApproval{
+		EventID:               outboundvoice.NewOutboundEventID(),
 		Kind:                  "user_direct",
 		Surface:               surface,
 		Scenario:              "inbox_reply",
@@ -465,6 +476,13 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		Session:               session,
 		Thread:                spec.thread,
 		SelectedSender:        string(chosen.Key),
+		AccountScope:          accountScope,
+		TargetKind:            targetKind,
+		ResolvedTarget:        chosen.ResolvedTarget,
+		InboxItemID:           r.id,
+		SuggestionVersion:     confirmedOrEmpty.Version,
+		ReplyTo:               sendReplyTo,
+		ReplyInThread:         spec.replyInThread,
 		LintReport:            lintReport,
 		EditedFrom:            outboundvoice.EditedDraft(draft, r.text),
 		Draft:                 outboundvoice.HandedDraftSent(handed, r.text, auditText),
@@ -472,13 +490,6 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		DraftPayloadHash:      draftPayloadHash,
 		ApprovedPayloadHash:   approvedPayloadHash,
 		UnresolvedEntityCount: unresolvedEntityCount,
-	}
-	sendReplyTo := spec.replyTo
-	if chosen.Connector != spec.channel {
-		// Never forward a connector-private reply_to reference across
-		// connectors. Plain quote-replies send as a new chat message;
-		// reply_in_thread=true fails closed in extmgr if ever reached.
-		sendReplyTo = ""
 	}
 	if confirmed != nil {
 		sentHash := inboxDispatchPayloadHash(&liveCopy, sel.key, r.text, r.mentions, r.changes)
@@ -515,6 +526,8 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 				Mentions:       wireMentions,
 				ReplyTo:        sendReplyTo,
 				ReplyInThread:  spec.replyInThread,
+				AccountScope:   approval.AccountScope,
+				ChatScope:      chosen.ChatScope,
 			}, &out); callErr != nil {
 				return outboundSendSettlement{}, unknownSuggestionReply()
 			}

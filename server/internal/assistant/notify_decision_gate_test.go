@@ -266,7 +266,7 @@ func TestCardGateClassCoversAllCategories(t *testing.T) {
 	for _, src := range []string{
 		cardTodoRemind, cardHealthWater, cardPageAlert, cardMinutesReady, cardWeeklyReview,
 		cardDayRecap, cardBriefFallback, cardAgentDone, cardAgentCardsToOwner,
-		cardNotifyScheduled, cardNotifyOwnerAsked, cardExternalReceipt, cardKBOutage,
+		cardNotifyScheduled, cardNotifyOwnerAsked, cardExternalReceipt, cardKBOutage, cardLarkUndelivered,
 	} {
 		if got := cardGateClass(src, Notification{Kind: NotifyPush}); got != assistantwire.PushGateSubscribed {
 			t.Errorf("cardGateClass(%q) = %q, want %q", src, got, assistantwire.PushGateSubscribed)

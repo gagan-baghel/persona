@@ -330,10 +330,18 @@ export function workingUpdateTitle(s: HubUpdateStatus): string | undefined {
 export type HubNotice =
   | { kind: "updating"; what: string }
   | { kind: "rolled_back"; why: string; build: number }
+  | { kind: "upgrade_blocked"; version: string; build: number; candidateId?: string }
   | { kind: "client_compat_paused"; version: string; build: number; count: number; candidateId?: string }
+  | { kind: "client_compat_warning"; version: string; build: number; count: number; candidateId?: string }
   | { kind: "auto_on" }
   | { kind: "available"; version: string; build: number }
   | { kind: "new_image"; version: string };
+
+function clientCompatAffectedCount(upgrade?: HubUpgradeStatus): number {
+  const newly = upgrade?.newly_incompatible_count ?? 0;
+  if (newly > 0) return newly;
+  return upgrade?.affected_clients?.length ?? 0;
+}
 
 function localCalendarDay(now: Date): string {
   const year = String(now.getFullYear()).padStart(4, "0");
@@ -348,8 +356,12 @@ export function hubNoticeKey(n: HubNotice, now: Date = new Date()): string | nul
   switch (n.kind) {
     case "rolled_back":
       return `rolledBack:${n.build}`;
+    case "upgrade_blocked":
+      return `upgradeBlocked:${n.candidateId || n.build}`;
     case "client_compat_paused":
       return `compatPaused:${n.candidateId || n.build}:${n.count}`;
+    case "client_compat_warning":
+      return `compatWarn:${n.candidateId || n.build}:${n.count}`;
     case "available":
       return isWebDevVersion(n.version) ? `webdev-day:${localCalendarDay(now)}` : `build:${n.build}`;
     case "new_image":
@@ -371,9 +383,14 @@ export function hubNoticeCandidates(s: HubUpdateStatus | null | undefined): HubN
   const l = s.latest;
   if (l?.newer) {
     if (s.channel === "docker") out.push({ kind: "new_image", version: l.version });
-    else if (isAutoUpdatePausedForClients(s)) {
-      const count = s.upgrade?.newly_incompatible_count ?? s.upgrade?.affected_clients?.length ?? 0;
+    else if (!l.bad && isHardBlockedUpgrade(s.upgrade)) {
+      out.push({ kind: "upgrade_blocked", version: l.version, build: l.build, candidateId: s.upgrade?.candidate_id });
+    } else if (isAutoUpdatePausedForClients(s)) {
+      const count = clientCompatAffectedCount(s.upgrade);
       out.push({ kind: "client_compat_paused", version: l.version, build: l.build, count, candidateId: s.upgrade?.candidate_id });
+    } else if (s.can_update && !l.bad && isClientCompatWarning(s.upgrade)) {
+      const count = clientCompatAffectedCount(s.upgrade);
+      out.push({ kind: "client_compat_warning", version: l.version, build: l.build, count, candidateId: s.upgrade?.candidate_id });
     }
     // held: auto-update will not install it by itself either
     else if (s.can_update && (!s.auto || l.held) && !l.bad) out.push({ kind: "available", version: l.version, build: l.build });

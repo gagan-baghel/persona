@@ -2,6 +2,7 @@ package featurechanneladapt
 
 import (
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -11,14 +12,22 @@ import (
 // health saying whether it runs the Health module. It lists the features the manager decides: those whose choice is a
 // manager setting, and those scoped to a device, up to the channel. Removed features, those still decided outside
 // featurechannel (by manager.json, the environment or their own settings key), and those needing a module the manager
-// does not run are not listed.
+// does not run are not listed. Display windows are projected for the current UTC calendar day; tests and other
+// in-package callers that need a fixed day use channelsAt.
 func Channels(labs assistantwire.UILabs, r Record, health bool) assistantwire.FeatureChannels {
+	return channelsAt(time.Now().UTC(), labs, r, health)
+}
+
+// channelsAt is Channels projected for the injectable calendar day now. The date drives only the Labs-versus-advanced
+// display placement; it never changes the channel decision, effective state or an explicit choice. It stays unexported
+// so the adapter's exported contract keeps the wire types alone; white-box tests inject a fixed day.
+func channelsAt(now time.Time, labs assistantwire.UILabs, r Record, health bool) assistantwire.FeatureChannels {
 	var modules []featurechannel.Module
 	if health {
 		modules = append(modules, featurechannel.ModuleHealth())
 	}
 	decide := func(c featurechannel.Channel) []assistantwire.FeatureDecision {
-		listed := decisions{modules: modules}
+		listed := decisions{modules: modules, today: now}
 		FromSettings(c, labs, r, modules...).Accept(&listed)
 		return listed.out
 	}
@@ -76,6 +85,7 @@ func listed(f featurechannel.Feature) bool {
 // decisions collects the listed features' decisions, in the registry's order.
 type decisions struct {
 	modules []featurechannel.Module
+	today   time.Time
 	out     []assistantwire.FeatureDecision
 }
 
@@ -88,8 +98,18 @@ func (d *decisions) VisitFeature(f featurechannel.Feature, stage featurechannel.
 	stage.Accept(&s)
 	var w sourceWire
 	from.Accept(&w)
-	d.out = append(d.out, assistantwire.FeatureDecision{Feature: f.Wire(), Stage: s.wire, Effective: on == featurechannel.ToggleOn(),
-		Source: w.wire})
+	decision := assistantwire.FeatureDecision{Feature: f.Wire(), Stage: s.wire, Effective: on == featurechannel.ToggleOn(),
+		Source: w.wire, Cost: costWire(f)}
+	applyDisplay(&decision, f, d.today)
+	d.out = append(d.out, decision)
+}
+
+// costWire is what turning f on costs, as the wire carries it: "model" when it makes model calls, else "none".
+func costWire(f featurechannel.Feature) string {
+	if slices.Contains(modelCallers(), f) {
+		return "model"
+	}
+	return "none"
 }
 
 // channelWire is c as the wire carries it.

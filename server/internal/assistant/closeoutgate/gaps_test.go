@@ -206,3 +206,47 @@ func TestOpenFindingCopySpecifiesWaitTargetRequirements(t *testing.T) {
 		t.Fatal("public copy must not embed the internal incident marker")
 	}
 }
+
+func TestClosedParentDoneScopeAndRefusalCopyNeverSuggestTaskScope(t *testing.T) {
+	// Closed parent whose done_when has room must bind directly to the finding
+	// (MarkScoped) instead of appending to frozen done_when.
+	plan := PlanDoneScopeForClosed(false, true, true, false)
+	if plan.AppendCriterion() || !plan.MarkScoped() || plan.Skip() {
+		t.Fatalf("closed parent PlanDoneScopeForClosed = %+v, want MarkScoped only", plan)
+	}
+	// Already-scoped criterion on closed parent marks met without appending.
+	already := PlanDoneScopeForClosed(true, true, true, false)
+	if already.AppendCriterion() || already.MarkScoped() || already.Skip() {
+		t.Fatalf("already-scoped closed parent = %+v, want neither append nor markScoped", already)
+	}
+	// Contradiction still skips mutation on closed parent.
+	contra := PlanDoneScopeForClosed(false, true, true, true)
+	if !contra.Skip() || contra.AppendCriterion() || contra.MarkScoped() {
+		t.Fatalf("contradictory closed parent = %+v, want Skip", contra)
+	}
+	// Open parent retains auto-append behavior when capacity remains.
+	open := PlanDoneScopeForClosed(false, true, false, false)
+	if !open.AppendCriterion() || open.MarkScoped() {
+		t.Fatalf("open parent PlanDoneScopeForClosed = %+v, want AppendCriterion", open)
+	}
+
+	// Refusal copy on a closed parent never recommends task_scope or verdict="accepted".
+	gaps := ForFinding(NewFacts("f_closed", "Follow-up gap", "Verify migration").
+		Done("   ").BriefClosed(true).Build())
+	msg := AggregateFor(Gap{}, gaps, nil, true)
+	for _, want := range []string{"already closed", "done_when is frozen", `verdict="findings"`, "finding-scoped"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("closed-parent refusal missing %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "add it with task_scope") || strings.Contains(msg, `Then call task_review(verdict="accepted")`) {
+		t.Fatalf("closed-parent refusal recommended an illegal action:\n%s", msg)
+	}
+
+	if got := FindingsReviewReply(3, true); !strings.Contains(got, "remains closed") {
+		t.Fatalf("closed FindingsReviewReply = %q", got)
+	}
+	if got := FindingsReviewReply(3, false); !strings.Contains(got, "stays open") {
+		t.Fatalf("open FindingsReviewReply = %q", got)
+	}
+}

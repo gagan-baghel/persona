@@ -71,6 +71,40 @@ func LedgerAuthored(row connectorwire.SentAsUser) proto.SentAuthored {
 	return AuthoredBy(through.Kind, through.Surface, through.EditedFrom, row.Text)
 }
 
+// IsOwnerAuthoredHumanSend reports whether row is a hand-typed owner message sent as the owner
+// (not a model draft, not model-edited, and not a bot-identity send). Such rows remain eligible as
+// pure human owner style samples and are never attributed as Persona-sent in factual history.
+func IsOwnerAuthoredHumanSend(row connectorwire.SentAsUser) bool {
+	return LedgerAuthored(row) == proto.SentAuthoredOwner && !IsBotIdentitySend(row)
+}
+
+// ExtractOptionAccount extracts a vendor-neutral account identifier from a connector option key.
+// It supports both "acct:<account>" / "acct:<account>:..." and plain single-segment account keys
+// (such as "1" or "work"), returning "" for generic identity/status keys ("user", "bot",
+// "unavailable", "default") or unrelated colon-delimited keys.
+func ExtractOptionAccount(optionKey string) string {
+	key := strings.TrimSpace(optionKey)
+	if key == "" {
+		return ""
+	}
+	if strings.HasPrefix(key, "acct:") {
+		rest := key[len("acct:"):]
+		if acct, _, ok := strings.Cut(rest, ":"); ok {
+			return strings.TrimSpace(acct)
+		}
+		return strings.TrimSpace(rest)
+	}
+	if strings.Contains(key, ":") {
+		return ""
+	}
+	switch strings.ToLower(key) {
+	case "user", "bot", "unavailable", "default":
+		return ""
+	default:
+		return key
+	}
+}
+
 // StampSentAuthorship sets row's authorship for an audited outward write (AuthoredBy, against the first of drafts
 // given: the model's text the owner saw) and the tone card the composing path used, with its version. Like the voice
 // pipeline's fields (StampSentVoiceMeta), the tone card is never kept for a bot's send, and a card or version the

@@ -235,6 +235,8 @@
   "upgrade_confirm_clients_title": "アップデート後、以下のデバイスでアプリ更新が必要です",
   "upgrade_confirm_clients_lead": "新しい Persona サーバーはこれらの古いアプリをサポートしません。先にアプリを更新してからサーバーをアップデートすることをおすすめします。",
   "upgrade_confirm_clients_consequence": "このまま Persona サーバーをアップデートすると、これらのデバイスはアプリを更新するまで利用できません。",
+  "upgrade_confirm_self_lockout_title": "操作中のこのデバイスはアップデート後に切断されます",
+  "upgrade_confirm_self_lockout_body": "現在使用しているブラウザーまたはデバイスは Persona サーバーのアップデート後に接続が切れ、この画面からロールバックできなくなります。先にこのデバイスを更新するか、別の復旧手段を用意してから続行してください。",
   "upgrade_confirm_update_apps_first": "先にアプリを更新",
   "upgrade_confirm_proceed": "このままサーバーを更新",
   "upgrade_confirm_loading_details": "影響を受けるデバイスを読み込み中…",

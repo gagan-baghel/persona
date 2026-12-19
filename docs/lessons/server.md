@@ -1,5 +1,14 @@
 # Lessons: hub / node and networking
 
+## A live node.configure sent on the raw connection loses the node's Claude directories (#35540)
+
+The node takes a `node.configure` without `claude_dirs` as a full configuration unless it carries one of its partial
+keys, and replaces its configured and remembered Claude directories with none. `m.call` adds the directories
+(`withClaudeDirs`); the Persona-only filter's push called `peer.Call` and skipped them. Send a live update through
+`m.call`. A sender that already holds `personaFilterMu`, which a handoff takes after `configureMu`, cannot: `m.call`
+would take the two locks in the opposite order and deadlock. It takes `configureMu` first and adds the directories
+with `withClaudeDirs` itself.
+
 ## Check the installed Mac program's identity before a release swap (#35256)
 
 Two valid signatures can identify different programs, even with the same certificate. Verify a staged replacement

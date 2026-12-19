@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhistory"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/node/codexdesktop"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -73,7 +73,7 @@ func codexNumberedDB(home, prefix string) string {
 	return codexdesktop.LatestDatabase(home, prefix, codexNumberedDBGlob)
 }
 
-func codexHomeTag(home string) string { return nodekit.CodexHomeTag(home) }
+func codexHomeTag(home string) string { return codexhome.CodexHomeTag(home) }
 
 // codexAppHistoryEnabled reports whether the node can store App history in its state directory.
 func (n *Node) codexAppHistoryEnabled() bool {

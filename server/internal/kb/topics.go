@@ -352,8 +352,11 @@ func mergeSources(into []TopicSource, from ...TopicSource) []TopicSource {
 
 // topicEntry is a topic as lists show it: Extra is how many points it holds.
 func topicEntry(t *Topic) Entry {
-	return Entry{Kind: KindTopic, ID: t.Slug, Name: t.Name, OneLine: t.Note, Importance: t.Importance, Relevance: t.Relevance,
+	en := Entry{Kind: KindTopic, ID: t.Slug, Name: t.Name, OneLine: t.Note, Importance: t.Importance, Relevance: t.Relevance,
 		Tags: t.Tags, Updated: t.Updated, Extra: strconv.Itoa(t.Points)}
+	sens, cat := SensitivityOfTagging(t.Tagging)
+	applyEntrySensitivity(&en, sens, cat)
+	return en
 }
 
 // listTopics are the topics that hold points, those with the most first (they have no importance of their own).

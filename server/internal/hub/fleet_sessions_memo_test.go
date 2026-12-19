@@ -190,8 +190,8 @@ func TestFleetSessionsOneChangedReusesRows(t *testing.T) {
 		t.Fatalf("pushed %d rows, then %d", len(before), len(after))
 	}
 	for i := range after {
-		if kept := &after[i].raw[0] == &before[i].raw[0]; kept != (i > 0) {
-			t.Fatalf("row %d (%s) pushed as the same slice: %v, want %v", i, after[i].id, kept, i > 0)
+		if kept := &after[i].Raw[0] == &before[i].Raw[0]; kept != (i > 0) {
+			t.Fatalf("row %d (%s) pushed as the same slice: %v, want %v", i, after[i].ID, kept, i > 0)
 		}
 	}
 	n := 1
@@ -290,9 +290,9 @@ func TestWholeListProjectedByRows(t *testing.T) {
 		{"a look's name elsewhere", `{"session_id":"s1","subagents":[{"id":"persona-pixel","type":"agent"}]}`, false},
 		{"no persona at all", `{"session_id":"s1","title":"build"}`, false},
 	} {
-		list := []sentSession{{id: "s0", raw: json.RawMessage(plain)}, {id: "s1", raw: json.RawMessage(tc.row)}}
+		list := []sentSession{{ID: "s0", Raw: json.RawMessage(plain)}, {ID: "s1", Raw: json.RawMessage(tc.row)}}
 		for i := range list {
-			list[i].asIs = !compat.Projects(list[i].raw)
+			list[i].AsIs = !compat.Projects(list[i].Raw)
 		}
 		for _, machine := range []string{"box", "persona-box"} {
 			full := sessionsMessage(machine, list)

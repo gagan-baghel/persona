@@ -1,8 +1,8 @@
 // Wires the page's error reporter (lib/error-reports.ts) to the hub: reports go to POST /api/v1/error-reports, and the
 // hello's `features` say whether to send them at all. A frozen page (lib/freeze-watch.ts) uses the same gate, and the
-// page's own timings (lib/web-telemetry.ts) the hello's `telemetry`.
+// page's own timings (lib/web-telemetry.ts) the hello's `telemetry`, and its operations (lib/rum/rum.ts) `telemetry_rum`.
 import { api, ApiError } from "./api";
-import { ERROR_REPORTS_FEATURE, reportFreeze, setFreezeDropListener, startErrorReports, type SendResult } from "./error-reports";
+import { ERROR_REPORTS_FEATURE, opCrumb, pathPattern, reportFreeze, setErrorContext, setFreezeDropListener, startErrorReports, type SendResult } from "./error-reports";
 import { startFreezeWatch } from "./freeze-watch";
 import { devModeSince, watchSockets } from "./dev-probe";
 import type { ErrorReport } from "./extension-wire";
@@ -57,6 +57,22 @@ export function startDiagnostics() {
   };
   startTelemetry();
   subscribe(startTelemetry);
+
+  // The page's operations and traces, only while the hello says `telemetry_rum` (lib/rum/rum.ts, loaded then and not
+  // before); stopped, with the fetch wrapper taken off, when a hello no longer says it.
+  let rum: Promise<(() => void) | null> | null = null;
+  const watchRum = () => {
+    const on = getState().features.includes("telemetry_rum");
+    if (on && !rum) {
+      rum = import("./rum/rum-start").then((m) => m.startPageRum({ pathPattern, crumb: opCrumb, errorContext: setErrorContext })).catch(() => null);
+    } else if (!on && rum) {
+      const running = rum;
+      rum = null;
+      void running.then((stop) => stop?.());
+    }
+  };
+  watchRum();
+  subscribe(watchRum);
 
   // Developing Persona (docs/operations/developing-persona.md): wrap the socket before the app opens it and load the recorder.
   if (devModeSince()) {

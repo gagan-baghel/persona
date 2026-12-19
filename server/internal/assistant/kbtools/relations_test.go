@@ -59,9 +59,9 @@ func TestKBUpdateRelationWriteGateIsUnconditional(t *testing.T) {
 }
 
 func TestKBUpdateRelationBasisPassesThroughSensitivityText(t *testing.T) {
-	args := json.RawMessage(`{"name":"Project","relations_add":[{"basis":"sensitive basis","source":"private-source"}]}`)
+	args := json.RawMessage(`{"name":"Project","source":"log-author","source_urls":["https://example.invalid/doc"],"milestones":[{"title":"M1","target":"2026-12-30"}],"milestone":{"title":"M2","target":"2027-01-15"},"profile":{"facts":[{"text":"fact","sources":["src-fact"]}],"commitments":[{"text":"commit","sources":["src-commit"]}]},"relations_add":[{"basis":"sensitive basis","source":"private-source"}]}`)
 	text := UpdateWriteText(args)
-	for _, want := range []string{"Project", "sensitive basis", "private-source"} {
+	for _, want := range []string{"Project", "log-author", "https://example.invalid/doc", "M1", "2026-12-30", "M2", "2027-01-15", "src-fact", "src-commit", "sensitive basis", "private-source"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("UpdateText omitted %q: %q", want, text)
 		}
@@ -79,6 +79,18 @@ func TestKBUpdateRelationBasisPassesThroughSensitivityText(t *testing.T) {
 	asked := strings.Join(h.Asked(), "\n")
 	if !strings.Contains(asked, "sensitive basis") {
 		t.Fatalf("CheckWrite args do not carry basis: %v", h.Asked())
+	}
+	// WriteInspect returning sensitive categories refuses relation writes with observable categories and saves nothing.
+	h.checkErr = nil
+	sensCtx := WithWriteInspect(relationToolContext(), func(string) ([]string, error) {
+		return []string{"relationships"}, nil
+	})
+	_, err = callKBRelations(h, sensCtx, `{"kind":"people","id":"alice","relations_add":[{"kind":"owns","to":"projects/atlas","basis":"family conflict note"}]}`)
+	if err == nil || !strings.Contains(err.Error(), "scene: kb_write") || !strings.Contains(err.Error(), "categories: relationships") {
+		t.Fatalf("sensitive relation WriteInspect err = %v, want observable refusal", err)
+	}
+	if len(h.e.Store.Relations()) != 0 {
+		t.Fatal("relation written after WriteInspect sensitive category refusal")
 	}
 }
 

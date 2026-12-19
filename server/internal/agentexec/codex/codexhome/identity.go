@@ -4,11 +4,25 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path/filepath"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+var codexHomeTags sync.Map // home string -> 12-char sha256 hex prefix
+
+// CodexHomeTag returns the memoized 12-character hex SHA-256 prefix for a Codex home directory path.
+func CodexHomeTag(home string) string {
+	if tag, ok := codexHomeTags.Load(home); ok {
+		return tag.(string)
+	}
+	h := sha256.Sum256([]byte(home))
+	tag := hex.EncodeToString(h[:6])
+	codexHomeTags.Store(home, tag)
+	return tag
+}
 
 // ControlEndpoint is the default Unix control socket endpoint for home.
 func ControlEndpoint(home string) string {

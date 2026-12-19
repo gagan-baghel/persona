@@ -88,6 +88,7 @@ const (
 	cardSpendingCap        = platform.CardSourceSpendingCap      // models/spending_cap.go: global spending-cap threshold crossed (#32095)
 	cardTerminalCooldown   = platform.CardSourceTerminalCooldown // models/terminal_cooldown_notify.go: opt-in terminal model cooldown alert (#32524)
 	cardExternalReceipt    = "external_receipt"                  // notifylog_wire.go: deterministic receipt for an owner-resolved outward-write approval
+	cardLarkUndelivered    = "lark_undelivered"                  // lark_chat.go: an inbound Lark message could not be delivered
 	cardUntagged           = "untagged"                          // a push no source was named for
 	// Per-why_owner decision and ask_escalate sources.
 	cardDecisionDirection        = "decision_direction"         // todo_ask.go pushDecision: why_owner priority or acceptance
@@ -144,9 +145,7 @@ func withCard(ctx context.Context, source string) context.Context {
 }
 
 // cardSourceOf is the source withCard put on ctx, "" for none.
-func cardSourceOf(ctx context.Context) string {
-	return platform.CardSource(ctx)
-}
+func cardSourceOf(ctx context.Context) string { return platform.CardSource(ctx) }
 func settingsDecisionCardSource(class proto.DecisionClass) string {
 	return cardpolicy.SettingsDecisionCardSource(class)
 }

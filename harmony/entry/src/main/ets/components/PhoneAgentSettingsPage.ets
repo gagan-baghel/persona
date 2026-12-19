@@ -82,6 +82,36 @@ import {
   ModelSwitchDirectionLeadRow,
   ModelSwitchAllModel
 } from '../models/ModelSwitchAllModel';
+import { AgentWorkspace } from '../models/AgentWorkspace';
+import {
+  toggleUnreadQuietOrigin,
+  UNREAD_QUIET_ORIGINS,
+  UNREAD_SETTLE_PRESETS,
+  validateUnreadQuietPrefix
+} from '../core/UnreadQuietRules';
+import {
+  MAX_DONE_CLOSE_MINUTES,
+  parseDoneCloseMinutes,
+  validateDoneCloseMinutesInput
+} from '../core/IdleCloseSettings';
+import {
+  computeInboxAutomationDiffs,
+  INBOX_AUTOMATION_DEFAULT_INTERVAL_SECONDS,
+  INBOX_AUTOMATION_DEFAULT_TIMEOUT_SECONDS,
+  INBOX_AUTOMATION_RULE_SOURCES,
+  INBOX_AUTOMATION_TAG_KEYS,
+  inboxAutomationCardSummary,
+  slugifyAutomationId,
+  validateAbsPath
+} from '../core/InboxAutomation';
+import type {
+  InboxAutomationAuditEntry,
+  InboxAutomationRule,
+  InboxAutomationValidationProblem,
+  InboxCommandSource,
+  InboxWhitelistedScript
+} from '../core/InboxAutomation';
+import { InboxAutomationModel } from '../models/InboxAutomationModel';
 
 @ComponentV2
 export struct PhoneAgentSettingsPage {
@@ -113,8 +143,58 @@ export struct PhoneAgentSettingsPage {
   @Local private githubAuthFallback:NormalizedGitHubAuthStatus | null = null;
   @Local private switchAllModel: ModelSwitchAllModel = new ModelSwitchAllModel();
   @Local private switchAllExpanded: boolean = false;
+  @Local private quietPrefixDraft: string = '';
+  @Local private quietPrefixError: string = '';
+  @Local private doneCloseDraft: string = '';
+  @Local private doneCloseError: string = '';
+  @Local private doneCloseSeeded: string = '';
+  @Local private inboxAutomation: InboxAutomationModel = new InboxAutomationModel();
+  @Local private inboxAutoExpanded: boolean = false;
+  @Local private autoSourceName: string = '';
+  @Local private autoSourceCmd: string = '';
+  @Local private autoScriptName: string = '';
+  @Local private autoScriptPath: string = '';
+  @Local private autoRuleValue: string = '';
+  @Local private autoRuleScriptId: string = '';
+  @Local private autoRuleSource: string = 'command';
+  @Local private autoRuleTag: string = 'repo';
+  @Local private autoInlineError: string = '';
+  @Local private quietToggleEpoch: number = 0;
+  @Local private promoteWorkspace: AgentWorkspace = new AgentWorkspace(undefined, 'state', false);
+  @Local private promoteExpanded: boolean = false;
+  @Local private promoteBusyKey: string = '';
+  @Local private promoteError: string = '';
+  @Local private doneCloseSaving: boolean = false;
+  private promoteSeq: number = 0;
+  private doneCloseSaveSeq: number = 0;
+  private quietPrefixSaveSeq: number = 0;
   private githubAuthSeq:number = 0;
   private lastGithubAuthKey:string = '';
+
+  private resetWave63LocalDrafts(): void {
+    this.doneCloseSaveSeq++;
+    this.quietPrefixSaveSeq++;
+    this.promoteSeq++;
+    this.promoteWorkspace.hide();
+    this.promoteExpanded = false;
+    this.promoteBusyKey = '';
+    this.promoteError = '';
+    this.doneCloseSaving = false;
+    this.quietPrefixDraft = '';
+    this.quietPrefixError = '';
+    this.doneCloseDraft = '';
+    this.doneCloseError = '';
+    this.doneCloseSeeded = '';
+    this.autoSourceName = '';
+    this.autoSourceCmd = '';
+    this.autoScriptName = '';
+    this.autoScriptPath = '';
+    this.autoRuleValue = '';
+    this.autoRuleScriptId = '';
+    this.autoRuleSource = 'command';
+    this.autoRuleTag = 'repo';
+    this.autoInlineError = '';
+  }
 
   aboutToAppear():void {
     this.govMounted = true;
@@ -122,8 +202,21 @@ export struct PhoneAgentSettingsPage {
     this.switchAllModel.syncOwner(this.model);
     this.open();
   }
-  aboutToDisappear():void { this.govMounted = false; this.githubAuthSeq++; this.textDraft.close(); this.form.close(); this.switchAllModel.close(); }
-  @Monitor('page','model.profile','model.connected') reset():void { this.open(); }
+  aboutToDisappear():void { this.govMounted = false; this.githubAuthSeq++; this.resetWave63LocalDrafts(); this.textDraft.close(); this.form.close(); this.switchAllModel.close(); this.inboxAutomation.close(); this.promoteWorkspace.hide(); }
+  @Monitor('page','model.profile','model.connected','model.rosterDefaultId') reset():void { this.open(); }
+  @Monitor('model.directorySessions', 'model.directoryReady', 'model.sessionsReady', 'model.sessions', 'model.machines', 'model.hideAgentIntroducedUnread', 'model.broadHideAgentIntroducedUnread', 'model.hideBackgroundUnread', 'model.hideRoutineTaskUnread', 'model.unreadQuietOrigins', 'model.unreadQuietPrefixes', 'model.unreadSettleHours')
+  onPromoteSourceChanged(): void {
+    if (!this.govMounted) return;
+    if (this.page !== 'phone_agent_followup' || !this.model.connected || this.model.demo) {
+      this.promoteWorkspace.hide();
+      return;
+    }
+    if (this.promoteWorkspace.isBoundTo(this.model)) {
+      this.promoteWorkspace.update(this.model);
+    } else if (!this.promoteWorkspace.loading) {
+      void this.promoteWorkspace.open(this.model);
+    }
+  }
   @Monitor('model', 'model.connected', 'model.profile', 'model.rosterDefaultId')
   onSwitchAllOwnerChanged(): void {
     if (!this.govMounted) return;
@@ -139,6 +232,15 @@ export struct PhoneAgentSettingsPage {
   onFormDataChanged():void {
     if (!this.govMounted || this.page !== 'phone_agent_followup') return;
     void this.maybeLoadGitHubAuthFallback();
+    const parsedDone = parseDoneCloseMinutes(this.form.data);
+    if (parsedDone !== undefined && !this.form.loading && this.model.connected && !this.model.demo) {
+      const seedKey = this.model.scope() + '|' + this.activeManager() + ':' + String(parsedDone);
+      if (this.doneCloseSeeded !== seedKey) {
+        this.doneCloseSeeded = seedKey;
+        this.doneCloseDraft = String(parsedDone);
+        this.doneCloseError = '';
+      }
+    }
   }
   @Monitor('model.assistantSettingsRevision')
   onAssistantSettingsRevisionChanged():void {
@@ -150,8 +252,9 @@ export struct PhoneAgentSettingsPage {
   }
   private textTarget():string { return JSON.stringify([this.model.scope(),this.page,this.form.machine]); }
   private open(machine:string=''):void {
-    const current=JSON.stringify([this.model.scope(),this.page]), sameOwner=this.ownerContext===current;
+    const current=JSON.stringify([this.model.scope(),this.activeManager(),this.page]), sameOwner=this.ownerContext===current;
     if (!sameOwner || (machine && machine!==this.form.machine)) this.textDraft.close();
+    if (!sameOwner) this.resetWave63LocalDrafts();
     this.ownerContext=current; this.draft=''; this.folderAction='block';
     this.policyError = ''; this.promptSlimError = ''; this.readSettingsError = '';
     this.deliveryGateError = ''; this.githubAuthFallback = null; this.lastGithubAuthKey = ''; this.githubAuthSeq++;
@@ -159,19 +262,1083 @@ export struct PhoneAgentSettingsPage {
     if (this.page !== 'phone_agent_followup') {
       this.switchAllExpanded = false;
       this.switchAllModel.close();
+      this.inboxAutoExpanded = false;
+      this.inboxAutomation.close();
+      this.promoteWorkspace.hide();
+      this.resetWave63LocalDrafts();
     } else if (this.model.connected && !this.model.demo) {
       void this.switchAllModel.loadCatalogMeta(this.model);
       if (this.switchAllExpanded) {
         void this.switchAllModel.loadAll(this.model, false);
       }
+      void this.inboxAutomation.load(this.model);
+      if (this.promoteWorkspace.isBoundTo(this.model)) {
+        this.promoteWorkspace.update(this.model);
+      } else {
+        void this.promoteWorkspace.open(this.model);
+      }
+    } else {
+      this.inboxAutoExpanded = false;
+      this.inboxAutomation.close();
+      this.promoteWorkspace.hide();
+      this.resetWave63LocalDrafts();
     }
-    if (!this.model.connected) { this.form.close(); this.form.error='offline'; return; }
+    if (!this.model.connected) { this.form.close(); this.inboxAutomation.close(); this.promoteWorkspace.hide(); this.resetWave63LocalDrafts(); this.form.error='offline'; return; }
     this.form.open(this.model,this.page,machine || (sameOwner ? this.form.machine : '')).catch(() => undefined);
     if (this.page === 'phone_agent_followup' && !this.model.demo) {
       void this.loadReadSettings();
     }
   }
   private activeManager():string { return (this.model.profile.manager || this.model.rosterDefaultId || '').trim(); }
+  private quietOriginLabelKey(origin: string): string {
+    if (origin === 'lark_agent') return 'unread_quiet_origin_lark_agent';
+    if (origin === 'extension') return 'unread_quiet_origin_extension';
+    return 'unread_quiet_origin_channel';
+  }
+
+  private quietSettleLabel(hours: number): string {
+    if (hours === 0) return tr('unread_settle_off');
+    if (hours === 24) return tr('unread_settle_24h');
+    if (hours === 48) return tr('unread_settle_48h');
+    if (hours === 72) return tr('unread_settle_72h');
+    if (hours === 168) return tr('unread_settle_168h');
+    return tr('unread_settle_custom').replace('{hours}', String(hours));
+  }
+
+  private async addQuietPrefix(): Promise<void> {
+    if (!this.model.connected || this.model.demo ||
+        this.model.unreadQuietSaving || this.model.agentsDisplaySaving || this.model.hideAgentIntroducedUnreadSaving) return;
+    const submitted = this.quietPrefixDraft;
+    const check = validateUnreadQuietPrefix(submitted, this.model.unreadQuietPrefixes);
+    if (!check.ok) {
+      this.quietPrefixError = 'unread_quiet_prefix_' + check.error;
+      return;
+    }
+    this.quietPrefixError = '';
+    const generation = this.model.connectionGeneration();
+    const scope = this.model.scope();
+    const seq = ++this.quietPrefixSaveSeq;
+    const next = this.model.unreadQuietPrefixes.concat([check.normalized]);
+    const ok = await this.model.setUnreadQuietPrefixes(next);
+    if (!this.govMounted || this.page !== 'phone_agent_followup' ||
+        this.quietPrefixSaveSeq !== seq || !this.model.owns(generation, scope)) return;
+    if (ok && this.quietPrefixDraft === submitted) {
+      this.quietPrefixDraft = '';
+    }
+  }
+
+  private async saveDoneClose(): Promise<void> {
+    if (this.doneCloseSaving || !this.model.connected || this.model.demo) return;
+    const check = validateDoneCloseMinutesInput(this.doneCloseDraft);
+    if (!check.ok) {
+      this.doneCloseError = check.errorKey;
+      return;
+    }
+    this.doneCloseError = '';
+    const generation = this.model.connectionGeneration();
+    const scope = this.model.scope();
+    const manager = this.activeManager();
+    const seq = ++this.doneCloseSaveSeq;
+    this.doneCloseSaving = true;
+    try {
+      const ok = await this.form.setDoneCloseMinutes(check.value);
+      if (!this.govMounted || this.page !== 'phone_agent_followup' ||
+          this.doneCloseSaveSeq !== seq || !this.model.owns(generation, scope) ||
+          this.activeManager() !== manager) return;
+      if (ok) {
+        this.doneCloseDraft = String(check.value);
+        this.doneCloseSeeded = scope + '|' + manager + ':' + String(check.value);
+        toastCenter.info(tr('saved'));
+      } else {
+        this.doneCloseError = this.form.notice || 'done_close_save_failed';
+      }
+    } finally {
+      if (this.doneCloseSaveSeq === seq) this.doneCloseSaving = false;
+    }
+  }
+
+  private resolveRowOwner(row: ResourceRow): ClientModel | undefined {
+    const resolved = this.model.directoryOwnerFor(row);
+    if (resolved) return resolved;
+    if (!row.group || row.group === this.model.profile.id) {
+      if (!row.manager || row.manager === this.model.profile.manager) return this.model;
+    }
+    return undefined;
+  }
+
+  private quietPromoteCandidates(): ResourceRow[] {
+    if (!this.model.connected || this.model.demo) return [];
+    if (!this.promoteWorkspace.isBoundTo(this.model)) return [];
+    return this.promoteWorkspace.unreadPromoteCandidates();
+  }
+
+  private visibleQuietPromoteCandidates(): ResourceRow[] {
+    const all = this.quietPromoteCandidates();
+    return this.promoteExpanded || all.length <= 12 ? all : all.slice(0, 12);
+  }
+
+  private async toggleRowUnreadPromote(row: ResourceRow, promote: boolean): Promise<void> {
+    if (this.promoteBusyKey !== '' || !this.model.connected || this.model.demo || this.promoteWorkspace.busy) return;
+    if (!this.promoteWorkspace.isBoundTo(this.model)) return;
+    const owner = this.resolveRowOwner(row);
+    if (!owner || !owner.connected || owner.demo) return;
+    const fresh = this.promoteWorkspace.findPromoteCandidate(row);
+    if (!fresh) return;
+    const eligible = promote
+      ? this.promoteWorkspace.canPromoteUnread(fresh)
+      : this.promoteWorkspace.canUnpromoteUnread(fresh);
+    if (!eligible) return;
+    const generation = this.model.connectionGeneration();
+    const scope = this.model.scope();
+    const seq = ++this.promoteSeq;
+    const current = (): boolean => this.govMounted && this.page === 'phone_agent_followup' &&
+      this.promoteSeq === seq && this.model.owns(generation, scope);
+    this.promoteBusyKey = fresh.key();
+    this.promoteError = '';
+    try {
+      const ok = await this.promoteWorkspace.promoteUnread(fresh, promote);
+      if (!current()) return;
+      if (ok) {
+        Haptics.success();
+        toastCenter.info(tr(promote ? 'unread_promoted_toast' : 'unread_unpromoted_toast'));
+      } else {
+        this.promoteError = 'failed';
+      }
+    } catch (_) {
+      if (current()) this.promoteError = 'failed';
+    } finally {
+      if (this.promoteSeq === seq) this.promoteBusyKey = '';
+    }
+  }
+
+  private quietControlsEnabled(): boolean {
+    return !this.model.unreadQuietSaving && !this.model.agentsDisplaySaving &&
+      !this.model.hideAgentIntroducedUnreadSaving && this.model.connected && !this.model.demo;
+  }
+
+  private automationControlsEnabled(): boolean {
+    return this.inboxAutomation.canMutateDraft() && this.model.connected && !this.model.demo;
+  }
+
+  private resolvedRuleScriptId(): string {
+    const scripts = this.inboxAutomation.draft.scripts;
+    if (this.autoRuleScriptId && scripts.some((s: InboxWhitelistedScript) => s.id === this.autoRuleScriptId)) {
+      return this.autoRuleScriptId;
+    }
+    return scripts.length > 0 ? scripts[0].id : '';
+  }
+
+  private approvalPillTone(status: string): 'teal' | 'neutral' | 'danger' {
+    if (status === 'approved' || status === 'applied') return 'teal';
+    if (status === 'pending') return 'neutral';
+    if (status === 'declined' || status === 'failed') return 'danger';
+    return 'neutral';
+  }
+
+  private approvalPillLabel(status: string): string {
+    if (status === 'approved' || status === 'applied' || status === 'pending' ||
+        status === 'declined' || status === 'failed') {
+      return tr('inbox_automation_status_' + status);
+    }
+    return tr('inbox_automation_status_unknown');
+  }
+
+  private formatValidationProblem(problem: InboxAutomationValidationProblem): string {
+    const base = tr('inbox_automation_err_' + problem.key);
+    if (problem.entity !== 'config' && problem.id) {
+      return base + ' (' + problem.id + ')';
+    }
+    return base;
+  }
+
+  @Builder unreadQuietRulesCard() {
+    Column({ space: Tokens.spaceS }) {
+      Column({ space: 2 }) {
+        Text(tr('unread_quiet_section_title'))
+          .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('bodyUi'))
+          .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Colors.ink)
+        Text(tr('unread_quiet_section_hint'))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.secondary)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+
+      if (this.model.hideBackgroundUnreadSupported) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text(tr('hide_background_unread'))
+              .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+              .fontColor(Colors.ink)
+            Text(tr('hide_background_unread_hint'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          ForEach([String(this.model.hideBackgroundUnread) + ':' + String(this.quietToggleEpoch)], (_k: string) => {
+            Toggle({ type: ToggleType.Switch, isOn: this.model.hideBackgroundUnread })
+              .enabled(this.quietControlsEnabled())
+              .selectedColor(Colors.action)
+              .accessibilityText(tr('hide_background_unread'))
+              .onChange((v: boolean) => {
+                if (v !== this.model.hideBackgroundUnread) {
+                  Haptics.selection();
+                  this.model.setHideBackgroundUnread(v).then((ok: boolean) => {
+                    if (!ok && this.govMounted) this.quietToggleEpoch++;
+                  }).catch(() => {
+                    if (this.govMounted) this.quietToggleEpoch++;
+                  });
+                }
+              })
+              .id('settings.agent.quiet.background')
+          }, (k: string) => 'quiet_bg:' + k)
+        }.width('100%').constraintSize({ minHeight: 44 })
+      }
+
+      if (this.model.hideRoutineTaskUnreadSupported) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text(tr('hide_routine_task_unread'))
+              .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+              .fontColor(Colors.ink)
+            Text(tr('hide_routine_task_unread_hint'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          ForEach([String(this.model.hideRoutineTaskUnread) + ':' + String(this.quietToggleEpoch)], (_k: string) => {
+            Toggle({ type: ToggleType.Switch, isOn: this.model.hideRoutineTaskUnread })
+              .enabled(this.quietControlsEnabled())
+              .selectedColor(Colors.action)
+              .accessibilityText(tr('hide_routine_task_unread'))
+              .onChange((v: boolean) => {
+                if (v !== this.model.hideRoutineTaskUnread) {
+                  Haptics.selection();
+                  this.model.setHideRoutineTaskUnread(v).then((ok: boolean) => {
+                    if (!ok && this.govMounted) this.quietToggleEpoch++;
+                  }).catch(() => {
+                    if (this.govMounted) this.quietToggleEpoch++;
+                  });
+                }
+              })
+              .id('settings.agent.quiet.routine')
+          }, (k: string) => 'quiet_routine:' + k)
+        }.width('100%').constraintSize({ minHeight: 44 })
+      }
+
+      if (this.model.unreadQuietOriginsSupported) {
+        Column({ space: Tokens.spaceXs }) {
+          Text(tr('unread_quiet_origins'))
+            .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyUi'))
+            .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+            .fontColor(Colors.ink)
+          Text(tr('unread_quiet_origins_hint'))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.secondary)
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
+            ForEach(UNREAD_QUIET_ORIGINS.slice(), (origin: string) => {
+              Button(tr(this.quietOriginLabelKey(origin)), { type: ButtonType.Capsule })
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .backgroundColor(this.model.unreadQuietOrigins.includes(origin) ? Colors.selectedFilterFill : Colors.control)
+                .fontColor(this.model.unreadQuietOrigins.includes(origin) ? Colors.selectedFilterInk : Colors.ink)
+                .enabled(this.quietControlsEnabled())
+                .accessibilitySelected(this.model.unreadQuietOrigins.includes(origin))
+                .onClick(() => {
+                  Haptics.selection();
+                  void this.model.setUnreadQuietOrigins(toggleUnreadQuietOrigin(this.model.unreadQuietOrigins, origin)).catch(() => {});
+                })
+                .id('settings.agent.quiet.origin.' + origin)
+            }, (origin: string) => 'quiet_origin:' + origin + ':' + String(this.model.unreadQuietOrigins.includes(origin)))
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+
+      if (this.model.unreadQuietPrefixesSupported) {
+        Column({ space: Tokens.spaceXs }) {
+          Text(tr('unread_quiet_prefixes'))
+            .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyUi'))
+            .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+            .fontColor(Colors.ink)
+          Text(tr('unread_quiet_prefixes_hint'))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.secondary)
+          if (this.model.unreadQuietPrefixes.length > 0) {
+            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
+              ForEach(this.model.unreadQuietPrefixes.slice(), (prefix: string, idx: number) => {
+                Button(prefix + ' ×', { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .backgroundColor(Colors.control)
+                  .fontColor(Colors.ink)
+                  .enabled(this.quietControlsEnabled())
+                  .accessibilityText(tr('unread_quiet_prefixes_remove').replace('{prefix}', () => prefix))
+                  .onClick(() => {
+                    Haptics.tap();
+                    void this.model.setUnreadQuietPrefixes(
+                      this.model.unreadQuietPrefixes.filter((item: string) => item !== prefix)
+                    ).catch(() => {});
+                  })
+                  .id('settings.agent.quiet.prefix.remove.' + String(idx))
+              }, (prefix: string, idx: number) => 'quiet_prefix:' + String(idx) + ':' + prefix)
+            }.width('100%')
+          } else {
+            Text(tr('unread_quiet_prefixes_empty'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.tertiary)
+          }
+          Row({ space: Tokens.spaceXs }) {
+            TextInput({ text: this.quietPrefixDraft, placeholder: tr('unread_quiet_prefixes_placeholder') })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: Tokens.controlTouch })
+              .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+              .enabled(this.quietControlsEnabled())
+              .onChange((val: string) => {
+                this.quietPrefixDraft = val;
+                this.quietPrefixError = '';
+              })
+              .onSubmit(() => {
+                void this.addQuietPrefix();
+              })
+              .id('settings.agent.quiet.prefix.input')
+            Button(tr('unread_quiet_prefixes_add'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.action)
+              .fontColor(Colors.onAction)
+              .enabled(this.quietControlsEnabled() && this.quietPrefixDraft.trim().length > 0)
+              .onClick(() => {
+                Haptics.tap();
+                void this.addQuietPrefix();
+              })
+              .id('settings.agent.quiet.prefix.add')
+          }.width('100%')
+          if (this.quietPrefixError) {
+            Text(tr(this.quietPrefixError))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+
+      if (this.model.unreadSettleHoursSupported) {
+        Column({ space: Tokens.spaceXs }) {
+          Text(tr('unread_settle_hours'))
+            .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyUi'))
+            .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+            .fontColor(Colors.ink)
+          Text(tr('unread_settle_hours_hint'))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.secondary)
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
+            ForEach(UNREAD_SETTLE_PRESETS.slice(), (hours: number) => {
+              Button(this.quietSettleLabel(hours), { type: ButtonType.Capsule })
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .backgroundColor(this.model.unreadSettleHours === hours ? Colors.selectedFilterFill : Colors.control)
+                .fontColor(this.model.unreadSettleHours === hours ? Colors.selectedFilterInk : Colors.ink)
+                .enabled(this.quietControlsEnabled())
+                .accessibilitySelected(this.model.unreadSettleHours === hours)
+                .onClick(() => {
+                  Haptics.selection();
+                  void this.model.setUnreadSettleHours(hours).catch(() => {});
+                })
+                .id('settings.agent.quiet.settle.' + String(hours))
+            }, (hours: number) => 'quiet_settle:' + String(hours) + ':' + String(this.model.unreadSettleHours === hours))
+            if (!UNREAD_SETTLE_PRESETS.includes(this.model.unreadSettleHours)) {
+              PersonaStatusPill({ tone: 'neutral', label: this.quietSettleLabel(this.model.unreadSettleHours) })
+            }
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+
+      if (this.quietPromoteCandidates().length > 0) {
+        Divider().strokeWidth(0.5).color(Colors.divider)
+        Column({ space: Tokens.spaceXs }) {
+          Text(tr('unread_promote_section'))
+            .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyUi'))
+            .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+            .fontColor(Colors.ink)
+          ForEach(this.visibleQuietPromoteCandidates(), (row: ResourceRow) => {
+            Row({ space: Tokens.spaceXs }) {
+              Text(row.title || row.session || row.id)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Button(
+                tr(this.promoteWorkspace.canPromoteUnread(row)
+                  ? 'unread_promote_action'
+                  : 'unread_unpromote_action'),
+                { type: ButtonType.Capsule }
+              )
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .backgroundColor(Colors.control)
+                .fontColor(Colors.ink)
+                .enabled(this.promoteBusyKey === '' && this.model.connected && !this.model.demo && !this.promoteWorkspace.busy)
+                .accessibilityText(
+                  tr(this.promoteWorkspace.canPromoteUnread(row)
+                    ? 'unread_promote_action'
+                    : 'unread_unpromote_action') + ' ' + (row.title || row.session || row.id)
+                )
+                .onClick(() => {
+                  const promote = this.promoteWorkspace.canPromoteUnread(row);
+                  Haptics.tap();
+                  void this.toggleRowUnreadPromote(row, promote);
+                })
+            }.width('100%')
+          }, (row: ResourceRow) => 'quiet_promote:' + row.key() + ':' + (row.title || '') + ':' + String(this.promoteWorkspace.canPromoteUnread(row)))
+          if (this.quietPromoteCandidates().length > 12) {
+            Button(
+              this.promoteExpanded
+                ? tr('collapse')
+                : tr('unread_promote_show_all').replace('{count}', String(this.quietPromoteCandidates().length)),
+              { type: ButtonType.Capsule }
+            )
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .fontColor(Colors.ink)
+              .onClick(() => {
+                Haptics.tap();
+                this.promoteExpanded = !this.promoteExpanded;
+              })
+              .id('settings.agent.quiet.promote.expand')
+          }
+          if (this.promoteError) {
+            Text(tr(this.promoteError))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .padding(Tokens.inset)
+    .backgroundColor(Colors.surface)
+    .borderRadius(PhoneStyle.cardRadius)
+    .alignItems(HorizontalAlign.Start)
+    .id('settings.agent.quiet.card')
+  }
+
+  @Builder doneCloseMinutesCard() {
+    Column({ space: Tokens.spaceXs }) {
+      Text(tr('done_close_title'))
+        .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('bodyUi'))
+        .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Colors.ink)
+      Text(tr('done_close_hint').replace('{max}', String(MAX_DONE_CLOSE_MINUTES)))
+        .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('caption'))
+        .maxFontScale(Tokens.typeMaxScale('caption'))
+        .fontColor(Colors.secondary)
+      Row({ space: Tokens.spaceXs }) {
+        TextInput({ text: this.doneCloseDraft, placeholder: '0' })
+          .type(InputType.Number)
+          .layoutWeight(1)
+          .constraintSize({ minHeight: Tokens.controlTouch })
+          .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('bodyUi'))
+          .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+          .fontFeature(Tokens.tabularNumerals)
+          .backgroundColor(Colors.control)
+          .borderRadius(Tokens.radiusControl)
+          .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+          .enabled(this.form.canEditDoneCloseMinutes())
+          .onChange((val: string) => {
+            this.doneCloseDraft = val;
+            this.doneCloseError = '';
+          })
+          .id('settings.agent.done_close.input')
+        Text(tr('done_close_unit'))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.secondary)
+        Button(tr('save'), { type: ButtonType.Capsule })
+          .constraintSize({ minHeight: Tokens.controlBar })
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .backgroundColor(Colors.action)
+          .fontColor(Colors.onAction)
+          .enabled(this.form.canEditDoneCloseMinutes() && !this.doneCloseSaving)
+          .onClick(() => {
+            Haptics.tap();
+            void this.saveDoneClose();
+          })
+          .id('settings.agent.done_close.save')
+      }.width('100%')
+      if (this.doneCloseError) {
+        Text(tr(this.doneCloseError))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.danger)
+      }
+    }
+    .width('100%')
+    .padding(Tokens.inset)
+    .backgroundColor(Colors.surface)
+    .borderRadius(PhoneStyle.cardRadius)
+    .alignItems(HorizontalAlign.Start)
+    .id('settings.agent.done_close.card')
+  }
+
+  @Builder inboxAutomationCard() {
+    Column({ space: Tokens.spaceS }) {
+      Row({ space: Tokens.spaceS }) {
+        Column({ space: Tokens.spaceXs }) {
+          Text(tr('inbox_automation_title'))
+            .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyUi'))
+            .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.ink)
+          if (this.inboxAutomation.available) {
+            Text(tr('inbox_automation_summary').replace('{summary}', inboxAutomationCardSummary(this.inboxAutomation.draft)))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.inboxAutomation.available) {
+          Toggle({ type: ToggleType.Switch, isOn: this.inboxAutomation.draft.enabled })
+            .selectedColor(Colors.action)
+            .enabled(this.automationControlsEnabled())
+            .accessibilityText(tr('inbox_automation_title'))
+            .onChange((v: boolean) => {
+              if (v !== this.inboxAutomation.draft.enabled) {
+                Haptics.selection();
+                this.inboxAutomation.setEnabled(v);
+              }
+            })
+            .id('settings.agent.inbox_automation.enabled')
+          Button(tr(this.inboxAutoExpanded ? 'collapse' : 'expand'), { type: ButtonType.Capsule })
+            .constraintSize({ minHeight: Tokens.controlBar })
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .backgroundColor(Colors.control)
+            .fontColor(Colors.ink)
+            .onClick(() => {
+              Haptics.tap();
+              this.inboxAutoExpanded = !this.inboxAutoExpanded;
+            })
+            .id('settings.agent.inbox_automation.toggle_expand')
+        }
+      }.width('100%')
+
+      if (this.inboxAutomation.loading && !this.inboxAutomation.available) {
+        Text(tr('loading'))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.secondary)
+      }
+
+      if (this.inboxAutomation.error) {
+        Row({ space: Tokens.spaceS }) {
+          Text(tr(this.inboxAutomation.error))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.danger)
+            .layoutWeight(1)
+          Button(tr('inbox_automation_retry'), { type: ButtonType.Capsule })
+            .constraintSize({ minHeight: Tokens.controlBar })
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .backgroundColor(Colors.control)
+            .fontColor(Colors.ink)
+            .enabled(!this.inboxAutomation.loading && !this.inboxAutomation.submitting && !this.inboxAutomation.reconciling && this.model.connected && !this.model.demo)
+            .onClick(() => {
+              Haptics.tap();
+              void this.inboxAutomation.load(this.model);
+            })
+            .id('settings.agent.inbox_automation.retry')
+        }.width('100%')
+      }
+
+      if (this.inboxAutomation.available && this.inboxAutomation.approvalStatus) {
+        PersonaStatusPill({
+          tone: this.approvalPillTone(this.inboxAutomation.approvalStatus),
+          label: this.approvalPillLabel(this.inboxAutomation.approvalStatus)
+        })
+      }
+
+      if (this.inboxAutomation.available && this.inboxAutoExpanded) {
+        Column({ space: Tokens.spaceXs }) {
+          Text(tr('inbox_automation_sources_title') + ' (' + String(this.inboxAutomation.draft.sources.length) + ')')
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.ink)
+          ForEach(this.inboxAutomation.draft.sources, (src: InboxCommandSource) => {
+            Row({ space: Tokens.spaceXs }) {
+              Text((src.name || src.id) + ' · ' + src.command)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Button(tr('delete'), { type: ButtonType.Normal })
+                .buttonStyle(ButtonStyleMode.TEXTUAL)
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.danger)
+                .enabled(this.automationControlsEnabled())
+                .accessibilityText(tr('delete') + ' ' + (src.name || src.id))
+                .onClick(() => {
+                  Haptics.tap();
+                  this.inboxAutomation.removeSource(src.id);
+                })
+            }.width('100%')
+          }, (src: InboxCommandSource) => 'auto_src:' + src.id + ':' + src.name + ':' + src.command + ':' + String(src.enabled))
+          Row({ space: Tokens.spaceXs }) {
+            TextInput({ text: this.autoSourceName, placeholder: tr('inbox_automation_source_name') })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: Tokens.controlTouch })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .enabled(this.automationControlsEnabled())
+              .onChange((val: string) => {
+                this.autoSourceName = val;
+                this.autoInlineError = '';
+              })
+            TextInput({ text: this.autoSourceCmd, placeholder: '/usr/local/bin/...' })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: Tokens.controlTouch })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .enabled(this.automationControlsEnabled())
+              .onChange((val: string) => {
+                this.autoSourceCmd = val;
+                this.autoInlineError = '';
+              })
+            Button(tr('inbox_automation_add'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .fontColor(Colors.ink)
+              .enabled(this.automationControlsEnabled() && this.autoSourceCmd.trim().length > 0)
+              .onClick(() => {
+                const name = this.autoSourceName.trim();
+                const command = this.autoSourceCmd;
+                const pathErr = validateAbsPath(command);
+                if (pathErr) {
+                  this.autoInlineError = 'inbox_automation_err_' + pathErr;
+                  return;
+                }
+                const existing = new Set<string>(this.inboxAutomation.draft.sources.map((s: InboxCommandSource) => s.id));
+                const id = slugifyAutomationId(name || command, 'src', existing);
+                const added = this.inboxAutomation.addSource({
+                  id,
+                  name: name || command,
+                  enabled: true,
+                  command,
+                  args: [],
+                  interval_seconds: INBOX_AUTOMATION_DEFAULT_INTERVAL_SECONDS,
+                  timeout_seconds: INBOX_AUTOMATION_DEFAULT_TIMEOUT_SECONDS,
+                  format: 'jsonl',
+                  tier: 'fyi',
+                  tags: []
+                });
+                if (added) {
+                  this.autoSourceName = '';
+                  this.autoSourceCmd = '';
+                  this.autoInlineError = '';
+                }
+              })
+          }.width('100%')
+
+          Divider().strokeWidth(0.5).color(Colors.divider)
+
+          Text(tr('inbox_automation_scripts_title') + ' (' + String(this.inboxAutomation.draft.scripts.length) + ')')
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.ink)
+          ForEach(this.inboxAutomation.draft.scripts, (sc: InboxWhitelistedScript) => {
+            Row({ space: Tokens.spaceXs }) {
+              Text((sc.name || sc.id) + ' · ' + sc.path)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Button(tr('delete'), { type: ButtonType.Normal })
+                .buttonStyle(ButtonStyleMode.TEXTUAL)
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.danger)
+                .enabled(this.automationControlsEnabled())
+                .accessibilityText(tr('delete') + ' ' + (sc.name || sc.id))
+                .onClick(() => {
+                  Haptics.tap();
+                  const ok = this.inboxAutomation.removeScript(sc.id);
+                  if (!ok) {
+                    toastCenter.error(tr('inbox_automation_script_in_use'));
+                  } else if (this.autoRuleScriptId === sc.id) {
+                    this.autoRuleScriptId = this.resolvedRuleScriptId();
+                  }
+                })
+            }.width('100%')
+          }, (sc: InboxWhitelistedScript) => 'auto_sc:' + sc.id + ':' + sc.name + ':' + sc.path)
+          Row({ space: Tokens.spaceXs }) {
+            TextInput({ text: this.autoScriptName, placeholder: tr('inbox_automation_script_name') })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: Tokens.controlTouch })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .enabled(this.automationControlsEnabled())
+              .onChange((val: string) => {
+                this.autoScriptName = val;
+                this.autoInlineError = '';
+              })
+            TextInput({ text: this.autoScriptPath, placeholder: '/usr/local/bin/...' })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: Tokens.controlTouch })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .enabled(this.automationControlsEnabled())
+              .onChange((val: string) => {
+                this.autoScriptPath = val;
+                this.autoInlineError = '';
+              })
+            Button(tr('inbox_automation_add'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .fontColor(Colors.ink)
+              .enabled(this.automationControlsEnabled() && this.autoScriptPath.trim().length > 0)
+              .onClick(() => {
+                const name = this.autoScriptName.trim();
+                const path = this.autoScriptPath;
+                const pathErr = validateAbsPath(path);
+                if (pathErr) {
+                  this.autoInlineError = 'inbox_automation_err_' + pathErr;
+                  return;
+                }
+                const existing = new Set<string>(this.inboxAutomation.draft.scripts.map((s: InboxWhitelistedScript) => s.id));
+                const id = slugifyAutomationId(name || path, 'script', existing);
+                const added = this.inboxAutomation.addScript({
+                  id,
+                  name: name || path,
+                  enabled: true,
+                  path,
+                  args: [],
+                  timeout_seconds: INBOX_AUTOMATION_DEFAULT_TIMEOUT_SECONDS
+                });
+                if (added) {
+                  if (!this.resolvedRuleScriptId() || !this.autoRuleScriptId) this.autoRuleScriptId = id;
+                  this.autoScriptName = '';
+                  this.autoScriptPath = '';
+                  this.autoInlineError = '';
+                }
+              })
+          }.width('100%')
+
+          Divider().strokeWidth(0.5).color(Colors.divider)
+
+          Text(tr('inbox_automation_rules_title') + ' (' + String(this.inboxAutomation.draft.rules.length) + ')')
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.ink)
+          ForEach(this.inboxAutomation.draft.rules, (r: InboxAutomationRule) => {
+            Row({ space: Tokens.spaceXs }) {
+              Text(r.source + ' · ' + r.tag + '=' + r.value + ' → ' + r.script_id)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Button(tr('delete'), { type: ButtonType.Normal })
+                .buttonStyle(ButtonStyleMode.TEXTUAL)
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.danger)
+                .enabled(this.automationControlsEnabled())
+                .accessibilityText(tr('delete') + ' ' + (r.name || r.id))
+                .onClick(() => {
+                  Haptics.tap();
+                  this.inboxAutomation.removeRule(r.id);
+                })
+            }.width('100%')
+          }, (r: InboxAutomationRule) => 'auto_rule:' + r.id + ':' + r.source + ':' + r.tag + ':' + r.value + ':' + r.script_id)
+
+          if (this.inboxAutomation.draft.scripts.length > 0) {
+            Text(tr('inbox_automation_rule_source'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
+              ForEach(INBOX_AUTOMATION_RULE_SOURCES.slice(), (srcKey: string) => {
+                Button(srcKey, { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .backgroundColor(this.autoRuleSource === srcKey ? Colors.selectedFilterFill : Colors.control)
+                  .fontColor(this.autoRuleSource === srcKey ? Colors.selectedFilterInk : Colors.ink)
+                  .enabled(this.automationControlsEnabled())
+                  .onClick(() => {
+                    Haptics.selection();
+                    this.autoRuleSource = srcKey;
+                  })
+              }, (srcKey: string) => 'auto_rsrc:' + srcKey + ':' + String(this.autoRuleSource === srcKey))
+            }.width('100%')
+
+            Text(tr('inbox_automation_rule_tag'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
+              ForEach(INBOX_AUTOMATION_TAG_KEYS.slice(), (tagKey: string) => {
+                Button(tagKey, { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .backgroundColor(this.autoRuleTag === tagKey ? Colors.selectedFilterFill : Colors.control)
+                  .fontColor(this.autoRuleTag === tagKey ? Colors.selectedFilterInk : Colors.ink)
+                  .enabled(this.automationControlsEnabled())
+                  .onClick(() => {
+                    Haptics.selection();
+                    this.autoRuleTag = tagKey;
+                  })
+              }, (tagKey: string) => 'auto_rtag:' + tagKey + ':' + String(this.autoRuleTag === tagKey))
+            }.width('100%')
+
+            Text(tr('inbox_automation_rule_script'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
+              ForEach(this.inboxAutomation.draft.scripts, (sc: InboxWhitelistedScript) => {
+                Button(sc.name || sc.id, { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .backgroundColor(this.resolvedRuleScriptId() === sc.id ? Colors.selectedFilterFill : Colors.control)
+                  .fontColor(this.resolvedRuleScriptId() === sc.id ? Colors.selectedFilterInk : Colors.ink)
+                  .enabled(this.automationControlsEnabled())
+                  .onClick(() => {
+                    Haptics.selection();
+                    this.autoRuleScriptId = sc.id;
+                  })
+              }, (sc: InboxWhitelistedScript) => 'auto_rpick:' + sc.id + ':' + sc.name + ':' + String(this.resolvedRuleScriptId() === sc.id))
+            }.width('100%')
+          }
+
+          Row({ space: Tokens.spaceXs }) {
+            TextInput({ text: this.autoRuleValue, placeholder: tr('inbox_automation_rule_value') })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: Tokens.controlTouch })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .enabled(this.automationControlsEnabled())
+              .onChange((val: string) => {
+                this.autoRuleValue = val;
+                this.autoInlineError = '';
+              })
+            Button(tr('inbox_automation_add'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .fontColor(Colors.ink)
+              .enabled(this.automationControlsEnabled() && this.resolvedRuleScriptId().length > 0 && this.autoRuleValue.trim().length > 0)
+              .onClick(() => {
+                const value = this.autoRuleValue.trim();
+                const scriptId = this.resolvedRuleScriptId();
+                if (!value || !scriptId) return;
+                const existing = new Set<string>(this.inboxAutomation.draft.rules.map((r: InboxAutomationRule) => r.id));
+                const added = this.inboxAutomation.addRule({
+                  id: slugifyAutomationId(value, 'rule', existing),
+                  name: value,
+                  source: this.autoRuleSource,
+                  tag: this.autoRuleTag,
+                  value,
+                  script_id: scriptId
+                });
+                if (added) {
+                  this.autoRuleValue = '';
+                  this.autoInlineError = '';
+                }
+              })
+          }.width('100%')
+
+          if (this.autoInlineError) {
+            Text(tr(this.autoInlineError))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+          } else if (this.inboxAutomation.validationProblem) {
+            Text(this.formatValidationProblem(this.inboxAutomation.validationProblem))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+          }
+
+          Row({ space: Tokens.spaceS }) {
+            Text(tr('inbox_automation_pending_changes').replace('{count}', String(computeInboxAutomationDiffs(this.inboxAutomation.committed, this.inboxAutomation.draft).length)))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+              .layoutWeight(1)
+            Button(tr('inbox_automation_reset'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.control)
+              .fontColor(Colors.ink)
+              .enabled(this.automationControlsEnabled())
+              .onClick(() => {
+                if (this.inboxAutomation.resetDraft()) {
+                  this.autoRuleScriptId = this.resolvedRuleScriptId();
+                  this.autoInlineError = '';
+                }
+              })
+            Button(tr('inbox_automation_submit'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .backgroundColor(Colors.action)
+              .fontColor(Colors.onAction)
+              .enabled(this.inboxAutomation.canSubmitDraft() && this.model.connected && !this.model.demo)
+              .onClick(() => {
+                Haptics.tap();
+                void this.inboxAutomation.submit(this.model);
+              })
+              .id('settings.agent.inbox_automation.submit')
+          }.width('100%')
+
+          if (this.inboxAutomation.audit.length > 0) {
+            Divider().strokeWidth(0.5).color(Colors.divider)
+            Text(tr('inbox_automation_audit_title'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Colors.ink)
+            ForEach(this.inboxAutomation.audit.slice(0, 5), (entry: InboxAutomationAuditEntry) => {
+              Text((entry.ok ? '✓ ' : '✗ ') + (entry.ref_name || entry.ref_id) + (entry.verdict ? ' · ' + entry.verdict : '') + (entry.at ? ' · ' + entry.at : ''))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(entry.ok ? Colors.secondary : Colors.danger)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }, (entry: InboxAutomationAuditEntry) => 'auto_audit:' + entry.id)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .padding(Tokens.inset)
+    .backgroundColor(Colors.surface)
+    .borderRadius(PhoneStyle.cardRadius)
+    .alignItems(HorizontalAlign.Start)
+    .id('settings.agent.inbox_automation.card')
+  }
+
   private currentOrchestrationPolicy():string { return Wire.text(this.form.data, 'orchestration_policy'); }
 
   private currentDeliveryGate():string {
@@ -1828,6 +2995,17 @@ export struct PhoneAgentSettingsPage {
           })
         }
 
+        if (this.page==='phone_agent_followup' && this.model.connected && !this.model.demo &&
+            (this.model.hasAnyUnreadQuietSettingsSupported() || this.quietPromoteCandidates().length > 0)) {
+          this.unreadQuietRulesCard()
+        }
+        if (this.page==='phone_agent_followup' && this.model.connected && !this.model.demo && typeof this.form.data['done_close_minutes'] === 'number') {
+          this.doneCloseMinutesCard()
+        }
+        if (this.page==='phone_agent_followup' && this.model.connected && !this.model.demo &&
+            (this.inboxAutomation.available || this.inboxAutomation.loading || !!this.inboxAutomation.error)) {
+          this.inboxAutomationCard()
+        }
         if (this.page === 'phone_agent_followup' && this.model.connected && !this.model.demo) {
           DiscoveredLaunchersSection({ model: this.model })
         }

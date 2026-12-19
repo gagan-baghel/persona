@@ -4,7 +4,7 @@ import { errorText } from "../../lib/api";
 import { modelPurpose, type ModelPurpose } from "../../lib/model-config";
 import { launcherBindingState, useCanonicalLauncherBinding } from "../../lib/launcher-model-binding";
 import { machineLaunchers, providerModels, takesEffort, type MachineLaunchers } from "../../lib/launcher-models";
-import { launcherTitle } from "../../lib/provider-names";
+import { launcherTitle } from "../../lib/provider-titles";
 import { useChosenManager, useKnownDefault } from "../../lib/manager-choice";
 import { taskExecutionNeedsOwnChat, taskSettingsSummary, taskSourceSummary, type Task, type TaskLauncherName } from "../../lib/routines";
 import { useStore } from "../../lib/store";

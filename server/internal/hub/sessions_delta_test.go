@@ -20,9 +20,9 @@ func marshalledDelta(machine string, list []sentSession, have map[string][]byte)
 	next := make(map[string][]byte, len(shown))
 	upsert, remove := []json.RawMessage{}, []string{}
 	for _, s := range shown {
-		next[s.id] = s.raw
-		if old, ok := have[s.id]; !ok || !bytes.Equal(old, s.raw) {
-			upsert = append(upsert, s.raw)
+		next[s.ID] = s.Raw
+		if old, ok := have[s.ID]; !ok || !bytes.Equal(old, s.Raw) {
+			upsert = append(upsert, s.Raw)
 		}
 	}
 	for id := range have {
@@ -41,7 +41,7 @@ func marshalledDelta(machine string, list []sentSession, have map[string][]byte)
 func haveOf(list []sentSession) map[string][]byte {
 	have := map[string][]byte{}
 	for _, s := range forDelta(list, nil) {
-		have[s.id] = s.raw
+		have[s.ID] = s.Raw
 	}
 	return have
 }

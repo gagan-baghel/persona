@@ -248,7 +248,13 @@ enum SettingsV2Registry {
         if let attendance = state.meetingAttendanceDefault, !attendance.isEmpty, attendance != "off" {
             modified.insert(.general)
         }
-        if state.agentsHighlights == true { modified.insert(.labs) }
+        if state.agentsHighlights == true {
+            if state.placement(for: .agentsHighlights) == .advanced(.agentsHighlights) {
+                modified.insert(.agents)
+            } else {
+                modified.insert(.labs)
+            }
+        }
         return modified
     }
 

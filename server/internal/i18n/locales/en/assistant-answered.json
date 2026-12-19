@@ -32,5 +32,5 @@
   "ended_stale": "Not applied (request is no longer current)",
   "ended_not_applied": "Not applied",
   "ended_caller_gone": "Not applied (caller stopped waiting)",
-  "ended_failed": "Execution failed"
+  "ended_failed": "Execution outcome uncertain — check current state before retrying"
 }

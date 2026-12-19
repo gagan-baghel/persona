@@ -31,7 +31,7 @@ class AppUpdateState(
         Unknown(null),
         Available(null),
         UpToDate(R.string.settings_update_none),
-        NoApk(R.string.settings_update_no_apk),
+        NoApk(R.string.settings_update_no_apk_detail),
         PackageMismatch(R.string.settings_update_package_mismatch_detail),
         SignatureMismatch(R.string.settings_update_signature_mismatch_detail),
         Failed(R.string.settings_update_check_failed),

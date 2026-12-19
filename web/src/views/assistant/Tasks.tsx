@@ -79,7 +79,7 @@ import { reportBoundary } from "../../lib/error-hook";
 import { reloadCardChunk } from "../../lib/card-chunk-reload";
 import { isChunkError } from "../PageBoundary";
 import { interactionAskLine, useInbox, useInboxRoster } from "../../lib/inbox";
-import { conversationWrapUps } from "../../lib/handoff-card";
+import { conversationWrapUps } from "../../lib/wrap-ups";
 import { useScope } from "../../lib/current-assistant";
 import { answeredLookup, answeredSessions } from "./answered-lookup";
 import { lazyPage } from "../../lib/lazy-page";

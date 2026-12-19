@@ -163,6 +163,7 @@ private fun SettingsContent(
         services.hubAddress?.let { stringResource(R.string.settings_update_source, it) },
     ).joinToString("\n").ifEmpty { null }
     val updateIncompatibility = when (updateStatus.result) {
+        AppUpdateState.Result.NoApk -> R.string.settings_update_no_apk_detail
         AppUpdateState.Result.PackageMismatch -> R.string.settings_update_package_mismatch_detail
         AppUpdateState.Result.SignatureMismatch -> R.string.settings_update_signature_mismatch_detail
         else -> null
@@ -238,7 +239,15 @@ private fun SettingsContent(
         hubUpdateStatus = try { hubUpdates.status() }
         catch (error: CancellationException) { throw error } catch (_: Exception) { hubUpdateStatus }
     }
-    LaunchedEffect(hubUpdates) { hubUpdates?.events?.collect { hubUpdateStatus = it } }
+    LaunchedEffect(hubUpdates) {
+        hubUpdates?.pushes?.collect { push ->
+            hubUpdateStatus = if (push.redacted && hubUpdateStatus != null) {
+                hubUpdateStatus!!.mergingRedactedEvent(push.status)
+            } else {
+                push.status
+            }
+        }
+    }
     LaunchedEffect(connectorsService, page, connection, larkChats, mailAccess, assistant.id) {
         if (connectorsService == null || page != "connectors" || connection != ConnectionState.Online) return@LaunchedEffect
         try {

@@ -58,6 +58,7 @@ func TestClientAdmissionBuildFloor(t *testing.T) {
 	}{
 		{"web HTTP", "/api/v1/read-settings", "Web/1", "", 0, ""},
 		{"web socket", socket, "", "", 0, ""},
+		{"cli skips build floor", "/api/v1/read-settings", "cli/dev", "", 0, ""},
 		{"old native app", "/api/v1/read-settings", "ios/1", "9", 0, "app_too_old"},
 		{"native header wins", socket, "android/1", "9", 0, "app_too_old"},
 		{"no HTTP query exemption", "/api/v1/read-settings?platform=web", "", "", 0, "app_too_old"},
@@ -74,9 +75,7 @@ func TestClientAdmissionBuildFloor(t *testing.T) {
 			if test.header != "" {
 				req.Header.Set("X-Persona-Client", test.header)
 			}
-			if test.build != "" {
-				req.Header.Set("X-Persona-App-Build", test.build)
-			}
+			req.Header.Set("X-Persona-App-Build", test.build)
 			logRequests(hub, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				client := declaredClient(r)
 				code, err := client.incompatibility(10, test.minClientProtocol)
@@ -134,6 +133,28 @@ func TestClientAdmissionHTTP(t *testing.T) {
 		headers := admissionHeaders()
 		headers.Set("X-Persona-App-Build", strconv.Itoa(proto.MinAppBuild-1))
 		check(headers, "app_too_old")
+	}
+}
+
+// A2A speaks its own A2A-Version negotiation, so at floor 2 its two standard
+// endpoints need no Persona protocol headers; other scoped routes still 409 (#35436).
+func TestClientAdmissionStandardA2ANeedsNoPersonaHeaders(t *testing.T) {
+	h := newTestHub(t)
+	h.routes()
+	who := principal{Role: roleScoped}
+	for _, c := range []struct {
+		m, p  string
+		block bool
+	}{
+		{http.MethodGet, "/api/v1/a2a/mid/sid/.well-known/agent-card.json", false},
+		{http.MethodPost, "/api/v1/a2a/mid/sid/rpc", false},
+		{http.MethodGet, "/api/v1/sessions", true},
+	} {
+		rec := httptest.NewRecorder()
+		got := h.admitClient(rec, httptest.NewRequest(c.m, c.p, nil), who)
+		if c.block && (got != nil || rec.Code != http.StatusConflict || errorResponse(t, rec)["code"] != "app_too_old") || !c.block && got == nil {
+			t.Fatalf("%s: admitted=%v code=%d %s", c.p, got != nil, rec.Code, rec.Body)
+		}
 	}
 }
 

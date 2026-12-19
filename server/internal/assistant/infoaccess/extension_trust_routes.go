@@ -121,7 +121,7 @@ func (c *Component) Routes() {
 }
 
 func (c *Component) extensionTrustList(w http.ResponseWriter, r *http.Request) {
-	if !userOnly(w, r) {
+	if !UserOnly(w, r) {
 		return
 	}
 	st, ok := c.host.Store().(Store)
@@ -155,7 +155,7 @@ func (c *Component) extensionTrustView(t db.ExtensionTrust) assistantwire.Extens
 }
 
 func (c *Component) extensionTrustSet(w http.ResponseWriter, r *http.Request) {
-	if !userOnly(w, r) {
+	if !UserOnly(w, r) {
 		return
 	}
 	id := r.PathValue("id")

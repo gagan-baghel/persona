@@ -11,6 +11,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/infoaccess"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -53,6 +56,25 @@ func (c *Component) Routes() {
 	c.host.Handle("GET /api/v1/assistant/track-kinds", c.trackKindList)
 	c.host.Handle("POST /api/v1/assistant/track-kinds", c.trackKindCreate)
 	c.host.Handle("PUT /api/v1/assistant/track-kinds/{slug}", c.trackKindChange)
+	c.messageRoutes()
+
+	// Discussion anchors are user-only even for extensions holding the spaces scope: extwire/spaces_scopes.go
+	// deliberately does not name these routes.
+	anchors := spaceanchor.NewHTTP(
+		func() any { return c.host.Store() },
+		func(ctx context.Context, slug string) (spaceanchor.Space, bool) {
+			e, ok := c.host.Track(ctx, slug)
+			if !ok || e.Archived() || e.Builtin() {
+				return spaceanchor.Space{}, false
+			}
+			p := spaceprofileadapt.FromConfig(e.Slug(), "", e.Config(), "")
+			return spaceanchor.Space{Slug: e.Slug(), Title: cmp.Or(e.Title(), e.Slug()),
+				Projects: p.Projects, ContextMode: p.ContextMode}, true
+		},
+		infoaccess.UserOnly, c.host.Logf)
+	c.host.Handle("GET /api/v1/assistant/tracks/{slug}/anchors", anchors.ServeHTTP)
+	c.host.Handle("PUT /api/v1/assistant/tracks/{slug}/anchors/{id}", anchors.ServeHTTP)
+	c.host.Handle("DELETE /api/v1/assistant/tracks/{slug}/anchors/{id}", anchors.ServeHTTP)
 }
 
 // WireTrack is e as the apps see it.

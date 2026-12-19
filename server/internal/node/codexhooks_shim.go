@@ -80,10 +80,6 @@ func installCodexHooks(path, command string) (bool, error) {
 	return codexhooks.InstallHooks(path, command)
 }
 
-func replaceCodexHookGroups(groups []json.RawMessage, want json.RawMessage) []json.RawMessage {
-	return codexhooks.ReplaceHookGroups(groups, want)
-}
-
 type codexHookState struct {
 	codexHookReport
 	pane, status string

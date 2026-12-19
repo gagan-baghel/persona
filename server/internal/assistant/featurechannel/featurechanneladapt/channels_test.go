@@ -116,3 +116,28 @@ func TestHealthFeaturesNeedTheModule(t *testing.T) {
 		t.Error("health_main_chat does not follow the module")
 	}
 }
+
+// Each listed feature says what turning it on costs: "model" exactly for the features the registry says make model
+// calls, "none" for the rest, on every channel.
+func TestChannelsSaysWhichFeaturesMakeModelCalls(t *testing.T) {
+	view := Channels(assistantwire.UILabs{}, Record{}, true)
+	if d := decision(t, view, "timeline_highlights"); d.Cost != "model" {
+		t.Errorf("timeline_highlights costs %q, want model", d.Cost)
+	}
+	if d := decision(t, view, "review_report"); d.Cost != "none" {
+		t.Errorf("review_report costs %q, want none", d.Cost)
+	}
+	r := Record{}
+	for _, channel := range []string{"stable", "beta", "dev"} {
+		r.FeatureChannel = channel
+		for _, d := range Channels(assistantwire.UILabs{}, r, true).Features {
+			want := "none"
+			if slices.ContainsFunc(modelCallers(), func(f featurechannel.Feature) bool { return f.Wire() == d.Feature }) {
+				want = "model"
+			}
+			if d.Cost != want {
+				t.Errorf("on %s, %s costs %q, want %q", channel, d.Feature, d.Cost, want)
+			}
+		}
+	}
+}

@@ -20,9 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -61,6 +64,7 @@ import persona.spacepro.state.RemoteScreenShortcutAction
 import persona.spacepro.state.RemoteScreenTarget
 import persona.spacepro.state.SpatialAppController
 import persona.spacepro.state.SpatialKeyboardShortcuts
+import persona.spacepro.state.WorkspaceMode
 import persona.spacepro.state.toRemoteScreenWindowSlice
 
 /** Pure clamped zoom policy for comfortable 1.75 m spatial Remote Screen inspection. */
@@ -83,50 +87,210 @@ object RemoteScreenZoom {
 fun RemoteScreenWindow(
     controller: SpatialAppController,
     boundMachineId: String? = null,
+    bundleHubGen: Long? = null,
+    bundleFocusEpoch: Long? = null,
+    bundleLayoutVersion: Long? = null,
+    bundleLaunchToken: Long? = null,
     modifier: Modifier = Modifier,
 ) {
-    val initialSlice = remember(controller, boundMachineId) {
-        controller.state.value.toRemoteScreenWindowSlice(boundMachineId)
+    val initialSlice = remember(controller, boundMachineId, bundleFocusEpoch) {
+        controller.state.value.toRemoteScreenWindowSlice(boundMachineId, bundleFocusEpoch)
     }
-    val sliceFlow = remember(controller, boundMachineId) {
-        controller.state.map { it.toRemoteScreenWindowSlice(boundMachineId) }.distinctUntilChanged()
+    val sliceFlow = remember(controller, boundMachineId, bundleFocusEpoch) {
+        controller.state.map { it.toRemoteScreenWindowSlice(boundMachineId, bundleFocusEpoch) }.distinctUntilChanged()
     }
     val slice by sliceFlow.collectAsState(initial = initialSlice)
     val palette = LocalSpatialPalette.current
-    // Keep boundMachineId strict so switching hubs never retargets machine A's window to machine B.
-    val target = slice.target
-    var reloadNonce by remember { mutableIntStateOf(0) }
-    var zoom by remember(boundMachineId) { mutableFloatStateOf(RemoteScreenZoom.MIN) }
-    val page = remember { ScreenPageHandle() }
-    var typing by remember { mutableStateOf(false) }
-    var typed by remember { mutableStateOf("") }
-    var keysNote by remember { mutableStateOf<ScreenPageScripts.KeysNote?>(null) }
+    val hostContext = LocalContext.current
+    // Bind this window to its originating hub generation (from the launch bundle, or the first
+    // connected hub after cold start) so hub replacement with an identical machine ID never rebinds it.
+    var boundHubGen by remember(controller, boundMachineId, bundleHubGen) {
+        mutableStateOf(
+            bundleHubGen?.takeIf { it > 0L }
+                ?: if (initialSlice.workspaceMode != WorkspaceMode.Unpaired) initialSlice.hubGeneration else null,
+        )
+    }
+    var boundFocusEpoch by remember(controller, boundMachineId, bundleHubGen, bundleFocusEpoch) {
+        mutableStateOf(
+            bundleFocusEpoch
+                ?: if (initialSlice.workspaceMode != WorkspaceMode.Unpaired) initialSlice.remoteScreenFocusEpoch else null,
+        )
+    }
+    if (boundHubGen == null && slice.workspaceMode != WorkspaceMode.Unpaired) {
+        boundHubGen = slice.hubGeneration
+    } else if (boundHubGen != null &&
+        slice.workspaceMode == WorkspaceMode.Demo &&
+        boundHubGen != slice.hubGeneration &&
+        boundHubGen in slice.demoSessionGens
+    ) {
+        // Rebind seamlessly across in-place Demo language refreshes without allowing cross-hub rebinding.
+        boundHubGen = slice.hubGeneration
+    }
+    if (boundFocusEpoch == null && slice.workspaceMode != WorkspaceMode.Unpaired) {
+        boundFocusEpoch = slice.remoteScreenFocusEpoch
+    }
+    val hubMismatched = boundHubGen != null &&
+        slice.workspaceMode != WorkspaceMode.Unpaired &&
+        slice.hubGeneration != boundHubGen
+    val focusExcluded = slice.focusExcluded ||
+        (boundFocusEpoch != null && boundFocusEpoch!! < slice.remoteScreenFocusEpoch)
+    val activeAttachGen = boundHubGen?.takeIf {
+        it == slice.hubGeneration && slice.workspaceMode != WorkspaceMode.Unpaired && !focusExcluded
+    }
+    val stableMachineId = boundMachineId ?: if (hubMismatched || focusExcluded) null else slice.target?.machineId
+    var attachedWindowId by remember(stableMachineId, activeAttachGen, boundFocusEpoch, bundleLayoutVersion, bundleLaunchToken, focusExcluded) {
+        mutableStateOf<Long?>(null)
+    }
+    val windowInteractive = DetachedWindowLaunchGate.isInteractive(
+        hubMismatched = hubMismatched,
+        focusExcluded = focusExcluded,
+        bundleLayoutVersion = bundleLayoutVersion,
+        hasAttachTarget = stableMachineId != null && activeAttachGen != null,
+        attachedWindowId = attachedWindowId,
+    )
+    val target = if (windowInteractive) slice.target else null
+    val sessionScopeKey = boundHubGen to stableMachineId
+    var reloadNonce by remember(sessionScopeKey) { mutableIntStateOf(0) }
+    var zoom by remember(sessionScopeKey) { mutableFloatStateOf(RemoteScreenZoom.MIN) }
+    val page = remember(sessionScopeKey) { ScreenPageHandle() }
+    var typing by remember(sessionScopeKey) { mutableStateOf(false) }
+    var typed by remember(sessionScopeKey) { mutableStateOf("") }
+    val liveTypedEditNonce = remember(sessionScopeKey) { java.util.concurrent.atomic.AtomicInteger(0) }
+    var keysNote by remember(sessionScopeKey) { mutableStateOf<ScreenPageScripts.KeysNote?>(null) }
+    val currentSessionScopeKey by rememberUpdatedState(sessionScopeKey)
 
-    val screenPhase = target?.phase
-    LaunchedEffect(screenPhase) {
+    LaunchedEffect(focusExcluded, stableMachineId, boundFocusEpoch) {
+        if (focusExcluded && stableMachineId != null) {
+            controller.closeExcludedRemoteScreenWindowIfStale(
+                context = hostContext,
+                machineId = stableMachineId,
+                excludedFocusEpoch = boundFocusEpoch,
+            )
+        }
+    }
+
+    val lastAttachedRef = remember(controller, stableMachineId, bundleLayoutVersion, bundleLaunchToken) {
+        mutableStateOf<Pair<Long, Long>?>(null)
+    }
+
+    DisposableEffect(controller, stableMachineId, bundleLayoutVersion, bundleLaunchToken) {
+        onDispose {
+            val last = lastAttachedRef.value
+            if (stableMachineId != null && last != null) {
+                controller.detachRemoteScreenWindow(
+                    machineId = stableMachineId,
+                    expectedHubGen = last.first,
+                    attachmentId = last.second,
+                    finalContainerDispose = true,
+                )
+            } else if (stableMachineId != null && bundleLaunchToken != null) {
+                controller.retireUnattachedRemoteScreenLaunch(
+                    machineId = stableMachineId,
+                    launchToken = bundleLaunchToken,
+                )
+            }
+        }
+    }
+
+    DisposableEffect(stableMachineId, activeAttachGen, boundFocusEpoch, bundleLayoutVersion, bundleLaunchToken, focusExcluded) {
+        val attachedId = if (stableMachineId != null && activeAttachGen != null && !focusExcluded) {
+            controller.attachRemoteScreenWindow(
+                machineId = stableMachineId,
+                expectedHubGen = activeAttachGen,
+                launchFocusEpoch = boundFocusEpoch,
+                launchLayoutVersion = bundleLayoutVersion,
+                launchToken = bundleLaunchToken,
+            )
+        } else {
+            null
+        }
+        attachedWindowId = attachedId
+        if (attachedId != null && activeAttachGen != null) {
+            lastAttachedRef.value = activeAttachGen to attachedId
+        }
+        if (attachedId == null && stableMachineId != null && activeAttachGen != null && bundleLayoutVersion != null && !focusExcluded) {
+            controller.closeRevokedRemoteScreenWindowIfStale(hostContext, stableMachineId)
+        }
+        onDispose {
+            attachedWindowId = null
+            if (stableMachineId != null && activeAttachGen != null && attachedId != null) {
+                controller.detachRemoteScreenWindow(
+                    machineId = stableMachineId,
+                    expectedHubGen = activeAttachGen,
+                    attachmentId = attachedId,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(stableMachineId, activeAttachGen, boundFocusEpoch, windowInteractive, target == null, attachedWindowId, slice.remoteScreenRouteEpoch) {
+        val attId = attachedWindowId
+        if (windowInteractive && target == null && stableMachineId != null && activeAttachGen != null && attId != null) {
+            controller.resetRemoteScreenPhase(
+                machineId = stableMachineId,
+                expectedHubGen = activeAttachGen,
+                expectedFocusEpoch = boundFocusEpoch,
+                attachmentId = attId,
+                expectedRouteEpoch = slice.remoteScreenRouteEpoch,
+            )
+        }
+    }
+
+    // Track this individual window's own live WebView phase so an overlapping Live sibling never hides
+    // this window's Reconnect button or falsely enables keyboard controls on a failed/closed stream.
+    val activeRouteEpoch = slice.remoteScreenRouteEpoch
+    val currentRouteEpoch by rememberUpdatedState(activeRouteEpoch)
+    val currentReloadNonce by rememberUpdatedState(reloadNonce)
+    val currentAttachedWindowId by rememberUpdatedState(attachedWindowId)
+    var localPhase by remember(
+        sessionScopeKey,
+        attachedWindowId,
+        target?.hubUrl,
+        target?.bearerToken,
+        target?.hubFingerprint,
+        activeRouteEpoch,
+        reloadNonce,
+    ) {
+        mutableStateOf(ScreenPhase.Unknown)
+    }
+    val effectiveTarget = if (target != null && !target.demoMode) target.copy(phase = localPhase) else target
+    val screenPhase = effectiveTarget?.phase
+    LaunchedEffect(sessionScopeKey, screenPhase) {
         if (screenPhase != null) keysNote = ScreenPageScripts.keysNoteAfterPhase(keysNote, screenPhase)
     }
 
-    val canType = target != null && !target.demoMode && !target.viewOnly
-    val keysReachPage = target != null && target.phase.takesKeys
+    val canType = effectiveTarget != null && !effectiveTarget.demoMode && !effectiveTarget.viewOnly
+    val keysReachPage = effectiveTarget != null && !effectiveTarget.demoMode && !effectiveTarget.viewOnly && effectiveTarget.phase.takesKeys
     val sendTyped: () -> Unit = {
         val text = typed
+        val capturedScope = sessionScopeKey
+        val capturedNonce = liveTypedEditNonce.get()
         if (text.isNotEmpty() && keysReachPage) {
             page.evaluate(ScreenPageScripts.sendKeys(ScreenKeysyms.ofText(text, enter = true))) { result ->
+                if (currentSessionScopeKey != capturedScope) return@evaluate
                 val outcome = ScreenPageScripts.keysResult(result)
                 keysNote = ScreenPageScripts.keysNote(outcome, typedText = true)
-                if (outcome == ScreenPageScripts.KeysResult.Sent) typed = ""
+                if (outcome == ScreenPageScripts.KeysResult.Sent &&
+                    liveTypedEditNonce.get() == capturedNonce &&
+                    typed == text
+                ) {
+                    typed = ""
+                }
             }
         }
     }
     val pressChord: (Int) -> Unit = { keysym ->
-        val modifiers = if (ScreenKeysyms.isStandaloneKey(keysym)) {
-            IntArray(0)
-        } else {
-            intArrayOf(ScreenKeysyms.shortcutModifier(target?.os))
-        }
-        page.evaluate(ScreenPageScripts.pressKey(keysym, modifiers)) { result ->
-            keysNote = ScreenPageScripts.keysNote(ScreenPageScripts.keysResult(result), typedText = false)
+        val capturedScope = sessionScopeKey
+        if (keysReachPage) {
+            val modifiers = if (ScreenKeysyms.isStandaloneKey(keysym)) {
+                IntArray(0)
+            } else {
+                intArrayOf(ScreenKeysyms.shortcutModifier(effectiveTarget.os))
+            }
+            page.evaluate(ScreenPageScripts.pressKey(keysym, modifiers)) { result ->
+                if (currentSessionScopeKey != capturedScope) return@evaluate
+                keysNote = ScreenPageScripts.keysNote(ScreenPageScripts.keysResult(result), typedText = false)
+            }
         }
     }
 
@@ -148,7 +312,21 @@ fun RemoteScreenWindow(
                     RemoteScreenShortcutAction.ZoomIn -> zoom = RemoteScreenZoom.zoomIn(zoom)
                     RemoteScreenShortcutAction.ZoomOut -> zoom = RemoteScreenZoom.zoomOut(zoom)
                     RemoteScreenShortcutAction.ZoomReset -> zoom = RemoteScreenZoom.MIN
-                    RemoteScreenShortcutAction.Reload -> reloadNonce++
+                    RemoteScreenShortcutAction.Reload -> {
+                        keysNote = null
+                        localPhase = ScreenPhase.Unknown
+                        val attId = attachedWindowId
+                        if (windowInteractive && effectiveTarget != null && activeAttachGen != null && attId != null) {
+                            controller.resetRemoteScreenPhase(
+                                machineId = effectiveTarget.machineId,
+                                expectedHubGen = activeAttachGen,
+                                expectedFocusEpoch = boundFocusEpoch,
+                                attachmentId = attId,
+                                expectedRouteEpoch = activeRouteEpoch,
+                            )
+                        }
+                        reloadNonce++
+                    }
                     RemoteScreenShortcutAction.DismissTopLayer -> typing = false
                 }
                 true
@@ -168,12 +346,12 @@ fun RemoteScreenWindow(
                 )
             },
             trailingActions = {
-                if (target != null) {
+                if (effectiveTarget != null) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val phaseWords = if (target.demoMode) null else phaseWordsRes(target.phase)
+                        val phaseWords = if (effectiveTarget.demoMode) null else phaseWordsRes(effectiveTarget.phase)
                         if (phaseWords != null) {
                             Text(
                                 text = stringResource(phaseWords),
@@ -186,7 +364,7 @@ fun RemoteScreenWindow(
                             containerColor = palette.controlFill,
                             contentColor = palette.primaryInk,
                         )
-                        if (!target.demoMode) {
+                        if (!effectiveTarget.demoMode) {
                             Button(
                                 onClick = { zoom = RemoteScreenZoom.zoomOut(zoom) },
                                 enabled = zoom > RemoteScreenZoom.MIN,
@@ -210,7 +388,11 @@ fun RemoteScreenWindow(
                             ) { Text(text = "+", style = spatialBodyStyle(), maxLines = 1) }
                         }
                         Button(
-                            onClick = { controller.focusComputerAgents(target.machineId) },
+                            onClick = {
+                                activeAttachGen?.let { gen ->
+                                    controller.focusComputerAgents(effectiveTarget.machineId, expectedHubGen = gen)
+                                }
+                            },
                             size = ButtonDefaults.Regular,
                             modifier = Modifier.spatialCompactHitTarget(),
                             colors = secondaryColors,
@@ -232,28 +414,43 @@ fun RemoteScreenWindow(
                             }
                         }
                         Button(
-                            onClick = { controller.toggleRemoteScreenViewOnly(target.machineId) },
+                            onClick = {
+                                activeAttachGen?.let { gen ->
+                                    controller.toggleRemoteScreenViewOnly(effectiveTarget.machineId, expectedHubGen = gen)
+                                }
+                            },
                             size = ButtonDefaults.Regular,
                             modifier = Modifier.spatialHitTarget(),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (target.viewOnly) PicoTheme.colorScheme.fillSecondary else PicoTheme.colorScheme.fillPrimary,
-                                contentColor = if (target.viewOnly) PicoTheme.colorScheme.labelPrimary else PicoTheme.colorScheme.labelPrimaryLight,
+                                containerColor = if (effectiveTarget.viewOnly) PicoTheme.colorScheme.fillSecondary else PicoTheme.colorScheme.fillPrimary,
+                                contentColor = if (effectiveTarget.viewOnly) PicoTheme.colorScheme.labelPrimary else PicoTheme.colorScheme.labelPrimaryLight,
                             ),
                         ) {
                             Text(
                                 text = stringResource(
-                                    if (target.viewOnly) R.string.spacepro_remote_screen_view_only
+                                    if (effectiveTarget.viewOnly) R.string.spacepro_remote_screen_view_only
                                     else R.string.spacepro_remote_screen_control,
                                 ),
                                 style = spatialBodyStyle(),
                                 maxLines = 1,
                             )
                         }
-                        if (!target.demoMode && target.phase.offersReconnect) {
+                        if (!effectiveTarget.demoMode && effectiveTarget.phase.offersReconnect) {
                             Button(
                                 onClick = {
                                     keysNote = null
-                                    controller.setRemoteScreenPhase(target.machineId, ScreenPhase.Unknown)
+                                    localPhase = ScreenPhase.Unknown
+                                    val attId = attachedWindowId
+                                    if (windowInteractive && activeAttachGen != null && attId != null) {
+                                        controller.setRemoteScreenPhase(
+                                            machineId = effectiveTarget.machineId,
+                                            phase = ScreenPhase.Unknown,
+                                            expectedHubGen = activeAttachGen,
+                                            expectedFocusEpoch = boundFocusEpoch,
+                                            attachmentId = attId,
+                                            expectedRouteEpoch = activeRouteEpoch,
+                                        )
+                                    }
                                     reloadNonce++
                                 },
                                 size = ButtonDefaults.Regular,
@@ -268,11 +465,13 @@ fun RemoteScreenWindow(
             },
         )
 
-        if (target == null) {
+        if (effectiveTarget == null) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
                     text = stringResource(
                         when {
+                            hubMismatched -> R.string.spacepro_remote_screen_empty
+                            slice.boundMachineOffline -> R.string.spacepro_remote_screen_offline_machine
                             boundMachineId == null || !slice.hasCredentials -> R.string.spacepro_remote_screen_empty
                             slice.machinesEmpty -> R.string.spacepro_remote_screen_waiting_machine
                             else -> R.string.spacepro_remote_screen_unknown_machine
@@ -285,15 +484,25 @@ fun RemoteScreenWindow(
             return
         }
 
+        RemoteScreenErgonomicsStrip(
+            target = effectiveTarget,
+            zoom = zoom,
+            onSelectZoom = { zoom = it },
+            modifier = Modifier.padding(horizontal = SpatialTokens.WindowContentInset),
+        )
+
         if (canType && typing) {
             RemoteScreenTypeBar(
                 typed = typed,
                 keysNote = keysNote,
                 keysReachPage = keysReachPage,
-                onTypedChange = { typed = it },
+                onTypedChange = {
+                    typed = it
+                    liveTypedEditNonce.incrementAndGet()
+                },
                 onSend = sendTyped,
                 onChord = pressChord,
-                usesCtrl = ScreenKeysyms.shortcutModifier(target.os) == ScreenKeysyms.CONTROL_L,
+                usesCtrl = ScreenKeysyms.shortcutModifier(effectiveTarget.os) == ScreenKeysyms.CONTROL_L,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = SpatialTokens.WindowContentInset),
             )
         }
@@ -309,92 +518,126 @@ fun RemoteScreenWindow(
                 )
                 .clip(RoundedCornerShape(SpatialTokens.CardRadius)),
         ) {
-            val hubUrl = target.hubUrl
-            val bearer = target.bearerToken
-            if (!target.demoMode && !hubUrl.isNullOrBlank() && !bearer.isNullOrBlank()) {
-                PinnedHubTlsGate(
-                    hubUrl = hubUrl,
-                    hubFingerprint = target.hubFingerprint,
-                    systemTrusted = target.systemTrusted,
-                    reloadNonce = reloadNonce,
-                    checkingTextRes = R.string.spacepro_connecting_badge,
-                    modifier = Modifier.fillMaxSize(),
-                ) { expectedPin ->
-                    val streamUrl = remember(hubUrl, target.machineId, target.machineName, reloadNonce) {
-                        HubScreenPage.url(
-                            hubBaseUrl = hubUrl,
-                            machineId = target.machineId,
-                            machineName = target.machineName,
-                            reload = reloadNonce,
-                        )
-                    }
-                    var handoff by remember(hubUrl, bearer, streamUrl, reloadNonce) {
-                        mutableStateOf<WebViewBootstrapHandoff?>(null)
-                    }
-                    var handoffFailed by remember(hubUrl, bearer, streamUrl, reloadNonce) {
-                        mutableStateOf(false)
-                    }
-                    LaunchedEffect(hubUrl, bearer, streamUrl, reloadNonce) {
-                        handoff = null
-                        handoffFailed = false
-                        val session = withContext(Dispatchers.IO) {
-                            controller.prepareWebViewSession(
-                                hubUrl = hubUrl,
-                                fallbackToken = bearer,
-                                forceRefresh = reloadNonce > 0,
+            val hubUrl = effectiveTarget.hubUrl
+            val bearer = effectiveTarget.bearerToken
+            if (!effectiveTarget.demoMode && !hubUrl.isNullOrBlank() && !bearer.isNullOrBlank()) {
+                // Key the authenticated WebView subtree and bootstrap handoff by activeRouteEpoch so
+                // even a rapid A -> B -> A route bounce destroys the prior WebView/bridge and binds
+                // a fresh instance to the new route epoch.
+                key(activeRouteEpoch) {
+                    PinnedHubTlsGate(
+                        hubUrl = hubUrl,
+                        hubFingerprint = effectiveTarget.hubFingerprint,
+                        systemTrusted = effectiveTarget.systemTrusted,
+                        reloadNonce = reloadNonce,
+                        checkingTextRes = R.string.spacepro_connecting_badge,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { expectedPin ->
+                        // Keep the active authenticated stream identity independent of display-name renames so
+                        // authoritative machine renames update the native title without rebuilding the live WebView.
+                        val streamUrl = remember(hubUrl, effectiveTarget.machineId, activeRouteEpoch, reloadNonce) {
+                            HubScreenPage.url(
+                                hubBaseUrl = hubUrl,
+                                machineId = effectiveTarget.machineId,
+                                machineName = effectiveTarget.machineName,
+                                reload = reloadNonce,
                             )
                         }
-                        val created = session?.let { WebViewBootstrapHandoff.create(hubUrl, streamUrl, it) }
-                        if (created == null) {
-                            handoffFailed = true
-                        } else {
-                            handoff = created
+                        var handoff by remember(hubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
+                            mutableStateOf<WebViewBootstrapHandoff?>(null)
                         }
-                    }
-                    val activeHandoff = handoff
-                    when {
-                        handoffFailed -> Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .readingSurface(fill = palette.canvasSurface)
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.spacepro_remote_screen_pin_failed),
-                                style = spatialBodyStyle(),
-                                color = palette.dangerAccent,
+                        var handoffFailed by remember(hubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
+                            mutableStateOf(false)
+                        }
+                        LaunchedEffect(hubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
+                            handoff = null
+                            handoffFailed = false
+                            val session = withContext(Dispatchers.IO) {
+                                controller.prepareWebViewSession(
+                                    hubUrl = hubUrl,
+                                    fallbackToken = bearer,
+                                    forceRefresh = reloadNonce > 0,
+                                )
+                            }
+                            val created = session?.let { WebViewBootstrapHandoff.create(hubUrl, streamUrl, it) }
+                            if (created == null) {
+                                handoffFailed = true
+                            } else {
+                                handoff = created
+                            }
+                        }
+                        val activeHandoff = handoff
+                        when {
+                            handoffFailed -> Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .readingSurface(fill = palette.canvasSurface)
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.spacepro_remote_screen_pin_failed),
+                                    style = spatialBodyStyle(),
+                                    color = palette.dangerAccent,
+                                )
+                            }
+                            activeHandoff == null -> Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .readingSurface(fill = palette.canvasSurface)
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.spacepro_connecting_badge),
+                                    style = spatialBodyStyle(),
+                                    color = PicoTheme.colorScheme.labelSecondary,
+                                )
+                            }
+                            else -> HubRemoteScreenWebView(
+                                allowedHubUrl = hubUrl,
+                                bootstrap = activeHandoff,
+                                viewOnly = effectiveTarget.viewOnly,
+                                phaseTakesKeys = effectiveTarget.phase.takesKeys,
+                                hubFingerprint = expectedPin,
+                                routeEpoch = activeRouteEpoch,
+                                reloadNonce = reloadNonce,
+                                page = page,
+                                onPhase = { phase ->
+                                    val attId = attachedWindowId
+                                    if (windowInteractive &&
+                                        currentSessionScopeKey == sessionScopeKey &&
+                                        currentRouteEpoch == activeRouteEpoch &&
+                                        currentReloadNonce == reloadNonce &&
+                                        currentAttachedWindowId == attId &&
+                                        activeAttachGen != null &&
+                                        attId != null
+                                    ) {
+                                        localPhase = phase
+                                        controller.setRemoteScreenPhase(
+                                            machineId = effectiveTarget.machineId,
+                                            phase = phase,
+                                            expectedHubGen = activeAttachGen,
+                                            expectedFocusEpoch = boundFocusEpoch,
+                                            attachmentId = attId,
+                                            expectedRouteEpoch = activeRouteEpoch,
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer(scaleX = zoom, scaleY = zoom),
                             )
                         }
-                        activeHandoff == null -> Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .readingSurface(fill = palette.canvasSurface)
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.spacepro_connecting_badge),
-                                style = spatialBodyStyle(),
-                                color = PicoTheme.colorScheme.labelSecondary,
-                            )
-                        }
-                        else -> HubRemoteScreenWebView(
-                            allowedHubUrl = hubUrl,
-                            bootstrap = activeHandoff,
-                            viewOnly = target.viewOnly,
-                            hubFingerprint = expectedPin,
-                            reloadNonce = reloadNonce,
-                            page = page,
-                            onPhase = { phase -> controller.setRemoteScreenPhase(target.machineId, phase) },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer(scaleX = zoom, scaleY = zoom),
-                        )
                     }
                 }
             } else {
-                DemoRemoteScreenCanvas(target = target)
+                DemoRemoteScreenCanvas(
+                    target = effectiveTarget,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(scaleX = zoom, scaleY = zoom),
+                )
             }
         }
     }
@@ -559,15 +802,18 @@ private fun HubRemoteScreenWebView(
     allowedHubUrl: String,
     bootstrap: WebViewBootstrapHandoff,
     viewOnly: Boolean,
+    phaseTakesKeys: Boolean,
     hubFingerprint: String?,
+    routeEpoch: Long,
     reloadNonce: Int,
     page: ScreenPageHandle,
     onPhase: (ScreenPhase) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val loadKey = "${bootstrap.bootstrapUrl}::${bootstrap.targetUrl}::$reloadNonce::$allowedHubUrl::${hubFingerprint.orEmpty()}"
+    val loadKey = "${bootstrap.bootstrapUrl}::${bootstrap.targetUrl}::$routeEpoch::$reloadNonce::$allowedHubUrl::${hubFingerprint.orEmpty()}"
     val currentOnPhase by rememberUpdatedState(onPhase)
     val currentViewOnly by rememberUpdatedState(viewOnly)
+    val currentPhaseTakesKeys by rememberUpdatedState(phaseTakesKeys)
     LaunchedEffect(loadKey) { currentOnPhase(ScreenPhase.Unknown) }
     Box(modifier = modifier.clip(RoundedCornerShape(SpatialTokens.CardRadius))) {
         AndroidView(
@@ -589,10 +835,11 @@ private fun HubRemoteScreenWebView(
                             when (event) {
                                 is ScreenPageEvent.Phase -> {
                                     if (page.webView === view) {
-                                        view.evaluateJavascript(ScreenPageScripts.setControl(!currentViewOnly), null)
-                                        if (!currentViewOnly) view.evaluateJavascript(ScreenPageScripts.focus(), null)
+                                        val interactive = !currentViewOnly && event.kind.takesKeys
+                                        view.evaluateJavascript(ScreenPageScripts.setControl(interactive), null)
+                                        if (interactive) view.evaluateJavascript(ScreenPageScripts.focus(), null)
+                                        currentOnPhase(event.kind)
                                     }
-                                    currentOnPhase(event.kind)
                                 }
                                 ScreenPageEvent.CredentialsWanted -> if (page.webView === view) {
                                     view.evaluateJavascript(ScreenPageScripts.signInWithForm(), null)
@@ -607,7 +854,7 @@ private fun HubRemoteScreenWebView(
                         hubFingerprint = hubFingerprint,
                         bootstrap = bootstrap,
                         onPageFinishedCallback = { v, _ ->
-                            val interactive = !currentViewOnly
+                            val interactive = !currentViewOnly && currentPhaseTakesKeys
                             v.evaluateJavascript(ScreenPageScripts.setControl(interactive), null)
                             if (interactive) v.evaluateJavascript(ScreenPageScripts.focus(), null)
                         },
@@ -627,7 +874,7 @@ private fun HubRemoteScreenWebView(
                         hubFingerprint = hubFingerprint,
                         bootstrap = bootstrap,
                         onPageFinishedCallback = { v, _ ->
-                            val interactive = !currentViewOnly
+                            val interactive = !currentViewOnly && currentPhaseTakesKeys
                             v.evaluateJavascript(ScreenPageScripts.setControl(interactive), null)
                             if (interactive) v.evaluateJavascript(ScreenPageScripts.focus(), null)
                         },
@@ -636,7 +883,7 @@ private fun HubRemoteScreenWebView(
                     page.reloaded()
                     webView.loadUrl(bootstrap.bootstrapUrl)
                 }
-                page.applyControl(webView, on = !viewOnly, sendJs = !reloading)
+                page.applyControl(webView, on = !viewOnly && phaseTakesKeys, sendJs = !reloading)
             },
             onRelease = { webView ->
                 page.detach(webView)
@@ -653,10 +900,11 @@ private fun HubRemoteScreenWebView(
 @Composable
 private fun DemoRemoteScreenCanvas(
     target: RemoteScreenTarget,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .readingSurface(fill = palette.terminalSurface, radius = SpatialTokens.WindowRadius)
             .padding(SpatialTokens.CardInset),

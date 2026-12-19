@@ -21,6 +21,7 @@ vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/conversation-switch", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../lib/conversation-switch")>(),
   conversationSwitchState: read,
+  sharedConversationSwitchState: (session: unknown, _history: unknown, signal: AbortSignal, manager?: string) => read(session, signal, manager),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

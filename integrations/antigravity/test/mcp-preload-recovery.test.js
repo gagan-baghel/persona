@@ -252,6 +252,40 @@ describe('required Persona MCP discovery', () => {
     assert.equal(preloadLogs(logs).at(-1)?.reason, 'google_unreachable')
   })
 
+  it('keeps google_unreachable instead of retry_timeout when a retry resume times out before Google recovers', TIMEOUT, async (t) => {
+    const { dir, client, logs } = makeHarness(
+      t, { preload: true, unreachableResumes: 10, resumeDelays: [0, 800] }, { verifyPersonaMcp: true, mcpPreloadRecoveryBudgetMs: 120 },
+    )
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    await assert.rejects(async () => {
+      await client.ensureSessionLoaded('s-google-timeout', dir, servers)
+      await client.prompt('s-google-timeout', [{ type: 'text', text: 'First input' }])
+    }, (error) => {
+      assert.equal(error.code, 'agy_mcp_unavailable')
+      assert.equal(error.message, 'Antigravity can’t reach Google right now. Check the network connection, then try again.')
+      assert.deepEqual(error.data, { delivered: 'none', retryable: true, reason: 'google_unreachable' })
+      return true
+    })
+    assert.equal(preloadLogs(logs).at(-1)?.reason, 'google_unreachable')
+  })
+
+  it('reports retry_timeout when Google recovers during the wait before the retry resume times out', TIMEOUT, async (t) => {
+    const { dir, client, logs } = makeHarness(
+      t, { preload: true, unreachableResumes: 1, reachedAfterMs: 40, resumeDelays: [0, 800] }, { verifyPersonaMcp: true, mcpPreloadRecoveryBudgetMs: 250 },
+    )
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    await assert.rejects(async () => {
+      await client.ensureSessionLoaded('s-google-then-timeout', dir, servers)
+      await client.prompt('s-google-then-timeout', [{ type: 'text', text: 'First input' }])
+    }, (error) => {
+      assert.equal(error.code, 'agy_mcp_unavailable')
+      assert.equal(error.message, 'Antigravity could not load Persona tools. Try again.')
+      assert.deepEqual(error.data, { delivered: 'none', retryable: true })
+      return true
+    })
+    assert.equal(preloadLogs(logs).at(-1)?.reason, 'retry_timeout')
+  })
+
   it('protects a normal resume from late history inspection cleanup', TIMEOUT, async (t) => {
     const { dir, client } = makeHarness(t, { preload: true }, { verifyPersonaMcp: true, mcpPreloadRetryLimit: 0 })
     const servers = proxiedMcp(dir, [{ name: 'task_get', inputSchema: { type: 'object' } }])

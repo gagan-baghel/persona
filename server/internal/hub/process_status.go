@@ -3,6 +3,8 @@ package hub
 import (
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 )
 
 // The hub process itself for the apps (docs/operations/hub-update.md "Running since and errors"): when it started
@@ -16,14 +18,8 @@ const (
 	hubErrorHours = 24
 )
 
-// processView is GET /api/v1/hub/update's process.
-type processView struct {
-	StartedAt time.Time `json:"started_at"`
-	// Errors: this process's errors in the hour under way and the ErrorsHours-1 hours before it (since StartedAt
-	// when that is later).
-	Errors      int `json:"errors"`
-	ErrorsHours int `json:"errors_hours"`
-}
+// processView is GET /api/v1/hub/update's process. It is an alias of the updateprogram wire shape.
+type processView = updateprogram.ProcessView
 
 // errorCount counts errors by the hour, for the last hubErrorHours hours.
 type errorCount struct {

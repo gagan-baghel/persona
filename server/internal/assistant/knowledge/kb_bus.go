@@ -174,17 +174,20 @@ func (s *Component) ChatContext(ctx context.Context, id string) *prompts.KBConte
 	if !ok {
 		return nil
 	}
-	return kbContext(e, c)
+	return kbContext(e, c, nil)
 }
 
-func kbContext(e *kb.Engine, c *kb.Chat) *prompts.KBContext {
+func kbContext(e *kb.Engine, c *kb.Chat, hidden func(kind, id string) bool) *prompts.KBContext {
 	out := &prompts.KBContext{ChatID: c.ID, ChatName: c.Name}
 	if sum := e.Store.Summary(kb.KindChat, c.ID); sum != "" {
 		out.Summary = textfmt.Clip(sum, 4000)
 	}
-	for i, slug := range c.Projects {
-		if i >= 3 {
+	for _, slug := range c.Projects {
+		if len(out.Projects) >= 3 {
 			break
+		}
+		if hidden != nil && hidden(kb.KindProject, slug) {
+			continue
 		}
 		if p, ok := e.Store.Project(slug); ok {
 			out.Projects = append(out.Projects, prompts.KBProject{Name: p.Name, Summary: textfmt.Clip(e.Store.Summary(kb.KindProject, slug), 3000)})

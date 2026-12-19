@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -191,6 +192,7 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 	}
 	var err error
 	var already bool
+	approvaldurable.ApplyInboxReplyScope(ctx, params, automatic, r.ItemID, &approval.EventID, &approval.InboxItemID, &approval.AccountScope, &approval.ReplyTo, &approval.TargetKind, &approval.ReplyInThread)
 	if automatic {
 		approval.Thread = r.Thread
 		params["sender_identity"] = approval.Identity

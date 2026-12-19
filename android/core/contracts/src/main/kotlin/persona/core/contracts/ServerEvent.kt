@@ -70,7 +70,7 @@ data class Hello(
     val build: Long? = null,
     val protocol: Int? = null,
     @SerialName("min_client_protocol") val minClientProtocol: Int? = null,
-    @SerialName("min_app_build") val minAppBuild: Int? = null,
+    @SerialName("min_app_build") val minAppBuild: Long? = null,
     /** Dedicated hub-owned receipt protocol version; an extension's feature string cannot establish trust. */
     @SerialName("message_send_state") val messageSendState: Int? = null,
     /** Dedicated hub-owned to-do write receipt protocol version (`todo_send_state`, #10465 / #25289). */
@@ -320,7 +320,10 @@ data class SubscriptionEvent(val id: String, val connector: String? = null, val 
 /** The hub's update status changed (docs/operations/hub-update.md "In the app"): `update` is what GET /api/v1/hub/update answers. */
 @KeepGeneratedSerializer
 @Serializable(with = HubUpdateEventSerializer::class)
-data class HubUpdateEvent(val update: persona.core.contracts.api.HubUpdateStatus) : ServerEvent
+data class HubUpdateEvent(
+    val update: persona.core.contracts.api.HubUpdateStatus,
+    val redacted: Boolean = false,
+) : ServerEvent
 
 /** A manager's knowledge-selection document was saved; its editor reads the whole document again. */
 @KeepGeneratedSerializer

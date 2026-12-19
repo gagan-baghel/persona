@@ -439,6 +439,9 @@ func TestRoutesBindTheTracksTheKindsAndASpacesSupervisor(t *testing.T) {
 		"GET /api/v1/assistant/track-kinds",
 		"POST /api/v1/assistant/track-kinds",
 		"PUT /api/v1/assistant/track-kinds/{slug}",
+		"GET /api/v1/assistant/tracks/{slug}/anchors",
+		"PUT /api/v1/assistant/tracks/{slug}/anchors/{id}",
+		"DELETE /api/v1/assistant/tracks/{slug}/anchors/{id}",
 	}
 	if !slices.Equal(h.routes, want) {
 		t.Fatalf("routes %q, want %q", h.routes, want)

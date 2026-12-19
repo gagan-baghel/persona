@@ -2865,6 +2865,16 @@ struct StarterModesMenu: View, Equatable {
                     }
                 }
             }
+            if !starter.unavailable.isEmpty {
+                // What cannot run here, with the hub's reason, as the running chat's model sheet lists them: a menu draws a
+                // row that is not a control gray and unselectable, and reads only its first Text, so one carries both lines.
+                Section(String(localized: "Unavailable here")) {
+                    ForEach(starter.unavailable) { item in
+                        Label { Text(verbatim: "\(item.title)\n\(item.reason)") } icon: { ThemedIcon(Theme.Icon.locked) }
+                            .accessibilityIdentifier("starterModel.unavailable.\(item.name)")
+                    }
+                }
+            }
         } else {
             // Settings are not read yet: the menu says so (and offers a retry) instead of a launcher name (#4200).
             Section("Model [Assistant View c98e11]") {

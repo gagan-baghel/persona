@@ -34,6 +34,7 @@ import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../li
 import { healthMainChatLabsSource } from "../../lib/labs-health-main-chat";
 import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-atlas";
 import { useChosenManager, useKnownDefault, useShownManager, sameManager } from "../../lib/manager-choice";
+import { resolveFeaturePlacement } from "../../lib/settings/feature-targets";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { workspaceLabsSource } from "../../lib/labs-workspace";
@@ -428,6 +429,10 @@ function LabCategory({ category, title, children }: { category: V2CategoryId; ti
 
 function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?: readonly LabId[]; labCard: boolean }) {
   const healthManager = useKnownDefault();
+  const decisions = useStore(({ assistant }) =>
+    assistant && (!manager || sameManager(assistant.manager, manager)) ? assistant.features : undefined);
+  const agentsHighlightsPlacement = resolveFeaturePlacement("agents_highlights", decisions);
+  const sidebarKeepPlacePlacement = resolveFeaturePlacement("sidebar_keep_place", decisions);
   const badge = (id: LabId, field: string = id) => newIds.includes(id)
     ? { id: field, content: <Pill tone="accent">{t("settings-labs.new_badge")}</Pill> }
     : undefined;
@@ -437,11 +442,16 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
   const anchored = (group: string, child: ReactNode) => (
     <div data-settings-group={group} className={labCard ? undefined : "mb-6"}>{child}</div>
   );
+  const targeted = (target: string | undefined, child: ReactNode) => (
+    <div data-settings-target={target}>{child}</div>
+  );
 
   // The order here also preserves the existing full Labs dialog.
   const cards = {
     timeline_highlights: manager && form(timelineHighlightsLabsSource(manager), { fieldBadge: badge("timeline_highlights") }),
-    agents_highlights: manager && form(agentsHighlightsLabsSource(manager), { fieldBadge: badge("agents_highlights") }),
+    agents_highlights: manager && agentsHighlightsPlacement.placement === "labs"
+      ? targeted(agentsHighlightsPlacement.target?.target, form(agentsHighlightsLabsSource(manager), { fieldBadge: badge("agents_highlights") }))
+      : null,
     collaboration_workspace: manager && anchored("collaboration-workspace-lab",
       <CollaborationWorkspaceLab key={manager} manager={manager} fresh={newIds.includes("collaboration_workspace")} labCard={labCard} />),
     covered_by_task: manager && anchored("covered-by-task-lab", form(coveredByTaskLabsSource(manager))),
@@ -478,7 +488,9 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     ),
     terminal: form(terminal, { fieldBadge: badge(TERMINAL_LABS_ID, TERMINAL_LABS_FIELD) }),
     terminal_local_output: form(terminalLocalOutput, { fieldBadge: badge(TERMINAL_LOCAL_OUTPUT_LABS_ID, TERMINAL_LOCAL_OUTPUT_FIELD) }),
-    sidebar_keep_place: form(sidebarKeepPlaceLabsSource(manager), { fieldBadge: badge("sidebar_keep_place", "keep_place") }),
+    sidebar_keep_place: sidebarKeepPlacePlacement.placement === "labs"
+      ? targeted(sidebarKeepPlacePlacement.target?.target, form(sidebarKeepPlaceLabsSource(manager), { fieldBadge: badge("sidebar_keep_place", "keep_place") }))
+      : null,
     kb_topic_tree: form(kbTopicTree),
     code_projects: form(codeProjectsLabsSource(manager), { fieldBadge: badge("code_projects", "enabled") }),
     sidebar_derived_nav: form(sidebarDerivedNavLabsSource(manager), {
@@ -517,12 +529,12 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     <>
       {!manager && <Loading />}
       {V2_CATEGORIES.map((category) => {
-        const ids = categoryCards[category.id];
-        return ids && (
+        const ids = categoryCards[category.id]?.filter((id) => Boolean(cards[id]));
+        return ids?.length ? (
           <LabCategory key={category.id} category={category.id} title={categoryLabel(category)}>
             {ids.map((id) => <Fragment key={id}>{cards[id]}</Fragment>)}
           </LabCategory>
-        );
+        ) : null;
       })}
     </>
   );

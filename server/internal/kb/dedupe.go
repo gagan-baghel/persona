@@ -273,7 +273,7 @@ func (e *Engine) MergeProjects(keepSlug, dropSlug, why string) error {
 }
 
 func protectedProject(p *Project) bool {
-	return p.referenceOnly() || len(p.SourceURLs) > 0 || p.Pinned != "" || p.Locked || len(p.LockedFields) > 0
+	return p.referenceOnly() || len(p.SourceURLs) > 0 || p.Pinned != "" || p.Locked || len(p.LockedFields) > 0 || len(normalizeSensitiveCategories(p.SensitiveCategories)) > 0
 }
 
 // mergeProjects folds drop into keep. manual: by hand (the user's or an extension's merge_into), which joins what each
@@ -377,6 +377,8 @@ func (e *Engine) mergeProjects(keepSlug, dropSlug, why string, manual, ask bool)
 			}
 		}
 	}
+	// Sensitivity categories are add-only across merges regardless of lock state and are not rolled back on unmerge.
+	applySensitiveCategories(drop.SensitiveCategories, &keep.Tagging)
 	if keep.Status == "done" && drop.Status == "active" {
 		keep.Status = "active"
 	}

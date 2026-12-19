@@ -7,7 +7,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -64,7 +63,7 @@ func (n *Node) sendCodexQueuedNow(ctx context.Context, id string) error {
 	if want == "" && len(entries) > 0 {
 		want = entries[0].Text()
 	}
-	entry, perr := nodekit.PlanCodexQueuedNow(want, entries)
+	entry, perr := codexqueue.PlanCodexQueuedNow(want, entries)
 	if perr != nil {
 		return refusal(perr.Code, perr.Message, nil)
 	}
@@ -110,7 +109,7 @@ func (n *Node) startPausedCodexQueued(ctx context.Context, id string, c *codexRe
 	if want == "" && len(entries) > 0 {
 		want = entries[0].Text()
 	}
-	entry, perr := nodekit.PlanCodexQueuedStart(want, entries)
+	entry, perr := codexqueue.PlanCodexQueuedStart(want, entries)
 	if perr != nil {
 		return refusal(perr.Code, perr.Message, nil)
 	}

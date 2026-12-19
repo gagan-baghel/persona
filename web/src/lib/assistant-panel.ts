@@ -20,7 +20,7 @@ import { launcherSupervisionPolicy } from "./launcher-supervision";
 import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
-import { providerTitle } from "./provider-names";
+import { providerTitle } from "./provider-titles";
 import { currentModelRow, defaultRunsName, modelLabel, type AssistantLaunchers, type ModelList } from "./session-models";
 import { startSpeedOptions, type SpeedOption } from "./session-speed";
 import type { ModelPick } from "./types";

@@ -2,262 +2,99 @@ package node
 
 import (
 	"cmp"
-	"encoding/json"
-	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy/profile"
-	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/link"
-	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
+// Managed Antigravity profile registry constants and the thin node-side adapter.
+// The registry format, validation, home preparation, login/status and remove
+// state machine live in agentexec/agy/profile; the node root keeps the
+// *Node launch wiring and injects the local socket drain and CLI finder.
+
 const (
-	agyProfileDir      = "agy-profiles"
-	agyProfileRegistry = "profiles.json"
+	agyProfileDir      = profile.Dir
+	agyProfileRegistry = profile.Registry
 	agyProfileSource   = proto.AgyProfileSource
-	agyProfilePrefix   = "agy@"
+	agyProfilePrefix   = profile.Prefix
 )
 
-var agyProfileID = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+// agyProfile is the registered profile record. The leaf owns the shape; the
+// alias keeps the root call sites and white-box tests on the old name.
+type agyProfile = profile.Profile
 
-type agyProfile struct {
-	ID          string    `json:"id"`
-	DisplayName string    `json:"display_name"`
-	Enabled     bool      `json:"enabled"`
-	Priority    int       `json:"priority"`
-	CreatedAt   time.Time `json:"created_at"`
+var agyProfileID = profile.IDPattern
+
+func init() {
+	// The leaf's remove/login flows call back into this node's platform seams.
+	profile.LocalDrain = drainLocalAgyProfile
+	profile.FindExecutable = findAgyExecutable
 }
 
-func validAgyProfileID(id string) bool {
-	return agyProfileID.MatchString(id) && id != "default" && id != "native"
-}
+func validAgyProfileID(id string) bool { return profile.ValidID(id) }
 
-func validAgyProfileName(name string) bool {
-	return len(name) <= 128 && !strings.ContainsAny(name, "@\r\n\t\x00")
-}
+func validAgyProfileName(name string) bool { return profile.ValidName(name) }
 
 func validNodeLauncherName(name string) bool {
-	id, profile := strings.CutPrefix(name, agyProfilePrefix)
-	if profile {
+	id, isProfile := strings.CutPrefix(name, agyProfilePrefix)
+	if isProfile {
 		return validAgyProfileID(id)
 	}
 	return shellcmd.NameRe.MatchString(name)
 }
 
-func agyProfileScope(id string) string { return proto.AgyProfileUsageSource(proto.AgyProfileID(id)) }
+func agyProfileScope(id string) string { return profile.Scope(id) }
 
 func openAgyProfileRegistry(home string, create bool) (*os.Root, error) {
-	if !filepath.IsAbs(home) {
-		return nil, errors.New("agy-profile: an absolute home directory is required")
-	}
-	root, err := os.OpenRoot(home)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	persona, err := openAgyProfileDir(root, ".persona", create)
-	if err != nil {
-		return nil, err
-	}
-	defer persona.Close()
-	return openAgyPrivateDir(persona, agyProfileDir, create)
-}
-
-func openAgyProfileDir(parent *os.Root, name string, create bool) (*os.Root, error) {
-	if create {
-		if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-	}
-	disk, err := parent.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !disk.IsDir() {
-		return nil, errors.New("agy-profile: expected a directory without symlinks")
-	}
-	dir, err := parent.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	if opened, err := dir.Stat("."); err != nil || !os.SameFile(disk, opened) {
-		dir.Close()
-		return nil, errors.New("agy-profile: directory changed during access")
-	}
-	return dir, nil
+	return profile.OpenRegistry(home, create)
 }
 
 func readAgyProfiles(root *os.Root) ([]agyProfile, error) {
-	info, err := root.Lstat(agyProfileRegistry)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || osproc.PosixFileMode && info.Mode().Perm() != 0o600 {
-		return nil, errors.New("agy-profile: registry must be a regular file with mode 0600")
-	}
-	data, err := root.ReadFile(agyProfileRegistry)
-	if err != nil {
-		return nil, err
-	}
-	var profiles []agyProfile
-	if err := json.Unmarshal(data, &profiles); err != nil {
-		return nil, errors.New("agy-profile: invalid registry")
-	}
-	seen := make(map[string]bool, len(profiles))
-	for _, profile := range profiles {
-		if !validAgyProfileID(profile.ID) || !validAgyProfileName(profile.DisplayName) || seen[profile.ID] {
-			return nil, errors.New("agy-profile: invalid registry entry")
-		}
-		seen[profile.ID] = true
-	}
-	return profiles, nil
+	return profile.ReadRegistry(root)
 }
 
 func writeAgyProfiles(root *os.Root, profiles []agyProfile) error {
-	return writeAgyProfileFile(root, agyProfileRegistry, profiles)
+	return profile.WriteRegistry(root, profiles)
 }
 
 func writeAgyProfileFile(root *os.Root, name string, value any) error {
-	stage := "." + name + ".tmp"
-	if err := root.Remove(stage); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	file, err := root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer root.Remove(stage)
-	enc := json.NewEncoder(file)
-	enc.SetIndent("", "  ")
-	err = enc.Encode(value)
-	if err == nil {
-		err = file.Sync()
-	}
-	if err := errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	return root.Rename(stage, name)
+	return profile.WriteFile(root, name, value)
 }
 
 func lockAgyProfiles(root *os.Root, name string) (*os.File, error) {
-	if info, err := root.Lstat(name); err == nil && !info.Mode().IsRegular() {
-		return nil, errors.New("agy-profile: invalid registry lock")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	return link.LockFileHandle(filepath.Join(root.Name(), name), false)
+	return profile.LockRegistry(root, name)
+}
+
+func loadAgyProfiles(home string) ([]agyProfile, error) {
+	return profile.Load(home)
 }
 
 // AddAgyProfile registers a profile and prepares its private HOME.
 func AddAgyProfile(home, id, name string, priority int) error {
-	if !validAgyProfileID(id) {
-		return errors.New("agy-profile: invalid profile ID")
-	}
-	name = cmp.Or(strings.TrimSpace(name), id)
-	if !validAgyProfileName(name) {
-		return errors.New("agy-profile: display name must be a label without an email address")
-	}
-	root, err := openAgyProfileRegistry(home, true)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	lock, err := lockAgyProfiles(root, ".profiles.lock")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	profiles, err := readAgyProfiles(root)
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(profiles, func(p agyProfile) bool { return p.ID == id }) {
-		return profile.ErrExists
-	}
-	if err := prepareAgyProfileHome(root, home, id, true); err != nil {
-		return err
-	}
-	profiles = append(profiles, agyProfile{
-		ID: id, DisplayName: name, Enabled: true, Priority: priority, CreatedAt: time.Now().UTC(),
-	})
-	return writeAgyProfiles(root, profiles)
+	return profile.AddAgyProfile(home, id, name, priority)
 }
 
 // RemoveAgyProfile unregisters a profile. Purge also removes its local data.
 func RemoveAgyProfile(home, id string, purge bool) error {
-	var cleanup func(*os.Root, string) error
-	if purge {
-		cleanup = func(root *os.Root, id string) error { return root.RemoveAll(id) }
-	}
-	return removeAgyProfile(home, id, func(id string) error { return drainLocalAgyProfile(home, id) }, cleanup, purge)
+	return profile.Remove(home, id, purge)
 }
 
 func removeAgyProfile(home, id string, drain func(string) error, cleanup func(*os.Root, string) error, allowUnregistered bool) error {
-	if !validAgyProfileID(id) {
-		return errors.New("agy-profile: invalid profile ID")
-	}
-	root, err := openAgyProfileRegistry(home, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return profile.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	lock, err := lockAgyProfiles(root, ".profiles.lock")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	profiles, err := readAgyProfiles(root)
-	if err != nil {
-		return err
-	}
-	var clean func() error
-	if cleanup != nil {
-		clean = func() error { return cleanup(root, id) }
-	}
-	return profile.ApplyRemove(
-		profiles, id, allowUnregistered,
-		func() (bool, error) {
-			_, err := root.Lstat(id)
-			if errors.Is(err, os.ErrNotExist) {
-				return false, nil
-			}
-			return err == nil, err
-		},
-		func() (io.Closer, error) { return lockAgyProfiles(root, id+".login.lock") },
-		func(p agyProfile) string { return p.ID },
-		func(p agyProfile) bool { return p.Enabled },
-		func(p *agyProfile) { p.Enabled = false },
-		func(next []agyProfile) error { return writeAgyProfiles(root, next) },
-		drain, clean,
-	)
+	return profile.RemoveWith(home, id, drain, cleanup, allowUnregistered)
 }
 
-func loadAgyProfiles(home string) ([]agyProfile, error) {
-	root, err := openAgyProfileRegistry(home, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return readAgyProfiles(root)
+// WriteAgyProfileStatus writes registry metadata and a digest of the sign-in for one or all profiles.
+func WriteAgyProfileStatus(home, id string, asJSON bool, out io.Writer) error {
+	return profile.WriteStatus(home, id, asJSON, out)
 }
 
+// withAgyProfileLaunchers replaces any native agy@ launchers with enabled
+// managed profiles, sorted by priority then id.
 func (n *Node) withAgyProfileLaunchers(list []proto.Launcher) []proto.Launcher {
 	profiles, err := loadAgyProfiles(n.home)
 	if err != nil || len(profiles) == 0 {
@@ -270,24 +107,15 @@ func (n *Node) withAgyProfileLaunchers(list []proto.Launcher) []proto.Launcher {
 		return strings.HasPrefix(l.Name, agyProfilePrefix)
 	})
 	canEnforceReadonly := n.runtimes != nil && n.runtimes.supportsEnforcedReadonly(agyAgent)
-	for _, profile := range profiles {
-		if profile.Enabled {
+	for _, p := range profiles {
+		if p.Enabled {
 			out = append(out, proto.Launcher{
-				Name: agyProfilePrefix + profile.ID, Agent: agyAgent, Source: agyProfileSource,
-				DisplayName: profile.DisplayName, ProfileID: proto.AgyProfileID(profile.ID), IsolationMode: "file",
-				QuotaScope: agyProfileScope(profile.ID), Assistant: true, SupervisionPolicy: true, ModelRun: true,
+				Name: agyProfilePrefix + p.ID, Agent: agyAgent, Source: agyProfileSource,
+				DisplayName: p.DisplayName, ProfileID: proto.AgyProfileID(p.ID), IsolationMode: "file",
+				QuotaScope: agyProfileScope(p.ID), Assistant: true, SupervisionPolicy: true, ModelRun: true,
 				EnforceReadonly: canEnforceReadonly,
 			})
 		}
 	}
 	return out
-}
-
-// WriteAgyProfileStatus writes registry metadata and a digest of the sign-in for one or all profiles.
-func WriteAgyProfileStatus(home, id string, asJSON bool, out io.Writer) error {
-	profiles, err := loadAgyProfiles(home)
-	if err != nil {
-		return err
-	}
-	return writeAgyProfileStatus(home, id, asJSON, out, profiles)
 }

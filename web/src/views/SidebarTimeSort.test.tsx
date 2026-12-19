@@ -22,6 +22,7 @@ import { t } from "../i18n";
 import { useStabilizedActivityOrder } from "../lib/agent-sort";
 import { resetDirectionNames } from "../lib/direction-names";
 import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
+import { writeSidebarDerivedNav } from "../lib/labs";
 import { resetDirectionsMaxVisible, setDirectionsMaxVisible } from "../lib/sidebar-directions";
 import { resetSidebarRowDisplay } from "../lib/sidebar-display";
 import {
@@ -34,9 +35,10 @@ import {
   setSidebarTimeSort,
   TIME_SORT_KEY,
 } from "../lib/sidebar-time-sort";
-import { refresh, reset } from "../lib/store";
-import type { Session } from "../lib/types";
+import { getState, patchAssistant, refresh, reset } from "../lib/store";
+import type { AssistantInfo, Session } from "../lib/types";
 import { Toasts } from "../ui/atoms";
+import { ConversationRowMenu, type ConversationRowMenuViewProps } from "./ConversationRowMenu";
 import { Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarRowDisplayMenu } from "./SidebarDisplayMenus";
 import { DirectionsOrderRow, SidebarTimeSortRow } from "./settings/LookSettings";
@@ -71,6 +73,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 const flush = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
 
@@ -91,6 +94,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   reset();
+  writeSidebarDerivedNav(false);
   resetDirectionNames();
   resetDirectionTree();
   resetDirectionsMaxVisible();
@@ -388,5 +392,222 @@ describe("Sidebar integration: Directions recent order + folding + stabilized Re
     expect(out.current).toEqual(["ag-b", "ag-a"]);
     act(() => { root.render(createElement(AgentOrderProbe, { sessions: s3, frozen: false, active: true })); });
     expect(out.current).toEqual(["ag-a", "ag-b"]);
+  });
+
+  it.each([
+    { derived: false, mode: "hour" as const },
+    { derived: false, mode: "day" as const },
+    { derived: true, mode: "hour" as const },
+    { derived: true, mode: "day" as const },
+  ])("orders Recent strictly by stabilized $mode buckets despite stale conversation_order and disables manual reorder (derived=$derived, #35503)", async ({ derived, mode }) => {
+    writeSidebarDerivedNav(derived);
+    const convs = [
+      conversation("main", "Persona", { updated_at: "2026-12-18T18:00:00Z" }),
+      conversation("old-dec15", "Old Dec 15", { updated_at: "2026-12-15T10:00:00Z" }),
+      conversation("mid-dec18", "Mid Dec 18", { updated_at: "2026-12-18T15:08:00Z" }),
+      conversation("unread-dec18", "Unread Dec 18", { updated_at: "2026-12-18T17:28:00Z", state: "unread", status: "done" }),
+    ];
+    const assistant: AssistantInfo = {
+      machine_id: "hub",
+      main: "main",
+      leaders: [],
+      conversation_order: ["old-dec15", "mid-dec18"],
+      conversations: convs,
+    };
+
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const path = new URL(url, "http://x").pathname;
+      const body = path === "/api/v1/assistant"
+        ? assistant
+        : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] }
+        : path === "/api/v1/sessions" ? { sessions: convs }
+        : {};
+      return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+    }));
+
+    act(() => { setSidebarTimeSort(mode); });
+    await act(async () => { await refresh(); });
+    act(() => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    const recentLinks = () =>
+      [...host.querySelectorAll<HTMLAnchorElement>('[data-ui-placement="core/navigation.conversation-recent-section"] a[href^="/persona/"]')];
+    const recentIds = () => recentLinks().map((a) => a.getAttribute("href")?.replace("/persona/", ""));
+
+    // Stabilized time sorting puts newer unread/active chats strictly ahead of stale conversation_order items.
+    expect(recentIds()).toEqual(["unread-dec18", "mid-dec18", "old-dec15"]);
+    // Manual drag-arrange is cleanly disabled while stabilized time sorting is active.
+    expect(host.querySelectorAll("[data-arrange-row]").length).toBe(0);
+
+    // Row menu also hides Move up / Move down / Use activity time while stabilized time sorting is active.
+    const midRow = host.querySelector<HTMLAnchorElement>('a[href="/persona/mid-dec18"]')!;
+    act(() => { midRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); });
+    await flush();
+    const menuText = () => document.querySelector('[role="menu"]')?.textContent ?? "";
+    expect(menuText()).toContain(t("conversation-menu.rename"));
+    expect(menuText()).not.toContain(t("conversation-order.menu_move_up"));
+    expect(menuText()).not.toContain(t("conversation-order.menu_move_down"));
+    expect(menuText()).not.toContain(t("conversation-order.order_reset"));
+
+    // Close menu and turn stabilized time sorting off: manual order, drag handles, and row menu step items return.
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    act(() => { setSidebarTimeSort("off"); });
+    await flush();
+    expect(recentIds()).toEqual(["old-dec15", "mid-dec18", "unread-dec18"]);
+    expect(host.querySelectorAll("[data-arrange-row]").length).toBe(3);
+
+    const midRowOff = host.querySelector<HTMLAnchorElement>('a[href="/persona/mid-dec18"]')!;
+    act(() => { midRowOff.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); });
+    await flush();
+    expect(menuText()).toContain(t("conversation-order.menu_move_up"));
+    expect(menuText()).toContain(t("conversation-order.menu_move_down"));
+    expect(menuText()).toContain(t("conversation-order.order_reset"));
+  });
+
+  it("includes non-empty conversation_order in SidebarRowDisplayMenu Reset to defaults with Undo, failure rollback, and stale-undo guard (#35503)", async () => {
+    const writes: unknown[] = [];
+    let failPut = false;
+    let assistantBody: AssistantInfo = {
+      manager: "assistant",
+      machine_id: "hub",
+      main: "main",
+      leaders: [],
+      conversation_order: ["old-dec15", "mid-dec18"],
+      conversations: [
+        conversation("main", "Persona"),
+        conversation("old-dec15", "Old Dec 15", { updated_at: "2026-12-15T10:00:00Z" }),
+        conversation("mid-dec18", "Mid Dec 18", { updated_at: "2026-12-18T15:08:00Z" }),
+      ],
+    };
+
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      const path = new URL(url, "http://x").pathname;
+      if (path === "/api/v1/assistant" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Partial<AssistantInfo>;
+        writes.push(body);
+        if (failPut) return Promise.resolve(new Response(JSON.stringify({ error: "offline" }), { status: 503, headers: { "Content-Type": "application/json" } }));
+        assistantBody = { ...assistantBody, ...body };
+        return Promise.resolve(new Response(JSON.stringify(assistantBody), { headers: { "Content-Type": "application/json" } }));
+      }
+      const body = path === "/api/v1/assistant"
+        ? assistantBody
+        : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] }
+        : {};
+      return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+    }));
+
+    await act(async () => { await refresh(); });
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const renderMenu = () => act(() => {
+      root.render(
+        <>
+          <SidebarRowDisplayMenu anchor={anchor} onClose={() => {}} />
+          <Toasts />
+        </>,
+      );
+    });
+    const findItem = (text: string) =>
+      [...document.body.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')].find((b) => b.textContent?.includes(text));
+    const findToastBtn = (label: string) =>
+      [...document.body.querySelectorAll<HTMLButtonElement>('[aria-live="polite"] button')].find((b) => b.textContent?.trim() === label);
+
+    // 1. Even in off mode with all display prefs at default, non-empty conversation_order enables Reset to defaults.
+    renderMenu();
+    expect(findItem(t("sidebar-display.reset"))?.disabled).toBe(false);
+
+    // Clicking Reset to defaults clears conversation_order and disables Reset; Undo restores it.
+    await act(async () => { findItem(t("sidebar-display.reset"))!.click(); });
+    await flush();
+    expect(writes).toEqual([{ conversation_order: [] }]);
+    expect(getState().assistant?.conversation_order).toEqual([]);
+    renderMenu();
+    expect(findItem(t("sidebar-display.reset"))?.disabled).toBe(true);
+
+    const firstUndo = findToastBtn(t("sidebar-display.undo"));
+    expect(firstUndo).toBeDefined();
+    await act(async () => { firstUndo!.click(); });
+    await flush();
+    expect(writes.at(-1)).toEqual({ conversation_order: ["old-dec15", "mid-dec18"] });
+    expect(getState().assistant?.conversation_order).toEqual(["old-dec15", "mid-dec18"]);
+
+    // 2. With stabilized time sorting enabled, failed conversation_order write leaves local settings untouched.
+    act(() => { setSidebarTimeSort("hour"); });
+    renderMenu();
+    expect(findItem(t("sidebar-display.reset"))?.disabled).toBe(false);
+
+    failPut = true;
+    await act(async () => { findItem(t("sidebar-display.reset"))!.click(); });
+    await flush();
+    expect(getSidebarTimeSort()).toBe("hour");
+    expect(getState().assistant?.conversation_order).toEqual(["old-dec15", "mid-dec18"]);
+
+    // When it succeeds, Reset to defaults clears both timeSort and conversation_order, and Undo restores both.
+    failPut = false;
+    renderMenu();
+    await act(async () => { findItem(t("sidebar-display.reset"))!.click(); });
+    await flush();
+    expect(getSidebarTimeSort()).toBe("off");
+    expect(getState().assistant?.conversation_order).toEqual([]);
+
+    const displayUndo = findToastBtn(t("sidebar-display.undo"));
+    expect(displayUndo).toBeDefined();
+    await act(async () => { displayUndo!.click(); });
+    await flush();
+    expect(getSidebarTimeSort()).toBe("hour");
+    expect(getState().assistant?.conversation_order).toEqual(["old-dec15", "mid-dec18"]);
+
+    // 3. Stale Undo guard: if a newer conversation_order is saved after Reset to defaults, Undo must not overwrite it.
+    renderMenu();
+    await act(async () => { findItem(t("sidebar-display.reset"))!.click(); });
+    await flush();
+    expect(getState().assistant?.conversation_order).toEqual([]);
+    const writeCountBeforeStaleUndo = writes.length;
+    act(() => { patchAssistant({ conversation_order: ["mid-dec18", "old-dec15"] }); });
+    const staleUndo = findToastBtn(t("sidebar-display.undo"));
+    expect(staleUndo).toBeDefined();
+    await act(async () => { staleUndo!.click(); });
+    await flush();
+    expect(writes.length).toBe(writeCountBeforeStaleUndo);
+    expect(getState().assistant?.conversation_order).toEqual(["mid-dec18", "old-dec15"]);
+    expect(document.body.textContent).toContain(t("conversation-order.order_undo_stale"));
+
+    anchor.remove();
+  });
+
+  it("gates Recent order items inside ConversationRowMenu itself whenever Steady time sorting is active (#35503)", () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const chats = [
+      conversation("chat-a", "Chat A", { updated_at: "2026-12-18T15:00:00Z" }),
+      conversation("chat-b", "Chat B", { updated_at: "2026-12-18T17:00:00Z" }),
+    ];
+    let captured: ConversationRowMenuViewProps | null = null;
+    const renderRowMenu = () => act(() => {
+      root.render(
+        <ConversationRowMenu
+          s={chats[0]!}
+          main={false}
+          anchor={anchor}
+          onClose={() => {}}
+          order={chats}
+          deps={{ canDelete: false, renderView: (props) => { captured = props; return null; } }}
+        />,
+      );
+    });
+
+    setSidebarTimeSort("day");
+    renderRowMenu();
+    expect(captured!.items.map((item) => item.key)).not.toContain("move-up");
+    expect(captured!.items.map((item) => item.key)).not.toContain("move-down");
+
+    setSidebarTimeSort("off");
+    renderRowMenu();
+    expect(captured!.items.map((item) => item.key)).toContain("move-up");
+    expect(captured!.items.map((item) => item.key)).toContain("move-down");
+
+    anchor.remove();
   });
 });

@@ -18,6 +18,7 @@ import { useRoster } from "./managers";
 import { agentKey } from "./pins";
 import { foldedState } from "./child-sessions";
 import { foldRows } from "./folded-rows";
+import { sideFoldOn } from "./side-fold";
 import { heldLaunchRows, observeLaunchRows } from "./launch-handoff";
 import { cardSessionRow, getState, onHubEvent, subscribe, useStore, type State } from "./store";
 import { SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
@@ -37,6 +38,34 @@ export function directoryVisibleCards(cards: Interaction[]): Interaction[] {
 
 // Filter before folding: a hidden parent must not swallow a visible child, or a hidden child raise its parent’s state.
 const directoryVisible = (rows: Session[]) => rows.some((s) => s.hidden_by_directory) ? rows.filter((s) => !s.hidden_by_directory) : rows;
+
+// Several readers derive the same lists from the same store values in one commit (the Agents block, the sidebar's
+// counts and its pages), and each reader's useMemo did the work again, so every hub push (a working agent's new last
+// line, every couple of seconds) rebuilt the whole roster once per reader (#35518). The last few results are shared by
+// the identity of their inputs: the first reader of a push pays, the others reuse its result. The time a held row is
+// judged against is the first reader's, as a reader's own memo already keeps it until its inputs change.
+function shareRecent<A extends readonly unknown[], R>(compute: (...args: A) => R, size = 4): (...args: A) => R {
+  const recent: { args: A; out: R }[] = [];
+  return (...args: A) => {
+    const hit = recent.findIndex((entry) => entry.args.every((arg, i) => Object.is(arg, args[i])));
+    if (hit >= 0) {
+      const entry = recent[hit]!;
+      recent.splice(hit, 1);
+      recent.unshift(entry);
+      return entry.out;
+    }
+    const out = compute(...args);
+    recent.unshift({ args, out });
+    if (recent.length > size) recent.pop();
+    return out;
+  };
+}
+
+const flatRows = shareRecent((by: Record<string, Session[]>) => Object.values(by).flat());
+const launchHeld = shareRecent((rows: Session[], launches: Parameters<typeof heldLaunchRows>[1]) => heldLaunchRows(rows, launches, Date.now()));
+// listedAgents also reads the default manager and whether side sessions fold: both are part of the key.
+const listedShared = shareRecent((rows: Session[], cards: readonly Interaction[], mutes: AgentMutes | undefined, _manager: string, _sides: boolean) =>
+  listedAgents(rows, cards, mutes));
 
 // An unrelated fleet update must preserve memoized list rows. For an unchanged
 // session only its external cards, delegation and mute can change the view.
@@ -81,7 +110,7 @@ export function useAgentSessions(): Session[] {
   const cards = useStore((s) => s.interactions);
   const mutes = useStore((s) => s.mutes);
   // folded before the assistant's conversations go: a child folded under one of them is no Agent of its own either
-  return useMemo(() => listedAgents(heldLaunchRows(bounded ? summaries : Object.values(by).flat(), launches, Date.now()), cards, mutes), [by, summaries, bounded, launches, cards, mutes]);
+  return useMemo(() => listedShared(launchHeld(bounded ? summaries : flatRows(by), launches), cards, mutes, defaultManager(), sideFoldOn()), [by, summaries, bounded, launches, cards, mutes]);
 }
 
 /** The complete list as its readers get it: `error` says why it has not loaded (its read failed; it is read again in a
@@ -249,11 +278,13 @@ export function useFullAgentSessions(on = true, defer = false): FullAgentSession
   const full = useCompleteAgentSessions(on, defer);
   const cards = useStore((s) => s.interactions);
   const mutes = useStore((s) => s.mutes);
-  return useMemo(() => {
-    const sessions = listedAgents(full.sessions, cards, mutes);
-    return sessions === full.sessions ? full : { sessions, loaded: full.loaded, error: full.error };
-  }, [full, cards, mutes]);
+  return useMemo(() => fullListed(full, cards, mutes, defaultManager(), sideFoldOn()), [full, cards, mutes]);
 }
+
+const fullListed = shareRecent((full: FullAgentSessions, cards: readonly Interaction[], mutes: AgentMutes | undefined, manager: string, sides: boolean) => {
+  const sessions = listedShared(full.sessions, cards, mutes, manager, sides);
+  return sessions === full.sessions ? full : { sessions, loaded: full.loaded, error: full.error };
+});
 
 /** The complete roster before folding or hiding rows, for pickers that apply their own eligibility rules. */
 export function useCompleteAgentSessions(on: boolean, defer = false): FullAgentSessions {
@@ -261,11 +292,13 @@ export function useCompleteAgentSessions(on: boolean, defer = false): FullAgentS
   // the agents seen on this page that the complete list's last read still has Unread: seen in every reader of it (the
   // row, the quick filters' counts, the groups' unread counts) at once, not when it is read again (lib/seen-outbox.ts)
   const marks = useStore((s) => s.seen);
-  return useMemo(() => {
-    const sessions = heldRows(full.sessions, marks, Date.now());
-    return sessions === full.sessions ? full : { ...full, sessions };
-  }, [full, marks]);
+  return useMemo(() => seenHeld(full, marks), [full, marks]);
 }
+
+const seenHeld = shareRecent((full: FullAgentSessions, marks: Parameters<typeof heldRows>[1]) => {
+  const sessions = heldRows(full.sessions, marks, Date.now());
+  return sessions === full.sessions ? full : { ...full, sessions };
+});
 
 function useHubCompleteAgentSessions(on: boolean, defer: boolean): FullAgentSessions {
   const by = useStore((s) => s.sessions);
@@ -282,28 +315,31 @@ function useHubCompleteAgentSessions(on: boolean, defer: boolean): FullAgentSess
     fullCache ??= createFullCache(owner);
     return fullCache.retain(defer);
   }, [on, bounded, owner, snapshot.epoch, defer]);
-  return useMemo(() => {
-    // `on` false: the caller has no use for the list now and asks the hub for nothing
-    if (!on) return EMPTY_FULL_LIST;
-    if (!bounded) return { sessions: heldLaunchRows(Object.values(by).flat(), launches, Date.now()), loaded, error: "" };
-    // Wait for the first refresh's pins and grouping inputs before showing the complete snapshot.
-    if (!loaded) return EMPTY_FULL_LIST;
-    if (by === full.base) {
-      const held = heldLaunchRows(full.sessions, launches, Date.now());
-      return held === full.sessions ? full : { sessions: held, loaded: full.loaded, error: full.error };
-    }
-    // Reflect actions on retained details (rename, mark seen) without copying the complete list into the store.
-    // Unchanged cached details may predate this HTTP snapshot, so only apply rows changed since its request.
-    const key = (s: Session) => JSON.stringify([s.machine_id, s.session_id]);
-    const before = new Map(Object.values(full.base).flat().map((s) => [key(s), s]));
-    const current = new Map(Object.values(by).flat().map((s) => [key(s), s]));
-    const sessions = heldLaunchRows(full.sessions.filter((s) => !before.has(key(s)) || current.has(key(s))).map((s) => {
-      const next = current.get(key(s));
-      return next && next !== before.get(key(s)) ? next : s;
-    }), launches, Date.now());
-    return { sessions, loaded: full.loaded, error: full.error };
-  }, [on, bounded, loaded, full, by, launches]);
+  return useMemo(() => completeRows(on, bounded, loaded, full, by, launches), [on, bounded, loaded, full, by, launches]);
 }
+
+const completeRows = shareRecent((on: boolean, bounded: boolean, loaded: boolean, full: typeof EMPTY_FULL_LIST,
+  by: Record<string, Session[]>, launches: Parameters<typeof heldLaunchRows>[1]): FullAgentSessions => {
+  // `on` false: the caller has no use for the list now and asks the hub for nothing
+  if (!on) return EMPTY_FULL_LIST;
+  if (!bounded) return { sessions: launchHeld(flatRows(by), launches), loaded, error: "" };
+  // Wait for the first refresh's pins and grouping inputs before showing the complete snapshot.
+  if (!loaded) return EMPTY_FULL_LIST;
+  if (by === full.base) {
+    const held = heldLaunchRows(full.sessions, launches, Date.now());
+    return held === full.sessions ? full : { sessions: held, loaded: full.loaded, error: full.error };
+  }
+  // Reflect actions on retained details (rename, mark seen) without copying the complete list into the store.
+  // Unchanged cached details may predate this HTTP snapshot, so only apply rows changed since its request.
+  const key = (s: Session) => JSON.stringify([s.machine_id, s.session_id]);
+  const before = new Map(Object.values(full.base).flat().map((s) => [key(s), s]));
+  const current = new Map(Object.values(by).flat().map((s) => [key(s), s]));
+  const sessions = heldLaunchRows(full.sessions.filter((s) => !before.has(key(s)) || current.has(key(s))).map((s) => {
+    const next = current.get(key(s));
+    return next && next !== before.get(key(s)) ? next : s;
+  }), launches, Date.now());
+  return { sessions, loaded: full.loaded, error: full.error };
+});
 
 /** The agents by state. `badge` is the sidebar's "Needs you" count: without quiet tasks' agents, which the main conversation
  * tells about (#1731). */

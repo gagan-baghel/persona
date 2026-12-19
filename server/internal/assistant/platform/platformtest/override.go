@@ -3,6 +3,7 @@ package platformtest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,6 +48,15 @@ func OverrideRepos(base *repositorystore.Store, over any) RepoOverride {
 	o := RepoOverride{Store: base, over: over}
 	mustForward(o, over)
 	return o
+}
+
+func (o DBOverride) TurnExecutionExists(ctx context.Context, machine, session, clientMsgID string) (bool, error) {
+	if f, ok := o.over.(interface {
+		TurnExecutionExists(context.Context, string, string, string) (bool, error)
+	}); ok {
+		return f.TurnExecutionExists(ctx, machine, session, clientMsgID)
+	}
+	return o.DB.TurnExecutionExists(ctx, machine, session, clientMsgID)
 }
 
 func (o DBOverride) AddWorkEvent(ctx context.Context, e db.WorkEvent) error {
@@ -629,4 +639,28 @@ func (o RepoOverride) TodoRepositories(ctx context.Context, id string) (reposito
 		return f.TodoRepositories(ctx, id)
 	}
 	return o.Store.TodoRepositories(ctx, id)
+}
+
+// WaitErrStore is a DBOverride fake that simulates a store outage on supervision writes, turn-execution checks,
+// and settings reads/writes while treating conversations as non-deleted.
+type WaitErrStore struct{}
+
+func (WaitErrStore) PutTodoSupervision(context.Context, db.TodoSupervisionRow) error {
+	return errors.New("injected supervision write failure")
+}
+
+func (WaitErrStore) ConversationDeletion(context.Context, string, string) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+
+func (WaitErrStore) TurnExecutionExists(context.Context, string, string, string) (bool, error) {
+	return false, errors.New("injected store outage")
+}
+
+func (WaitErrStore) Setting(context.Context, string, any) (bool, error) {
+	return false, errors.New("injected store outage")
+}
+
+func (WaitErrStore) PutSetting(context.Context, string, any) error {
+	return errors.New("injected store outage")
 }

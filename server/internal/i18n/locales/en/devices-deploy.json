@@ -57,6 +57,7 @@
   "node_ps_no_start": "ps here cannot report a process’s start time (BusyBox’s cannot; install procps), so the rollback process cannot be verified.",
   "node_windows_unsupervised": "This computer’s Persona Link background service does not take updates for Persona yet. Run persona-link install on the computer once.",
   "node_no_systemd_run": "systemd-run is missing, so the independent rollback monitor cannot start.",
+  "node_systemd_system_unsupported": "The node runs in a system-level systemd unit with no reachable user systemd bus, and this account cannot create an independent system rollback unit. Run it as a systemd user service, run it with permission to create system transient units, or start it with --supervised when a separate supervisor restarts the node.",
   "node_no_executable": "Could not locate the executable of Persona’s background service.",
   "node_bad_executable": "The executable of Persona’s background service is unavailable.",
   "node_no_restart": "Persona’s background service has no process restart entry point.",

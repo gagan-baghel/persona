@@ -1,6 +1,7 @@
 package nodeupdate
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -223,9 +224,11 @@ func (m *Manager) cleanStaleStages(keep string) error {
 	return nil
 }
 
-// startWatchdog runs the rollback watchdog from the old executable (backup): a transient user service under systemd,
-// else a detached process in a session of its own (launchd, or a supervisor declared with node --attach --supervised),
-// which outlives the node it may have to stop.
+// startWatchdog runs the rollback watchdog from the old executable (backup): a transient systemd service when
+// systemd invoked the node, else a detached process in a session of its own (launchd, or a supervisor declared with
+// node --attach --supervised), which outlives the node it may have to stop. Manager.newManager resolves the exact
+// systemd scope (user vs system) and selects the concrete launcher; this environment dispatcher remains the default
+// and keeps direct callers and tests working.
 func startWatchdog(backup, path, id string) error {
 	if runtime.GOOS == "linux" && os.Getenv("INVOCATION_ID") != "" {
 		return startSystemdWatchdog(backup, path, id)
@@ -233,6 +236,14 @@ func startWatchdog(backup, path, id string) error {
 	if runtime.GOOS == "windows" {
 		return startDetachedManagedWatchdog(backup, path, id)
 	}
+	return startDetachedWatchdog(backup, path, id)
+}
+
+// startDetachedWatchdog spawns the watchdog in a session of its own with an inherited readiness pipe. It stays in the
+// parent's cgroup, so it is the right isolation only when nothing tears that cgroup down around it: launchd, or a
+// supervisor explicitly declared with node --attach --supervised. Under systemd a separate transient unit is used
+// instead, because a node unit's KillMode=control-group would otherwise kill the watchdog with the node.
+func startDetachedWatchdog(backup, path, id string) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -277,16 +288,58 @@ func startWatchdog(backup, path, id string) error {
 	return nil
 }
 
-// A detached child still belongs to its parent's systemd cgroup. Run the
-// watchdog in a separate transient user service so a startup crash and
-// KillMode=control-group cannot destroy the rollback process with the node.
+// maxSystemdRunStderr bounds how much of systemd-run's stderr is retained in a failure diagnostic.
+const maxSystemdRunStderr = 4 << 10
+
+// limitedStderr keeps at most limit bytes of a child's stderr. Overflow is discarded but every byte is reported as
+// consumed, so the child never gets a write error from the capture and systemd-run's real diagnostic survives in full
+// for the short errors it emits.
+type limitedStderr struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (l *limitedStderr) Write(p []byte) (int, error) {
+	written := len(p)
+	if remaining := l.limit - l.buf.Len(); remaining > 0 {
+		if len(p) > remaining {
+			p = p[:remaining]
+		}
+		_, _ = l.buf.Write(p)
+	}
+	return written, nil
+}
+
+func (l *limitedStderr) String() string { return strings.TrimSpace(l.buf.String()) }
+
+// startSystemdWatchdog runs the watchdog in a separate transient USER service. A detached child still belongs to its
+// parent's systemd cgroup, so the independent unit keeps a startup crash and KillMode=control-group cleanup from
+// destroying the rollback process with the node.
 func startSystemdWatchdog(backup, path, id string) error {
+	return startSystemdUnitWatchdog("--user", "user", backup, path, id)
+}
+
+// startSystemSystemdWatchdog is the system-scope counterpart for a node running in a system-level unit under an
+// account privileged to create transient system units. The watchdog then lives in its own system cgroup too.
+func startSystemSystemdWatchdog(backup, path, id string) error {
+	return startSystemdUnitWatchdog("--system", "system", backup, path, id)
+}
+
+func startSystemdUnitWatchdog(scopeFlag, scopeName, backup, path, id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "systemd-run", "--user", "--quiet", "--collect", "--no-block", "--unit=persona-node-update-"+id, "--property=Type=exec", "--", backup, "node-update-watch", path, id, "--managed-ready")
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	var stderr limitedStderr
+	stderr.limit = maxSystemdRunStderr
+	cmd := exec.CommandContext(ctx, "systemd-run", scopeFlag, "--quiet", "--collect", "--no-block",
+		"--unit=persona-node-update-"+id, "--property=Type=exec", "--", backup, "node-update-watch", path, id, "--managed-ready")
+	cmd.Stdout = io.Discard
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("start independent systemd watchdog: %w", err)
+		// Surface systemd-run's own error (for example "Failed to connect to bus") instead of only "exit status 1".
+		if detail := stderr.String(); detail != "" {
+			return fmt.Errorf("start independent systemd %s watchdog: %w: %s", scopeName, err, detail)
+		}
+		return fmt.Errorf("start independent systemd %s watchdog: %w", scopeName, err)
 	}
 	if err := waitManagedReady(ctx, path, id); err != nil {
 		return fmt.Errorf("systemd watchdog: %w", err)

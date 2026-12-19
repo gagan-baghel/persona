@@ -3,7 +3,10 @@
 // "Retry now". The page that never reached the hub has its own empty state (App.tsx Offline) instead.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { t } from "../i18n";
+import type { ClientCompatRefusal } from "../lib/api";
+import { reloadClearingShell } from "../lib/chunk-recovery";
 import { BREATHING, connFacts, connPhase, phaseExplanation, phaseTitle, phaseTone, type ConnLink, type ConnPhase } from "../lib/connection";
+import { navigate } from "../lib/router";
 import { reconnectNow, useStore } from "../lib/store";
 import type { Conn } from "../lib/store";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
@@ -32,6 +35,12 @@ export interface ConnectionPillDeps extends ConnectionDetailsDeps {
   link?: ConnLink;
   /** Subscribe to external connection updates when `connection` is a reader. */
   subscribe?: (listener: () => void) => () => void;
+  /** Controlled compatibility refusal (bypasses `useStore(s => s.compatIssue)` when supplied). */
+  compatIssue?: ClientCompatRefusal | null;
+  /** Trigger a shell-clearing page reload for `app_too_old` (defaults to `chunk-recovery.reloadClearingShell`). */
+  reloadClearingShell?: () => void;
+  /** Open Hub update settings for `hub_too_old` (defaults to navigating to `/settings?tab=hub`). */
+  openHubSettings?: () => void;
 }
 
 export interface ConnectionPillViewProps {
@@ -63,6 +72,31 @@ function Dot({ phase }: { phase: ConnPhase }) {
 }
 
 const PILL_BASE_CLASS = "flex items-center gap-2 rounded-full bg-tooltip-bg px-3 py-1.5 text-[12px] whitespace-nowrap text-tooltip-fg shadow-overlay";
+const PILL_BTN_CLASS = `${PILL_BASE_CLASS} transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.97]`;
+
+function CompatRecoveryPill({ issue, deps }: { issue: ClientCompatRefusal; deps?: ConnectionPillDeps }) {
+  const app = issue.code === "app_too_old";
+  const label = t(app ? "lib-connection.compat_app_too_old" : "lib-connection.compat_hub_too_old");
+  const recover = () => (deps?.reloadClearingShell ?? reloadClearingShell)();
+  const openSettings = () => (deps?.openHubSettings ?? (() => navigate("/settings?tab=hub")))();
+  return (
+    <div className="pointer-events-auto relative flex flex-col items-center">
+      {app ? (
+        /* host-protected compatibility reload recovery pill */
+        <button type="button" onClick={recover} title={issue.message || label} data-connection-pill data-compat-issue={issue.code} className={PILL_BTN_CLASS}>
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-orange" />
+          {label}
+        </button>
+      ) : (
+        /* host-protected compatibility hub-settings recovery pill */
+        <button type="button" onClick={openSettings} title={issue.message || label} data-connection-pill data-compat-issue={issue.code} className={PILL_BTN_CLASS}>
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-red" />
+          {label}
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** Pure presentational view for the floating connection pill and optional details popover. */
 export function ConnectionPillView({ conn, link, open, onToggle, details, containerRef, allowDetails = true, deps }: ConnectionPillViewProps) {
@@ -80,7 +114,7 @@ export function ConnectionPillView({ conn, link, open, onToggle, details, contai
           aria-label={t("lib-connection.show_details", { state: title })}
           data-connection-pill
           data-ui-placement={DEVICES_CONNECTION_DETAILS}
-          className={`${PILL_BASE_CLASS} transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.97]`}
+          className={PILL_BTN_CLASS}
         >
           <Dot phase={phase} />
           {title}
@@ -101,6 +135,9 @@ export function ConnectionPillView({ conn, link, open, onToggle, details, contai
 }
 
 export function ConnectionPill({ deps }: { deps?: ConnectionPillDeps } = {}) {
+  if (deps?.compatIssue) {
+    return <CompatRecoveryPill issue={deps.compatIssue} deps={deps} />;
+  }
   if (deps?.connection !== undefined) {
     if (deps.subscribe && typeof deps.connection === "function") {
       return <SubscribedConnectionPill read={deps.connection} subscribe={deps.subscribe} deps={deps} />;
@@ -120,7 +157,7 @@ function DefaultStoreConnectionPill({ deps }: { deps?: ConnectionPillDeps }) {
   const conn = useStore((s) => s.conn);
   const link = useStore((s) => s.link);
   const compatIssue = useStore((s) => s.compatIssue);
-  if (compatIssue) return null;
+  if (compatIssue) return <CompatRecoveryPill issue={compatIssue} deps={deps} />;
   return <ConnectionPillBody conn={conn} link={link} deps={deps} />;
 }
 

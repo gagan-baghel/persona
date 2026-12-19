@@ -527,6 +527,17 @@ after the input. The CLI shows `⚠ <message>` and `Error ID: <conversation>-<st
 proof that the model returned nothing: read the screen's `Error ID` block before calling it empty, and accept it only for
 the pane's own conversation and an index after the input.
 
+## Antigravity's live steps and its export do not line up step for step (#35542)
+
+While a turn runs, the companion builds its steps from ACP updates: each thought run, text run and tool call becomes a
+`PLANNER_RESPONSE` of its own, and a tool call gets a synthetic `live_call_<turn>_<n>` id. The export can keep a whole
+model response in one step (`thinking`, `content` and `tool_calls` together) and names the call `call_<line>_<n>`.
+When the export replaces the live steps, match tool calls by pairing each live id with exactly one exported id, never
+by the literal id. A step the export merged, or one only it has, moves every later item to another slot: that is a
+real divergence, and the history token has to rotate. The rotation log names both kinds
+(`field=kind kinds=<shown>/<exported>`): `tool_use/tool_result` points at a merged step, `…/thinking` at thinking only
+the export has, `…/notice` at a system message the live turn did not show.
+
 ## Fold range reads carry the source history generation (#22899)
 
 - Logical conversations read folded steps from the runtime when durable history is stale. Return `history`, `from_seq`,

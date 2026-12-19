@@ -21,12 +21,16 @@ export interface QueuedComposerItem {
   readonly sender: string;
   readonly noWake: boolean;
   readonly deferred?: boolean;
+  readonly unconfirmed?: boolean;
 }
 
 export interface ComposerQueueState {
   readonly items: QueuedComposerItem[];
   readonly ownCount: number;
   readonly relayedCount: number;
+  readonly unconfirmedCount: number;
+  readonly sendableOwnCount: number;
+  readonly awaitingProjectionCount: number;
   readonly preview: string;
   readonly steersQueue: boolean;
   readonly editableQueue: boolean;
@@ -76,6 +80,38 @@ function parseRelayMetadata(
  */
 export function canMutateQueueIndex(ownCount: number, index: number): boolean {
   return Number.isInteger(ownCount) && Number.isInteger(index) && ownCount > 0 && index >= 0 && index < ownCount;
+}
+
+/**
+ * Returns true when a queued item may be edited, deleted, or reordered.
+ * Items marked unconfirmed (awaiting review / projection per #34621) are locked until confirmed.
+ */
+export function canMutateQueueItem(ownCount: number, index: number, unconfirmed: boolean = false): boolean {
+  return !unconfirmed && canMutateQueueIndex(ownCount, index);
+}
+
+/**
+ * Returns true only when swapping `index` with `index + delta` keeps both endpoints within
+ * mutable user-owned items and neither endpoint is relayed or unconfirmed (#34621).
+ */
+export function canMoveQueueItem(queue: ComposerQueueState, index: number, delta: -1 | 1): boolean {
+  if (!queue.reordersQueue || queue.ownCount <= 1) return false;
+  const dst = index + delta;
+  if (!canMutateQueueIndex(queue.ownCount, index) || !canMutateQueueIndex(queue.ownCount, dst)) return false;
+  const src = queue.items[index];
+  const target = queue.items[dst];
+  if (!src || !target) return false;
+  return !src.relayed && !src.unconfirmed && !target.relayed && !target.unconfirmed;
+}
+
+/** Returns true when `Send now` should be offered (including awaiting-projection follow-ups per #34621). */
+export function canSendQueueNow(queue: ComposerQueueState): boolean {
+  return queue.steersQueue && (queue.sendableOwnCount > 0 || queue.awaitingProjectionCount > 0);
+}
+
+/** Returns true when the composer queue strip has queued items or awaiting-projection follow-ups. */
+export function hasVisibleComposerQueue(queue: ComposerQueueState): boolean {
+  return queue.items.length > 0 || queue.awaitingProjectionCount > 0;
 }
 
 /**
@@ -145,10 +181,23 @@ function normalizeSingleLine(text: string, maxLength: number = 140): string {
  * Matches iOS `Session.ownQueuedCount` (`queued_relayed`) and `Session.steersQueue`
  * (`capabilities.queue_send_now`, Claude Code in a terminal pane, or Assistant with `canSend`).
  */
-export function extractComposerQueue(sessionData: Record<string, Object> | undefined | null): ComposerQueueState {
+export function extractComposerQueue(
+  sessionData: Record<string, Object> | undefined | null,
+  awaitingProjectionCount: number = 0
+): ComposerQueueState {
   const data = asRecord(sessionData);
   const rawQueued = data['queued'];
   const parsed: ParsedQueueEntry[] = [];
+  const unconfirmedSet = new Set<number>();
+  const rawUnconfirmed = data['queued_unconfirmed'];
+  if (Array.isArray(rawUnconfirmed)) {
+    for (let i = 0; i < rawUnconfirmed.length; i++) {
+      const idx = rawUnconfirmed[i];
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0) {
+        unconfirmedSet.add(idx);
+      }
+    }
+  }
 
   if (Array.isArray(rawQueued)) {
     const entries = rawQueued as Object[];
@@ -237,15 +286,27 @@ export function extractComposerQueue(sessionData: Record<string, Object> | undef
       else ownCount++;
     }
     const meta = parseRelayMetadata(entry.text, relayed, entry.sender, entry.noWake);
+    const unconfirmed = unconfirmedSet.has(entry.index);
     items.push({
       id: resolveId(entry.id, i),
       text: meta.text,
       relayed: relayed,
       sender: meta.sender,
       noWake: meta.noWake,
-      deferred: meta.deferred
+      deferred: meta.deferred,
+      unconfirmed: unconfirmed
     });
   }
+
+  let unconfirmedCount = 0;
+  let sendableOwnCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].unconfirmed) unconfirmedCount++;
+    if (!items[i].relayed && !items[i].unconfirmed) sendableOwnCount++;
+  }
+  const safeAwaiting = Number.isFinite(awaitingProjectionCount) && awaitingProjectionCount > 0
+    ? Math.floor(awaitingProjectionCount)
+    : 0;
 
   const firstOwn = items.find((item) => !item.relayed);
   const previewSource = firstOwn ? firstOwn.text : (items.length > 0 ? items[0].text : '');
@@ -282,6 +343,9 @@ export function extractComposerQueue(sessionData: Record<string, Object> | undef
     items: items,
     ownCount: ownCount,
     relayedCount: relayedCount,
+    unconfirmedCount: unconfirmedCount,
+    sendableOwnCount: sendableOwnCount,
+    awaitingProjectionCount: safeAwaiting,
     preview: preview,
     steersQueue: steersQueue,
     editableQueue: editableQueue,

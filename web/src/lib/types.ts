@@ -863,6 +863,12 @@ export interface FoldToolView {
   view: Record<string, unknown>;
 }
 
+/** One category count inside a server-side background fold (proto.FoldCategoryCount). */
+export interface FoldCategoryCount {
+  kind: string;
+  count: number;
+}
+
 /** What model requests used (proto.TokenUsage): tokens by kind, `in` without the cache; `cache_write_1h` is the part of
  *  `cache_write` written for an hour; `fast`: Claude Code's fast speed. Entries with the same `id` (and model) are one
  *  report, counted once. */
@@ -919,7 +925,7 @@ export interface Item {
   narration?: boolean;
   codex_heartbeat_quiet?: boolean;
   task?: TaskNote;
-  fold?: { items: number; tools: number; thoughts: number; until?: string; through_seq: number; through_id?: string; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; plan_snapshot?: PlanSnapshot; latest_thinking?: Item; supervision_user?: boolean; changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
+  fold?: { items: number; tools: number; thoughts: number; until?: string; through_seq: number; through_id?: string; scope?: "work" | "background" | (string & {}); rounds?: number; categories?: FoldCategoryCount[]; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; plan_snapshot?: PlanSnapshot; latest_thinking?: Item; supervision_user?: boolean; changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
   /** Out-of-band declarative UI views returned by a tool call (#14730); never sent to model runtimes. */
   tool_views?: unknown[];
   image?: { mime: string; data?: string; lazy?: boolean; size?: number; width?: number; height?: number; version?: string; source_machine?: string };
@@ -1706,6 +1712,9 @@ export type UILabChoice = boolean | null;
 /** How early an assistant turns on new features (docs/architecture/feature-channels.md). */
 export type FeatureChannel = "stable" | "beta" | "dev";
 
+/** Where a feature with a Labs discovery window is presented for the manager's projected calendar day. */
+export type FeatureDisplayPlacement = "labs" | "advanced";
+
 /** What the manager decides for one registered feature on GET /api/v1/assistant, while it names `feature_channels`. */
 export interface FeatureDecision {
   id: string;
@@ -1714,6 +1723,10 @@ export interface FeatureDecision {
   source: "lock" | "dependency" | "override" | "file_default" | "kept_previous" | "channel";
   /** Omitted by managers from before it: read as "none". */
   cost?: "model" | "none";
+  /** Omitted by older managers or features without a Labs discovery window. */
+  display_placement?: FeatureDisplayPlacement;
+  /** Named advanced settings destination (for example, "appearance.sidebar-keep-place" or "agents.highlights"). */
+  settings_target?: string;
 }
 
 /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */

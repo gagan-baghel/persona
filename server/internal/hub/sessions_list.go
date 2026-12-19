@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,79 +11,34 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
 
+// The sessions_list feature vocabulary and its wire comments live in sessioncache/features.go. The root keeps the
+// lowercase names the handlers, tests and feature advertisements reference as one-line aliases.
 const (
-	featureSessionsList       = "sessions_list"
-	featureSessionsLookup     = "sessions_lookup"
-	featureSessionsPaneSource = "sessions_pane_source"
-	// featureSessionsManager: GET /api/v1/sessions takes ?manager=<id> (sessionsManager). An older hub ignores the
-	// key and answers with every manager's sessions, so an app sends it only to a hub that says this.
-	featureSessionsManager = "sessions_manager"
-	// featureSessionsPageCounts: a paged GET /api/v1/sessions takes with_counts=1 and answers with the page plus the
-	// counts ?counts=1 would give for the same filters (sessionlist.PageWithCounts), one read where a refresh took two (#4858).
-	featureSessionsPageCounts = "sessions_page_counts"
-	// featureAgentsPageCounts: the same for a paged GET /api/v1/agents/sessions, the personal Agents the extension
-	// manager serves (extmgr/agents.go, #6496).
-	featureAgentsPageCounts = "agents_page_counts"
-	// featureAgentsProviderOR: a paged GET /api/v1/agents/sessions takes provider repeatedly (1 to 64 values) for an
-	// exact, case-sensitive OR set. Order and duplicates do not change matching, counts or cursor binding. An older hub
-	// rejects repetition on a paged request, so clients send it only when this feature is advertised (#994).
-	featureAgentsProviderOR = "agents_provider_or"
-	// featureSessionsListChanges: an app that lists it in the WebSocket URL's ?features= gets, on a sessions_list hint
-	// that follows a change of the index, the revision before the change (`since`) and the ids changed after it
-	// (`changed`), so an open chat does not read its row again for another session's change (sessionListHint, #6685).
-	featureSessionsListChanges = "sessions_list_changes"
-	// featureSessionsHierarchy: a paged GET /api/v1/sessions takes roots=1 (the child sessions folded under a listed
-	// parent left out of the rows and counts, the parents counted by their folded state) and parent_session_id=<sid>
-	// with machine_id (the children folded under that session), docs/protocol/protocol.md "Session hierarchy" (#5120).
-	// An older hub reads neither key, so an app sends them only to a hub that says this.
-	featureSessionsHierarchy = "sessions_hierarchy"
-	// featureSessionsCrossMachineHierarchy: a paged GET /api/v1/sessions takes parent_machine_id with parent_session_id
-	// (and machine_id with parent_session_id) to return both same-machine and cross-machine children folded under that
-	// parent, carries folded_under_machine_id / parent_machine_id / a2a_task_id / subagent_origin on rows and
-	// folded_under_machine_id on interactions, and excludes orphan is_subagent rows under roots=1.
-	featureSessionsCrossMachineHierarchy = "sessions_cross_machine_hierarchy"
-	// featureSessionsSideFold: the rows carry the side-session fold (folded_as "side", folded_side, the children's
-	// sides rollup; docs/protocol/protocol.md "Session hierarchy", #7944), and a client folds side sessions into their
-	// parent's chat. The fold is the managers' (assistant/fleet_fold.go): the hub lists the feature only while every
-	// manager that carries Agents names it (sessionsManagerFeatures).
-	featureSessionsSideFold = assistantwire.CapabilitySessionsSideFold
-	// featureSessionsSpaceOrder: a paged GET /api/v1/sessions takes with_space_order=1 and answers with the page plus
-	// the Agents list's spaces in order (space_order, sessions_space_order.go; docs/protocol/agent-states.md "Space
-	// order"). The order is the managers' (assistant/spaceorder): the hub lists the feature only while every manager
-	// that carries Agents names it (sessionsManagerFeatures).
-	featureSessionsSpaceOrder = assistantwire.CapabilitySessionsSpaceOrder
-	// featureSessionsCatalog: a paged GET /api/v1/sessions takes catalog=1 (the projects and spaces of the filtered
-	// list, a repository's directories on every computer as one project: sessions_catalog.go), and
-	// place=["<machine>","<project>"] and space=["<machine>","<group>"], both repeatable (the sessions at those
-	// directories, in those spaces), docs/protocol/protocol.md "Projects and spaces". An older hub reads none of the
-	// keys, so an app sends them only to a hub that says this.
-	featureSessionsCatalog = "sessions_catalog"
-	// featureSessionsAgentsOnly scopes pages, counts and deltas to the Agents sidebar view.
-	featureSessionsAgentsOnly = "sessions_agents_only"
-	// featureSessionsTodo: a paged GET /api/v1/sessions takes todo=<id> (the sessions on that open to-do) and
-	// todo=none (on none), and its counts have a todo map (by to-do id, "" for none), docs/protocol/protocol.md
-	// "Sessions by to-do" (#6662). An older hub ignores the key and lists every session, so an app sends it only to a
-	// hub that says this.
-	featureSessionsTodo = "sessions_todo"
-	// featureSessionsQuickFilters: a paged GET /api/v1/sessions takes waiting=0|1 (working rows that only wait in the
-	// background, or the others) and exclude_pane_source=<origin> (all but that origin's rows): the web sidebar's quick
-	// filters on the paged list, docs/protocol/protocol.md "Quick filters" (#6662). An older hub ignores both keys.
-	featureSessionsQuickFilters = "sessions_quick_filters"
-	// featureSessionsJustFinished: a paged GET /api/v1/sessions takes just_finished=0|1 (seen rows whose done turn
-	// nobody had looked at while it is new, or the others), and its counts have just_finished, docs/protocol/protocol.md
-	// "Just finished rows" (#9751). An older hub ignores the key and lists every seen row, so an app sends it only to a
-	// hub that says this.
-	featureSessionsJustFinished = "sessions_just_finished"
-	// featureSessionsAgentIntroduced: a paged GET /api/v1/sessions takes agent_introduced=0|1 and counts
-	// agent_introduced_unread (#19545). An older hub ignores the key.
-	featureSessionsAgentIntroduced = "sessions_agent_introduced"
-	// Independent list filter and count, without changing agent_introduced (#34961).
-	featureSessionsBackgroundUnread = "sessions_background_unread"
+	featureSessionsList                  = sessioncache.FeatureSessionsList
+	featureSessionsLookup                = sessioncache.FeatureSessionsLookup
+	featureSessionsPaneSource            = sessioncache.FeatureSessionsPaneSource
+	featureSessionsManager               = sessioncache.FeatureSessionsManager
+	featureSessionsPageCounts            = sessioncache.FeatureSessionsPageCounts
+	featureAgentsPageCounts              = sessioncache.FeatureAgentsPageCounts
+	featureAgentsProviderOR              = sessioncache.FeatureAgentsProviderOR
+	featureSessionsListChanges           = sessioncache.FeatureSessionsListChanges
+	featureSessionsHierarchy             = sessioncache.FeatureSessionsHierarchy
+	featureSessionsCrossMachineHierarchy = sessioncache.FeatureSessionsCrossMachineHierarchy
+	featureSessionsSideFold              = sessioncache.FeatureSessionsSideFold
+	featureSessionsSpaceOrder            = sessioncache.FeatureSessionsSpaceOrder
+	featureSessionsCatalog               = sessioncache.FeatureSessionsCatalog
+	featureSessionsAgentsOnly            = sessioncache.FeatureSessionsAgentsOnly
+	featureSessionsTodo                  = sessioncache.FeatureSessionsTodo
+	featureSessionsQuickFilters          = sessioncache.FeatureSessionsQuickFilters
+	featureSessionsJustFinished          = sessioncache.FeatureSessionsJustFinished
+	featureSessionsAgentIntroduced       = sessioncache.FeatureSessionsAgentIntroduced
+	featureSessionsBackgroundUnread      = sessioncache.FeatureSessionsBackgroundUnread
 )
 
 // sessionsManagerFeatures are the list features the managers make, each while every manager that carries Agents (the
@@ -124,10 +78,9 @@ type runtimeList struct {
 	// unaligned: machines whose last pass had a row not encoded under an id of its own (indexSessionsLocked); guarded
 	// by sessionsMu.
 	unaligned map[string]bool
-	// crossFolded: parentMachine -> set of childMachines carrying rows with FoldedUnderMachineID == parentMachine, so
-	// parent machine updates or removals re-evaluate cross-machine children's roots; guarded by sessionsMu.
-	crossFolded     map[string]map[string]bool
-	reindexingCross bool
+	// crossFold tracks parentMachine -> childMachines carrying cross-machine folded rows; the pure map/reconcile
+	// core is sessioncache.CrossFoldBook, guarded by sessionsMu.
+	crossFold sessioncache.CrossFoldBook
 }
 
 func (h *Hub) sessionListIndex() *sessionlist.Index {
@@ -162,21 +115,23 @@ func (h *Hub) indexKeptLocked(m *Machine) {
 }
 
 // indexStampedLocked is indexSessionsLocked of list as stamped with manager when stamp (stamped), without the copy
-// of the list: of what the index reads only a summary has the manager, and indexedRow puts it there.
+// of the list: of what the index reads only a summary has the manager, and indexedRow puts it there. The pure pass
+// planning (alignment, fold counts, root resolution, IndexedRow projection) lives in sessioncache.PlanIndexPass; this
+// keeps the alignment/cross-fold state, the parent-machine shown lookup and the index replacement.
 func (h *Hub) indexStampedLocked(mid string, list []proto.Session, stamp bool, manager string, encoded []sentSession) {
 	if h.listCache.machines == nil {
 		return // no paginated reader yet; legacy users pay no indexing overhead
 	}
-	full := make(map[string]json.RawMessage, len(encoded))
-	for _, row := range encoded {
-		full[row.id] = row.raw
-	}
-	// A row's summary is read from the row and its full row from the bytes under its id: the same session only while
-	// every row encoded under an id of its own. A duplicate id takes the last one's bytes and the first one's summary,
-	// so after a pass that is not so, and in the pass after it, every row is computed again.
-	aligned := len(encoded) == len(list) && len(full) == len(encoded)
-	reuse := aligned && !h.listCache.unaligned[mid]
-	if aligned {
+	reuse := !h.listCache.unaligned[mid]
+	parents := shownSessions{}
+	plan := sessioncache.PlanIndexPass(sessioncache.IndexPass{
+		Mid: mid, List: list, Encoded: encoded, Stamp: stamp, Manager: manager, AllowReuse: reuse,
+		ReuseItems: func(ids []string) []sessionlist.Item {
+			return h.listCache.index.Items(ids) // what each row was indexed as, to compare
+		},
+		ParentShown: func(pm, sid string) bool { return parents.lists(h, pm, sid) },
+	})
+	if plan.Aligned {
 		delete(h.listCache.unaligned, mid)
 	} else {
 		if h.listCache.unaligned == nil {
@@ -184,91 +139,10 @@ func (h *Hub) indexStampedLocked(mid string, list []proto.Session, stamp bool, m
 		}
 		h.listCache.unaligned[mid] = true
 	}
-	rows := make([]int, 0, len(list))
-	ids := make([]string, 0, len(list))
-	seen := make(map[string]bool, len(list))
-	for i := range list {
-		sid := list[i].SessionID
-		if sid == "" || seen[sid] || len(full[sid]) == 0 {
-			continue
-		}
-		seen[sid] = true
-		rows = append(rows, i)
-		ids = append(ids, sessionlist.ListID(mid, sid))
-	}
-	var items []sessionlist.Item
-	if reuse {
-		items = h.listCache.index.Items(ids) // what each row was indexed as, to compare
-	} else {
-		items = make([]sessionlist.Item, len(ids))
-	}
-	var crossParents map[string]bool
-	var parentsShown shownSessions // read once per parent machine for this pass (#15899)
-	var localKids map[string]proto.SessionChildren
-	for _, i := range rows {
-		if list[i].Children().Total > 0 {
-			localKids = map[string]proto.SessionChildren{}
-			break
-		}
-	}
-	if localKids != nil {
-		for _, i := range rows {
-			r := list[i].FoldedUnder()
-			rm := list[i].FoldedUnderMachineID()
-			if r == "" || (rm != "" && rm != mid) || !seen[r] {
-				continue
-			}
-			c := localKids[r]
-			c.Total++
-			switch list[i].State {
-			case proto.StateWorking:
-				c.Working++
-			case proto.StateNeedsYou:
-				c.NeedsYou++
-			}
-			if list[i].FoldedAs() == proto.FoldedAsSide && list[i].State == proto.StateUnread {
-				c.SidesUnread++
-			}
-			localKids[r] = c
-		}
-	}
-	for k, i := range rows {
-		root := list[i].FoldedUnder() // the paged list folds it only under a row it lists (roots, parent_session_id)
-		rootMachine := list[i].FoldedUnderMachineID()
-		if rootMachine == mid {
-			rootMachine = ""
-		}
-		if root != "" {
-			if rootMachine == "" {
-				if !seen[root] {
-					root = ""
-				}
-			} else {
-				if crossParents == nil {
-					crossParents = map[string]bool{}
-				}
-				crossParents[rootMachine] = true
-				if !parentsShown.lists(h, rootMachine, root) {
-					root, rootMachine = "", ""
-				}
-			}
-		}
-		var local proto.SessionChildren
-		if localKids != nil {
-			local = localKids[list[i].SessionID]
-		}
-		items[k] = sessionlist.IndexedRow(mid, ids[k], &list[i], stamp, manager, root, rootMachine, local, full[list[i].SessionID], items[k])
-	}
-	// The machine's manager goes with its batch (?manager=<id>, sessionsManager): the one a kept list is stamped with,
-	// else the one its rows came stamped with (stamped: every row of a machine carries its manager).
-	// Premise: all rows of one machine's list share one manager (a machine has one owner), so the first row names it.
-	if !stamp && len(list) > 0 {
-		manager = list[0].Manager
-	}
-	h.listCache.index.ReplaceOwned(mid, manager, items)
+	h.listCache.index.ReplaceOwned(mid, plan.Manager, plan.Items)
 	h.listCache.machines[mid] = true
-	if len(crossParents) > 0 || len(h.listCache.crossFolded) > 0 {
-		h.updateCrossFoldedLocked(mid, crossParents)
+	if len(plan.CrossParents) > 0 || len(h.listCache.crossFold.Parents()) > 0 {
+		h.updateCrossFoldedLocked(mid, plan.CrossParents)
 		h.reindexCrossDependentsLocked(mid)
 	}
 }
@@ -306,46 +180,22 @@ func (p *shownSessions) lists(h *Hub, mid, sid string) bool {
 // updateCrossFoldedLocked tracks which parent machines child machine mid references across machine boundaries.
 // Caller holds h.sessionsMu.
 func (h *Hub) updateCrossFoldedLocked(childMid string, parentMachines map[string]bool) {
-	for pm, children := range h.listCache.crossFolded {
-		if !parentMachines[pm] {
-			delete(children, childMid)
-			if len(children) == 0 {
-				delete(h.listCache.crossFolded, pm)
-			}
-		}
-	}
-	if len(parentMachines) == 0 {
-		return
-	}
-	if h.listCache.crossFolded == nil {
-		h.listCache.crossFolded = map[string]map[string]bool{}
-	}
-	for pm := range parentMachines {
-		if h.listCache.crossFolded[pm] == nil {
-			h.listCache.crossFolded[pm] = map[string]bool{}
-		}
-		h.listCache.crossFolded[pm][childMid] = true
-	}
+	h.listCache.crossFold.Update(childMid, parentMachines)
 }
 
 // reindexCrossDependentsLocked refreshes machines whose rows fold under sessions on parentMid.
 // Caller holds h.sessionsMu.
 func (h *Hub) reindexCrossDependentsLocked(parentMid string) {
-	if h.listCache.reindexingCross {
+	book := &h.listCache.crossFold
+	if book.Reindexing {
 		return
 	}
-	dependents := h.listCache.crossFolded[parentMid]
-	if len(dependents) == 0 {
+	mids := book.Dependents(parentMid, func(mid string) bool { return h.listCache.machines[mid] })
+	if len(mids) == 0 {
 		return
 	}
-	h.listCache.reindexingCross = true
-	defer func() { h.listCache.reindexingCross = false }()
-	var mids []string
-	for childMid := range dependents {
-		if childMid != parentMid && h.listCache.machines[childMid] {
-			mids = append(mids, childMid)
-		}
-	}
+	book.Reindexing = true
+	defer func() { book.Reindexing = false }()
 	for _, childMid := range mids {
 		if m := h.localMachine(childMid); m != nil {
 			h.indexKeptLocked(m)
@@ -426,18 +276,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			writeErrCode(w, http.StatusForbidden, codeOtherManager, errOtherManager)
 			return
 		}
-		childMachine := opts.Machine
-		if opts.Under != "" && opts.UnderMachine == "" && opts.CrossMachineHierarchy {
-			childMachine = ""
-		}
-		if childMachine == "" && len(own) == 1 {
-			if opts.Under != "" && opts.UnderMachine == "" && opts.CrossMachineHierarchy {
-				opts.UnderMachine = opts.Machine
-			}
-			opts.Machine = own[0]
-			childMachine = own[0]
-		}
-		limited = childMachine == ""
+		opts, limited = sessioncache.ResolveLimitedScope(opts, own)
 	}
 	if opts.Search != "" {
 		// Search authorizes before matching and freezing totals/evidence. Never
@@ -549,103 +388,11 @@ func (h *Hub) extensionMachines(r *http.Request) (own []string, limited bool) {
 // When crossMachine is false (legacy client without cross_machine_hierarchy=1), cross-machine folded children stay
 // listed on their own machine, so their cards are credited to their own row rather than a parent on another machine.
 func (h *Hub) heldNeedsIDs(crossMachine bool) (held, supervised []string) {
-	interactions := h.pendingInteractions()
-	if len(interactions) == 0 {
-		return nil, nil
-	}
-	type flags struct {
-		hasP0      bool
-		hasHeld    bool
-		supervisor bool // a card its supervisor holds
-		other      bool // any card that is not
-	}
-	byHome := map[[2]string]flags{}
-	for _, ix := range interactions {
-		if ix.MirrorOf != "" {
-			continue
-		}
-		home := ix.FoldedUnder
-		homeMachine := ix.FoldedUnderMachineID
-		if home == "" || (!crossMachine && homeMachine != "" && homeMachine != ix.MachineID) {
-			home = ix.SessionID
-			homeMachine = ix.MachineID
-		} else if homeMachine == "" {
-			homeMachine = ix.MachineID
-		}
-		if home == "" {
-			continue
-		}
-		k := [2]string{homeMachine, home}
-		st := byHome[k]
-		switch {
-		case sessionlist.SupervisorHeldCard(ix):
-			st.supervisor = true
-		case ix.Delegating:
-			st.other = true
-		case ix.PushLevel == assistantwire.LevelP1 || ix.PushLevel == assistantwire.LevelP2:
-			st.hasHeld, st.other = true, true
-		default:
-			st.hasP0, st.other = true, true
-		}
-		byHome[k] = st
-	}
-	for k, st := range byHome {
-		switch {
-		case st.supervisor && !st.other:
-			supervised = append(supervised, sessionlist.ListID(k[0], k[1]))
-		case st.hasHeld && !st.hasP0:
-			held = append(held, sessionlist.ListID(k[0], k[1]))
-		}
-	}
-	return held, supervised
+	return sessioncache.HeldNeedsIDs(h.pendingInteractions(), crossMachine)
 }
 
 func (h *Hub) countsWithHeld(index *sessionlist.Index, opts sessionlist.Options, own []string, limited bool) (sessionlist.Counts, error) {
-	var (
-		counts sessionlist.Counts
-		err    error
-	)
-	if limited {
-		counts, err = sessionlist.OwnCounts(index, opts, own)
-	} else {
-		counts, err = index.Counts(opts)
-	}
-	if err != nil {
-		return sessionlist.Counts{}, err
-	}
-	held, supervised := h.heldNeedsIDs(opts.CrossMachineHierarchy)
-	if counts.State[proto.StateNeedsYou] == 0 {
-		return counts, nil
-	}
-	count := func(ids []string) (int, error) {
-		if len(ids) == 0 {
-			return 0, nil
-		}
-		if !limited {
-			return index.CountMatchingState(opts, proto.StateNeedsYou, ids)
-		}
-		n := 0
-		for _, mid := range own {
-			o := opts
-			if o.Under != "" && o.UnderMachine == "" && o.CrossMachineHierarchy {
-				o.UnderMachine = o.Machine
-			}
-			o.Machine, o.Cursor = mid, ""
-			c, err := index.CountMatchingState(o, proto.StateNeedsYou, ids)
-			if err != nil {
-				return 0, err
-			}
-			n += c
-		}
-		return n, nil
-	}
-	if counts.HeldNeeds, err = count(held); err != nil {
-		return sessionlist.Counts{}, err
-	}
-	if counts.SupervisorHeld, err = count(supervised); err != nil {
-		return sessionlist.Counts{}, err
-	}
-	return counts, nil
+	return sessioncache.CountsWithHeld(index, opts, own, limited, h.pendingInteractions())
 }
 
 // pruneSessionListMachines scans only machine ids, never session rows. Called
@@ -666,10 +413,10 @@ func (h *Hub) pruneSessionListMachines() bool {
 			h.listCache.index.RemoveSource(mid)
 			delete(h.listCache.machines, mid)
 			delete(h.listCache.unaligned, mid)
-			if len(h.listCache.crossFolded) > 0 {
+			if len(h.listCache.crossFold.Parents()) > 0 {
 				h.updateCrossFoldedLocked(mid, nil)
 				h.reindexCrossDependentsLocked(mid)
-				delete(h.listCache.crossFolded, mid)
+				h.listCache.crossFold.RemoveMachine(mid)
 			}
 			changed = true
 		}
@@ -708,7 +455,7 @@ func (h *Hub) reindexSessions(m *Machine) {
 
 // sessionListChangedMax bounds a hint's `changed`: past it the hint goes without, and an app reads as if it did not
 // know which rows changed.
-const sessionListChangedMax = 64
+const sessionListChangedMax = sessioncache.ListHintMax
 
 // listHint is one sessions_list hint, encoded once for every app it goes to: plain, and with `since` and `changed`
 // (nil when the index's journal cannot say which ids changed, or there are too many).
@@ -718,28 +465,9 @@ type listHint struct{ plain, detailed []byte }
 // after before up to revision, the ["<machine>","<session>"] tuples a page's `remove` holds. A change made by
 // another pass in between is in it too, which only makes an app read once more.
 func (h *Hub) sessionListHint(before, revision string) listHint {
-	// Written by hand, keys in json.Marshal's order for a map: no encoder state to set up for each hint (#2809's
-	// allocation ceilings, TestReindexOneRevAllocation).
-	plain := appendJSONID(append(make([]byte, 0, 64), `{"revision":`...), revision)
-	hint := listHint{plain: append(plain, `,"type":"sessions_list"}`...)}
 	ids, ok := h.listCache.index.Changed(before, revision, sessionListChangedMax)
-	if !ok {
-		return hint
-	}
-	detailed := []byte(`{"changed":[`)
-	for i, id := range ids {
-		if !json.Valid([]byte(id)) {
-			return hint
-		}
-		if i > 0 {
-			detailed = append(detailed, ',')
-		}
-		detailed = append(detailed, id...)
-	}
-	detailed = appendJSONID(append(detailed, `],"revision":`...), revision)
-	detailed = appendJSONID(append(detailed, `,"since":`...), before)
-	hint.detailed = append(detailed, `,"type":"sessions_list"}`...)
-	return hint
+	plain, detailed := sessioncache.ListHintBytes(revision, before, ids, ok)
+	return listHint{plain: plain, detailed: detailed}
 }
 
 // send queues the hint for c: with since and changed when c asked for them in its URL and is not restricted from

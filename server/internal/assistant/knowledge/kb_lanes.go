@@ -141,7 +141,7 @@ const (
 	// the archive (half a second at four million lines), and live messages kick a round every few seconds. A file
 	// the index has not read yet costs a search one read, so nothing waits for it. A first build, an index that
 	// failed a check and text deleted on purpose (kb.Store.SearchIndexWanted) do not wait.
-	kbIndexEvery = time.Minute
+	kbIndexEvery = 5 * time.Minute
 	// A run that failed (a full disk, a directory it may not write) is not tried again at the next kick: each try
 	// looks at every file and reads a batch before it fails. The next waits kbIndexRetry, twice as long after every
 	// failure in a row, up to kbIndexRetryMax, whatever is asked of it meanwhile. Nothing starts a run when the wait

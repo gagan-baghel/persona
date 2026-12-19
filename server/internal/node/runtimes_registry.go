@@ -3055,6 +3055,63 @@ func (b *runtimeRegistry) markClosed(h *runtimeConn, id string) {
 	b.recomputeOwners()
 }
 
+// setSessionManualTitle updates h's cached row title after session.rename succeeds so list reads reflect it immediately
+// without waiting for the runtime's next asynchronous runtime.sessions push.
+func (h *runtimeConn) setSessionManualTitle(id, title string) {
+	if h == nil || id == "" || title == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.sessions {
+		if h.sessions[i].SessionID == id {
+			next := slices.Clone(h.sessions)
+			next[i].Title = title
+			next[i].TitleManual = true
+			next[i].TitleSource = proto.TitleSourceManual
+			h.sessions = next
+			return
+		}
+	}
+}
+
+// agyPaneRenameConn returns the local, non-daemon, non-remote Antigravity companion that can rename conversation's
+// title in rootDir (with defaultRoot as the node's default agy data dir), if connected and rename-capable.
+func (b *runtimeRegistry) agyPaneRenameConn(conversation, rootDir, defaultRoot string) *runtimeConn {
+	if b == nil || conversation == "" {
+		return nil
+	}
+	rootMatches := func(h *runtimeConn) bool {
+		dir := h.hello.DataDir
+		if dir != "" {
+			return sameDir(dir, rootDir)
+		}
+		return rootDir == "" || sameDir(rootDir, defaultRoot)
+	}
+	id := agyAgent + "-" + conversation
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h := b.owner[id]; h != nil {
+		h.mu.Lock()
+		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && h.hello.Runtime == agyRuntimeID && h.hello.Caps.Rename && rootMatches(h)
+		h.mu.Unlock()
+		if ok {
+			return h
+		}
+		return nil
+	}
+	var best *runtimeConn
+	for _, h := range b.conns {
+		h.mu.Lock()
+		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && h.hello.Runtime == agyRuntimeID && h.hello.Caps.Rename && rootMatches(h)
+		h.mu.Unlock()
+		if ok && (best == nil || h.serial > best.serial) {
+			best = h
+		}
+	}
+	return best
+}
+
 // rowOf is the row of the runtime that answers for session id (ownerOf), with that runtime.
 func (b *runtimeRegistry) rowOf(id string) (proto.Session, *runtimeConn, bool) {
 	h := b.ownerOf(id)

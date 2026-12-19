@@ -84,3 +84,11 @@ func TestCloneConfigAndActivityDecisions(t *testing.T) {
 		t.Fatal("zero activity must not look stalled")
 	}
 }
+
+func TestCodexHomeTag(t *testing.T) {
+	a := CodexHomeTag("/tmp/codex-a")
+	b := CodexHomeTag("/tmp/codex-b")
+	if len(a) != 12 || a == b || CodexHomeTag("/tmp/codex-a") != a {
+		t.Fatalf("CodexHomeTag unexpected: a=%q b=%q", a, b)
+	}
+}

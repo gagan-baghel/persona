@@ -35,7 +35,7 @@ registerHooks({
         '../core/OutboundSenders',
         '../core/DriverDescriptor',
         '../core/TransportPolicy',
-        '../core/SurfaceStream',
+        '../core/SurfaceStream', '../core/DecisionEvidenceState',
         '../core/ViewExpr',
         '../core/FeedTailProtocol'
       ].includes(specifier)

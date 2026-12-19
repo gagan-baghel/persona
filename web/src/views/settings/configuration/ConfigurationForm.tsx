@@ -37,7 +37,7 @@ type FieldExtra = (field: ConfigurationField, ctl: ConfigurationController, s: F
 type FieldBadge = { id: string; content: ReactNode };
 type TocTitleResolver = (doc: ConfigurationDocument, group: ConfigurationGroup) => string | undefined;
 
-export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, beforeFields, afterFields, tocTitle, labCard }: { source: ConfigurationSource; fieldExtra?: FieldExtra; guidance?: ConfigurationGuidance; fieldBadge?: FieldBadge; beforeFields?: ReactNode; afterFields?: ReactNode; tocTitle?: TocTitleResolver; labCard?: boolean }) {
+export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, beforeFields, afterFields, tocTitle, embedded, labCard }: { source: ConfigurationSource; fieldExtra?: FieldExtra; guidance?: ConfigurationGuidance; fieldBadge?: FieldBadge; beforeFields?: ReactNode; afterFields?: ReactNode; tocTitle?: TocTitleResolver; embedded?: boolean; labCard?: boolean }) {
   const [ctl, setCtl] = useState<ConfigurationController | null>(null);
   useEffect(() => {
     const c = new ConfigurationController(source, guidance);
@@ -48,8 +48,8 @@ export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, be
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source.key]);
   useLayoutEffect(() => ctl?.setGuidance(guidance), [ctl, guidance]);
-  if (!ctl || ctl.source.key !== source.key) return <FormLoading />;
-  return <ConfigurationFormView ctl={ctl} fieldBadge={fieldBadge} fieldExtra={fieldExtra} beforeFields={beforeFields} afterFields={afterFields} tocTitle={tocTitle} labCard={labCard} />;
+  if (!ctl || ctl.source.key !== source.key) return embedded ? <div className="px-4 py-3"><Loading /></div> : <FormLoading />;
+  return <ConfigurationFormView ctl={ctl} fieldBadge={fieldBadge} fieldExtra={fieldExtra} beforeFields={beforeFields} afterFields={afterFields} tocTitle={tocTitle} embedded={embedded} labCard={labCard} />;
 }
 
 function FormLoading() {
@@ -154,7 +154,8 @@ export function ConfigurationFormView({
                 field={f}
                 badge={fieldBadge?.id === f.id ? fieldBadge.content : undefined}
                 extra={fieldExtra?.(f, ctl, s)}
-                hideDefaultWhenAtDefault={hideDefaultWhenAtDefault}
+                foldDetails={labCard}
+                hideDefaultWhenAtDefault={hideDefaultWhenAtDefault || labCard}
               />
             ))}
             {i === doc.groups.length - 1 ? afterFields : null}

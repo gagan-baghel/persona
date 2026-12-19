@@ -37,6 +37,38 @@ import PersonaWire
         #expect(ConnectionDetails.explanation(.hubTooOld, stalled: false) == HubCompat.hubTooOld.defaultFailureMessage)
     }
 
+    @Test func compatRecoveryProvidesClearActionsForHubTooOldAndAppTooOld() throws {
+        let base = try #require(URL(string: "https://hub.example.com/persona/"))
+        let expectedWeb = try #require(URL(string: "https://hub.example.com/persona/settings"))
+        #expect(ConnectionDetails.hubWebSettingsURL(from: base) == expectedWeb)
+        #expect(ConnectionDetails.hubWebSettingsURL(from: URL(string: "https://hub.example.com"))?.absoluteString == "https://hub.example.com/settings")
+        #expect(ConnectionDetails.hubWebSettingsURL(from: URL(string: "https://hub.example.com/settings?tab=1#top"))?.absoluteString == "https://hub.example.com/settings")
+        #expect(ConnectionDetails.hubWebSettingsURL(from: URL(string: "ws://hub.example.com")) == nil)
+        #expect(ConnectionDetails.hubWebSettingsURL(from: URL(string: "file:///tmp/hub")) == nil)
+        #expect(ConnectionDetails.hubWebSettingsURL(from: nil) == nil)
+
+        let hubTooOldWithURL = try #require(ConnectionDetails.compatRecovery(for: .hubTooOld, hubURL: base))
+        #expect(hubTooOldWithURL.primaryDestination == .hubUpdateSettings)
+        #expect(hubTooOldWithURL.primaryTitle == String(localized: "Open Server Update"))
+        #expect(hubTooOldWithURL.secondaryDestination == .hubWebSettings(expectedWeb))
+        #expect(hubTooOldWithURL.secondaryTitle == String(localized: "Open Server in Browser"))
+        #expect(!hubTooOldWithURL.guidance.isEmpty)
+
+        let hubTooOldNoURL = try #require(ConnectionDetails.compatRecovery(for: .hubTooOld, hubURL: nil))
+        #expect(hubTooOldNoURL.primaryDestination == .hubUpdateSettings)
+        #expect(hubTooOldNoURL.secondaryDestination == nil && hubTooOldNoURL.secondaryTitle == nil)
+
+        let appTooOld = try #require(ConnectionDetails.compatRecovery(for: .appTooOld, hubURL: base))
+        #expect(appTooOld.primaryDestination == .hubConnectionSettings)
+        #expect(appTooOld.primaryTitle == String(localized: "Manage or Switch Server"))
+        #expect(appTooOld.secondaryDestination == nil && appTooOld.secondaryTitle == nil)
+        #expect(!appTooOld.guidance.isEmpty)
+
+        for other in [Phase.online, .waitingForNetwork, .connecting, .updating, .rejected] {
+            #expect(ConnectionDetails.compatRecovery(for: other, hubURL: base) == nil)
+        }
+    }
+
     /// What the title shows is also what VoiceOver reads (#3441): Connecting… becomes Hub updating… only while the hub restarts.
     @Test func labelTextWhileTheHubRestarts() {
         #expect(ConnectionLabel.text(.connecting, hubRestarting: true) == "Persona 服务器正在更新…")

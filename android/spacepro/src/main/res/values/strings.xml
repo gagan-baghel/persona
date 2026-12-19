@@ -22,20 +22,16 @@
     <string name="spacepro_delivered">Delivered</string>
     <string name="spacepro_failed_to_send">Failed to send</string>
 
-    <string name="spacepro_welcome_title">Persona</string>
     <string name="spacepro_welcome_subtitle">Connect to see conversations from your computer.</string>
-    <string name="spacepro_try_demo">Offline demo preview</string>
     <string name="spacepro_scan_qr_button">Scan QR with headset camera</string>
-    <string name="spacepro_connect_link_button">Connect with pairing link</string>
     <string name="spacepro_demo_badge">Demo mode</string>
     <string name="spacepro_demo_banner">Demo mode is active. Actions stay local until you connect the computer running the Persona server.</string>
     <string name="spacepro_exit_demo">Exit demo</string>
-    <string name="spacepro_live_badge">Persona server connected</string>
     <string name="spacepro_offline_badge">Offline</string>
     <string name="spacepro_connecting_badge">Connecting</string>
     <string name="spacepro_connection_app_too_old">App update required</string>
     <string name="spacepro_connection_hub_too_old">Persona server update required</string>
-    <string name="spacepro_connection_app_too_old_guidance">This Persona app is too old for the Persona server, so automatic reconnect paused. Update the Persona app, then reconnect.</string>
+    <string name="spacepro_connection_app_too_old_guidance">This Persona app is too old for the Persona server, so automatic reconnect paused. Install the latest Persona SpacePro build from GitHub Releases or your headset\'s app distribution channel (or sideload via ADB), then reconnect.</string>
     <string name="spacepro_connection_hub_too_old_guidance">The Persona server is too old for this app, so automatic reconnect paused. Update the Persona server, then reconnect.</string>
 
     <string name="spacepro_composer_placeholder">Ask your assistant…</string>
@@ -56,20 +52,14 @@
     <string name="spacepro_filter_all">All</string>
     <string name="spacepro_filter_needs_you">Needs you</string>
     <string name="spacepro_filter_working">Working</string>
-    <string name="spacepro_sessions_count">%1$d sessions</string>
     <string name="spacepro_no_agents">No agents match this filter.</string>
-    <string name="spacepro_inspect_subwindow">Inspect</string>
     <string name="spacepro_popout_window">Open in new window</string>
     <string name="spacepro_open_remote_screen">Remote screen</string>
 
-    <string name="spacepro_needs_you_capsule">Needs you · %1$d</string>
-    <string name="spacepro_needs_you_caught_up">All caught up</string>
-    <string name="spacepro_review_next">Review next</string>
     <string name="spacepro_approve">Approve</string>
     <string name="spacepro_allow">Allow</string>
     <string name="spacepro_always_allow">Always allow</string>
     <string name="spacepro_deny">Deny</string>
-    <string name="spacepro_submit_answer">Submit</string>
     <string name="spacepro_pending_requests_title">Pending requests</string>
     <string name="spacepro_no_pending_requests">No pending requests need your attention right now.</string>
     <string name="spacepro_request_kind_permission">Permission</string>
@@ -78,8 +68,6 @@
     <string name="spacepro_request_kind_screen">Terminal prompt</string>
     <string name="spacepro_request_kind_other">Request</string>
     <string name="spacepro_plan_mark_read">Mark full plan reviewed</string>
-    <string name="spacepro_plan_read_ready">Plan reviewed</string>
-    <string name="spacepro_quick_chip_allow_once">Allow once</string>
     <string name="spacepro_quick_chip_summarize_diff">Summarize diff first</string>
     <string name="spacepro_quick_chip_run_tests">Run tests then continue</string>
 
@@ -99,8 +87,6 @@
     <string name="spacepro_held">Queued for delivery</string>
     <string name="spacepro_remote_screen_empty">Select an online computer to open its floating spatial display.</string>
 
-    <string name="spacepro_voice_orb_title">Spatial Voice Orb</string>
-    <string name="spacepro_voice_orb_subtitle">Speak or pick a quick command to hand off to your assistant.</string>
     <string name="spacepro_voice_orb_listen">Start voice prompt</string>
     <string name="spacepro_voice_orb_stop">Stop listening</string>
     <string name="spacepro_voice_prompt_status">Check what needs my attention</string>
@@ -113,7 +99,6 @@
 
     <string name="spacepro_settings_connection">Connection</string>
     <string name="spacepro_settings_language">Language</string>
-    <string name="spacepro_settings_spatial_hooks">PICO OS 6 integration</string>
     <string name="spacepro_settings_about">About</string>
     <string name="spacepro_settings_lang_system">Match system</string>
     <string name="spacepro_settings_pair_link_label">Pairing link or HTTPS address (an ADB tunnel also supports http://127.0.0.1)</string>
@@ -121,14 +106,12 @@
     <string name="spacepro_settings_pair_token_label">Device token (optional for full pairing links)</string>
     <string name="spacepro_settings_pair_connect">Connect Persona server</string>
     <string name="spacepro_settings_disconnect">Disconnect Persona server</string>
-    <string name="spacepro_settings_connected_to">Connected to %1$s</string>
     <string name="spacepro_settings_not_connected">Not connected to the computer running the Persona server</string>
     <string name="spacepro_settings_pair_invalid">Enter a valid persona://pair link or HTTPS Persona server address with a token.</string>
     <string name="spacepro_settings_pair_failed">Could not connect to Persona server: %1$s</string>
     <string name="spacepro_settings_replace_hub_title">Replace active Persona server connection with the incoming pairing link?</string>
     <string name="spacepro_settings_replace_hub_confirm">Replace Persona server</string>
     <string name="spacepro_settings_replace_hub_cancel">Keep current</string>
-    <string name="spacepro_settings_hooks_desc">Entry points that open a screen of Persona from PICO OS 6 intents, the system QR scanner and spatial windows. Opening the demo disconnects your Persona server and clears an unsent message and photos; you can reconnect afterwards.</string>
     <string name="spacepro_settings_hooks_launch_qr">Open PICO system QR center</string>
     <string name="spacepro_settings_hooks_voice_orb">Open Spatial Voice Orb window</string>
     <string name="spacepro_settings_hooks_contract_title">Entry functions (intent actions and App Functions)</string>
@@ -149,9 +132,7 @@
     <string name="spacepro_nav_full_settings">Persona server settings</string>
 
     <string name="spacepro_connecting_mac_hub_title">Connecting to the Persona server on your Mac…</string>
-    <string name="spacepro_connecting_mac_hub_subtitle">Completing secure pairing and syncing your assistant and live agents.</string>
     <string name="spacepro_local_hub_detected_title">Computer found</string>
-    <string name="spacepro_local_hub_detected_subtitle">A Persona server on your Mac was detected locally. Connect in one pinch to sync your assistant and live agent sessions.</string>
     <string name="spacepro_connect_mac_hub">Connect</string>
     <string name="spacepro_checking_local_hub">Looking for a Persona server on your Mac…</string>
     <string name="spacepro_retry_discovery">Retry discovery</string>
@@ -160,14 +141,8 @@
     <string name="spacepro_hub_live_connected">Connected</string>
 
     <string name="spacepro_interrupt">Interrupt</string>
-    <string name="spacepro_answer_now">Answer</string>
-    <string name="spacepro_approve_now">Approve</string>
-    <string name="spacepro_worktree_default">Main workspace</string>
-    <string name="spacepro_repo_other">Workspace</string>
     <string name="spacepro_computer_online">Online</string>
     <string name="spacepro_computer_offline">Offline</string>
-    <string name="spacepro_waiting_badge">%1$d waiting</string>
-    <string name="spacepro_running_badge">%1$d running</string>
 
     <string name="spacepro_web_back">Back</string>
     <string name="spacepro_web_reload">Reload</string>
@@ -177,7 +152,6 @@
     <string name="spacepro_web_token_today">Today</string>
     <string name="spacepro_web_token_7d">7 days</string>
     <string name="spacepro_web_token_30d">30 days</string>
-    <string name="spacepro_web_open_full_hub">Open full web view</string>
 
     <string name="spacepro_voice_orb_listening_title">Listening…</string>
     <string name="spacepro_voice_orb_processing_title">Transcribing…</string>
@@ -188,10 +162,8 @@
     <string name="spacepro_voice_orb_speak_hint">Speak naturally — pinch Send when ready or Interrupt anytime.</string>
     <string name="spacepro_voice_orb_send">Send</string>
     <string name="spacepro_voice_orb_interrupt">Interrupt</string>
-    <string name="spacepro_voice_orb_clear">Clear</string>
     <string name="spacepro_voice_orb_aec_active">Echo cancellation active</string>
     <string name="spacepro_voice_orb_mic_live">Live mic · %1$d%%</string>
-    <string name="spacepro_voice_button_desc">Open Voice Orb</string>
     <string name="spacepro_settings_hub_full">Persona server settings</string>
     <string name="spacepro_new_agent_session">New session</string>
     <string name="spacepro_quick_start_prompt">Start a live Mac agent session in one pinch</string>
@@ -254,7 +226,6 @@
     <string name="spacepro_remote_screen_waiting_machine">Waiting for this computer to appear on the Persona server…</string>
     <string name="spacepro_terminal_size_hint">%1$d × %2$d · Tap the output to type with a keyboard</string>
     <string name="spacepro_terminal_keyboard_hint">Type with a keyboard</string>
-    <string name="spacepro_voice_orb_partial_hint">Listening… speak now</string>
     <string name="spacepro_voice_orb_unavailable">Speech recognition isn\'t available on this headset. Use the quick prompts instead.</string>
     <string name="spacepro_voice_orb_permission_denied">Microphone access is needed to talk to Persona.</string>
     <string name="spacepro_voice_orb_error">Couldn\'t hear that. Try again.</string>
@@ -690,7 +661,6 @@
     <!-- Wave 17: Native Spatial Swarm Board Live Monitor -->
     <string name="spacepro_swarm_board_title">Swarm board</string>
     <string name="spacepro_swarm_open">Open board</string>
-    <string name="spacepro_swarm_hide">Hide</string>
     <string name="spacepro_swarm_refresh">Refresh</string>
     <string name="spacepro_swarm_refreshing">Refreshing…</string>
     <string name="spacepro_swarm_state_active">Active</string>
@@ -718,4 +688,128 @@
     <string name="spacepro_swarm_open_worker">Open</string>
     <string name="spacepro_swarm_show_more">Show more</string>
     <string name="spacepro_swarm_show_less">Show less</string>
+    <!-- Wave 18: Overview Glance v2, Spatial Desk Presets & Remote Screen Ergonomics -->
+    <string name="spacepro_telemetry_disk_short">Disk %1$s</string>
+    <string name="spacepro_telemetry_temp_c">%1$d°C</string>
+    <string name="spacepro_telemetry_tokens_short">%1$s tok today</string>
+    <string name="spacepro_telemetry_problem_critical">%1$d critical</string>
+    <string name="spacepro_telemetry_problem_warning">%1$d warning</string>
+    <string name="spacepro_telemetry_load">Load %1$s</string>
+    <string name="spacepro_telemetry_battery">Battery %1$d%%</string>
+    <string name="spacepro_telemetry_battery_charging">Battery %1$d%% (charging)</string>
+    <string name="spacepro_telemetry_net_io">Net ↓%1$s ↑%2$s</string>
+    <string name="spacepro_telemetry_show_trend">CPU trend</string>
+    <string name="spacepro_telemetry_hide_trend">Hide trend</string>
+    <string name="spacepro_telemetry_cpu_trend">CPU history</string>
+    <string name="spacepro_telemetry_loading">Loading metrics history…</string>
+    <string name="spacepro_telemetry_history_unsupported">Metrics history unavailable on this Persona server</string>
+    <string name="spacepro_telemetry_problem_disk">Low disk on %1$s (%2$s free)</string>
+    <string name="spacepro_telemetry_problem_processes">High process count (%1$d / %2$d)</string>
+    <string name="spacepro_telemetry_problem_open_files">High open files (%1$d / %2$d)</string>
+    <string name="spacepro_desk_presets_title">Spatial desk layouts</string>
+    <string name="spacepro_desk_presets_subtitle">Switch multi-window presets or save your current desk</string>
+    <string name="spacepro_desk_presets_expand">Open</string>
+    <string name="spacepro_desk_presets_collapse">Hide</string>
+    <string name="spacepro_desk_preset_active">Active</string>
+    <string name="spacepro_desk_preset_focus">Focus</string>
+    <string name="spacepro_desk_preset_focus_desc">Collapse sidebar and center the main assistant chat</string>
+    <string name="spacepro_desk_preset_dual_review">Dual Review</string>
+    <string name="spacepro_desk_preset_dual_review_desc">Agents cockpit paired with Overview and top active agent</string>
+    <string name="spacepro_desk_preset_multi_agent">Multi-Agent Command</string>
+    <string name="spacepro_desk_preset_multi_agent_desc">Overview, up to 2 detached agents, and live remote screen</string>
+    <string name="spacepro_desk_preset_save_current">Save current layout</string>
+    <string name="spacepro_desk_preset_saved_feedback">Layout saved</string>
+    <string name="spacepro_desk_preset_restore_saved">Restore saved</string>
+    <string name="spacepro_desk_preset_clear_saved">Clear saved</string>
+    <string name="spacepro_remote_ergo_safe_view_only">View-only (safe)</string>
+    <string name="spacepro_remote_ergo_live_control">Live input active</string>
+    <string name="spacepro_remote_ergo_input_unconfirmed">Control on (unconfirmed)</string>
+    <string name="spacepro_remote_ergo_input_paused">Input paused</string>
+    <string name="spacepro_remote_ergo_shortcuts_toggle">%1$s shortcuts</string>
+    <string name="spacepro_remote_ergo_shortcuts_hint">Bluetooth keyboard passes through directly. Use %1$s+C/V/Z/F and %1$s+Tab on the remote desktop.</string>
+    <string name="spacepro_remote_screen_offline_machine">This computer is currently offline. Reconnect will resume once it comes back online.</string>
+    <string name="spacepro_telemetry_trend_summary">CPU trend (%1$s): latest %2$d%%, range %3$d%%–%4$d%%</string>
+    <string name="spacepro_telemetry_trend_summary_with_gaps">CPU trend (%1$s): latest %2$d%%, range %3$d%%–%4$d%%, %5$d monitoring gaps</string>
+    <!-- Wave 19: Native Persona Server Updates, Paired Devices & Notification Quiet Hours -->
+    <string name="spacepro_server_settings_tap_to_manage">Open to manage</string>
+    <string name="spacepro_server_updates_title">Persona server updates</string>
+    <string name="spacepro_server_updates_summary_unavailable">Unavailable</string>
+    <string name="spacepro_server_updates_loading">Checking Persona server version…</string>
+    <string name="spacepro_server_updates_unsupported">In-app updates are not available on this Persona server.</string>
+    <string name="spacepro_server_updates_current_version">Current version %1$s (%2$s)</string>
+    <string name="spacepro_server_updates_candidate_version">Update available: %1$s</string>
+    <string name="spacepro_server_updates_available_badge">Update %1$s</string>
+    <string name="spacepro_server_updates_up_to_date">Up to date</string>
+    <string name="spacepro_server_updates_working">Updating Persona server…</string>
+    <string name="spacepro_server_updates_checking">Checking for updates…</string>
+    <string name="spacepro_server_updates_warning_bad">This version previously rolled back and will not install automatically.</string>
+    <string name="spacepro_server_updates_warning_held">Automatic update held: %1$s</string>
+    <string name="spacepro_server_updates_auto_paused_compat">Automatic update is paused because this version requires newer apps.</string>
+    <string name="spacepro_server_updates_summary_error">Update error</string>
+    <string name="spacepro_server_updates_check_failed">Unable to verify Persona server updates right now. Please try again.</string>
+    <string name="spacepro_server_updates_hard_blocked">This update is blocked for safety and cannot be installed from here.</string>
+    <string name="spacepro_server_updates_cannot_update">Updates are managed externally on this Persona server.</string>
+    <string name="spacepro_server_updates_auto_label">Automatic updates</string>
+    <string name="spacepro_server_updates_auto_desc">Install compatible Persona server updates when idle</string>
+    <string name="spacepro_server_updates_check">Check now</string>
+    <string name="spacepro_server_updates_refresh">Refresh status</string>
+    <string name="spacepro_server_updates_install">Install update</string>
+    <string name="spacepro_server_updates_last_record">Last update: %1$s → %2$s (%3$s)</string>
+    <string name="spacepro_server_updates_result_updated">Updated</string>
+    <string name="spacepro_server_updates_result_rolled_back">Rolled back</string>
+    <string name="spacepro_server_updates_result_held">Held</string>
+    <string name="spacepro_server_updates_result_cancelled">Cancelled</string>
+    <string name="spacepro_server_updates_result_failed">Failed</string>
+    <string name="spacepro_server_updates_result_unknown">Unknown</string>
+    <string name="spacepro_server_updates_rolled_back">The last update rolled back automatically to keep the Persona server running.</string>
+    <string name="spacepro_server_updates_compat_title">Older apps may disconnect</string>
+    <string name="spacepro_server_updates_compat_body">Installing this update may disconnect older Persona apps until they are updated.</string>
+    <string name="spacepro_server_updates_compat_affected">%1$d paired app(s) will become incompatible and need an update after this upgrade.</string>
+    <string name="spacepro_server_updates_compat_affected_both">%1$d paired app(s) will become incompatible with this upgrade (%2$d already incompatible).</string>
+    <string name="spacepro_server_updates_compat_prev_only">%1$d paired app(s) are already incompatible and will remain unable to connect until updated.</string>
+    <string name="spacepro_server_updates_compat_online_now">%1$d of those app(s) are currently online.</string>
+    <string name="spacepro_server_updates_compat_confirm">Install anyway</string>
+    <string name="spacepro_paired_devices_title">Paired devices</string>
+    <string name="spacepro_paired_devices_count">%1$d active</string>
+    <string name="spacepro_paired_devices_loading">Loading paired devices…</string>
+    <string name="spacepro_paired_devices_unsupported">Paired device management is unavailable on this Persona server.</string>
+    <string name="spacepro_paired_devices_no_database">The Persona server database is temporarily unavailable. Retry shortly.</string>
+    <string name="spacepro_paired_devices_empty">No active paired devices found.</string>
+    <string name="spacepro_paired_devices_revoked_count">%1$d previously revoked</string>
+    <string name="spacepro_paired_devices_refresh">Refresh devices</string>
+    <string name="spacepro_paired_device_online">Online</string>
+    <string name="spacepro_paired_device_current">This headset</string>
+    <string name="spacepro_paired_device_revoke">Revoke</string>
+    <string name="spacepro_paired_device_revoking">Revoking…</string>
+    <string name="spacepro_paired_device_revoke_confirm_prompt">Revoke access for this device?</string>
+    <string name="spacepro_paired_device_revoke_confirm">Confirm revoke</string>
+    <string name="spacepro_notif_title">Notifications &amp; quiet hours</string>
+    <string name="spacepro_notif_summary_active">Active</string>
+    <string name="spacepro_notif_loading">Loading notification preferences…</string>
+    <string name="spacepro_notif_low_distraction_title">Low-distraction mode</string>
+    <string name="spacepro_notif_low_distraction_desc">Reduce non-urgent notifications across your devices</string>
+    <string name="spacepro_notif_low_distraction_on">Low distraction</string>
+    <string name="spacepro_notif_device_prefs_unavailable">Per-device notification preferences require a registered headset pairing.</string>
+    <string name="spacepro_notif_needs_you_label">Needs you alerts</string>
+    <string name="spacepro_notif_needs_you_desc">Notify when an assistant or agent waits for input</string>
+    <string name="spacepro_notif_done_label">Finished task alerts</string>
+    <string name="spacepro_notif_done_off">Off</string>
+    <string name="spacepro_notif_done_long">Long tasks</string>
+    <string name="spacepro_notif_done_always">Always</string>
+    <string name="spacepro_notif_quiet_hours_title">Quiet hours</string>
+    <string name="spacepro_notif_quiet_hours_desc">Silence finished alerts and mute sound during your quiet window</string>
+    <string name="spacepro_notif_quiet_start">Start (HH:MM)</string>
+    <string name="spacepro_notif_quiet_end">End (HH:MM)</string>
+    <string name="spacepro_notif_quiet_save">Save schedule</string>
+    <string name="spacepro_notif_quiet_error_format">Enter valid 24-hour times in HH:MM format.</string>
+    <string name="spacepro_server_updates_demo_notes">Faster spatial terminal streaming and lower idle power.</string>
+    <string name="spacepro_server_settings_err_uncertain">The server may have applied this change before the connection dropped. Refresh to verify the latest status.</string>
+    <string name="spacepro_notif_quiet_error_empty">Start and end times must be different while quiet hours are enabled.</string>
+    <string name="spacepro_notif_quiet_unsupported">Quiet hours are not supported on this Persona server version.</string>
+    <string name="spacepro_notif_quiet_other_tz">Currently set for %1$s. Saving applies this headset\'s time zone (%2$s).</string>
+    <string name="spacepro_server_updates_candidate_changed">A newer or updated release is now available. Review the updated details and tap Install again.</string>
+    <string name="spacepro_server_updates_source_changed">Update source changed on this Persona server. Review the current source before changing automatic updates.</string>
+    <string name="spacepro_server_updates_dev_auto_label">Automatic development updates</string>
+    <string name="spacepro_server_updates_dev_auto_desc">Automatically adopt new development builds on this Persona server.</string>
+    <string name="spacepro_server_updates_err_sync_stale">Update status changed while loading. Refresh to view the latest status.</string>
 </resources>

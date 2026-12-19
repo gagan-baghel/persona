@@ -127,12 +127,29 @@ func (s settings) headers(sig signal) map[string]string {
 	return out
 }
 
+// ratio is OTEL_TRACES_SAMPLER_ARG, a share from 0 to 1; defaultRatio when unset or out of range.
+func (s settings) ratio() float64 {
+	if f, err := strconv.ParseFloat(s(envSamplerArg), 64); err == nil && f >= 0 && f <= 1 {
+		return f
+	}
+	return defaultRatio
+}
+
+// rootRatio is the share of the traces it starts itself (a span without a parent) the sampler keeps: what the web app
+// samples its own at (TraceRatio), so the traces it starts are kept as the program's own are.
+func (s settings) rootRatio() float64 {
+	switch s(envSampler) {
+	case "always_on", "parentbased_always_on":
+		return 1
+	case "always_off", "parentbased_always_off":
+		return 0
+	}
+	return s.ratio()
+}
+
 // sampler is OTEL_TRACES_SAMPLER with its argument; parentbased_traceidratio at defaultRatio when unset or unknown.
 func (s settings) sampler() sdktrace.Sampler {
-	ratio := defaultRatio
-	if f, err := strconv.ParseFloat(s(envSamplerArg), 64); err == nil && f >= 0 && f <= 1 {
-		ratio = f
-	}
+	ratio := s.ratio()
 	switch s(envSampler) {
 	case "always_on":
 		return sdktrace.AlwaysSample()

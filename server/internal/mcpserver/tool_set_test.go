@@ -92,3 +92,25 @@ func TestDesktopScopeSendsMCPScopeAndInstructions(t *testing.T) {
 		t.Fatalf("desktop mcp.call request = %+v", requests)
 	}
 }
+
+func TestInitializeInstructionsGuideCanonicalPersonaServerName(t *testing.T) {
+	old := dialNode
+	t.Cleanup(func() { dialNode = old })
+	dialNode = func(_ context.Context, _ any) ([]byte, error) {
+		return []byte(`{"tools":[]}`), nil
+	}
+	t.Setenv("PERSONA_MCP_SCOPE", "")
+	initRes, rerr := handle(context.Background(), "1.0.0", request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`1`),
+		Method:  "initialize",
+		Params:  json.RawMessage(`{"protocolVersion":"2025-06-18"}`),
+	})
+	if rerr != nil {
+		t.Fatalf("initialize error: %+v", rerr)
+	}
+	inst, _ := initRes.(map[string]any)["instructions"].(string)
+	if !strings.Contains(inst, `canonical MCP server name "persona"`) || !strings.Contains(inst, `persona_<hash>`) {
+		t.Fatalf("initialize instructions missing canonical server guidance: %q", inst)
+	}
+}

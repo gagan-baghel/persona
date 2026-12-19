@@ -255,7 +255,12 @@
     <string name="agents_hub_notice_hub_too_old">Persona サーバーのバージョンが古く、一部の機能が使えません</string>
     <string name="agents_hub_notice_updating">Persona サーバーを更新中：%1$s</string>
     <string name="agents_hub_notice_auto_on">Persona サーバーはアイドル時に自動で更新されます</string>
+    <string name="agents_hub_notice_upgrade_blocked">Persona サーバー %1$s への更新がブロックされています：詳細を確認してください</string>
     <string name="agents_hub_notice_auto_paused">Persona サーバー %1$s の自動更新を一時停止しました：一部端末でアプリの更新が必要です</string>
+    <string name="agents_hub_notice_client_compat_warning">Persona サーバー %1$s への更新前に一部端末でアプリの更新が必要です</string>
+    <plurals name="agents_hub_notice_client_compat_warning_count">
+        <item quantity="other">Persona サーバー %2$s への更新前に%1$d台の端末でアプリの更新が必要です</item>
+    </plurals>
     <string name="agents_hub_notice_available">Persona サーバーの新しいバージョン%1$sがあります</string>
     <string name="agents_hub_notice_new_image">Persona サーバーの新しいイメージ%1$sがあります</string>
     <string name="agents_dialog_delete">削除</string>

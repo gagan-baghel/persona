@@ -328178,6 +328178,359 @@
           }
         }
       }
+    },
+    "This Device Will Disconnect": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Device Will Disconnect"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスは切断されます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前设备将断开连接"
+          }
+        }
+      }
+    },
+    "This device will disconnect after the upgrade and can't roll back. Update the Persona app on this device first.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device will disconnect after the upgrade and can't roll back. Update the Persona app on this device first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在操作中のこのデバイスはアップデート後に切断され、ロールバックできません。先にこのデバイスのPersonaアプリを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前正在操作的这台设备自身将在升级后断开连接且无法回滚，请优先先更新本机 App。"
+          }
+        }
+      }
+    },
+    "Update the Persona server in Settings › Server Update, in a browser at /settings, or on the server machine, then retry.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Persona server in Settings › Server Update, in a browser at /settings, or on the server machine, then retry."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「設定 › サーバーアップデート」、ブラウザでサーバーの/settingsページを開くか、サーバーのマシンで更新してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「设置 › 服务器更新」、浏览器中打开服务器 /settings 页面，或在服务器所在电脑上升级，然后重试。"
+          }
+        }
+      }
+    },
+    "Open Server Update": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Server Update"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバーアップデートを開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开服务器更新"
+          }
+        }
+      }
+    },
+    "Open Server in Browser": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Server in Browser"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブラウザでサーバーを開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在浏览器中打开服务器"
+          }
+        }
+      }
+    },
+    "Install the latest Persona app from the App Store or TestFlight, then tap Retry Now. You can also switch servers in Connection Settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install the latest Persona app from the App Store or TestFlight, then tap Retry Now. You can also switch servers in Connection Settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App StoreまたはTestFlightから最新のPersonaアプリをインストールして「今すぐ再試行」をタップしてください。接続設定から別のサーバーに切り替えることもできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请通过 App Store 或 TestFlight 更新到最新版 Persona，再点击「立即重试」；也可以前往连接设置切换其他中枢。"
+          }
+        }
+      }
+    },
+    "Manage or Switch Server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage or Switch Server"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続設定・サーバー切替"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接设置 / 切换中枢"
+          }
+        }
+      }
+    },
+    "Persona server update blocked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona server update blocked"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona サーバーの更新がブロックされています"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 服务器当前无法升级"
+          }
+        }
+      }
+    },
+    "Persona server update blocked: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona server update blocked: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona サーバーの更新（%1$@）がブロックされています"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 服务器版本 %1$@ 当前无法升级"
+          }
+        }
+      }
+    },
+    "Auto-update to %@ paused: 1 older app needs an update": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-update to %1$@ paused: 1 older app needs an update"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ への自動更新を一時停止：古いアプリが 1 台あるため先に更新が必要です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停自动更新到 %1$@：有 1 台设备的 App 版本过旧，需先更新"
+          }
+        }
+      }
+    },
+    "Auto-update to %@ paused: %lld older apps need an update": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-update to %1$@ paused: %2$lld older apps need an update"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ への自動更新を一時停止：古いアプリが %2$lld 台あるため先に更新が必要です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停自动更新到 %1$@：有 %2$lld 台设备的 App 版本过旧，需先更新"
+          }
+        }
+      }
+    },
+    "Auto-update to %@ paused: older apps need an update first": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-update to %1$@ paused: older apps need an update first"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ への自動更新を一時停止：先に古いアプリの更新が必要です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停自动更新到 %1$@：有旧版 App 需要先更新"
+          }
+        }
+      }
+    },
+    "Update 1 older app before upgrading to %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update 1 older app before upgrading to %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ へ更新する前に、1 台の古いアプリを更新してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "升级到 %1$@ 前，需先更新 1 台设备上的旧版 App"
+          }
+        }
+      }
+    },
+    "Update %lld older apps before upgrading to %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update %1$lld older apps before upgrading to %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ へ更新する前に、%1$lld 台の古いアプリを更新してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "升级到 %2$@ 前，需先更新 %1$lld 台设备上的旧版 App"
+          }
+        }
+      }
+    },
+    "Update older apps before upgrading to %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update older apps before upgrading to %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ へ更新する前に、古いアプリを更新してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "升级到 %1$@ 前，需先更新旧版 App"
+          }
+        }
+      }
+    },
+    "Review [Hub Update Views]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看"
+          }
+        }
+      },
+      "extractionState": "manual"
     }
   },
   "version": "1.0"

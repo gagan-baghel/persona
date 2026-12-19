@@ -15,7 +15,8 @@ import {
 } from "./AutoFreshSegmentNotice";
 
 const { read, listen } = vi.hoisted(() => ({ read: vi.fn(), listen: vi.fn() }));
-vi.mock("../../lib/conversation-switch", () => ({ conversationSwitchState: read }));
+vi.mock("../../lib/conversation-switch", () => ({ conversationSwitchState: read,
+  sharedConversationSwitchState: (session: unknown, _history: unknown, signal: AbortSignal, manager?: string) => read(session, signal, manager) }));
 vi.mock("../../lib/store", () => ({ listenSession: listen }));
 
 const section = { enabled: true, epoch: 3, last_auto_fresh_segment: 3, last_auto_fresh_segment_after_seq: 30 };

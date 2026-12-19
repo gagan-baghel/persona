@@ -3,7 +3,7 @@
 // with the single-pane surface (the key bar, the find bar, the right-click menu, the saved commands) is the same
 // components. The header's controls for this surface are drawn into the panel's header through `slot`; its gear has
 // only Appearance (the terminal's light / dark, which herdr is told), the one setting of Single pane's that is this surface's too.
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
 import { shouldRefocus, terminalMenu, type TerminalMenuKey } from "../../../lib/terminal-details";
@@ -12,6 +12,7 @@ import { STATUS_LABEL, canReconnect, type FullStatus } from "../../../lib/termin
 import { schemeScope, useTerminalAppearance } from "../../../lib/terminal-appearance";
 import { Button, cx, IconButton, Loading, Menu, type MenuItem } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
+import { useKeptPanelShown } from "../../KeptPanelShown";
 import { FindBar } from "./FindBar";
 import { focusFacts, selectionInside } from "./focus";
 import { type FullFeed, type FullView } from "./full";
@@ -25,8 +26,9 @@ import { UploadStatus } from "./UploadStatus";
 
 const nothing = () => () => {};
 
-function useFull(feed: FullFeed | null): FullView | null {
-  return useSyncExternalStore(feed?.subscribe ?? nothing, () => feed?.snapshot() ?? null);
+function useFull(feed: FullFeed | null, shown: boolean): FullView | null {
+  const frozen = useMemo(() => (shown ? null : feed?.snapshot() ?? null), [feed, shown]);
+  return useSyncExternalStore(shown && feed ? feed.subscribe : nothing, () => (shown ? feed?.snapshot() ?? null : frozen));
 }
 
 /** Whether the panel is under an `inert` ancestor: a terminal the page keeps mounted but not in front (views/terminal/TerminalPage.tsx). */
@@ -87,8 +89,11 @@ export function FullTerminal({
   const viewport = useRef<HTMLDivElement>(null);
   const overflowAnchor = useRef<HTMLElement | null>(null);
   const [feed, setFeed] = useState<FullFeed | null>(null);
-  const v = useFull(feed);
+  const panelShown = useKeptPanelShown();
   const unseen = useUnseen(root);
+  // The client on the computer lives only while a surface of the machine is the one shown and in front.
+  const on = live && panelShown && !unseen;
+  const v = useFull(feed, on);
   const [keyBar, setKeyBar] = useState(savedKeyBar);
   const [editing, setEditing] = useState(false);
   const [options, setOptions] = useState<HTMLElement | null>(null);
@@ -113,10 +118,8 @@ export function FullTerminal({
     return () => releaseFeed(mid, f);
   }, [mid]);
 
-  // The client on the computer lives only while a surface of the machine is the one shown and in front. The DOM is
-  // asked as well as `unseen` (an effect that has not run yet at the first render): a kept terminal behind the one
-  // shown must not take the feed from it.
-  const on = live && !unseen;
+  // The DOM is asked as well as `unseen` (an effect that has not run yet at the first render): a kept terminal behind
+  // the one shown must not take the feed from it.
   // the gear goes with the header's controls
   useEffect(() => {
     if (!on) setOptions(null);

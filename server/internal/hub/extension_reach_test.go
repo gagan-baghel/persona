@@ -522,7 +522,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/assistant/placement/audit":             "manager",
 		"POST /api/v1/assistant/placement/{todo_id}/assign": "manager",
 		"POST /api/v1/assistant/placement/{todo_id}/defer":  "manager",
-		"GET /api/v1/todos":                                 "manager", "GET /api/v1/todos/{id}/decisions": "manager",
+		"GET /api/v1/todos":                                 "manager", "GET /api/v1/todos/{id}/decisions": "manager", "GET /api/v1/modules/personal-todos/items": "manager", // W2-S4 items read shares todos.read and is relayed to the token's selected manager
 		"GET /api/v1/todos/{id}": "manager", "GET /api/v1/todos/places": "manager", // TestTodoViewRoutesStayOnTheirManager
 		"GET /api/v1/todos/{id}/timeline": "manager", // TestTodoViewRoutesStayOnTheirManager
 		assistantwire.RouteTaskList:       "manager", // TestCoreTaskReadsRouteAndMergeByManager

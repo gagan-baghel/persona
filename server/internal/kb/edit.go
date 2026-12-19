@@ -280,6 +280,12 @@ func protectedEntity(v any, t *Tagging, current map[string]json.RawMessage, manu
 		var protected Tagging
 		raw, _ := json.Marshal(current)
 		_ = json.Unmarshal(raw, &protected)
+		// SensitiveCategories is strictly add-only across manual and pipeline writes so ordinary updates cannot erase it.
+		if merged := mergeSensitiveCategories(protected.SensitiveCategories, t.SensitiveCategories); len(merged) > 0 {
+			if encoded, err := json.Marshal(merged); err == nil {
+				incoming["sensitive_categories"] = encoded
+			}
+		}
 		if !manual {
 			for _, field := range append([]string{"pinned", "locked_fields", "locked", "provenance", "excluded", "held_off_projects"}, protected.LockedFields...) {
 				key := fieldKey(field)

@@ -409,3 +409,69 @@ func TestResolveBotTargetPreservesPrimaryMachineAndSpacePolicy(t *testing.T) {
 		t.Fatalf("existing session = (%+v, %v), want box-1", rt, err)
 	}
 }
+
+type alertCaptureHub struct {
+	fleetTurnHub
+	mu     sync.Mutex
+	pushed []assistantwire.Notification
+}
+
+func (h *alertCaptureHub) NotifyRequest(_ context.Context, req assistant.NotifyRequest) (assistant.NotifyResult, error) {
+	h.mu.Lock()
+	h.pushed = append(h.pushed, req.Notification)
+	h.mu.Unlock()
+	return assistant.NotifyResult{OK: true}, nil
+}
+
+func TestAlertLarkUndeliveredTagsCardSource(t *testing.T) {
+	ctx := t.Context()
+	st := &trackRegistryStore{MemStore: &platformtest.MemStore{}}
+	if err := st.PutSetting(ctx, settings.ProfileKey, map[string]any{"main": "conv1"}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &alertCaptureHub{}
+	s := assistant.New(assistant.Options{
+		Hub:     hub,
+		Devices: devices.New(devices.Options{}),
+		Store:   func() assistant.Store { return st },
+	})
+	lh := captureLarkHost(t, s)
+	ah, ok := lh.(interface {
+		AlertLarkUndelivered(context.Context, string, string, string, string, string)
+	})
+	if !ok {
+		t.Fatal("larkHost does not implement AlertLarkUndelivered")
+	}
+	ah.AlertLarkUndelivered(ctx, "oc_1", "om_thread", "om_msg", "work", "not_sent")
+
+	hub.mu.Lock()
+	pushed := slices.Clone(hub.pushed)
+	hub.mu.Unlock()
+	if len(pushed) != 1 || pushed[0].SessionID != "conv1" || pushed[0].GateClass != assistantwire.PushGateSubscribed {
+		t.Fatalf("pushed = %+v, want 1 subscribed push to conv1", pushed)
+	}
+
+	var days map[string][]struct {
+		Source   string `json:"source"`
+		Category int    `json:"category"`
+		N        int    `json:"n"`
+	}
+	ok, err := st.Setting(ctx, "assistant.card_ledger", &days)
+	if err != nil || !ok {
+		t.Fatalf("Setting(assistant.card_ledger) = (ok=%v, err=%v), want saved ledger", ok, err)
+	}
+	var found, bugs int
+	for _, rows := range days {
+		for _, r := range rows {
+			if r.Category == 0 {
+				bugs += r.N
+			}
+			if r.Source == "lark_undelivered" && r.Category == 7 {
+				found += r.N
+			}
+		}
+	}
+	if bugs != 0 || found != 1 {
+		t.Fatalf("card ledger = %+v, want bugs=0 and lark_undelivered(cat 7)=1", days)
+	}
+}

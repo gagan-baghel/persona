@@ -34,7 +34,7 @@ func TestUndeclaredCandidatePreflightDoesNoWork(t *testing.T) {
 	u := new(updater)
 	r := &update.Published{Manifest: &update.Manifest{Protocol: 99}}
 	ctx := t.Context()
-	if result := u.candidatePreflight(ctx, r, ""); len(result.checks) != 0 || result.problem != "" {
+	if result := u.candidatePreflight(ctx, r, ""); len(result.Checks()) != 0 || result.Problem() != "" {
 		t.Fatalf("ordinary update: %+v", result)
 	}
 	if n := testing.AllocsPerRun(100, func() { _ = u.candidatePreflight(ctx, r, "") }); n != 0 {
@@ -400,10 +400,10 @@ func TestCandidateBlockIsDistinctFromMissingUpdateSource(t *testing.T) {
 	if v := u.viewIn(i18n.En); !v.CanUpdate || v.Why != "" {
 		t.Fatalf("normal candidate cannot be installed: %+v", v)
 	}
-	u.setPreflightLocked(r, preflightResult{checks: []proto.HubUpgradeCheck{{
+	u.setPreflightLocked(r, newPreflightResult([]proto.HubUpgradeCheck{{
 		Category: proto.HubUpgradeCategoryDb, Severity: proto.HubUpgradeSeverityBlocking,
 		Code: proto.HubUpgradeCodeDatabaseIncompatible, NextStep: proto.HubUpgradeNextStepReviewUpdate,
-	}}})
+	}}))
 	for _, lang := range []i18n.Lang{i18n.En, "zh-Hans", "ja"} {
 		v := u.viewIn(lang)
 		if v.CanUpdate || v.Latest == nil || !v.Latest.Newer || v.Why != su(lang, "upgrade_checks_blocked") || v.Error != v.Why {

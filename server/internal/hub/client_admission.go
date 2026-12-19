@@ -7,6 +7,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -36,7 +37,7 @@ func (h *Hub) admitClient(w http.ResponseWriter, r *http.Request, who principal)
 		return nil
 	}
 	code, err := client.incompatibility(proto.MinAppBuild, proto.MinClientProtocol)
-	if err == nil || h.recoveryRequest(r) {
+	if err == nil || h.recoveryRequest(r) || h.scopedDeviceRoute(r) == assistantwire.ScopeA2A {
 		return r
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -99,11 +100,7 @@ func (h *Hub) rejectClientWS(w http.ResponseWriter, r *http.Request, code string
 		MinAppBuild:       proto.MinAppBuild,
 	}
 	if wsjson.Write(ctx, conn, hello) == nil {
-		_ = wsjson.Write(ctx, conn, wsRejectionError{
-			Type:  "error",
-			Code:  code,
-			Error: i18n.Localize(reason, h.requestLang(r)),
-		})
+		_ = wsjson.Write(ctx, conn, wsRejectionError{Type: "error", Code: code, Error: i18n.Localize(reason, h.requestLang(r))})
 	}
 	_ = conn.Close(websocket.StatusPolicyViolation, code)
 }

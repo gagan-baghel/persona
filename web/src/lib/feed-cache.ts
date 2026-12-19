@@ -129,7 +129,8 @@ export function validItem(value: unknown): value is Item {
   if (!sub("task", (v) => typeof v.kind === "string" && typeof v.status === "string"
     && strings(v, ["title", "task_id", "tool_use_id", "output_file", "detail"]) && numbers(v, ["exit_code"]))) return false;
   if (!sub("fold", (v) => {
-    if (![v.items, v.tools, v.thoughts, v.through_seq].every(Number.isFinite) || !strings(v, ["until", "through_id"])) return false;
+    if (![v.items, v.tools, v.thoughts, v.through_seq].every(Number.isFinite) || !strings(v, ["until", "through_id", "scope"]) || !numbers(v, ["rounds"])) return false;
+    if (!list(v, "categories", (x) => typeof x.kind === "string" && typeof x.count === "number" && Number.isFinite(x.count))) return false;
     if (!list(v, "images", (x) => strings(x, ["item_id", "tool_use_id", "tool", "source", "path", "machine", "mime"])
       && numbers(x, ["size", "width", "height"]))) return false;
     if (!list(v, "tasks", (x) => strings(x, ["replace", "source_item_id", "source_tool_use_id"]) && numbers(x, ["source_seq"])
@@ -324,6 +325,17 @@ function cleanCacheItems(items: Item[]): Item[] | null {
   }
 }
 
+function buildCachePage(value: FeedCache, start: number, clean: FeedItemCleaner, fits: (page: FeedCache) => boolean): FeedCache | null {
+  const cleaned = clean(start ? value.items.slice(start) : value.items);
+  if (!cleaned) return null;
+  const page: FeedCache = {
+    machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
+    items: cleaned, hasMore: value.hasMore || start > 0, history: value.history,
+    clearFloorSeq: value.clearFloorSeq, coveredSeq: value.coveredSeq, rev: value.rev, updatedAt: value.updatedAt,
+  };
+  return fits(page) ? page : null;
+}
+
 /** Build the first cache page whose slice fits `fits`, degrading from two turns to one turn to a bounded item tail. */
 export function selectFeedCachePage(
   value: FeedCache,
@@ -332,19 +344,44 @@ export function selectFeedCachePage(
   clean: FeedItemCleaner = (items) => items.map(publicRefusalItem),
 ): FeedCache | null {
   if (conversationDeleted(value.machineID, value.sessionID)) return null;
-  const items = value.items;
-  const starts = items.length ? feedCacheStarts(items, maxItems) : [0];
+  const starts = value.items.length ? feedCacheStarts(value.items, maxItems) : [0];
   for (const start of starts) {
-    const cleaned = clean(start ? items.slice(start) : items);
-    if (!cleaned) continue;
-    const page: FeedCache = {
-      machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
-      items: cleaned, hasMore: value.hasMore || start > 0, history: value.history,
-      clearFloorSeq: value.clearFloorSeq, coveredSeq: value.coveredSeq, rev: value.rev, updatedAt: value.updatedAt,
-    };
-    if (fits(page)) return page;
+    const page = buildCachePage(value, start, clean, fits);
+    if (page) return page;
   }
   return null;
+}
+
+function alignedTailStart(items: Item[], count: number): number {
+  let start = Math.max(0, items.length - count);
+  while (start < items.length && start > 0 && items[start].seq === items[start - 1].seq) start++;
+  return start >= items.length ? -1 : start;
+}
+
+/** Select the largest contiguous newest suffix of `value.items` within `maxItems` and `fits` (for continuous Memory
+ *  and IndexedDB history windows). Trims only from the oldest end and forces `hasMore: true` whenever older items
+ *  are dropped. */
+export function selectContinuousFeedCachePage(
+  value: FeedCache,
+  maxItems: number,
+  fits: (page: FeedCache) => boolean,
+  clean: FeedItemCleaner = (items) => items.map(publicRefusalItem),
+): FeedCache | null {
+  if (conversationDeleted(value.machineID, value.sessionID)) return null;
+  const items = value.items;
+  if (!items.length) return buildCachePage(value, 0, clean, fits);
+  const maxCount = Math.min(maxItems, items.length);
+  const directStart = maxCount === items.length ? 0 : (tailStart(items, maxCount, maxItems) >= 0 ? tailStart(items, maxCount, maxItems) : alignedTailStart(items, maxCount));
+  const direct = directStart >= 0 ? buildCachePage(value, directStart, clean, fits) : null;
+  if (direct) return direct;
+  let low = 1, high = maxCount - 1, best: FeedCache | null = null;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const start = alignedTailStart(items, mid);
+    const candidate = start >= 0 ? buildCachePage(value, start, clean, fits) : null;
+    if (candidate) { best = candidate; low = mid + 1; } else high = mid - 1;
+  }
+  return best ?? selectFeedCachePage(value, maxItems, fits, clean);
 }
 
 export function writeFeedCache(scope: string | null, value: FeedCache): boolean {
@@ -468,7 +505,7 @@ export function writeMemoryPage(scope: string | null, value: FeedCache): void {
     return;
   }
   let bytes = -1;
-  const page = selectFeedCachePage(value, FEED_CACHE_MAX_SESSION_ITEMS, (candidate) => (bytes = memoryBytesOf(candidate)) >= 0, cleanCacheItems);
+  const page = selectContinuousFeedCachePage(value, FEED_CACHE_MAX_SESSION_ITEMS, (candidate) => (bytes = memoryBytesOf(candidate)) >= 0, cleanCacheItems);
   if (page) keepMemoryPage(scope, page, bytes);
 }
 

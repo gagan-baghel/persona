@@ -370,8 +370,14 @@ internal class SpatialTerminalCoordinator(
      * bound to the exact current live socket generation (`currentHello.value?.generation`), and deliver synchronously
      * via `terminal_input`, returning `false` without losing user input if rejected or disconnected.
      */
-    fun sendTerminalKeys(sessionKey: SessionKey, keys: List<String>, text: String = ""): Boolean {
+    fun sendTerminalKeys(
+        sessionKey: SessionKey,
+        keys: List<String>,
+        text: String = "",
+        expectedHubGen: Long? = null,
+    ): Boolean {
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return false
             if (isReadOnlyStubLocked(sessionKey)) {
                 return false
             }
@@ -476,8 +482,9 @@ internal class SpatialTerminalCoordinator(
      * Explicitly requests control takeover for a currently tracked live terminal held by another client (`takeover = true`).
      * Rejects stale callbacks for untracked/closed panes or ineligible control states (`Active`, `Starting`, `Unsupported`).
      */
-    fun takeOverTerminal(sessionKey: SessionKey): Boolean {
+    fun takeOverTerminal(sessionKey: SessionKey, expectedHubGen: Long? = null): Boolean {
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return false
             if (isReadOnlyStubLocked(sessionKey)) return false
             val terminal = activeTerminalTransportLocked() ?: return false
             val eligible = synchronized(terminalGridsLock) {
@@ -505,17 +512,30 @@ internal class SpatialTerminalCoordinator(
         }
     }
 
-    fun setTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole, size: TerminalSize) =
-        updateTerminalViewport(sessionKey) { terminalViewportArbiter.report(sessionKey, role, size) }
+    fun setTerminalViewport(
+        sessionKey: SessionKey,
+        role: TerminalPanelRole,
+        size: TerminalSize,
+        expectedHubGen: Long? = null,
+    ) = updateTerminalViewport(sessionKey, expectedHubGen = expectedHubGen) {
+        terminalViewportArbiter.report(sessionKey, role, size)
+    }
 
-    fun releaseTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole) =
-        updateTerminalViewport(sessionKey) { terminalViewportArbiter.release(sessionKey, role) }
+    fun releaseTerminalViewport(
+        sessionKey: SessionKey,
+        role: TerminalPanelRole,
+        expectedHubGen: Long? = null,
+    ) = updateTerminalViewport(sessionKey, expectedHubGen = expectedHubGen) {
+        terminalViewportArbiter.release(sessionKey, role)
+    }
 
     private inline fun updateTerminalViewport(
         sessionKey: SessionKey,
+        expectedHubGen: Long? = null,
         change: () -> TerminalViewportArbiter.Outcome,
     ) {
         synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             synchronized(terminalGridsLock) {
                 val outcome = change()
                 val size = outcome.effective ?: return

@@ -463,7 +463,12 @@
     <string name="designsystem_core_hub_too_old">hub 版本太旧，部分功能用不了</string>
     <string name="designsystem_core_hub_updating">hub 正在更新：%1$s</string>
     <string name="designsystem_core_hub_auto_on">hub 会在空闲时自动更新</string>
+    <string name="designsystem_core_hub_upgrade_blocked">hub %1$s 更新受阻：请先查看阻断详情</string>
     <string name="designsystem_core_hub_auto_paused">hub %1$s 自动更新已暂停：部分设备需要先更新 App</string>
+    <string name="designsystem_core_hub_client_compat_warning">升级 hub %1$s 前，部分设备需要先更新 App</string>
+    <plurals name="designsystem_core_hub_client_compat_warning_count">
+        <item quantity="other">升级 hub %2$s 前，有 %1$d 台设备需要先更新 App</item>
+    </plurals>
     <string name="designsystem_core_hub_available">hub 有新版本 %1$s</string>
     <string name="designsystem_core_hub_new_image">hub 有新镜像 %1$s</string>
     <string name="designsystem_core_not_measured">未实测</string>

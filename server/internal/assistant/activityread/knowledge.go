@@ -168,6 +168,9 @@ func Meetings(store *kb.Store, from, to time.Time, limit int) ([]wire.ActivityMi
 }
 
 func tagged(tags kb.Tagging) bool {
+	if slices.ContainsFunc(tags.SensitiveCategories, kbwire.IsSensitiveCategory) {
+		return true
+	}
 	return slices.ContainsFunc(tags.Tags, func(tag string) bool {
 		return kbwire.IsSensitiveCategory(tag) || strings.TrimSpace(tag) == "健康" // i18n-ignore: legacy archive tag
 	})

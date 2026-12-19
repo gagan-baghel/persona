@@ -237,6 +237,9 @@ func (d *DB) AcquireManagerBackgroundLease(ctx context.Context, name, holder str
 	if name == "" || holder == "" {
 		return nil, errors.New("incomplete background lease request")
 	}
+	// Ownership heartbeats are tiny primary-key updates. Keep them off the saturated background pool so a long
+	// sweep cannot make its own lease expire (and so lose ownership) while waiting for a connection.
+	ctx = Control(ctx)
 	l := &ManagerBackgroundLease{Name: name, Holder: holder, Token: leaseRandom()}
 	err := d.pool.QueryRow(ctx, `INSERT INTO manager_background_leases(name,holder_id,lease_token,acquired_at,expires_at)
 	 VALUES($1,$2,$3,clock_timestamp(),clock_timestamp()+make_interval(secs => $4))
@@ -258,6 +261,7 @@ func (d *DB) RenewManagerBackgroundLease(ctx context.Context, l *ManagerBackgrou
 	if l == nil {
 		return ErrConversationLeaseLost
 	}
+	ctx = Control(ctx)
 	err := d.pool.QueryRow(ctx, `UPDATE manager_background_leases SET expires_at=clock_timestamp()+make_interval(secs => $3)
 	 WHERE name=$1 AND lease_token=$2 AND expires_at > clock_timestamp() RETURNING expires_at`, l.Name, l.Token, clampLeaseTTL(ttl).Seconds()).Scan(&l.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -271,6 +275,7 @@ func (d *DB) ReleaseManagerBackgroundLease(ctx context.Context, l *ManagerBackgr
 	if l == nil {
 		return nil
 	}
+	ctx = Control(ctx)
 	_, err := d.pool.Exec(ctx, `DELETE FROM manager_background_leases WHERE name=$1 AND lease_token=$2`, l.Name, l.Token)
 	return err
 }

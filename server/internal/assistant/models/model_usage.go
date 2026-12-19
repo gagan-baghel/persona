@@ -121,7 +121,7 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 		s.host.StartEventWrite(func() {
 			ctx, cancel := context.WithTimeout(s.host.RunCtx(), db.BackgroundWriteTimeout)
 			defer cancel()
-			if err := st.AddModelCall(ctx, at, call); err != nil {
+			if err := db.AddModelCallBatched(ctx, st, at, call); err != nil {
 				s.host.Logf("model_usage: count: %v", err)
 			}
 		})

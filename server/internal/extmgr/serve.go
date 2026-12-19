@@ -245,6 +245,8 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	h.aggregateCursorRoutes(api) // read-only, off unless assistant.aggregate_cursor is on
 	api.HandleFunc("POST /api/v1/error-reports", h.postErrorReports)
 	api.HandleFunc("POST /api/v1/telemetry/web", h.postWebTelemetry) // the web app's own timings (web_telemetry.go)
+	// the apps' Sentry SDK envelopes, forwarded to the operator's backend (sdk_envelope.go)
+	api.HandleFunc("POST /api/v1/telemetry/envelope", h.postSDKEnvelope)
 	withMachine := func(fn func(http.ResponseWriter, *http.Request, *Machine)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			m := h.localMachine(r.PathValue("mid"))

@@ -54,17 +54,22 @@ func TestListResolveAndShow(t *testing.T) {
 		if r.Method != "GET" {
 			t.Error("unexpected write")
 		}
-		if r.URL.Path != todosPath && r.URL.Query().Get("manager") != "other" {
+		// The list twin is manager-less; every owner-scoped detail/rounds call carries the resolved manager.
+		if r.URL.Path != todosPath && r.URL.Path != tasksPath && r.URL.Query().Get("manager") != "other" {
 			t.Error("lost manager")
 		}
-		switch r.URL.Path {
-		case todosPath:
+		switch {
+		case r.URL.Path == tasksPath || strings.HasPrefix(r.URL.Path, tasksPath+"/"):
+			// An N-1 hub without the Tasks twin answers the net/http fallback 404;
+			// the CLI must strictly fall back to /todos and its timeline.
+			http.NotFound(w, r)
+		case r.URL.Path == todosPath:
 			io.WriteString(w, rows)
-		case todosPath + "/todo_ab1":
+		case r.URL.Path == todosPath+"/todo_ab1":
 			io.WriteString(w, `{"todo":{"id":"todo_ab1","title":"Garden","notes":"Full\nnotes"},"rounds_total":3,"rounds":[{"id":"old"}]}`)
-		case todosPath + "/todo_ab1/decisions":
+		case r.URL.Path == todosPath+"/todo_ab1/decisions":
 			io.WriteString(w, `{"decisions":[{"question":"Where?","choice":"Outside","reason":"Light"}]}`)
-		case todosPath + "/todo_ab1/timeline":
+		case r.URL.Path == todosPath+"/todo_ab1/timeline":
 			if r.URL.Query().Get("limit") != "1" {
 				t.Error("wrong timeline limit")
 			}
@@ -138,6 +143,10 @@ func TestNoteStampReadsTheUserZone(t *testing.T) {
 func TestBindingsAndWrites(t *testing.T) {
 	requests := make(chan string, 10)
 	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, tasksPath) {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method == "GET" && r.URL.Path == todosPath {
 			io.WriteString(w, rows)
 			return

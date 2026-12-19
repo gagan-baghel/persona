@@ -21,6 +21,7 @@ import {
 import {
   groupUpgradeChecks,
   hasHubUpgradeDisplay,
+  hasInitiatingClientIncompatibility,
   hubUpgradeGateReason,
 } from "./HubUpgradeStatus";
 
@@ -158,6 +159,20 @@ describe("HubUpgradeStatus helpers", () => {
     expect(groups[0].checks.map((c) => c.category)).toEqual(["db", "client"]);
     expect(groups[1].checks.map((c) => c.category)).toEqual(["extension", "api_mcp"]);
     expect(groups[2].checks.map((c) => c.category)).toEqual(["config"]);
+  });
+
+  it("detects initiating_client incompatibility in upgrade.checks", () => {
+    expect(hasInitiatingClientIncompatibility(undefined)).toBe(false);
+    expect(hasInitiatingClientIncompatibility({
+      epoch: EPOCH,
+      revision: 1,
+      checks: [{ category: "client", severity: "warning", code: "client_incompatible", affected: ["active_clients", "offline_clients"], next_step: "update_client" }],
+    })).toBe(false);
+    expect(hasInitiatingClientIncompatibility({
+      epoch: EPOCH,
+      revision: 2,
+      checks: [{ category: "client", severity: "warning", code: "client_incompatible", affected: ["initiating_client"], next_step: "update_client" }],
+    })).toBe(true);
   });
 });
 
@@ -933,5 +948,105 @@ describe("Settings › Hub controlled upgrade status UI", () => {
     expect(updateCard().querySelector("[data-webdev-compat-hint]")?.textContent).toBe(
       "Compatibility will be checked after building.",
     );
+  });
+
+  it("preserves line breaks in candidate release notes with whitespace-pre-line", async () => {
+    const multilineNotes = "Bridge release required.\n\nRun:\npersonad upgrade --bridge\n\nChangelog:\n- Compatibility check";
+    await mount(baseStatus({
+      latest: {
+        version: "v2.0.0",
+        build: 200,
+        released: "2026-12-02T09:00:00Z",
+        notes: multilineNotes,
+        newer: true,
+        bad: false,
+      },
+    }));
+
+    const notesEl = [...updateCard().querySelectorAll("p")].find((el) => el.textContent === multilineNotes);
+    expect(notesEl).toBeDefined();
+    expect(notesEl!.className).toContain("whitespace-pre-line");
+    expect(notesEl!.className).toContain("leading-relaxed");
+    expect(notesEl!.className).toContain("break-words");
+  });
+
+  it("shows a prominent self-lockout alert at the top of confirm_client_compat when upgrade.checks affects initiating_client", async () => {
+    const selfLockoutStatus = baseStatus({
+      confirm_client_compat: "tok-self-1",
+      upgrade: {
+        epoch: EPOCH,
+        revision: 6,
+        candidate_id: CANDIDATE,
+        risk: "client_compat_warning",
+        newly_incompatible_count: 1,
+        checks: [
+          {
+            category: "client",
+            severity: "warning",
+            code: "client_incompatible",
+            affected: ["initiating_client"],
+            next_step: "update_client",
+          },
+        ],
+        affected_clients: [
+          { name: "This Browser", platform: "web", version: "1.2.0", online: true, previously_incompatible: false, collapsed: false },
+        ],
+      },
+    });
+
+    const expected: Record<"en" | "zh-Hans" | "ja", [string, string]> = {
+      en: ["This device will be disconnected after upgrading", "cannot roll back from here"],
+      "zh-Hans": ["当前正在操作的设备将在升级后断开", "无法在此页面回滚"],
+      ja: ["操作中のこのデバイスはアップデート後に切断されます", "ロールバックできなくなります"],
+    };
+
+    for (const lang of ["en", "zh-Hans", "ja"] as const) {
+      await initI18n(lang);
+      await mount(selfLockoutStatus);
+      const updateBtn = [...host.querySelectorAll("button")].find((b) =>
+        b.className.includes("bg-accent") && !b.disabled,
+      )!;
+      await act(async () => updateBtn.click());
+
+      const dialog = document.querySelector("[data-upgrade-client-confirm]")!;
+      const alert = dialog.querySelector("[data-upgrade-self-lockout]")!;
+      expect(alert, `${lang} missing self-lockout alert`).not.toBeNull();
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(dialog.firstElementChild).toBe(alert);
+      expect(alert.textContent).toContain(expected[lang][0]);
+      expect(alert.textContent).toContain(expected[lang][1]);
+      expect(alert.textContent).not.toContain("settings-hubsettings.");
+
+      await act(async () => root.unmount());
+      root = createRoot(host);
+    }
+
+    // Without initiating_client in checks, no self-lockout alert is shown.
+    await initI18n("en");
+    await mount(baseStatus({
+      confirm_client_compat: "tok-other-1",
+      upgrade: {
+        epoch: EPOCH,
+        revision: 7,
+        candidate_id: CANDIDATE,
+        risk: "client_compat_warning",
+        newly_incompatible_count: 1,
+        checks: [
+          {
+            category: "client",
+            severity: "warning",
+            code: "client_incompatible",
+            affected: ["active_clients"],
+            next_step: "update_client",
+          },
+        ],
+        affected_clients: [
+          { name: "Pocket iPhone", platform: "ios", version: "1.2.0", online: true, previously_incompatible: false, collapsed: false },
+        ],
+      },
+    }));
+    await act(async () => button("Update Persona server")!.click());
+    expect(document.querySelector("[data-upgrade-client-confirm]")).not.toBeNull();
+    expect(document.querySelector("[data-upgrade-self-lockout]")).toBeNull();
   });
 });

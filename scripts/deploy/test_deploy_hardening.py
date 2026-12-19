@@ -475,6 +475,52 @@ esac
             )
 
 
+    def test_hub_deploy_relinks_the_manager_with_the_web_builds_script_index(self):
+        # The web build writes its script index where PERSONA_WEB_OFFSETS says (web/source-offsets.ts); each Go build
+        # notes whether the index is in the manager's embed directory while it runs.
+        index = self.repo / "server/internal/telemetry/webindex/data/offsets.json"
+        index.parent.mkdir(parents=True)
+        executable(
+            self.commands / "npm",
+            f"#!{sys.executable}\n"
+            "import os\n"
+            "from pathlib import Path\n"
+            "out = os.environ.get('PERSONA_WEB_OFFSETS', '')\n"
+            f"with open({str(self.calls)!r}, 'a') as log: print('npm: offsets', bool(out), file=log)\n"
+            "if out: Path(out).write_text('{\"files\": [], \"scripts\": {}}')\n"
+            "p = Path('dist')\n"
+            "(p / 'assets').mkdir(parents=True, exist_ok=True)\n"
+            "(p / 'index.html').write_text('local hub web')\n"
+            "(p / 'assets/app-v1.js').write_text('console.log(1)')\n",
+        )
+        go = self.commands / "go"
+        go.write_text(go.read_text().replace(
+            "p.name, file=log)", "p.name, os.path.exists('internal/telemetry/webindex/data/offsets.json'), file=log)"))
+        deploy = [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan"]
+
+        result = subprocess.run(deploy + ["local-hub"], env=self.env, capture_output=True, text=True,
+                                timeout=DEPLOY_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("npm: offsets True", lines)
+        builds = [line.split()[1:] for line in lines if line.startswith("build:")]
+        self.assertEqual(len(builds), 23)  # the 21 of a full deploy, then the hub platform's personad and manager again
+        self.assertEqual(sorted(builds[-2:]), [["darwin", "arm64", "persona-manager-darwin-arm64", "True"],
+                                               ["darwin", "arm64", "personad-darwin-arm64", "True"]])
+        self.assertEqual({b[3] for b in builds[:-2]}, {"False"})
+        self.assertFalse(index.exists(), "the index stays out of the checkout")
+        self.assertIn("relinked personad and persona-manager (darwin-arm64) with the web build's script index in",
+                      result.stdout + result.stderr)
+
+        # The web alone: no Go build, and no index asked for.
+        self.calls.write_text("", encoding="utf-8")
+        result = subprocess.run(deploy[:1] + [deploy[1], "web"], env=self.env, capture_output=True, text=True,
+                                timeout=DEPLOY_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("npm: offsets False", lines)
+        self.assertFalse([line for line in lines if line.startswith("build:")])
+
     @unittest.skipUnless(os.uname().sysname == "Darwin", "Darwin build signing runs on macOS")
     def test_local_hub_deploy_signs_staged_darwin_packages_and_hub_before_install(self):
         signing = self.repo / "server/internal/update/macsign.py"

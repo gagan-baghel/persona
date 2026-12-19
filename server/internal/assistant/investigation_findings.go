@@ -538,7 +538,7 @@ func (s *Service) confirmedStaleFindingsCoveredLocked(ctx context.Context, t Tod
 	for _, f := range r.Items {
 		d := f.Disposition
 		switch {
-		case d.Done != "" && s.findingDoneCovered(t, v, f.Next):
+		case d.Done != "" && (s.findingDoneCovered(t, v, f.Next) || d.DoneScoped):
 		case len(d.followUpIDs()) > 0 && s.staleFollowUpsResolved(ctx, t, f):
 		case d.NeedsUser != "" && s.investigationDecisionMatches(ctx, t, f, false):
 		case d.Drop != "" && s.investigationDropRecorded(ctx, t.ID, f):
@@ -621,7 +621,7 @@ func (s *Service) investigationFindingGaps(ctx context.Context, t Todo, v *Super
 }
 func (s *Service) findingCloseoutFacts(ctx context.Context, t Todo, v *Supervision, f recordedFinding, checks []ReviewCheck) closeoutgate.Facts {
 	d := f.Disposition
-	b := closeoutgate.NewFacts(f.ID, f.Summary, f.Next)
+	b := closeoutgate.NewFacts(f.ID, f.Summary, f.Next).BriefClosed(t.DoneAt != nil)
 	switch {
 	case d.Done != "":
 		b.Done(d.Done)
@@ -777,7 +777,7 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 			continue
 		}
 		next := report.Items[idx].Next
-		for _, id := range []string{d.FollowUp} {
+		for _, id := range d.followUpIDs() {
 			target, ok := s.todoNow(id)
 			if !ok {
 				continue
@@ -851,7 +851,7 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 				continue
 			}
 			contradiction := slices.ContainsFunc(checks, func(c ReviewCheck) bool { return sameCriterion(c.Criterion, f.Next) && !c.Met })
-			plan := closeoutgate.PlanDoneScope(taskapp.FindingDoneWhenHas(v.DoneWhen, f.Next), closeoutgate.CapacityAvailable(len(v.DoneWhen)), contradiction)
+			plan := closeoutgate.PlanDoneScopeForClosed(taskapp.FindingDoneWhenHas(v.DoneWhen, f.Next), closeoutgate.CapacityAvailable(len(v.DoneWhen)), current.DoneAt != nil, contradiction)
 			if plan.Skip() {
 				continue
 			}
@@ -874,7 +874,7 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 		}
 		gaps := s.investigationFindingGaps(ctx, current, v, submitted, checks)
 		if len(gaps) > 0 {
-			problem = errors.New(closeoutgate.Aggregate(closeoutgate.Gap{}, gaps, nil))
+			problem = errors.New(closeoutgate.AggregateFor(closeoutgate.Gap{}, gaps, nil, current.DoneAt != nil))
 			return false
 		}
 		if current.DoneAt != nil {
@@ -903,7 +903,7 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 		return string(body), err
 	}
 	s.dismissAgentSendReplyWaitsForTodo(reviewer, t.ID, time.Now(), t.Agents...)
-	return fmt.Sprintf("Recorded investigation findings review version %d. The task state stays open for its next review.", in.Version), nil
+	return closeoutgate.FindingsReviewReply(in.Version, current.DoneAt != nil), nil
 }
 
 type receivedFinding struct {
@@ -942,13 +942,13 @@ func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, c
 		if ownerCancel && s.ownerAbandonedFollowUp(ctx, t, f) {
 			continue
 		}
-		if findingActionMet(t.Supervision, f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
+		fu := followUpFact(Todo{ID: received.ParentID}, t)
+		if findingActionMet(t.Supervision, f.Next) || !ownerCancel && fu.CriteriaSatisfy(f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
 			return sameCriterion(c.Criterion, f.Next) && c.Met && strings.TrimSpace(c.Evidence) != ""
 		}) {
 			continue
 		}
-		if len(checks) > 0 && taskapp.ReviewChecksHaveEvidence(checks) &&
-			followUpFact(Todo{ID: received.ParentID}, t).HandoffBound(f.Next) &&
+		if len(checks) > 0 && taskapp.ReviewChecksHaveEvidence(checks) && fu.HandoffBound(f.Next) &&
 			(len(t.Supervision.DoneWhen) == 0 || taskapp.CompleteReviewCriteriaError(t.Supervision.DoneWhen, checks) == nil) {
 			continue
 		}

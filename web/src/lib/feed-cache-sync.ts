@@ -11,6 +11,7 @@ type IDBModule = typeof import("./feed-cache-idb");
 let idbLoad: Promise<IDBModule | undefined> | undefined;
 /** Clear the multi-session store and every in-flight writer's fence. */
 export async function clearFeedCacheSync(): Promise<void> {
+  dropQueuedWrites(() => true);
   const idb = await loadIDB();
   await idb?.clearFeedCacheIDB();
 }
@@ -22,6 +23,7 @@ export async function discardFeedCacheSync(scope: string, raw: string | null, mi
     const page = raw ? JSON.parse(raw) as FeedCache : null;
     if (page?.machineID && page?.sessionID) { machine = page.machineID; session = page.sessionID; }
   } catch { /* malformed record: remove the whole scope */ }
+  dropQueuedWrites((w) => w.scope === scope && (!machine || !session || (w.source.machineID === machine && w.source.sessionID === session)));
   const idbScope = currentIDBScope(scope);
   const idb = await loadIDB();
   if (machine && session) await idb?.deleteFeedCachePage(idbScope, machine, session);
@@ -30,6 +32,7 @@ export async function discardFeedCacheSync(scope: string, raw: string | null, mi
 
 /** Remove one cached page. */
 export async function deleteCachedPage(scope: string, mid: string, sid: string): Promise<void> {
+  dropQueuedWrites((w) => w.scope === scope && w.source.machineID === mid && w.source.sessionID === sid);
   const idbScope = currentIDBScope(scope);
   const idb = await loadIDB();
   await idb?.deleteFeedCachePage(idbScope, mid, sid);
@@ -37,6 +40,7 @@ export async function deleteCachedPage(scope: string, mid: string, sid: string):
 
 /** Remove every cached page of one conversation. */
 export async function deleteCachedConversation(mid: string, sid: string): Promise<void> {
+  dropQueuedWrites((w) => w.source.machineID === mid && w.source.sessionID === sid);
   const idb = await loadIDB();
   await idb?.deleteFeedCacheConversation(mid, sid);
 }
@@ -82,15 +86,79 @@ function validateFeedPage(page: FeedCache): FeedCache | null {
   return page;
 }
 
-/** Persist a session's recent page and sync cursors under scope; the tab memory updates for immediate switches. */
-export async function writeCachedFeedPage(
+// IndexedDB writes wait for an idle moment instead of running in the task that switches chats (#35662): preparing a
+// page (a deep copy, two serializations to check it, a size walk) was most of a switch's script time. Each session
+// keeps only its latest queued page; an idle callback writes one session, so several switches in a row do not leave
+// several writes to run together inside a later switch; a page being hidden writes whatever is still queued. The tab's
+// memory page, which makes switching back instant, is written by the caller (useTranscript's save) before it asks.
+interface QueuedWrite { scope: string; source: FeedCache; done: ((written: boolean) => void)[] }
+const queuedWrites = new Map<string, QueuedWrite>();
+let idleQueued = false;
+
+const queuedKey = (scope: string, mid: string, sid: string) => JSON.stringify([scope, mid, sid]);
+
+function scheduleIdleWrite(): void {
+  if (idleQueued || !queuedWrites.size) return;
+  idleQueued = true;
+  const run = () => {
+    idleQueued = false;
+    const first = queuedWrites.entries().next();
+    if (first.done) return;
+    const [key, write] = first.value;
+    queuedWrites.delete(key);
+    void finishWrite(write).finally(scheduleIdleWrite);
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(run);
+  else setTimeout(run, 0);
+}
+
+async function finishWrite(write: QueuedWrite): Promise<boolean> {
+  const written = await writeNow(write.scope, write.source);
+  for (const done of write.done) done(written);
+  return written;
+}
+
+/** Writes every queued page now (the page is being hidden or unloaded). */
+export function flushQueuedWrites(): void {
+  const writes = [...queuedWrites.values()];
+  queuedWrites.clear();
+  for (const write of writes) void finishWrite(write);
+}
+
+/** Forgets queued writes `drop` matches, answering them as not written, so a removed page is not written back. */
+function dropQueuedWrites(drop: (write: QueuedWrite) => boolean): void {
+  for (const [key, write] of queuedWrites) {
+    if (!drop(write)) continue;
+    queuedWrites.delete(key);
+    for (const done of write.done) done(false);
+  }
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushQueuedWrites(); });
+  addEventListener("pagehide", flushQueuedWrites);
+}
+
+/** Persist a session's recent page and sync cursors under scope, when the browser is next idle (or the page is hidden);
+ *  a later page of the same session replaces it, and both callers get the result of the write that happens. */
+export function writeCachedFeedPage(
   scope: string | null, value: FeedCache, coveredSeq?: number, rev?: number, updatedAt?: number,
 ): Promise<boolean> {
-  if (!scope || scope !== feedCacheScope() || conversationDeleted(value.machineID, value.sessionID)) return false;
+  if (!scope || scope !== feedCacheScope() || conversationDeleted(value.machineID, value.sessionID)) return Promise.resolve(false);
   const source: FeedCache = { ...value };
   if (coveredSeq !== undefined) source.coveredSeq = coveredSeq;
   if (rev !== undefined) source.rev = rev;
   if (updatedAt !== undefined) source.updatedAt = updatedAt;
+  return new Promise((resolve) => {
+    const key = queuedKey(scope, source.machineID, source.sessionID);
+    const earlier = queuedWrites.get(key)?.done ?? [];
+    queuedWrites.set(key, { scope, source, done: [...earlier, resolve] });
+    scheduleIdleWrite();
+  });
+}
+
+async function writeNow(scope: string, source: FeedCache): Promise<boolean> {
+  if (scope !== feedCacheScope() || conversationDeleted(source.machineID, source.sessionID)) return false;
   const idbScope = currentIDBScope(scope);
   const idb = await loadIDB();
   if (!idb) {

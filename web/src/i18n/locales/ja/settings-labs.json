@@ -42,6 +42,7 @@
   "default_dev": "既定：「開発中」のときだけオン。",
   "kept_previous": "新しいバージョンが正式になりました。今は以前のままです。",
   "kept_previous_use_new": "新しいバージョンにする",
+  "window_target_hint": "ラボでの表示期間が終わると「{destination}」に移動します。",
   "area_agents": "エージェント",
   "area_knowledge": "ナレッジ",
   "trial": "試用",

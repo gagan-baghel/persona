@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/spacestore"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -337,7 +338,7 @@ func (s *Service) trackPolicy(ctx context.Context, space string) TrackPolicy {
 }
 
 func (e trackEntry) policy() TrackPolicy {
-	return policyOf(infoUse{Categories: e.DefaultCategories, Known: true, SourceTrack: e.Slug, Rules: e.Config.Usage})
+	return policyOf(infoUse{Categories: e.DefaultCategories, Known: true, SourceTrack: e.Slug, Rules: sceneuse.TrackRules(e.DefaultCategories, e.Config.Usage)})
 }
 
 // trackKindOf is the kind of track space: the main track's (orchestration) for "", a registered track's own, "" for a
@@ -354,7 +355,7 @@ func (s *Service) trackKindOf(ctx context.Context, space string) string {
 // the registry does not know (its information is taken for sensitive anyway).
 func (s *Service) trackRules(ctx context.Context, space string) []assistantwire.TrackUsageRule {
 	e, _ := s.trackEntryOf(ctx, space)
-	return e.Config.Usage
+	return sceneuse.TrackRules(e.DefaultCategories, e.Config.Usage)
 }
 
 // trackKnown: slug is the main space ("") or a registered track that is not archived: what a conversation, a task or

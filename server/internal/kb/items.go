@@ -771,15 +771,21 @@ func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []st
 	case KindChat:
 		for _, c := range e.Store.Chats() {
 			if has(c.Tags) {
-				out = append(out, Entry{Kind: kind, ID: c.ID, Name: c.Name, OneLine: c.OneLine, Importance: c.Importance,
-					Relevance: c.Relevance, Tags: c.Tags, Updated: c.LastAt, Extra: c.Kind, Source: c.Source})
+				en := Entry{Kind: kind, ID: c.ID, Name: c.Name, OneLine: c.OneLine, Importance: c.Importance,
+					Relevance: c.Relevance, Tags: c.Tags, Updated: c.LastAt, Extra: c.Kind, Source: c.Source}
+				sens, cat := SensitivityOfTagging(c.Tagging)
+				applyEntrySensitivity(&en, sens, cat)
+				out = append(out, en)
 			}
 		}
 	case KindPerson:
 		for _, p := range e.Store.People() {
 			if p.Status != "ignored" && has(p.Tags) {
-				out = append(out, Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance,
-					Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen})
+				en := Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance,
+					Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen}
+				sens, cat := SensitivityOfTagging(p.Tagging)
+				applyEntrySensitivity(&en, sens, cat)
+				out = append(out, en)
 			}
 		}
 	case KindDoc, KindMeeting, KindEvent:
@@ -841,7 +847,7 @@ func Tagged(entries []Entry, tag string) []Entry {
 // itemEntry is a document, meeting or event of kind as lists and links show it: Extra is its link, Source the connector
 // that supplied it (#8872).
 func itemEntry(kind string, it *Item) Entry {
-	return Entry{
+	en := Entry{
 		Kind:                kind,
 		ID:                  it.ID,
 		Name:                it.Title,
@@ -861,6 +867,9 @@ func itemEntry(kind string, it *Item) Entry {
 		Extra:               it.URL,
 		Source:              it.Source,
 	}
+	sens, cat := SensitivityOfItem(it)
+	applyEntrySensitivity(&en, sens, cat)
+	return en
 }
 
 // recordingEntry is a recording as lists show it: Extra is the device it was made on, RecordingKind its kind (a
@@ -886,6 +895,8 @@ func recordingEntry(r *Recording) Entry {
 	if r.ImportedMeeting != nil {
 		e.MeetingID = string(r.ImportedMeeting.ID)
 	}
+	sens, cat := SensitivityOfTagging(r.Tagging)
+	applyEntrySensitivity(&e, sens, cat)
 	return e
 }
 

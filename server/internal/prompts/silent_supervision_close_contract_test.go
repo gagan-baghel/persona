@@ -26,6 +26,10 @@ func TestSilentSupervisionCloseContract(t *testing.T) {
 	if !strings.Contains(pointer, "closing sentence") || !strings.Contains(pointer, "empty") {
 		t.Errorf("supervision pointer misses the close rule:\n%s", pointer)
 	}
+	inlinePointer := RenderSupervisionPointerInline(SupervisionParts{Main: true, Autonomous: true})
+	if !strings.Contains(inlinePointer, "closing sentence") || !strings.Contains(inlinePointer, "empty") {
+		t.Errorf("inline supervision pointer misses the close rule:\n%s", inlinePointer)
+	}
 	guided := RenderGuidedSupervisionPointer()
 	if !strings.Contains(guided, "closing sentence") || !strings.Contains(guided, "never empty") {
 		t.Errorf("guided pointer misses the close rule:\n%s", guided)

@@ -32,5 +32,5 @@
   "ended_stale": "未执行（审批已失效）",
   "ended_not_applied": "未执行",
   "ended_caller_gone": "未执行（发起方已停止等待）",
-  "ended_failed": "执行失败"
+  "ended_failed": "执行结果不确定，请先核对当前状态再决定是否重试"
 }

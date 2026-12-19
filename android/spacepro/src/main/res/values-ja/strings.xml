@@ -12,20 +12,16 @@
     <string name="spacepro_delivered">配信済み</string>
     <string name="spacepro_failed_to_send">送信に失敗しました</string>
 
-    <string name="spacepro_welcome_title">Persona</string>
     <string name="spacepro_welcome_subtitle">接続すると、パソコンの会話を続けられます。</string>
-    <string name="spacepro_try_demo">オフラインデモ</string>
     <string name="spacepro_scan_qr_button">ヘッドセットカメラでQRスキャン</string>
-    <string name="spacepro_connect_link_button">ペアリングリンクで接続</string>
     <string name="spacepro_demo_badge">デモモード</string>
     <string name="spacepro_demo_banner">デモモードで動作中です。Persona サーバーのマシンに接続するまで操作はローカルに留まります。</string>
     <string name="spacepro_exit_demo">デモを終了</string>
-    <string name="spacepro_live_badge">Persona サーバー接続中</string>
     <string name="spacepro_offline_badge">オフライン</string>
     <string name="spacepro_connecting_badge">接続中</string>
     <string name="spacepro_connection_app_too_old">アプリの更新が必要</string>
     <string name="spacepro_connection_hub_too_old">サーバーの更新が必要</string>
-    <string name="spacepro_connection_app_too_old_guidance">この Persona アプリのバージョンが古いため、自動再接続を停止しました。Persona アプリを更新してから再接続してください。</string>
+    <string name="spacepro_connection_app_too_old_guidance">この Persona アプリのバージョンが古いため、自動再接続を停止しました。GitHub Releases またはヘッドセットの配布元から最新の Persona SpacePro をインストール（または ADB で新バージョンの APK をインストール）してから再接続してください。</string>
     <string name="spacepro_connection_hub_too_old_guidance">Persona サーバーのバージョンが古いため、自動再接続を停止しました。Persona サーバーを更新してから再接続してください。</string>
 
     <string name="spacepro_composer_placeholder">アシスタントにメッセージ…</string>
@@ -46,20 +42,14 @@
     <string name="spacepro_filter_all">すべて</string>
     <string name="spacepro_filter_needs_you">要対応</string>
     <string name="spacepro_filter_working">作業中</string>
-    <string name="spacepro_sessions_count">%1$d件のセッション</string>
     <string name="spacepro_no_agents">条件に一致するエージェントはありません。</string>
-    <string name="spacepro_inspect_subwindow">サブウィンドウ</string>
     <string name="spacepro_popout_window">新しいウィンドウで開く</string>
     <string name="spacepro_open_remote_screen">リモート画面</string>
 
-    <string name="spacepro_needs_you_capsule">要対応・%1$d</string>
-    <string name="spacepro_needs_you_caught_up">すべて完了</string>
-    <string name="spacepro_review_next">次を確認</string>
     <string name="spacepro_approve">承認</string>
     <string name="spacepro_allow">許可</string>
     <string name="spacepro_always_allow">常に許可</string>
     <string name="spacepro_deny">拒否</string>
-    <string name="spacepro_submit_answer">送信</string>
     <string name="spacepro_pending_requests_title">保留中のリクエスト</string>
     <string name="spacepro_no_pending_requests">現在対応が必要なリクエストはありません。</string>
     <string name="spacepro_request_kind_permission">権限確認</string>
@@ -68,8 +58,6 @@
     <string name="spacepro_request_kind_screen">ターミナル確認</string>
     <string name="spacepro_request_kind_other">リクエスト</string>
     <string name="spacepro_plan_mark_read">プラン全文を確認済みにする</string>
-    <string name="spacepro_plan_read_ready">確認済み</string>
-    <string name="spacepro_quick_chip_allow_once">今回のみ許可</string>
     <string name="spacepro_quick_chip_summarize_diff">先に差分を要約</string>
     <string name="spacepro_quick_chip_run_tests">テスト後に続行</string>
 
@@ -89,8 +77,6 @@
     <string name="spacepro_held">送信待機中</string>
     <string name="spacepro_remote_screen_empty">オンラインのコンピューターを選択すると空間リモート画面が開きます。</string>
 
-    <string name="spacepro_voice_orb_title">空間ボイスオーブ</string>
-    <string name="spacepro_voice_orb_subtitle">音声またはクイック操作でアシスタントに指示を送ります。</string>
     <string name="spacepro_voice_orb_listen">音声入力を開始</string>
     <string name="spacepro_voice_orb_stop">音声入力を停止</string>
     <string name="spacepro_voice_prompt_status">要対応の項目を確認してください</string>
@@ -103,7 +89,6 @@
 
     <string name="spacepro_settings_connection">接続</string>
     <string name="spacepro_settings_language">言語</string>
-    <string name="spacepro_settings_spatial_hooks">PICO OS 6連携</string>
     <string name="spacepro_settings_about">このアプリについて</string>
     <string name="spacepro_settings_lang_system">システムと同じ</string>
     <string name="spacepro_settings_pair_link_label">ペアリングリンクまたは HTTPS アドレス（ADB 接続は http://127.0.0.1 も可）</string>
@@ -111,14 +96,12 @@
     <string name="spacepro_settings_pair_token_label">デバイストークン（完全なリンクの場合は不要）</string>
     <string name="spacepro_settings_pair_connect">Persona サーバーに接続</string>
     <string name="spacepro_settings_disconnect">Persona サーバーを切断</string>
-    <string name="spacepro_settings_connected_to">%1$sに接続済み</string>
     <string name="spacepro_settings_not_connected">Persona サーバーのマシンに未接続</string>
     <string name="spacepro_settings_pair_invalid">有効なpersona://pairリンク、またはHTTPSの Persona サーバーURLとトークンを入力してください。</string>
     <string name="spacepro_settings_pair_failed">Persona サーバーに接続できませんでした：%1$s</string>
     <string name="spacepro_settings_replace_hub_title">受信したペアリングリンクで現在の Persona サーバー接続を置き換えますか？</string>
     <string name="spacepro_settings_replace_hub_confirm">Persona サーバーを置き換える</string>
     <string name="spacepro_settings_replace_hub_cancel">現在の接続を維持</string>
-    <string name="spacepro_settings_hooks_desc">PICO OS 6 のインテント、システムQRスキャナー、空間ウィンドウから Persona の画面を開く入口です。デモを開くと Persona サーバーとの接続が切れ、未送信のメッセージと写真は消去されます。後で接続し直せます。</string>
     <string name="spacepro_settings_hooks_launch_qr">PICOシステムQRを開く</string>
     <string name="spacepro_settings_hooks_voice_orb">空間ボイスオーブを開く</string>
     <string name="spacepro_settings_hooks_contract_title">エントリー機能（インテント操作と App Functions）</string>
@@ -139,9 +122,7 @@
     <string name="spacepro_nav_full_settings">Persona サーバー詳細設定</string>
 
     <string name="spacepro_connecting_mac_hub_title">Mac の Persona サーバーに接続中…</string>
-    <string name="spacepro_connecting_mac_hub_subtitle">安全なペアリングを完了し、アシスタントとライブエージェントを同期しています。</string>
     <string name="spacepro_local_hub_detected_title">パソコンが見つかりました</string>
-    <string name="spacepro_local_hub_detected_subtitle">ローカル接続で Mac の Persona サーバーを検出しました。ワンピンチでアシスタントとリアルタイムセッションを同期します。</string>
     <string name="spacepro_connect_mac_hub">接続</string>
     <string name="spacepro_checking_local_hub">Mac の Persona サーバーを検索中…</string>
     <string name="spacepro_retry_discovery">再検索</string>
@@ -150,14 +131,8 @@
     <string name="spacepro_hub_live_connected">接続済み</string>
 
     <string name="spacepro_interrupt">中断</string>
-    <string name="spacepro_answer_now">回答</string>
-    <string name="spacepro_approve_now">承認</string>
-    <string name="spacepro_worktree_default">メイン作業ツリー</string>
-    <string name="spacepro_repo_other">ワークスペース</string>
     <string name="spacepro_computer_online">オンライン</string>
     <string name="spacepro_computer_offline">オフライン</string>
-    <string name="spacepro_waiting_badge">%1$d件待機</string>
-    <string name="spacepro_running_badge">%1$d件実行中</string>
 
     <string name="spacepro_web_back">戻る</string>
     <string name="spacepro_web_reload">再読み込み</string>
@@ -167,7 +142,6 @@
     <string name="spacepro_web_token_today">今日</string>
     <string name="spacepro_web_token_7d">7日間</string>
     <string name="spacepro_web_token_30d">30日</string>
-    <string name="spacepro_web_open_full_hub">フルWeb画面を開く</string>
 
     <string name="spacepro_voice_orb_listening_title">聞き取り中…</string>
     <string name="spacepro_voice_orb_processing_title">認識中…</string>
@@ -178,10 +152,8 @@
     <string name="spacepro_voice_orb_speak_hint">自然に話しかけ、準備ができたら「送信」をピンチしてください。</string>
     <string name="spacepro_voice_orb_send">送信</string>
     <string name="spacepro_voice_orb_interrupt">中断</string>
-    <string name="spacepro_voice_orb_clear">クリア</string>
     <string name="spacepro_voice_orb_aec_active">エコーキャンセル有効</string>
     <string name="spacepro_voice_orb_mic_live">マイク入力中・%1$d%%</string>
-    <string name="spacepro_voice_button_desc">空間ボイスオーブを開く</string>
     <string name="spacepro_settings_hub_full">Persona サーバー設定</string>
     <string name="spacepro_new_agent_session">新規セッション</string>
     <string name="spacepro_quick_start_prompt">ワンピンチで Mac 上にライブエージェントを起動</string>
@@ -241,7 +213,6 @@
     <string name="spacepro_remote_screen_waiting_machine">このコンピューターが Persona サーバーに接続されるのを待っています…</string>
     <string name="spacepro_terminal_size_hint">%1$d × %2$d · 出力をタップすると外付けキーボードで入力できます</string>
     <string name="spacepro_terminal_keyboard_hint">キーボードで入力</string>
-    <string name="spacepro_voice_orb_partial_hint">聞いています…お話しください</string>
     <string name="spacepro_voice_orb_unavailable">このヘッドセットでは音声認識を利用できません。クイック操作をご利用ください。</string>
     <string name="spacepro_voice_orb_permission_denied">Persona と話すにはマイクへのアクセスが必要です。</string>
     <string name="spacepro_voice_orb_error">聞き取れませんでした。もう一度お試しください。</string>
@@ -672,7 +643,6 @@
     <!-- Wave 17: Native Spatial Swarm Board Live Monitor -->
     <string name="spacepro_swarm_board_title">スウォームボード</string>
     <string name="spacepro_swarm_open">ボードを開く</string>
-    <string name="spacepro_swarm_hide">閉じる</string>
     <string name="spacepro_swarm_refresh">更新</string>
     <string name="spacepro_swarm_refreshing">更新中…</string>
     <string name="spacepro_swarm_state_active">稼働中</string>
@@ -699,4 +669,128 @@
     <string name="spacepro_swarm_open_worker">開く</string>
     <string name="spacepro_swarm_show_more">もっと見る</string>
     <string name="spacepro_swarm_show_less">折りたたむ</string>
+    <!-- Wave 18: Overview Glance v2, Spatial Desk Presets & Remote Screen Ergonomics -->
+    <string name="spacepro_telemetry_disk_short">ディスク %1$s</string>
+    <string name="spacepro_telemetry_temp_c">%1$d°C</string>
+    <string name="spacepro_telemetry_tokens_short">本日 %1$s トークン</string>
+    <string name="spacepro_telemetry_problem_critical">重大 %1$d 件</string>
+    <string name="spacepro_telemetry_problem_warning">警告 %1$d 件</string>
+    <string name="spacepro_telemetry_load">負荷 %1$s</string>
+    <string name="spacepro_telemetry_battery">バッテリー %1$d%%</string>
+    <string name="spacepro_telemetry_battery_charging">バッテリー %1$d%%（充電中）</string>
+    <string name="spacepro_telemetry_net_io">通信 ↓%1$s ↑%2$s</string>
+    <string name="spacepro_telemetry_show_trend">CPU 推移</string>
+    <string name="spacepro_telemetry_hide_trend">推移を隠す</string>
+    <string name="spacepro_telemetry_cpu_trend">CPU 履歴</string>
+    <string name="spacepro_telemetry_loading">メトリクス履歴を読み込み中…</string>
+    <string name="spacepro_telemetry_history_unsupported">この Persona サーバーでは履歴メトリクスを利用できません</string>
+    <string name="spacepro_telemetry_problem_disk">%1$s の空き容量不足（残り %2$s）</string>
+    <string name="spacepro_telemetry_problem_processes">プロセス数が多すぎます（%1$d / %2$d）</string>
+    <string name="spacepro_telemetry_problem_open_files">開いているファイル数が多すぎます（%1$d / %2$d）</string>
+    <string name="spacepro_desk_presets_title">空間デスクレイアウト</string>
+    <string name="spacepro_desk_presets_subtitle">マルチウィンドウプリセットの切替や現在の配置を保存</string>
+    <string name="spacepro_desk_presets_expand">開く</string>
+    <string name="spacepro_desk_presets_collapse">閉じる</string>
+    <string name="spacepro_desk_preset_active">適用中</string>
+    <string name="spacepro_desk_preset_focus">フォーカス</string>
+    <string name="spacepro_desk_preset_focus_desc">サイドバーを閉じてメインチャットに集中</string>
+    <string name="spacepro_desk_preset_dual_review">デュアルレビュー</string>
+    <string name="spacepro_desk_preset_dual_review_desc">エージェント一覧・概要・最優先エージェント窓</string>
+    <string name="spacepro_desk_preset_multi_agent">マルチエージェント司令室</string>
+    <string name="spacepro_desk_preset_multi_agent_desc">概要・独立エージェント最大 2 件・リモート画面</string>
+    <string name="spacepro_desk_preset_save_current">現在の配置を保存</string>
+    <string name="spacepro_desk_preset_saved_feedback">配置を保存しました</string>
+    <string name="spacepro_desk_preset_restore_saved">保存済みを復元</string>
+    <string name="spacepro_desk_preset_clear_saved">保存済みをクリア</string>
+    <string name="spacepro_remote_ergo_safe_view_only">閲覧のみ（安全）</string>
+    <string name="spacepro_remote_ergo_live_control">ライブ操作中</string>
+    <string name="spacepro_remote_ergo_input_unconfirmed">操作オン（未確認）</string>
+    <string name="spacepro_remote_ergo_input_paused">入力一時停止</string>
+    <string name="spacepro_remote_ergo_shortcuts_toggle">%1$s ショートカット</string>
+    <string name="spacepro_remote_ergo_shortcuts_hint">Bluetooth キーボードはそのまま透過されます。リモート画面で %1$s+C/V/Z/F や %1$s+Tab を使用できます。</string>
+    <string name="spacepro_remote_screen_offline_machine">このコンピューターは現在オフラインです。オンラインに戻るとリモート画面に再接続できます。</string>
+    <string name="spacepro_telemetry_trend_summary">CPU推移（%1$s）：最新 %2$d%%、範囲 %3$d%%〜%4$d%%</string>
+    <string name="spacepro_telemetry_trend_summary_with_gaps">CPU推移（%1$s）：最新 %2$d%%、範囲 %3$d%%〜%4$d%%、監視欠損 %5$d 件</string>
+    <!-- Wave 19: Native Persona Server Updates, Paired Devices & Notification Quiet Hours -->
+    <string name="spacepro_server_settings_tap_to_manage">開いて管理</string>
+    <string name="spacepro_server_updates_title">Persona サーバー更新</string>
+    <string name="spacepro_server_updates_summary_unavailable">利用不可</string>
+    <string name="spacepro_server_updates_loading">Persona サーバーのバージョンを確認中…</string>
+    <string name="spacepro_server_updates_unsupported">この Persona サーバーではアプリ内更新を利用できません。</string>
+    <string name="spacepro_server_updates_current_version">現在のバージョン %1$s（%2$s）</string>
+    <string name="spacepro_server_updates_candidate_version">利用可能な更新：%1$s</string>
+    <string name="spacepro_server_updates_available_badge">更新 %1$s</string>
+    <string name="spacepro_server_updates_up_to_date">最新</string>
+    <string name="spacepro_server_updates_working">Persona サーバーを更新中…</string>
+    <string name="spacepro_server_updates_checking">更新を確認中…</string>
+    <string name="spacepro_server_updates_warning_bad">このバージョンは以前にロールバックされたため、自動インストールされません。</string>
+    <string name="spacepro_server_updates_warning_held">自動更新は保留中です：%1$s</string>
+    <string name="spacepro_server_updates_auto_paused_compat">このバージョンには新しいアプリが必要なため、自動更新は一時停止されています。</string>
+    <string name="spacepro_server_updates_summary_error">更新エラー</string>
+    <string name="spacepro_server_updates_check_failed">Persona サーバーの更新を確認できません。しばらくしてから再試行してください。</string>
+    <string name="spacepro_server_updates_hard_blocked">安全上の理由によりこの更新はブロックされており、ここからはインストールできません。</string>
+    <string name="spacepro_server_updates_cannot_update">この Persona サーバーの更新は外部環境で管理されています。</string>
+    <string name="spacepro_server_updates_auto_label">自動更新</string>
+    <string name="spacepro_server_updates_auto_desc">待機中に互換性のある Persona サーバー更新を自動インストール</string>
+    <string name="spacepro_server_updates_check">今すぐ確認</string>
+    <string name="spacepro_server_updates_refresh">ステータスを更新</string>
+    <string name="spacepro_server_updates_install">更新をインストール</string>
+    <string name="spacepro_server_updates_last_record">前回の更新：%1$s → %2$s（%3$s）</string>
+    <string name="spacepro_server_updates_result_updated">更新済み</string>
+    <string name="spacepro_server_updates_result_rolled_back">ロールバック済み</string>
+    <string name="spacepro_server_updates_result_held">保留</string>
+    <string name="spacepro_server_updates_result_cancelled">キャンセル済み</string>
+    <string name="spacepro_server_updates_result_failed">失敗</string>
+    <string name="spacepro_server_updates_result_unknown">不明</string>
+    <string name="spacepro_server_updates_rolled_back">Persona サーバーの稼働を維持するため、前回の更新は自動的にロールバックされました。</string>
+    <string name="spacepro_server_updates_compat_title">古いアプリが切断される可能性があります</string>
+    <string name="spacepro_server_updates_compat_body">この更新をインストールすると、古い Persona アプリは更新するまで接続できなくなる場合があります。</string>
+    <string name="spacepro_server_updates_compat_affected">アップグレード後、ペアリング済みアプリ %1$d 台が非互換となりアップデートが必要です。</string>
+    <string name="spacepro_server_updates_compat_affected_both">アップグレード後、ペアリング済みアプリ %1$d 台が非互換になります（%2$d 台は以前から非互換）。</string>
+    <string name="spacepro_server_updates_compat_prev_only">ペアリング済みアプリ %1$d 台は以前から非互換で、更新するまで接続できません。</string>
+    <string name="spacepro_server_updates_compat_online_now">そのうち %1$d 台が現在オンラインです。</string>
+    <string name="spacepro_server_updates_compat_confirm">このままインストール</string>
+    <string name="spacepro_paired_devices_title">ペアリング済みデバイス</string>
+    <string name="spacepro_paired_devices_count">%1$d 台有効</string>
+    <string name="spacepro_paired_devices_loading">ペアリング済みデバイスを読み込み中…</string>
+    <string name="spacepro_paired_devices_unsupported">この Persona サーバーではペアリング済みデバイス管理を利用できません。</string>
+    <string name="spacepro_paired_devices_no_database">Persona サーバーのデータベースが一時的に利用できません。しばらくしてから再試行してください。</string>
+    <string name="spacepro_paired_devices_empty">有効なペアリング済みデバイスはありません。</string>
+    <string name="spacepro_paired_devices_revoked_count">失効済み %1$d 台</string>
+    <string name="spacepro_paired_devices_refresh">一覧を更新</string>
+    <string name="spacepro_paired_device_online">オンライン</string>
+    <string name="spacepro_paired_device_current">このヘッドセット</string>
+    <string name="spacepro_paired_device_revoke">失効</string>
+    <string name="spacepro_paired_device_revoking">失効中…</string>
+    <string name="spacepro_paired_device_revoke_confirm_prompt">このデバイスのアクセス権を失効しますか？</string>
+    <string name="spacepro_paired_device_revoke_confirm">失効を確定</string>
+    <string name="spacepro_notif_title">通知とおやすみ時間</string>
+    <string name="spacepro_notif_summary_active">有効</string>
+    <string name="spacepro_notif_loading">通知設定を読み込み中…</string>
+    <string name="spacepro_notif_low_distraction_title">低割り込みモード</string>
+    <string name="spacepro_notif_low_distraction_desc">すべてのデバイスで緊急度の低い通知を抑えます</string>
+    <string name="spacepro_notif_low_distraction_on">低割り込み</string>
+    <string name="spacepro_notif_device_prefs_unavailable">デバイスごとの通知設定には登録済みのヘッドセット接続が必要です。</string>
+    <string name="spacepro_notif_needs_you_label">要確認の通知</string>
+    <string name="spacepro_notif_needs_you_desc">アシスタントやエージェントが確認待ちのときに通知</string>
+    <string name="spacepro_notif_done_label">完了通知</string>
+    <string name="spacepro_notif_done_off">オフ</string>
+    <string name="spacepro_notif_done_long">長時間のみ</string>
+    <string name="spacepro_notif_done_always">常に通知</string>
+    <string name="spacepro_notif_quiet_hours_title">おやすみ時間</string>
+    <string name="spacepro_notif_quiet_hours_desc">指定時間帯は完了通知を抑え、要確認通知を消音します</string>
+    <string name="spacepro_notif_quiet_start">開始（HH:MM）</string>
+    <string name="spacepro_notif_quiet_end">終了（HH:MM）</string>
+    <string name="spacepro_notif_quiet_save">スケジュールを保存</string>
+    <string name="spacepro_notif_quiet_error_format">24時間形式（HH:MM）で有効な時刻を入力してください。</string>
+    <string name="spacepro_server_updates_demo_notes">空間ターミナルのストリーミングを高速化し、待機時の消費電力を低減します。</string>
+    <string name="spacepro_server_settings_err_uncertain">接続が切れる前に変更が適用された可能性があります。更新して最新状態を確認してください。</string>
+    <string name="spacepro_notif_quiet_error_empty">おやすみ時間が有効な間は、開始時刻と終了時刻を異なる値にしてください。</string>
+    <string name="spacepro_notif_quiet_unsupported">この Persona サーバーのバージョンはおやすみ時間に対応していません。</string>
+    <string name="spacepro_notif_quiet_other_tz">現在は %1$s のタイムゾーンで設定されています。保存するとこのヘッドセットのタイムゾーン（%2$s）が適用されます。</string>
+    <string name="spacepro_server_updates_candidate_changed">別のサーバー更新バージョンが利用可能になりました。最新の内容を確認してからもう一度インストールしてください。</string>
+    <string name="spacepro_server_updates_source_changed">この Persona サーバーの更新ソースが変更されました。現在のソースを確認してから自動更新設定を変更してください。</string>
+    <string name="spacepro_server_updates_dev_auto_label">開発版アップデートを自動適用</string>
+    <string name="spacepro_server_updates_dev_auto_desc">この Persona サーバーで新しい開発ビルドを自動的に適用します。</string>
+    <string name="spacepro_server_updates_err_sync_stale">読み込み中に更新状態が変化しました。更新して最新状態を確認してください。</string>
 </resources>

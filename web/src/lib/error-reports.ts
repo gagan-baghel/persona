@@ -3,7 +3,8 @@
 // or more (one anr warning per page load, lib/freeze-watch.ts). Sent only while the hub's hello `features` has
 // `error_reports`; kept in localStorage until a 2xx (at most 50, at most 7 days); dropped as soon as a hello says the
 // feature is off. Nothing the user wrote goes in: an error's name, message and stack (with URLs cut to their path), a
-// freeze's script paths, and breadcrumbs of code-chosen text (a route's name, a failed request's method, path pattern and status).
+// freeze's script paths, and breadcrumbs of code-chosen text (a route's name, a failed request's method, path pattern and status,
+// an operation's name and outcome), with the running operation's name and trace id start as tags (lib/rum/rum.ts).
 // Reporting never throws and never reports itself.
 
 import type { ErrorBreadcrumb, ErrorException, ErrorFrame, ErrorLevel, ErrorReport } from "./extension-wire";
@@ -179,7 +180,12 @@ export interface ReporterDeps {
   platform: { os?: string; os_version?: string };
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (t: unknown) => void;
+  /** The page's operation when it happened (lib/rum/rum.ts): its name and the start of its trace id, as tags. */
+  context?: () => Record<string, string> | null;
 }
+
+// The tags an operation may add, each in the only shape it has (lib/rum/names.ts, lib/rum/trace.ts).
+const CONTEXT_TAGS: Record<string, RegExp> = { op: /^[a-z][a-z_]*(?:\.[a-z_]+)?$/, trace: /^[0-9a-f]{16}$/ };
 
 type Gate = "unknown" | "on" | "off";
 
@@ -265,7 +271,9 @@ export class ErrorReporter {
         exceptions: [exception],
       };
       if (this.crumbs.length) report.breadcrumbs = this.crumbs.slice();
-      if (hit.mechanism === "long-animation-frame" || hit.mechanism === "longtask") report.tags = { mechanism: hit.mechanism };
+      const tags = this.contextTags();
+      if (hit.mechanism === "long-animation-frame" || hit.mechanism === "longtask") tags.mechanism = hit.mechanism;
+      if (Object.keys(tags).length) report.tags = tags;
       const key = `anr|${text}|${topFrame(report)}`;
       const now = this.deps.now();
       for (const [k, at] of this.recent) if (now - at > DEDUPE_MS) this.recent.delete(k);
@@ -400,8 +408,26 @@ export class ErrorReporter {
       exceptions,
     };
     if (this.crumbs.length) report.breadcrumbs = this.crumbs.slice();
-    if (mechanism) report.tags = { mechanism };
+    const tags = this.contextTags();
+    if (mechanism) tags.mechanism = mechanism;
+    if (Object.keys(tags).length) report.tags = tags;
     return report;
+  }
+
+  /** The operation's tags, only those in CONTEXT_TAGS' shapes. */
+  private contextTags(): Record<string, string> {
+    const tags: Record<string, string> = {};
+    let ctx: Record<string, string> | null | undefined;
+    try {
+      ctx = this.deps.context?.();
+    } catch {
+      ctx = null;
+    }
+    for (const [key, shape] of Object.entries(CONTEXT_TAGS)) {
+      const value = ctx?.[key];
+      if (typeof value === "string" && shape.test(value)) tags[key] = value;
+    }
+    return tags;
   }
 
   private trim() {
@@ -492,6 +518,18 @@ const pageSink: ErrorSink = {
 };
 export { navigationCrumb, reportBoundary, reportError, requestCrumb } from "./error-hook";
 
+/** Breadcrumb: one of the page's operations ended (lib/rum/rum.ts), by its name and how. */
+export function opCrumb(name: string, status: string) {
+  reporter?.breadcrumb("ui.op", `${name} ${status}`, status === "failed" ? "warning" : "info");
+}
+
+let operationContext: (() => Record<string, string> | null) | null = null;
+
+/** What the page is doing, for the tags of the next report (lib/rum/rum.ts); null: nothing more. */
+export function setErrorContext(fn: (() => Record<string, string> | null) | null) {
+  operationContext = fn;
+}
+
 /** A frozen page, through the page's reporter. `false` when reporting is off or nothing was queued. */
 export function reportFreeze(hit: { durationMs: number; mechanism: string; frames: ErrorFrame[]; startedAt?: number }): boolean {
   return reporter?.captureFreeze(hit) ?? false;
@@ -526,6 +564,7 @@ export function startErrorReports(opts: {
     platform: osOf(nav.userAgent ?? "", nav.userAgentData?.platform),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    context: () => operationContext?.() ?? null,
   });
   // The sink takes over from the temporary listeners before the permanent ones are attached.
   setErrorSink(pageSink);

@@ -16,9 +16,24 @@ import { estimateTurnToolViews } from "../../../lib/turn-tool-view-estimate";
 import { legacyEngineSwitch } from "../../../lib/engine-switch";
 import { segmentHeight } from "./estimate";
 
+// Estimates by segment object. Every new `rows` array gives the virtualizer a new item key function, and it then asks
+// for every unmeasured row's estimate again: a hub push that only re-renders the chat (a working agent's new last
+// line, every couple of seconds) rebuilt the work groups of every exchange of a long chat (#35601). A segment object
+// does not change after it is built (ChatView keeps the unchanged ones across updates), so its estimate does not either.
+const estimates = [new WeakMap<Segment, number>(), new WeakMap<Segment, number>()];
+
 /** A cheap height estimate for a segment row the virtualizer has not measured yet. It mirrors the main blocks of
  *  SegmentView (bubble, work, reply, dividers) without running any of the heavy child renderers. */
 function estimateSegmentHeight(seg: Segment, collaborationRoles?: boolean): number {
+  const known = estimates[collaborationRoles ? 1 : 0]!;
+  const cached = known.get(seg);
+  if (cached !== undefined) return cached;
+  const height = estimateNewSegment(seg, collaborationRoles);
+  known.set(seg, height);
+  return height;
+}
+
+function estimateNewSegment(seg: Segment, collaborationRoles?: boolean): number {
   const own = exchangeSteps(seg);
   const nodes = workBlocks(own, {
     live: false,

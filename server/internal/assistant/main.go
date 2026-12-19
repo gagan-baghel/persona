@@ -517,9 +517,10 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			}
 			return nil
 		},
-		Lang:     func() i18n.Lang { return svc.lang(context.Background()) },
-		Timezone: svc.userTZ,
-		Pages:    pages, LegacyUIPlaces: legacyUIPlacementFeed}, bh, svc)
+		Lang:       func() i18n.Lang { return svc.lang(context.Background()) },
+		Timezone:   svc.userTZ,
+		OnSendFact: svc.approvalDurable().NotifySentRow,
+		Pages:      pages, LegacyUIPlaces: legacyUIPlacementFeed}, bh, svc)
 	bh.opts.Extensions = ext.SocketRelay(extmgr.Options{DialRelay: dialRelay, AssistantSocket: svc.ServeSocket, Logf: logf})
 	if ext != nil {
 		svc.SetExtensions(ext)

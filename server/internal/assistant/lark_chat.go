@@ -676,6 +676,6 @@ func (h larkHost) AlertLarkUndelivered(ctx context.Context, chatID, threadID, me
 			return err
 		},
 		func(title, body string) {
-			s.push(ctx, Notification{Kind: NotifyPush, Subtitle: "Persona", SessionID: main, Title: title, Body: body})
+			s.push(withCard(ctx, cardLarkUndelivered), Notification{Kind: NotifyPush, Subtitle: "Persona", SessionID: main, Title: title, Body: body})
 		})
 }

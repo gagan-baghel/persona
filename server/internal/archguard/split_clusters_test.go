@@ -1254,6 +1254,46 @@ var movedClusters = []struct {
 		"runtimeListFields", "runtimeRowSummary", "runtimeSummary",
 		"ownCounts", "ownPage", "supervisorHeldCard", "paneSourceKey",
 	}},
+	// Lane H9 (#34788): the pure push-grading configuration model (three-state Option, strict
+	// JSON decode/strong-typed encode, validation and base+extension merge), the pure grading
+	// evaluator/decision projection (EvaluateGradingEffective/EvaluateGradingDecision/
+	// LegacyGradingReason/WireGradingEffective/...), and the structured todo/concern reservation
+	// book (TodoPushBook/ReserveCard/Settle/ResolveTodo/ResolveCard plus the key/card parsers)
+	// converged from push_grading_config.go, push_grading_effective.go and push_todo_dedup.go into
+	// the existing hub/pushburst library beside its burst limiter and keyless cooldown book. The
+	// root keeps the *Pusher wiring, the persisted layer/store/HTTP boundaries, the frozen
+	// /api/v1/push/ln-mode route and thin lowercase aliases/forwarders (pushGradingConfig =
+	// pushburst.GradingConfig and friends, the pushPolicy -> pushburst.Policy conversion and the
+	// Pusher clock injection), so those old lowercase names intentionally remain root seam names
+	// and are not listed here. With names left nil the automatic exported-name cross-check locks
+	// every pushburst export (GradingConfig/GradingEffective/Option/TodoPushBook/...) from being
+	// redeclared as an exported root symbol.
+	{"hub", "hub/pushburst", nil, nil},
+	// Hub Stage 2 U1 (#34788): the self-update service discovery, systemd/launchd and process topology, update
+	// admission/Edge fences, development-backup browse shapes, database generation inspection, standalone upgrade
+	// check, status projection and candidate preflight converged from the eight flat selfupdate_*.go files into the
+	// existing hub/updateprogram application package beside its candidate staging and macOS signing. The root keeps
+	// the *updater/*Hub state, locks, orchestration and HTTP/CLI wiring and thin lowercase adapters/aliases; those
+	// unexported seam names are not exports and so are not listed. With names left nil the automatic exported-name
+	// cross-check locks every updateprogram export from being redeclared as an exported root symbol. The one
+	// coexistence is the public hub.AdmitDirectSwitch CLI entry hubcli calls; it delegates to the package and is
+	// recorded in autoScanNameSkip.
+	{"hub", "hub/updateprogram", nil, nil},
+	// Stage 2 SESS-1 (#34788): the session-list pure convergence core moved from the seven
+	// sessions_*.go root stems into the existing hub/sessioncache library beside its transcript
+	// tail cache: encoded row/delta projection (SentRow/Encode*/Delta/Unchanged/SameRows), the
+	// per-machine KeptBook row cache, catalog project/space aggregation and the origin book
+	// (Catalog/BuildCatalog/OriginBook), the space-order merge and query parser (SpaceRef/
+	// OrderSpaces/ParseSpaceOrderAsked), the history grant book and query/row filter, the archived
+	// row partition collector and ArchivedListItem, the index-pass planning core (PlanIndexPass),
+	// the held-needs/counts projection, the cross-fold reconciliation book, the extension scope
+	// resolver, the sessions_list feature vocabulary and the hint byte builders. The root keeps
+	// the *Hub HTTP handlers, locks, index and Machine state, node/RPC calls and thin lowercase
+	// aliases/forwarders (sentSession = sessioncache.SentRow, sessionCatalog = ...Catalog, ...),
+	// so those old lowercase seam names intentionally remain and are not listed. With names left
+	// nil the automatic exported-name cross-check locks every sessioncache export from being
+	// redeclared as an exported root symbol.
+	{"hub", "hub/sessioncache", nil, nil},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"
@@ -1427,6 +1467,7 @@ var autoScanNameSkip = map[string]map[string]bool{
 	"node/runtimerelay": {"Relay": true},                     // subpkg Relay is the relay connection type; root attach.go Relay is the byte-copy pipe helper
 	"node/localext":     {"Probe": true, "MemoryFile": true}, // localext.Probe is the catalog probe func (absorbed mcpcatalog); root launcherprobe.go Probe is the launcher probe struct. localext.MemoryFile is the card engine's alias to its unexported shape; root memory.go keeps the manager-facing JSON wire record MemoryFile (frozen node record baseline) and converts at the seam.
 	"sessionexec":       {"Admission": true},                 // subpkg Admission is the route admission; root node_methods.go Admission is the root request descriptor
+	"hub/updateprogram": {"AdmitDirectSwitch": true},         // package AdmitDirectSwitch is the home-rooted rule; root AdmitDirectSwitch is the public hubcli entry delegating to it
 }
 
 func TestMovedClustersStayOut(t *testing.T) {

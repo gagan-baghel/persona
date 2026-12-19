@@ -6,71 +6,20 @@
 // the model configuration's providers (GET /model-config, whose `name` the hub sets to the display name), read once a
 // minute at most and shared by every place on the page.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { isTraeCli, normalizeTraeCliName } from "./agent-kind";
 import { api } from "./api";
-import { lookupDriver, normalizeDriverKey } from "./driver-store";
 import { MANAGER_HEADER } from "./manager-choice";
-import type { DriverDescriptorWire } from "./types";
+import { canonicalProviderTitle, providerTitle, shownProviderName, type Named } from "./provider-titles";
 
-/** Anything with a startup ID and maybe a display name: a `Launcher` (GET /machines/{mid}/launchers), a `ProviderView`
- *  (GET /launchers), a preset's add result. */
-export interface Named {
-  name: string;
-  display_name?: string;
-  driver?: DriverDescriptorWire;
-}
-
-const BUILTIN_TITLES: Record<string, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  "claude-desktop": "Claude Desktop",
-  "codex-app": "Codex App",
-  agy: "Antigravity CLI",
-  omp: "Oh My Pi",
-  cursor: "Cursor",
-  gemini: "Gemini CLI",
-};
-
-const shown = (l: Named) => l.display_name?.trim() ?? "";
-
-/** Whether the descriptor is this launcher's own family identity (canonical family, runtime id or a declared alias),
- *  after case/separator folding like the native `matchesIdentity`. A wrapper that merely runs a family (cc_glm wraps
- *  Claude, codex-work wraps Codex) carries that family's descriptor but is not itself the family's id, so it must keep
- *  its own startup ID instead of being titled with the family product name. */
-function descriptorMatchesName(desc: DriverDescriptorWire | undefined, name: string): boolean {
-  const want = normalizeDriverKey(name);
-  if (!want || !desc) return false;
-  const ids = [desc.family, desc.runtime_id, ...(desc.aliases ?? [])];
-  return ids.some((id) => normalizeDriverKey(id) === want);
-}
-
-function canonicalTitle(l: Named): string | undefined {
-  const builtin = Object.hasOwn(BUILTIN_TITLES, l.name) ? BUILTIN_TITLES[l.name] : undefined;
-  const desc = l.driver ?? lookupDriver(l.name);
-  const descName = descriptorMatchesName(desc, l.name) ? desc?.display_name?.trim() || undefined : undefined;
-  return l.driver ? (descName ?? builtin) : (builtin ?? descName);
-}
-
-/** The name to show first: the display name, else a live descriptor / built-in product name, else the startup ID. */
-export function providerTitle(l: Named): string {
-  const d = shown(l);
-  if (isTraeCli(l.name)) return normalizeTraeCliName(d || l.name);
-  const canonical = canonicalTitle(l);
-  if (d) {
-    const lower = d.toLowerCase();
-    if (lower !== l.name.toLowerCase() && (!canonical || lower !== canonical.toLowerCase())) return d;
-  }
-  return canonical ?? (d || l.name);
-}
+export { launcherTitle, namedLauncher, providerTitle, type Named } from "./provider-titles";
 
 /** The startup ID to show as secondary text (small monospace or a tooltip), or "" when the title already is the ID or a built-in title. */
 export function providerIdNote(l: Named): string {
   if (l.name === "traex") return "";
-  const d = shown(l);
+  const d = shownProviderName(l);
   if (!d) return "";
   const lower = d.toLowerCase();
   if (lower === l.name.toLowerCase()) return "";
-  const canonical = canonicalTitle(l);
+  const canonical = canonicalProviderTitle(l);
   if (canonical && lower === canonical.toLowerCase()) return "";
   return l.name;
 }
@@ -79,16 +28,6 @@ export function providerIdNote(l: Named): string {
 export function providerLabel(l: Named): string {
   const id = providerIdNote(l);
   return id ? `${providerTitle(l)} (${id})` : providerTitle(l);
-}
-
-/** The launcher with startup ID `name` in `list`, as a `Named`; one that is not in it stands for itself. */
-export function namedLauncher(name: string, list: readonly Named[] | null | undefined): Named {
-  return list?.find((l) => l.name === name) ?? { name };
-}
-
-/** The title of the launcher with startup ID `name`, looked up in `list` (the ID itself when it is not there). */
-export function launcherTitle(name: string, list: readonly Named[] | null | undefined): string {
-  return providerTitle(namedLauncher(name, list));
 }
 
 /** The launcher providers of GET /model-config as `Named`: `launcher.<id>` with the hub's name for it. The hub's own

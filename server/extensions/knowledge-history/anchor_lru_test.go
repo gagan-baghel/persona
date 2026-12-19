@@ -427,7 +427,10 @@ func TestHistoryAnchorsOversizedSingleChatActivePinAndRelease(t *testing.T) {
 	if _, err := c.anchorsForChat("small-chat"); err != nil {
 		t.Fatal(err)
 	}
-	// small-chat is already in LRU (resident hit), wait: also check accessing an evicted chat drops activeOversized.
+	if c.activeOversized != nil {
+		t.Fatal("LRU hit for another chat kept the old oversized slot pinned")
+	}
+	// Accessing an evicted chat clears it too.
 	c.releaseActiveChat()
 	if c.activeOversized != nil {
 		t.Fatal("expected activeOversized cleared")
