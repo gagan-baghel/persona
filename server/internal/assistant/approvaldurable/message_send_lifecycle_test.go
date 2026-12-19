@@ -1225,3 +1225,51 @@ func TestWithdrawnRecoveryAndNonLivePreserveReplacedOccurrence(t *testing.T) {
 	}
 	verifyPreserved(t, "WithdrawNonLiveMessageSend", h3, st3, c3, "ix_rep_nonlive", jb3)
 }
+
+func TestMessageSendLifecyclePrefersDBNowUnderSkewedGoClock(t *testing.T) {
+	ctx := context.Background()
+	dbNow := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	fastGoNow := dbNow.Add(10 * time.Minute)
+	slowGoNow := dbNow.Add(-10 * time.Minute)
+
+	// 1. Go clock +10m fast vs Postgres: DBNow shows C1 active (+5m), so coalesce returns C1 instead of conflict.
+	liveRow := &db.PreparedApprovalLifecycle{
+		InteractionID:    "ix_live_dbnow",
+		State:            db.PreparedApprovalPending,
+		Family:           approvalops.FamilyMessageSend,
+		TargetKey:        `["larkcli","oc_1","",false,""]`,
+		DraftPayloadHash: "hash-1",
+		ExpiresAt:        dbNow.Add(5 * time.Minute),
+		DBNow:            dbNow,
+	}
+	cid, err := evaluateMessageSendCoalesce(liveRow, liveRow, liveRow.TargetKey, liveRow.DraftPayloadHash, fastGoNow, nil)
+	if err != nil || cid != liveRow.InteractionID {
+		t.Fatalf("evaluateMessageSendCoalesce(+10m fast Go, DBNow active) = (%q, %v), want (%q, nil)", cid, err, liveRow.InteractionID)
+	}
+
+	// 2. Go clock -10m slow vs Postgres: DBNow shows pending row expired (-5m), so ClassifyEndedMessageSend reports expired.
+	expRow := &db.PreparedApprovalLifecycle{
+		InteractionID: "ix_exp_dbnow",
+		State:         db.PreparedApprovalPending,
+		ExpiresAt:     dbNow.Add(-5 * time.Minute),
+		DBNow:         dbNow,
+	}
+	h := newFakeHost(t)
+	h.SetStore(newLifecycleMemStore())
+	c := New(h)
+	out, err := c.ClassifyEndedMessageSend(ctx, expRow.InteractionID, expRow, nil, slowGoNow)
+	if err != nil || !strings.Contains(out, `"status":"expired"`) {
+		t.Fatalf("ClassifyEndedMessageSend(-10m slow Go, DBNow expired) = (%q, %v), want expired", out, err)
+	}
+
+	// 3. Fallback when DBNow is zero (in-memory mock store): uses caller's now.
+	mockRow := &db.PreparedApprovalLifecycle{
+		InteractionID: "ix_mock_zero_dbnow",
+		State:         db.PreparedApprovalPending,
+		ExpiresAt:     dbNow.Add(5 * time.Minute),
+	}
+	out2, err := c.ClassifyEndedMessageSend(ctx, mockRow.InteractionID, mockRow, nil, dbNow)
+	if err != nil || !strings.Contains(out2, `"status":"execution_in_progress"`) {
+		t.Fatalf("ClassifyEndedMessageSend(zero DBNow, active) = (%q, %v), want execution_in_progress", out2, err)
+	}
+}

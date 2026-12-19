@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -37,6 +38,14 @@ const (
 	metricsGather = 2 * time.Second
 	// metricsStopWrite: how long the samples that came before the manager stopped may take to be stored.
 	metricsStopWrite = 2 * time.Second
+
+	// clockSkewWindow is the rolling sample count for median per-node clock skew estimation.
+	clockSkewWindow = 5
+	// clockSkewWarnThreshold triggers a node.doctor warning when |skew| exceeds 5 seconds.
+	clockSkewWarnThreshold = 5 * time.Second
+	// resumeBacklogWindow / resumeBacklogSkewGrace reject stale buffered samples replayed right after resume.
+	resumeBacklogWindow    = 5 * time.Second
+	resumeBacklogSkewGrace = 5 * time.Second
 )
 
 type metricsStore interface {
@@ -54,10 +63,122 @@ type metricsBatchStore interface {
 	InsertMetrics(ctx context.Context, samples []db.MachineSample) (rejected []error, err error)
 }
 
+type metricEntry struct {
+	sample     proto.MetricSample
+	hasSample  bool
+	receivedAt time.Time
+	mgrEpoch   uint64
+	nodeEpoch  uint64
+	lastSeq    uint64
+	skewRing   [clockSkewWindow]time.Duration
+	skewCount  int
+	skewIdx    int
+	resuming   bool
+	resumedAt  time.Time
+	backstepT  int64
+	backstepAt time.Time
+}
+
+func (e *metricEntry) medianSkew() (time.Duration, bool) {
+	if e == nil || e.skewCount == 0 {
+		return 0, false
+	}
+	var vals [clockSkewWindow]time.Duration
+	n := e.skewCount
+	copy(vals[:n], e.skewRing[:n])
+	slices.Sort(vals[:n])
+	if n%2 == 0 {
+		return (vals[n/2-1] + vals[n/2]) / 2, true
+	}
+	return vals[n/2], true
+}
+
 type metricsBook struct {
-	mu      sync.Mutex
-	latest  map[string]proto.MetricSample
-	systems map[string]proto.System
+	mu          sync.Mutex
+	nowFn       func() time.Time
+	entries     map[string]*metricEntry
+	activeEpoch map[string]uint64
+	systems     map[string]proto.System
+}
+
+func (b *metricsBook) clockNow() time.Time {
+	if b.nowFn != nil {
+		return b.nowFn()
+	}
+	return time.Now()
+}
+
+func (b *metricsBook) onConnect(machine string, mgrEpoch uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.activeEpoch == nil {
+		b.activeEpoch = map[string]uint64{}
+	}
+	advanced := mgrEpoch > b.activeEpoch[machine]
+	if advanced {
+		b.activeEpoch[machine] = mgrEpoch
+	}
+	if e := b.entries[machine]; e != nil {
+		e.resuming, e.resumedAt = false, time.Time{}
+		e.backstepT, e.backstepAt = 0, time.Time{}
+		if advanced {
+			e.skewCount, e.skewIdx = 0, 0
+		}
+	}
+}
+
+func (b *metricsBook) onLost(machine string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = map[string]*metricEntry{}
+	}
+	e := b.entries[machine]
+	if e == nil {
+		e = &metricEntry{}
+		b.entries[machine] = e
+	}
+	e.resuming = true
+	e.resumedAt = time.Time{}
+}
+
+func (b *metricsBook) onResumed(machine string, resumedAt time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if resumedAt.IsZero() {
+		resumedAt = b.clockNow()
+	}
+	if b.entries == nil {
+		b.entries = map[string]*metricEntry{}
+	}
+	e := b.entries[machine]
+	if e == nil {
+		e = &metricEntry{}
+		b.entries[machine] = e
+	}
+	e.resuming = false
+	e.resumedAt = resumedAt
+}
+
+func (b *metricsBook) clockSkew(machine string) (time.Duration, int, bool) {
+	return b.clockSkewAt(machine, b.clockNow())
+}
+
+func (b *metricsBook) clockSkewAt(machine string, at time.Time) (time.Duration, int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.entries[machine]
+	if e == nil || !e.hasSample || e.skewCount == 0 {
+		return 0, 0, false
+	}
+	if active := b.activeEpoch[machine]; active > 0 && e.mgrEpoch < active {
+		return 0, 0, false
+	}
+	if at.Sub(e.receivedAt) > metricsFresh {
+		return 0, 0, false
+	}
+	skew, ok := e.medianSkew()
+	return skew, e.skewCount, ok
 }
 
 func (b *metricsBook) system(machine string) *proto.System {
@@ -78,15 +199,105 @@ func (b *metricsBook) setSystem(machine string, s proto.System) {
 	b.systems[machine] = s
 }
 
-// now is a machine's latest sample if it is recent.
+// now is a machine's latest sample if it belongs to the active connection epoch and arrived recently
+// according to the manager's local monotonic clock.
 func (b *metricsBook) now(machine string, at time.Time) *proto.MetricSample {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	s, ok := b.latest[machine]
-	if !ok || at.Sub(time.Unix(s.T, 0)) > metricsFresh {
+	e, ok := b.entries[machine]
+	if !ok || !e.hasSample {
 		return nil
 	}
+	if active := b.activeEpoch[machine]; active > 0 && e.mgrEpoch < active {
+		return nil
+	}
+	if at.Sub(e.receivedAt) > metricsFresh {
+		return nil
+	}
+	s := e.sample
 	return &s
+}
+
+func (b *metricsBook) record(machine string, mgrEpoch, nodeEpoch, seq uint64, sample proto.MetricSample) (proto.MetricSample, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	receivedAt := b.clockNow()
+	if active := b.activeEpoch[machine]; mgrEpoch > 0 && mgrEpoch < active {
+		return proto.MetricSample{}, false
+	}
+	if b.entries == nil {
+		b.entries = map[string]*metricEntry{}
+	}
+	e := b.entries[machine]
+	if e == nil {
+		e = &metricEntry{}
+		b.entries[machine] = e
+	}
+	sameMgrConn := e.hasSample && e.mgrEpoch == mgrEpoch
+	inResumeBacklog := false
+	if sameMgrConn {
+		if e.resuming {
+			inResumeBacklog = true
+		} else if !e.resumedAt.IsZero() {
+			if receivedAt.Sub(e.resumedAt) <= resumeBacklogWindow {
+				inResumeBacklog = true
+			} else {
+				e.resumedAt = time.Time{}
+			}
+		}
+		if nodeEpoch > 0 && e.nodeEpoch > 0 && nodeEpoch < e.nodeEpoch {
+			return proto.MetricSample{}, false
+		}
+		if seq > 0 && nodeEpoch == e.nodeEpoch && seq <= e.lastSeq {
+			return proto.MetricSample{}, false
+		}
+		if seq == 0 && sample.T < e.sample.T {
+			if inResumeBacklog {
+				return proto.MetricSample{}, false
+			}
+			confirmed := receivedAt.Sub(e.receivedAt) > metricsFresh ||
+				(e.backstepT > 0 && sample.T > e.backstepT && receivedAt.Sub(e.backstepAt) >= proto.MetricEvery/2)
+			if !confirmed {
+				if e.backstepT == 0 || sample.T <= e.backstepT {
+					e.backstepT, e.backstepAt = sample.T, receivedAt
+				}
+				return proto.MetricSample{}, false
+			}
+			e.skewCount, e.skewIdx = 0, 0
+			e.backstepT, e.backstepAt = 0, time.Time{}
+		} else if seq == 0 {
+			e.backstepT, e.backstepAt = 0, time.Time{}
+		}
+		if inResumeBacklog && e.skewCount >= 2 {
+			if medianSkew, hasSkew := e.medianSkew(); hasSkew {
+				implied := time.Unix(sample.T, 0).Add(-medianSkew)
+				if receivedAt.Sub(implied) > resumeBacklogSkewGrace {
+					return proto.MetricSample{}, false
+				}
+			}
+		}
+	} else {
+		e.resuming, e.resumedAt = false, time.Time{}
+		e.backstepT, e.backstepAt = 0, time.Time{}
+	}
+	sample.ReceivedAt = receivedAt
+	skew := time.Unix(sample.T, 0).Sub(receivedAt)
+	e.skewRing[e.skewIdx] = skew
+	e.skewIdx = (e.skewIdx + 1) % clockSkewWindow
+	if e.skewCount < clockSkewWindow {
+		e.skewCount++
+	}
+	e.sample = sample
+	e.hasSample = true
+	e.receivedAt = receivedAt
+	e.mgrEpoch = mgrEpoch
+	if nodeEpoch > 0 || !sameMgrConn {
+		e.nodeEpoch = nodeEpoch
+	}
+	if seq > 0 || !sameMgrConn {
+		e.lastSeq = seq
+	}
+	return sample, true
 }
 
 // MachineResources returns the retained machine snapshot and latest sample, including stale samples so callers can report their age.
@@ -118,7 +329,13 @@ func (d *Devices) MachineResources(id string) (*proto.Machine, *proto.MetricSamp
 		}
 	}
 	d.metrics.mu.Lock()
-	sample, ok := d.metrics.latest[id]
+	entry, ok := d.metrics.entries[id]
+	var sample proto.MetricSample
+	if ok && entry.hasSample {
+		sample = entry.sample
+	} else {
+		ok = false
+	}
 	d.metrics.mu.Unlock()
 	if !ok {
 		return &machine, nil, outdated
@@ -131,7 +348,8 @@ func (d *Devices) MachineResources(id string) (*proto.Machine, *proto.MetricSamp
 func (b *metricsBook) forget(machine string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.latest, machine)
+	delete(b.entries, machine)
+	delete(b.activeEpoch, machine)
 }
 
 // forgetMachine drops what is kept in memory of a machine that went away (no longer in hub.json, or a member's
@@ -159,7 +377,7 @@ func (d *Devices) onSystem(machine string, s *proto.System) {
 	}
 	d.metrics.setSystem(machine, *s)
 	if st := d.metricsStore(); st != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(db.Background(context.Background()), 10*time.Second)
 		defer cancel()
 		if err := st.PutMachineSystem(ctx, machine, *s); err != nil {
 			d.logf("[%s] save system: %v", machine, err)
@@ -167,24 +385,29 @@ func (d *Devices) onSystem(machine string, s *proto.System) {
 	}
 }
 
-// onMetrics takes a node's "metrics" notification.
+// onMetrics takes a node's "metrics" notification without an explicit connection epoch.
 func (d *Devices) onMetrics(machine string, params json.RawMessage) {
+	d.onMetricsForEpoch(machine, 0, params)
+}
+
+// onMetricsForEpoch takes a node's "metrics" notification tagged with the manager connection epoch.
+func (d *Devices) onMetricsForEpoch(machine string, mgrEpoch uint64, params json.RawMessage) {
 	var p struct {
-		Sample proto.MetricSample `json:"sample"`
+		Sample    proto.MetricSample `json:"sample"`
+		Seq       uint64             `json:"seq,omitempty"`
+		ConnEpoch uint64             `json:"conn_epoch,omitempty"`
 	}
 	if json.Unmarshal(params, &p) != nil || p.Sample.T == 0 {
 		return
 	}
-	d.metrics.mu.Lock()
-	if d.metrics.latest == nil {
-		d.metrics.latest = map[string]proto.MetricSample{}
+	accepted, ok := d.metrics.record(machine, mgrEpoch, p.ConnEpoch, p.Seq, p.Sample)
+	if !ok {
+		return
 	}
-	d.metrics.latest[machine] = p.Sample
-	d.metrics.mu.Unlock()
 	if d.metricsStore() == nil {
 		return
 	}
-	s := db.MachineSample{Machine: machine, Sample: p.Sample}
+	s := db.MachineSample{Machine: machine, Sample: accepted}
 	// Per-core and per-GPU readings are available in the latest sample only.
 	s.Sample.Cores = nil
 	s.Sample.GPUs = nil
@@ -392,6 +615,8 @@ type MachineMetrics struct {
 	Points    []proto.MetricPoint `json:"points"`
 	// Usage: its tokens, on the dashboard only (usage.go); nil there when its node never reported usage.
 	Usage *UsageCard `json:"usage,omitempty"`
+	// ClockSkewSeconds is the median observed (node_clock - manager_clock) offset in seconds; nil when unknown.
+	ClockSkewSeconds *float64 `json:"clock_skew_seconds,omitempty"`
 }
 
 func (d *Devices) machineMetrics(ctx context.Context, ids []string, span time.Duration, step int, now time.Time) ([]MachineMetrics, error) {
@@ -411,8 +636,16 @@ func (d *Devices) machineMetrics(ctx context.Context, ids []string, span time.Du
 			continue
 		}
 		id = m.cfg.ID
+		var skewSec *float64
+		if skew, _, ok := d.metrics.clockSkewAt(id, now); ok {
+			v := math.Round(skew.Seconds()*10) / 10
+			if v == 0 {
+				v = 0
+			}
+			skewSec = &v
+		}
 		out = append(out, MachineMetrics{MachineID: id, Online: m.snapshot().Online, System: d.metrics.system(id),
-			Latest: d.metrics.now(id, now), Points: withGaps(series[id], step, now)})
+			Latest: d.metrics.now(id, now), Points: withGaps(series[id], step, now), ClockSkewSeconds: skewSec})
 	}
 	return out, nil
 }

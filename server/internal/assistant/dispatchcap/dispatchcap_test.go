@@ -138,22 +138,23 @@ func TestBashInspection(t *testing.T) {
 	gated.GatedCommand = &proto.GatedCommandSummary{}
 	loop := "for f in a b; do cat $f; done"
 	for _, c := range []struct {
-		name            string
-		ix              proto.Interaction
-		loop, read      bool
-		inspection, ask bool
+		name                         string
+		ix                           proto.Interaction
+		loop, read                   bool
+		inspection, ask, unconfirmed bool
 	}{
-		{"proven inspection", bash("git status"), false, true, true, false},
-		{"inspection its computer did not prove", bash("git status"), false, false, false, true},
-		{"proven loop", bash(loop), true, true, true, false},
-		{"loop without its operands proven", bash(loop), false, true, false, false},
-		{"no command", bash("  "), true, true, false, true},
-		{"write", bash("rm -rf build"), true, true, false, false},
-		{"unproven write", bash("rm -rf build"), false, false, false, false},
-		{"gated", gated, true, true, false, false},
+		{"proven inspection", bash("git status"), false, true, true, false, false},
+		{"inspection its computer did not prove", bash("git status"), false, false, false, true, true},
+		{"proven loop", bash(loop), true, true, true, false, false},
+		{"loop without its operands proven", bash(loop), false, true, false, false, false},
+		{"no command", bash("  "), true, true, false, true, false},
+		{"write", bash("rm -rf build"), true, true, false, false, false},
+		{"unproven write", bash("rm -rf build"), false, false, false, false, false},
+		{"gated", gated, true, true, false, false, false},
 	} {
-		if inspection, ask := BashInspection(c.ix, c.loop, c.read); inspection != c.inspection || ask != c.ask {
-			t.Errorf("%s: inspection=%v ask=%v, want %v %v", c.name, inspection, ask, c.inspection, c.ask)
+		inspection, ask, unconfirmed := BashInspection(c.ix, c.loop, c.read)
+		if inspection != c.inspection || ask != c.ask || unconfirmed != c.unconfirmed {
+			t.Errorf("%s: inspection=%v ask=%v unconfirmed=%v, want %v %v %v", c.name, inspection, ask, unconfirmed, c.inspection, c.ask, c.unconfirmed)
 		}
 	}
 }

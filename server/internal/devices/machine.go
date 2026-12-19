@@ -172,6 +172,12 @@ type Machine struct {
 	stateWriterOnce sync.Once
 	stateWriter     *nodeStateWriter
 	stateWriterMu   sync.Mutex // guards stateWriter for state.load, which reads it off the read loop
+	// claudeDirsWriterOnce/claudeDirsWriter coalesce claude.dirs writes behind a dirty-bit backoff worker.
+	claudeDirsWriterOnce sync.Once
+	claudeDirsWriter     *claudeDirsWriter
+	claudeDirsWriterMu   sync.Mutex
+	// connEpoch advances on every m.serve connection to fence stale metrics and versioned state puts.
+	connEpoch atomic.Uint64
 	// eventQueueOnce/eventQueue move all non-stream node events off Peer.Serve's read loop onto one
 	// ordered worker goroutine per Machine (machine_event_queue.go, #18578).
 	eventQueueOnce  sync.Once
@@ -1352,22 +1358,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.mu.Unlock()
 		}
 	case "state.put":
-		var p struct {
-			SessionID string         `json:"session_id"`
-			State     db.NodeSession `json:"state"`
-		}
-		if json.Unmarshal(params, &p) != nil || p.SessionID == "" {
-			devicewire.ShareCreationLog(m.d.logf, "", "manager_persist", "invalid_state")
-			return
-		}
-		if hasCreationReceiptField(p.State) {
-			received := "received_without_receipt"
-			if p.State.CreationID != "" && p.State.Incarnation != "" {
-				received = "received_with_receipt"
-			}
-			devicewire.ShareCreationLog(m.d.logf, p.SessionID, "manager_persist", received)
-		}
-		m.persistNodeState(p.SessionID, p.State)
+		m.onStatePutForEpoch(0, params)
 		return // the manager's alone
 	case proto.EventModeSet:
 		m.onModeSet(params)
@@ -1414,12 +1405,31 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	m.d.forward(m.cfg.ID, event, params)
 }
 
-// nodeStoreWait bounds a store call a node's event makes on its connection's read loop (state.put, claude.dirs):
-// while Postgres does not answer, the loop would read nothing else of the node, replies to the manager's calls
-// included. A write given up stays lost until the node sends it again, which it does not do on reconnect: a session's
-// state when it next changes (a node restarted before that loads the hub's rows without it), its config dirs when it
-// sees one it had not seen since it started or one is unblocked. Each machine copies it (Machine.storeWait), so a test
-// shortens it on its own machine.
+func (m *Machine) onStatePutForEpoch(mgrEpoch uint64, params json.RawMessage) {
+	var p struct {
+		SessionID string         `json:"session_id"`
+		State     db.NodeSession `json:"state"`
+		Version   uint64         `json:"version,omitempty"`
+		ConnEpoch uint64         `json:"conn_epoch,omitempty"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.SessionID == "" {
+		devicewire.ShareCreationLog(m.d.logf, "", "manager_persist", "invalid_state")
+		return
+	}
+	if hasCreationReceiptField(p.State) {
+		received := "received_without_receipt"
+		if p.State.CreationID != "" && p.State.Incarnation != "" {
+			received = "received_with_receipt"
+		}
+		devicewire.ShareCreationLog(m.d.logf, p.SessionID, "manager_persist", received)
+	}
+	m.persistNodeStateVersioned(p.SessionID, p.State, mgrEpoch, p.ConnEpoch, p.Version)
+}
+
+// nodeStoreWait bounds each Store attempt for node state/claude.dirs persistence and the bare/shutdown inline
+// fallback. Live Machines enqueue state.put and claude.dirs onto bounded async dirty-bit writers (with node-side
+// reconnect resync) so transient Postgres stalls never block the RPC read loop or silently drop updates. Each machine
+// copies it (Machine.storeWait), so tests can shorten it on their own machine.
 const nodeStoreWait = 10 * time.Second
 
 // storeCtx is the context of a store call a node event makes: not the machine's (the last put of a machine being let
@@ -1460,6 +1470,12 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 	case "state.load":
 		m.awaitQueuedEvents(ctx) // flush prior queued events (including state.put) before awaiting stateWriter (#18578)
 		m.awaitQueuedStates(ctx) // read what the node put before it (machine_state_writer.go, #17974)
+		releaseLoad, acqErr := m.d.acquireStateLoad(ctx, nil)
+		if acqErr != nil {
+			return nil, acqErr
+		}
+		defer releaseLoad()
+		bgCtx := db.Background(ctx)
 		// Older managers ignore this selector and return the same sessions envelope.
 		var q struct {
 			ID string `json:"stop_session_id"`
@@ -1468,7 +1484,7 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 			if store, ok := m.d.opts.Store.(interface {
 				NodeSessionStop(context.Context, string, string) (db.NodeSession, bool, error)
 			}); ok {
-				row, found, err := store.NodeSessionStop(ctx, m.cfg.ID, q.ID)
+				row, found, err := store.NodeSessionStop(bgCtx, m.cfg.ID, q.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -1482,7 +1498,7 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 		out := map[string]db.NodeSession{}
 		if s, ok := m.d.opts.Store.(nodeStateStore); ok {
 			var err error
-			if out, err = s.NodeSessions(ctx, m.cfg.ID); err != nil {
+			if out, err = s.NodeSessions(bgCtx, m.cfg.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -1491,14 +1507,14 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 			AgyIdleQuotas bool `json:"agy_idle_quotas"`
 		}
 		if store, ok := m.d.opts.Store.(agyIdleQuotaStore); ok && json.Unmarshal(params, &request) == nil && request.AgyIdleQuotas {
-			quotas, err := m.loadAgyIdleQuotas(ctx, store)
+			quotas, err := m.loadAgyIdleQuotas(bgCtx, store)
 			if err != nil {
 				return nil, err
 			}
 			answer["agy_idle_quotas"] = quotas
 		}
-		if m.personaSessionFilter(ctx) {
-			ids, err := m.olderPersonaStarts(ctx)
+		if m.personaSessionFilter(bgCtx) {
+			ids, err := m.olderPersonaStarts(bgCtx)
 			if err != nil {
 				return nil, err
 			}

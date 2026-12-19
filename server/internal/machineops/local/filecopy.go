@@ -1,4 +1,4 @@
-package node
+package local
 
 import (
 	"context"
@@ -11,7 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/machineops/local/machinefile"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -22,7 +23,7 @@ import (
 // whole, links as links (never followed), permissions kept; what the read guard refuses (keys, credentials) is left out.
 // Duplicate is a copy into the same folder with keep.
 
-func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict string, report *fileOperationReporter) (map[string]any, error) {
+func (e *CopyEngine) CopyFiles(ctx context.Context, paths []string, cwd, dir, conflict string, report Progress) (*CopyResult, error) {
 	switch conflict {
 	case "", proto.UploadConflictReplace, proto.UploadConflictKeep:
 	default:
@@ -31,11 +32,11 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 	if len(paths) == 0 {
 		return nil, errors.New("no paths")
 	}
-	_, realDir, err := n.writableDir(dir, cwd)
+	_, realDir, err := e.host.WritableDir(dir, cwd)
 	if err != nil {
 		return nil, err
 	}
-	shownDir := nodekit.TrimTrailingSlashKeepSpace(dir)
+	shownDir := trimTrailingSlashKeepSpace(dir)
 	type source struct {
 		shown, real string
 		info        os.FileInfo
@@ -43,30 +44,30 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 	sources := make([]source, 0, len(paths))
 	names := map[string]bool{}
 	for _, p := range paths {
-		real, err := n.readEntry(p, cwd)
+		real, err := e.host.ReadEntry(p, cwd)
 		if err != nil {
 			return nil, err
 		}
-		info, err := os.Lstat(longPath(real))
+		info, err := os.Lstat(localpath.LongPath(real))
 		if err != nil {
 			return nil, err
 		}
 		if !info.IsDir() && info.Mode()&fs.ModeSymlink == 0 && !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s can't be copied", filepath.Base(real))
 		}
-		if info.IsDir() && dirIsSameOrSubdir(realDir, real, info) {
+		if info.IsDir() && machinefile.DirIsSameOrSubdir(realDir, real, info) {
 			return nil, fmt.Errorf("%s can't be copied into itself", p)
 		}
 		name := filepath.Base(real)
-		if err := n.writableTree(filepath.Join(realDir, name)); err != nil {
+		if err := e.host.WritableTree(filepath.Join(realDir, name)); err != nil {
 			return nil, err
 		}
-		if names[fold(name)] && conflict != proto.UploadConflictKeep {
-			return nil, errExists(name)
+		if names[machinefile.Fold(name)] && conflict != proto.UploadConflictKeep {
+			return nil, copyExistsError(name)
 		}
-		names[fold(name)] = true
+		names[machinefile.Fold(name)] = true
 		if _, err := os.Lstat(filepath.Join(realDir, name)); err == nil && conflict == "" {
-			return nil, errExists(name)
+			return nil, copyExistsError(name)
 		}
 		sources = append(sources, source{shown: p, real: real, info: info})
 	}
@@ -83,19 +84,19 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 				}
 				return err
 			}
-			if n.offLimitsResolved(path) != nil {
+			if e.host.OffLimitsResolved(path) != nil {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if files++; files > maxZipFiles {
-				return &rpc.Error{Code: proto.CodeTooLarge, Message: fmt.Sprintf("more than %d files to copy", maxZipFiles)}
+			if files++; files > CopyMaxFiles {
+				return &rpc.Error{Code: proto.CodeTooLarge, Message: fmt.Sprintf("more than %d files to copy", CopyMaxFiles)}
 			}
 			if d.Type().IsRegular() {
 				if info, err := d.Info(); err == nil {
-					if total += info.Size(); total > maxZipBytes {
-						return &rpc.Error{Code: proto.CodeTooLarge, Message: fmt.Sprintf("more than %d GB to copy", maxZipBytes>>30)}
+					if total += info.Size(); total > CopyMaxBytes {
+						return &rpc.Error{Code: proto.CodeTooLarge, Message: fmt.Sprintf("more than %d GB to copy", CopyMaxBytes>>30)}
 					}
 				}
 			}
@@ -105,30 +106,30 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 			return nil, err
 		}
 	}
-	report.totals(files, total)
-	copied := make([]map[string]string, 0, len(sources))
+	report.Totals(files, total)
+	copied := make([]CopyEntry, 0, len(sources))
 	for _, s := range sources {
-		final, err := n.copyOne(ctx, s.real, s.info, realDir, conflict, report)
+		final, err := e.copyOne(ctx, s.real, s.info, realDir, conflict, report)
 		if err != nil {
 			return nil, err
 		}
-		copied = append(copied, map[string]string{"from": s.shown, "to": inFolder(shownDir, final)})
+		copied = append(copied, CopyEntry{From: s.shown, To: machinefile.InFolder(shownDir, final)})
 	}
-	if n.logger != nil {
-		n.logger.Printf("copied from the phone: %d into %s", len(copied), realDir)
+	if lg := e.host.Logger(); lg != nil {
+		lg.Printf("copied from the phone: %d into %s", len(copied), realDir)
 	}
-	return map[string]any{"copied": copied}, nil
+	return &CopyResult{Copied: copied}, nil
 }
 
 // copyOne copies real into dir under its name, or as conflict says when the name is taken; the name it got.
-func (n *Node) copyOne(ctx context.Context, real string, info os.FileInfo, dir, conflict string, report *fileOperationReporter) (string, error) {
+func (e *CopyEngine) copyOne(ctx context.Context, real string, info os.FileInfo, dir, conflict string, report Progress) (string, error) {
 	baseName := filepath.Base(real)
 	name := baseName
 	to := filepath.Join(dir, name)
-	if err := n.writableTree(to); err != nil {
+	if err := e.host.WritableTree(to); err != nil {
 		return "", err
 	}
-	dirInfo, err := os.Lstat(longPath(dir))
+	dirInfo, err := os.Lstat(localpath.LongPath(dir))
 	if err != nil {
 		return "", err
 	}
@@ -141,9 +142,9 @@ func (n *Node) copyOne(ctx context.Context, real string, info os.FileInfo, dir, 
 		if err != nil {
 			return "", err
 		}
-		return "", errFileChanged
+		return "", errFileChangedLeaf
 	}
-	stem, ext := splitName(baseName)
+	stem, ext := copySplitName(baseName)
 	if info.IsDir() {
 		stem, ext = baseName, ""
 	}
@@ -152,21 +153,21 @@ func (n *Node) copyOne(ctx context.Context, real string, info os.FileInfo, dir, 
 		for ; nextKeepIndex < 1000; nextKeepIndex++ {
 			candidate := fmt.Sprintf("%s %d%s", stem, nextKeepIndex, ext)
 			dst := filepath.Join(dir, candidate)
-			if _, err := dstParent.Lstat(candidate); errors.Is(err, fs.ErrNotExist) && n.writableTree(dst) == nil {
+			if _, err := dstParent.Lstat(candidate); errors.Is(err, fs.ErrNotExist) && e.host.WritableTree(dst) == nil {
 				nextKeepIndex++
 				return candidate, dst, nil
 			}
 		}
-		return "", "", errExists(baseName)
+		return "", "", copyExistsError(baseName)
 	}
 	var replaced string // the trash id of an existing destination, put back if this copy fails
 	if st, err := dstParent.Lstat(name); err == nil {
 		switch conflict {
 		case proto.UploadConflictReplace:
-			if st.IsDir() || info.IsDir() || to == real || (sameRealDir(filepath.Dir(real), dir) && os.SameFile(st, info)) {
-				return "", errExists(name)
+			if st.IsDir() || info.IsDir() || to == real || (machinefile.SameRealDir(filepath.Dir(real), dir) && os.SameFile(st, info)) {
+				return "", copyExistsError(name)
 			}
-			replaced, err = n.toTrash(to, to)
+			replaced, err = e.host.ToTrash(to, to)
 			if err != nil {
 				return "", err
 			}
@@ -177,19 +178,19 @@ func (n *Node) copyOne(ctx context.Context, real string, info os.FileInfo, dir, 
 				return "", perr
 			}
 		default:
-			return "", errExists(name)
+			return "", copyExistsError(name)
 		}
 	}
 	for {
-		if hook := n.copyBeforeTreeHook; hook != nil {
+		if hook := e.host.BeforeTree(); hook != nil {
 			hook()
 		}
-		createdInfo, collided, err := n.copyTreeIntoRoot(ctx, real, dstParent, name, to, report)
+		createdInfo, collided, err := e.copyTreeIntoRoot(ctx, real, dstParent, name, to, report)
 		if err == nil {
 			if createdInfo == nil {
 				// Top-level non-regular source (FIFO/device/socket): never strand a trashed destination or claim copy succeeded.
 				if replaced != "" {
-					if _, rerr := n.restoreFiles([]string{replaced}); rerr != nil {
+					if rerr := e.host.RestoreFiles([]string{replaced}); rerr != nil {
 						return "", copyReplaceRestoreError(name, replaced, fmt.Errorf("%s can't be copied", baseName), rerr, false)
 					}
 				}
@@ -210,12 +211,12 @@ func (n *Node) copyOne(ctx context.Context, real string, info os.FileInfo, dir, 
 		}
 		if replaced != "" {
 			// A failed or cancelled replace must not lose the file that was already there (#6113).
-			if _, rerr := n.restoreFiles([]string{replaced}); rerr != nil {
+			if rerr := e.host.RestoreFiles([]string{replaced}); rerr != nil {
 				return "", copyReplaceRestoreError(name, replaced, err, rerr, collided)
 			}
 		}
 		if collided {
-			return "", errExists(name)
+			return "", copyExistsError(name)
 		}
 		return "", err
 	}
@@ -233,10 +234,22 @@ func isCopyExistCollisionInRoot(err error, parent *os.Root, name string) bool {
 	return false
 }
 
+// copyReplaceRestoreData is the typed error detail; its JSON shape is identical
+// to the historical map payload.
+type copyReplaceRestoreData struct {
+	Name    string            `json:"name"`
+	Trashed []copyTrashedItem `json:"trashed"`
+}
+
+type copyTrashedItem struct {
+	Path    string `json:"path"`
+	TrashID string `json:"trash_id"`
+}
+
 func copyReplaceRestoreError(name, trashID string, cause, restoreErr error, collided bool) error {
-	data, _ := json.Marshal(map[string]any{
-		"name":    name,
-		"trashed": []map[string]string{{"path": name, "trash_id": trashID}},
+	data, _ := json.Marshal(copyReplaceRestoreData{
+		Name:    name,
+		Trashed: []copyTrashedItem{{Path: name, TrashID: trashID}},
 	})
 	if collided {
 		return &rpc.Error{
@@ -295,7 +308,7 @@ func relaxTreeModesInRoot(parent *os.Root, name string, expected os.FileInfo) {
 			}
 		}
 		_ = top.Chmod(rel, 0o700)
-		dirF, err := openNoBlockInRoot(top, rel)
+		dirF, err := openNoBlockInRootFile(top, rel)
 		if err != nil {
 			continue
 		}
@@ -319,11 +332,11 @@ func relaxTreeModesInRoot(parent *os.Root, name string, expected os.FileInfo) {
 // copyTreeIntoRoot copies from to the free name dstName inside the pinned dstParent root: a file with its permissions,
 // a folder whole via pinned os.Root handles, a link as a link. createdInfo is non-nil iff this call created dstName
 // with verified identity, and collided reports whether one of the destination-creation calls failed because dstName already exists.
-func (n *Node) copyTreeIntoRoot(ctx context.Context, from string, dstParent *os.Root, dstName, to string, report *fileOperationReporter) (createdInfo os.FileInfo, collided bool, err error) {
+func (e *CopyEngine) copyTreeIntoRoot(ctx context.Context, from string, dstParent *os.Root, dstName, to string, report Progress) (createdInfo os.FileInfo, collided bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	info, err := os.Lstat(longPath(from))
+	info, err := os.Lstat(localpath.LongPath(from))
 	if err != nil {
 		return nil, false, err
 	}
@@ -336,7 +349,7 @@ func (n *Node) copyTreeIntoRoot(ctx context.Context, from string, dstParent *os.
 		if err := dstParent.Symlink(target, dstName); err != nil {
 			return nil, isCopyExistCollisionInRoot(err, dstParent, dstName), err
 		}
-		report.fileDone()
+		report.FileDone()
 		if ci, lerr := dstParent.Lstat(dstName); lerr == nil {
 			return ci, false, nil
 		}
@@ -354,7 +367,7 @@ func (n *Node) copyTreeIntoRoot(ctx context.Context, from string, dstParent *os.
 			if statErr != nil {
 				return nil, false, statErr
 			}
-			return nil, false, errFileChanged
+			return nil, false, errFileChangedLeaf
 		}
 		if err := dstParent.Mkdir(dstName, info.Mode().Perm()|0o700); err != nil {
 			return nil, isCopyExistCollisionInRoot(err, dstParent, dstName), err
@@ -373,19 +386,19 @@ func (n *Node) copyTreeIntoRoot(ctx context.Context, from string, dstParent *os.
 			if serr != nil {
 				return nil, false, serr
 			}
-			return nil, false, errFileChanged
+			return nil, false, errFileChangedLeaf
 		}
-		if err := n.copyDirRoot(ctx, srcRoot, from, dstRoot, to, report); err != nil {
+		if err := e.copyDirRoot(ctx, srcRoot, from, dstRoot, to, report); err != nil {
 			return dstSt, false, err
 		}
 		if err := dstRoot.Chmod(".", info.Mode().Perm()); err != nil {
 			return dstSt, false, err
 		}
-		report.fileDone()
+		report.FileDone()
 		return dstSt, false, nil
 	case info.Mode().IsRegular():
 		// Open without blocking or following symlinks so a FIFO or symlink TOCTOU swap cannot hang or read secrets.
-		src, err := openNoBlock(from)
+		src, err := openNoBlockFile(from)
 		if err != nil {
 			return nil, false, err
 		}
@@ -395,14 +408,14 @@ func (n *Node) copyTreeIntoRoot(ctx context.Context, from string, dstParent *os.
 			return nil, false, err
 		}
 		if !fst.Mode().IsRegular() || !os.SameFile(info, fst) {
-			return nil, false, errFileChanged
+			return nil, false, errFileChangedLeaf
 		}
 		dst, err := dstParent.OpenFile(dstName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()|0o600)
 		if err != nil {
 			return nil, isCopyExistCollisionInRoot(err, dstParent, dstName), err
 		}
 		dstInfo, _ := dst.Stat()
-		if _, err := copyFileContents(ctx, dst, src, report); err != nil {
+		if _, err := copyProgressContents(ctx, dst, src, report); err != nil {
 			_ = dst.Close()
 			return dstInfo, false, err
 		}
@@ -413,13 +426,13 @@ func (n *Node) copyTreeIntoRoot(ctx context.Context, from string, dstParent *os.
 		if err := dst.Close(); err != nil {
 			return dstInfo, false, err
 		}
-		report.fileDone()
+		report.FileDone()
 		if dstInfo != nil {
 			return dstInfo, false, nil
 		}
 		return info, false, nil
 	}
-	report.fileDone()
+	report.FileDone()
 	return nil, false, nil // sockets, devices, pipes: left out
 }
 
@@ -435,7 +448,7 @@ type copyDirFrame struct {
 
 // copyDirRoot iteratively traverses srcRoot into dstRoot using only the two top-level pinned os.Root handles
 // (O(1) directory file descriptors regardless of nesting depth), preserving sorted order and post-order chmod.
-func (n *Node) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string, dstRoot *os.Root, dstFull string, report *fileOperationReporter) error {
+func (e *CopyEngine) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string, dstRoot *os.Root, dstFull string, report Progress) error {
 	stack := []copyDirFrame{{rel: ".", srcFull: srcFull, dstFull: dstFull}}
 	for len(stack) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -443,7 +456,7 @@ func (n *Node) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string
 		}
 		top := &stack[len(stack)-1]
 		if !top.loaded {
-			dirF, err := openNoBlockInRoot(srcRoot, top.rel)
+			dirF, err := openNoBlockInRootFile(srcRoot, top.rel)
 			if err != nil {
 				return err
 			}
@@ -468,12 +481,12 @@ func (n *Node) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string
 				if st, err := dstRoot.Lstat(done.rel); err != nil {
 					return err
 				} else if !st.IsDir() {
-					return errFileChanged
+					return errFileChangedLeaf
 				}
 				if err := dstRoot.Chmod(done.rel, done.perm); err != nil {
 					return err
 				}
-				report.fileDone()
+				report.FileDone()
 			}
 			continue
 		}
@@ -484,11 +497,11 @@ func (n *Node) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string
 			childRel = filepath.Join(top.rel, name)
 		}
 		srcPath := filepath.Join(top.srcFull, name)
-		if n.offLimitsResolved(srcPath) != nil {
+		if e.host.OffLimitsResolved(srcPath) != nil {
 			continue
 		}
 		dstPath := filepath.Join(top.dstFull, name)
-		if err := n.writableTree(dstPath); err != nil {
+		if err := e.host.WritableTree(dstPath); err != nil {
 			return err
 		}
 		info, err := srcRoot.Lstat(childRel)
@@ -504,9 +517,9 @@ func (n *Node) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string
 			if err := dstRoot.Symlink(target, childRel); err != nil {
 				return err
 			}
-			report.fileDone()
+			report.FileDone()
 		case info.IsDir():
-			childDirF, err := openNoBlockInRoot(srcRoot, childRel)
+			childDirF, err := openNoBlockInRootFile(srcRoot, childRel)
 			if err != nil {
 				return err
 			}
@@ -516,7 +529,7 @@ func (n *Node) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string
 				if serr != nil {
 					return serr
 				}
-				return errFileChanged
+				return errFileChangedLeaf
 			}
 			if err := dstRoot.Mkdir(childRel, info.Mode().Perm()|0o700); err != nil {
 				return err
@@ -532,14 +545,14 @@ func (n *Node) copyDirRoot(ctx context.Context, srcRoot *os.Root, srcFull string
 				return err
 			}
 		default:
-			report.fileDone() // sockets, devices, pipes: left out
+			report.FileDone() // sockets, devices, pipes: left out
 		}
 	}
 	return nil
 }
 
-func copyRegularFileInRoot(ctx context.Context, srcRoot, dstRoot *os.Root, rel string, info os.FileInfo, report *fileOperationReporter) error {
-	src, err := openNoBlockInRoot(srcRoot, rel)
+func copyRegularFileInRoot(ctx context.Context, srcRoot, dstRoot *os.Root, rel string, info os.FileInfo, report Progress) error {
+	src, err := openNoBlockInRootFile(srcRoot, rel)
 	if err != nil {
 		return err
 	}
@@ -549,13 +562,13 @@ func copyRegularFileInRoot(ctx context.Context, srcRoot, dstRoot *os.Root, rel s
 		return err
 	}
 	if !fst.Mode().IsRegular() || !os.SameFile(info, fst) {
-		return errFileChanged
+		return errFileChangedLeaf
 	}
 	dst, err := dstRoot.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()|0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := copyFileContents(ctx, dst, src, report); err != nil {
+	if _, err := copyProgressContents(ctx, dst, src, report); err != nil {
 		_ = dst.Close()
 		return err
 	}
@@ -566,6 +579,6 @@ func copyRegularFileInRoot(ctx context.Context, srcRoot, dstRoot *os.Root, rel s
 	if err := dst.Close(); err != nil {
 		return err
 	}
-	report.fileDone()
+	report.FileDone()
 	return nil
 }

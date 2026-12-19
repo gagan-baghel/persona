@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -491,7 +492,7 @@ func (m *Machine) loadRoutePinsErr(ctx context.Context) error {
 		return nil
 	}
 	var saved map[string]proto.SessionRouteRef
-	ok, err := m.d.opts.Store.Setting(ctx, routePinsKey(m.cfg.ID), &saved)
+	ok, err := m.d.opts.Store.Setting(db.Background(ctx), routePinsKey(m.cfg.ID), &saved)
 	if err != nil {
 		return err
 	}

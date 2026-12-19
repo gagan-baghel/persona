@@ -1,6 +1,30 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "May read files outside its working directory": {
+      "comment": "A line on a permission card for a read-only command whose computer did not confirm every path it reads is in its working directory.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May read files outside its working directory"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作業ディレクトリの外のファイルを読む可能性があります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能会读到工作目录外面的文件"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Redirect URI": {
       "localizations": {
         "en": {

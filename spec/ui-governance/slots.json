@@ -140,7 +140,7 @@
         "web/src/App.tsx": {
           "containers": ["App", "Shell", "SidePanelHost", "PhoneToasts", "ShortcutHelp"],
           "builders": ["SidebarPeek", "SplitStage", "Palette", "ToastLift", "NewAgent", "ShortcutHelpDialog"],
-          "bindings": ["Toasts", "SidebarRowHoverHost", "SidePanelHost", "IncomingCallHost", "ShortcutHelp", "NewWorktreeHost", "CloseAgentLauncher", "CloseSpaceHost", "ForwardHost", "WorktreeActionsHost", "TextLookupHost", "NodePrompt", "ShellLive", "SingleChatSplitDropDock"]
+          "bindings": ["Toasts", "SidebarRowHoverHost", "SidePanelHost", "IncomingCallHost", "ShortcutHelp", "NewWorktreeHost", "CloseAgentLauncher", "CloseSpaceHost", "ForwardHost", "WorktreeActionsHost", "TextLookupHost", "NodePrompt", "ShellLive", "SingleChatSplitDropDock", "BackgroundAiPage"]
         },
         "web/src/views/shell/root-overlays.ts": {"builders": ["Views", "Globals"]},
         "web/src/core/ShellSlots.tsx": {"containers": ["ShellLive"]},

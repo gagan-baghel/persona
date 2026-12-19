@@ -381,6 +381,9 @@ func (g superviseSignal) id() string {
 	}
 	if g.Kind == sigReport || g.Kind == sigCheck {
 		id := g.Todo + "|" + g.Kind + ":" + g.Report
+		if g.Kind == sigReport && strings.HasPrefix(g.Key, supervisequeue.ReadonlyStopKey) {
+			return id + "@readonly-stop"
+		}
 		if g.Kind == sigReport && g.DeliveryAssociationPR != "" {
 			return id + "@delivery-association:" + normalizePRKey(g.DeliveryAssociationPR)
 		}

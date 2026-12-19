@@ -131,15 +131,15 @@ func NativeClaims(ix proto.Interaction) (loop, write, read bool) {
 }
 
 // BashInspection settles a native Bash permission request for the session level. ask leaves it to a person at every
-// level: the request names no command, or the card policy reads it as an inspection that its computer did not prove
-// (loopProven covers fixed loop operands, readProven every path it names). Otherwise inspection says it only reads in
-// its workspace, and anything else is a write.
-func BashInspection(ix proto.Interaction, loopProven, readProven bool) (inspection, ask bool) {
+// level: the request names no command, or it is unconfirmed, an inspection to the card policy that its computer did
+// not prove (loopProven covers fixed loop operands, readProven every path it names); its card says so. Otherwise
+// inspection says it only reads in its workspace, and anything else is a write.
+func BashInspection(ix proto.Interaction, loopProven, readProven bool) (inspection, ask, unconfirmed bool) {
 	if bashCommand(ix.ToolInput) == "" {
-		return false, true
+		return false, true, false
 	}
 	inspection = !ix.OutwardWrite && ix.GatedCommand == nil && readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, loopProven)
-	return inspection && readProven, inspection && !readProven
+	return inspection && readProven, inspection && !readProven, inspection && !readProven
 }
 
 // bashCommand is a Bash permission's command text, trimmed; empty when it has none.

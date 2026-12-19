@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
@@ -220,5 +221,17 @@ func TestReadOnlyWorkerReportHandoff(t *testing.T) {
 			!strings.Contains(res.Content[0].Text, outcome) {
 			t.Fatalf("wrong outcome for %v: %s, %v", cause, line, err)
 		}
+	}
+}
+
+func TestReadonlyStopUnsupportedMatchesLegacyManagerErrors(t *testing.T) {
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("expected method_not_found to match")
+	}
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Message: "unknown method agent.readonly_stop"}) {
+		t.Fatal("expected unknown method message to match")
+	}
+	if ReadonlyStopUnsupported(BoundReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("ordinary BoundReport must not match ReadonlyStopUnsupported")
 	}
 }

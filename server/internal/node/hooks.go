@@ -594,8 +594,8 @@ func (n *Node) dispatchReadonlyDecision(ctx context.Context, req sockRequest, in
 	if in.MCPServer != nil && in.MCPServer.Name != "" {
 		mcpServer = in.MCPServer.Name
 	}
-	if v, enforced := secgate.EvaluateDispatchReadonly(in.HookEventName, sid, in.ToolName, mcpServer, json.RawMessage(in.ToolInput), in.Cwd, req.ReportOnly, req.DispatchReadonly, lookup, func() error { return n.awaitStateLoaded(ctx) }, classify, n.dir, identity.DataDir(n.home)); enforced && !v.Allowed {
-		return preToolDecision("deny", i18n.T(i18n.From(ctx), "node-dispatch-readonly."+v.Code, i18n.Args{"subject": v.Subject})), true
+	if verdict, enforced := secgate.EvaluateDispatchReadonly(in.HookEventName, sid, in.ToolName, mcpServer, json.RawMessage(in.ToolInput), in.Cwd, req.ReportOnly, req.DispatchReadonly, lookup, func() error { return n.awaitStateLoaded(ctx) }, classify, n.dir, identity.DataDir(n.home)); enforced {
+		return n.hooks.ReadonlyDecision(ctx, in, verdict, n.reportReadonlyStop)
 	}
 	return nil, false
 }

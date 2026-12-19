@@ -413,7 +413,7 @@ func TestCapabilityDecidesBeforeACard(t *testing.T) {
 		{"plan", card("by-main", proto.IxPlan, "ExitPlanMode", `{}`), false},
 		{"started by hand", card("by-hand", proto.IxPermission, "WebFetch", `{"url":"https://example.com"}`), false},
 	} {
-		r, decided, err := s.capabilityDecide(ctx, tc.ix)
+		r, decided, err := s.capabilityDecide(ctx, tc.ix, new(bool))
 		if err != nil || decided != tc.decided {
 			t.Errorf("%s: decided=%v err=%v, want decided=%v", tc.name, decided, err, tc.decided)
 			continue

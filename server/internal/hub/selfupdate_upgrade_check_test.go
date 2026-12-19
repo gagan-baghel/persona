@@ -129,7 +129,7 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 	dir := filepath.Join(home, "update")
 	adoption := update.DevelopmentAdoptionPath(dir)
 	var out bytes.Buffer
-	ok, err := UpgradeCheck(t.Context(), &out)
+	ok, err := UpgradeCheck(t.Context(), &out, false)
 	if err != nil || !ok || strings.TrimSpace(out.String()) != directStart.Code {
 		t.Fatalf("empty installation check = %q, %t, %v", &out, ok, err)
 	}
@@ -142,7 +142,7 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	ok, err = UpgradeCheck(t.Context(), &out)
+	ok, err = UpgradeCheck(t.Context(), &out, false)
 	if err != nil || ok || !strings.HasPrefix(out.String(), blockedRecovery.Code) || !strings.Contains(out.String(), adoption) {
 		t.Fatalf("deploy candidate check = %q, %t, %v", &out, ok, err)
 	}

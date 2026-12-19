@@ -115,7 +115,7 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 					}()
 					synctest.Wait()
 					s.fleet.mu.Lock()
-					pending := s.fleet.interactions[ix.ID] != nil
+					card := s.fleet.interactions[ix.ID]
 					s.fleet.mu.Unlock()
 					switch tc.want {
 					case "deny":
@@ -125,7 +125,7 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 						default:
 							t.Fatalf("bash %q waited for a card, want refused at once", tc.cmd)
 						}
-						if pending {
+						if card != nil {
 							t.Fatalf("bash %q registered a card", tc.cmd)
 						}
 						if r.Allow == nil || *r.Allow || r.Message == "" {
@@ -137,8 +137,8 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 							t.Fatalf("guarded bash %q returned directly: %+v", tc.cmd, r)
 						default:
 						}
-						if !pending {
-							t.Fatalf("guarded bash %q did not register an approval card", tc.cmd)
+						if card == nil || card.ix.ReadPathsUnconfirmed != tc.unproven {
+							t.Fatalf("guarded bash %q did not register an approval card (or got the wrong unconfirmed note)", tc.cmd)
 						}
 						cancel()
 						synctest.Wait()

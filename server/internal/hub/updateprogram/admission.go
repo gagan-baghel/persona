@@ -161,13 +161,14 @@ func AdmitDirectSwitchAt(ctx context.Context, home, binary string) error {
 	cmd.Env = append(os.Environ(), "PERSONA_HOME="+home)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
-	line := strings.TrimSpace(string(out))
-	if err == nil && line == DirectStart.Code {
+	// The client-compat verdict prints its code on the first line followed by the device list; read just that line.
+	first := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
+	if err == nil && first == DirectStart.Code {
 		return nil
 	}
-	verdict, reason, _ := strings.Cut(line, ": ")
+	verdict, reason, _ := strings.Cut(first, ": ")
 	switch verdict {
-	case ControlledUpdate.Code, IncompatibleStart.Code, BlockedRecovery.Code, UnknownStart.Code:
+	case ControlledUpdate.Code, IncompatibleStart.Code, BlockedRecovery.Code, UnknownStart.Code, ClientCompatWarning.Code:
 		return fmt.Errorf("%s: %s", verdict, clitext.Inert(reason))
 	default:
 		return i18n.Err("upgrade-recovery.check_candidate")

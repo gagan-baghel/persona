@@ -2171,7 +2171,7 @@ func TestAgyInboxOriginTokenTTLQueueTimeoutAndRetry(t *testing.T) {
 			t.Fatalf("consumeOriginStart = (%v, %v)", consumedRec, err)
 		}
 		n.runtimes.revokeOriginStartsForSession(conn, sid)
-		if err := n.runtimes.bindAttestedAssistantWorkerWithEpoch(conn, sid, workerPID, false, true, consumedRec.epoch); !errors.Is(err, errOriginTokenRevoked) {
+		if err := n.runtimes.bindAttestedAssistantWorkerWithEpoch(conn, sid, workerPID, false, true, consumedRec.Epoch()); !errors.Is(err, errOriginTokenRevoked) {
 			t.Fatalf("bindAttestedAssistantWorkerWithEpoch after revocation = %v, want errOriginTokenRevoked", err)
 		}
 

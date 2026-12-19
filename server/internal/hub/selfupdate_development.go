@@ -652,20 +652,6 @@ func (u *updater) developmentTopology() error {
 	return nil
 }
 
-func pendingSource(p update.Pending) string {
-	if p.Development != nil {
-		return "web-dev"
-	}
-	return "release"
-}
-
-func pendingCommit(p update.Pending) string {
-	if p.Development != nil {
-		return p.Development.Commit
-	}
-	return ""
-}
-
 // detachDevelopmentWeb makes the newly embedded Web authoritative. Keep a local
 // override with the same transaction so rollback restores the old UI too.
 func (u *updater) detachDevelopmentWeb(p *update.Pending) error {

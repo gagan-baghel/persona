@@ -1817,6 +1817,7 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
  "plan_then":"acceptEdits",                                     // plan: the supported mode recorded at start, authoritative on every approving surface; absent, plan or unknown keeps legacy choices (#3784)
  "tool_input":{...}, "summary":"rm -rf build",                   // permission
  "read_only_command":true,     // manager → clients: the shell command only reads; see "Read-only commands" below
+ "read_paths_unconfirmed":true, // manager → clients: asked only because its computer did not confirm every path the read-only command reads is in its workspace; see "Read-only commands" below
  "editable_text":"the current outgoing text",                    // permission, only on an eligible outbound send/reply card (assistant outbound approval, Claude Code, local assistant_environment runtime, or node MCP command-gate Lark send/reply); absent everywhere else
  "sender_options":[{"key":"larkcli:bot","label":"Bot","connector":"larkcli","identity":"bot","chat_scope":"group"}], // manager → clients: prepared sender choices for an outbound approval card; nodes and runtimes cannot declare it
  "default_sender":"larkcli:bot",                                 // manager → clients: initial default sender key matching the owner's configured channel identity (never auto-promoted from bot to user or to another connector's personal option)
@@ -1918,6 +1919,12 @@ Only the manager sets the field, when a node's or Codex's card arrives. It disca
 extension sends. Web titles a marked card as an inspection and allows it with one Allow, no second confirmation.
 A command that is not proven keeps the card's ordinary path, and a destructive one still asks for the second
 confirmation that names the danger. Older clients ignore the field, and older managers omit it.
+
+`read_paths_unconfirmed: true` marks a card the session level would have allowed as a read-only command, sent to a
+person only because the computer that runs it did not confirm every path it reads is in its workspace
+(`read_paths_verified`, set by the Node's Claude Code permission hook; `docs/assistant/unified-entry.md`, step 1 of the
+card route). Only the manager sets it, and it discards any value a node, runtime or extension sends. Web and iPhone add
+one plain line to the card saying the command may read files outside its working directory. Older clients ignore it.
 
 ### Editable Lark approval text
 

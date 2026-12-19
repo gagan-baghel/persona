@@ -45,12 +45,14 @@ type PreparedApprovalLifecycle struct {
 	State            string
 	WithdrawReason   string
 	Envelope         []byte
+	// DBNow is the Postgres clock_timestamp() captured when this row was read (non-persisted).
+	DBNow time.Time
 }
 
 const preparedApprovalLifecycleColumns = `interaction_id, created_at, expires_at, updated_at, family, tool_name,
 	machine_id, session_id, logical_machine, logical_session, target_key,
 	draft_payload_hash, outbound_event_id, send_id, idempotency_token,
-	state, withdraw_reason, envelope`
+	state, withdraw_reason, envelope, clock_timestamp()`
 
 func scanPreparedApprovalLifecycle(row pgx.Row) (PreparedApprovalLifecycle, error) {
 	var rec PreparedApprovalLifecycle
@@ -58,7 +60,7 @@ func scanPreparedApprovalLifecycle(row pgx.Row) (PreparedApprovalLifecycle, erro
 		&rec.InteractionID, &rec.CreatedAt, &rec.ExpiresAt, &rec.UpdatedAt, &rec.Family, &rec.ToolName,
 		&rec.MachineID, &rec.SessionID, &rec.LogicalMachine, &rec.LogicalSession, &rec.TargetKey,
 		&rec.DraftPayloadHash, &rec.OutboundEventID, &rec.SendID, &rec.IdempotencyToken,
-		&rec.State, &rec.WithdrawReason, &rec.Envelope,
+		&rec.State, &rec.WithdrawReason, &rec.Envelope, &rec.DBNow,
 	)
 	if err != nil {
 		return PreparedApprovalLifecycle{}, err
@@ -66,6 +68,7 @@ func scanPreparedApprovalLifecycle(row pgx.Row) (PreparedApprovalLifecycle, erro
 	rec.CreatedAt = rec.CreatedAt.UTC()
 	rec.ExpiresAt = rec.ExpiresAt.UTC()
 	rec.UpdatedAt = rec.UpdatedAt.UTC()
+	rec.DBNow = rec.DBNow.UTC()
 	return rec, nil
 }
 
@@ -104,7 +107,7 @@ func (d *DB) SavePreparedApprovalTracked(ctx context.Context, rec PreparedApprov
 			machine_id, session_id, idempotency_token, state, envelope,
 			logical_machine, logical_session, target_key, draft_payload_hash,
 			outbound_event_id, send_id, withdraw_reason, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb, $10, $11, $12, $13, $14, $15, '', now())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO UPDATE SET
 			created_at = EXCLUDED.created_at,
 			expires_at = EXCLUDED.expires_at,
@@ -122,7 +125,7 @@ func (d *DB) SavePreparedApprovalTracked(ctx context.Context, rec PreparedApprov
 			outbound_event_id = EXCLUDED.outbound_event_id,
 			send_id = EXCLUDED.send_id,
 			withdraw_reason = '',
-			updated_at = now()
+			updated_at = clock_timestamp()
 		WHERE prepared_approvals.created_at < EXCLUDED.created_at
 		  AND prepared_approvals.state NOT IN ('composing', 'pending', 'executing', 'withdrawn')`,
 		rec.InteractionID, rec.CreatedAt.UTC(), rec.ExpiresAt.UTC(), rec.Family, rec.ToolName,
@@ -156,7 +159,7 @@ func (d *DB) ReservePreparedApprovalComposing(ctx context.Context, rec PreparedA
 			machine_id, session_id, idempotency_token, state, envelope,
 			logical_machine, logical_session, target_key, draft_payload_hash,
 			outbound_event_id, send_id, withdraw_reason, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', now())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO NOTHING`,
 		rec.InteractionID, rec.CreatedAt.UTC(), rec.ExpiresAt.UTC(), rec.Family, rec.ToolName,
 		rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
@@ -181,7 +184,7 @@ func (d *DB) CancelComposingPreparedApproval(ctx context.Context, interactionID 
 	var state string
 	err := d.pool.QueryRow(ctx, `
 		UPDATE prepared_approvals
-		SET state = 'cancelled', updated_at = now()
+		SET state = 'cancelled', updated_at = clock_timestamp()
 		WHERE interaction_id = $1
 		  AND created_at = $2
 		  AND state = 'composing'
@@ -200,6 +203,7 @@ func (d *DB) CancelComposingPreparedApproval(ctx context.Context, interactionID 
 // ReservePreparedApprovalComposingChecked serializes per logical-origin check-and-reserve in a
 // short Postgres transaction with pg_advisory_xact_lock so concurrent identical message_send
 // callers across goroutines or manager processes produce at most one active card.
+// Expiry is evaluated against Postgres clock_timestamp(); now is retained for interface compatibility.
 func (d *DB) ReservePreparedApprovalComposingChecked(
 	ctx context.Context,
 	rec PreparedApprovalLifecycle,
@@ -221,7 +225,6 @@ func (d *DB) ReservePreparedApprovalComposingChecked(
 	if len(envelope) == 0 {
 		envelope = []byte(`{}`)
 	}
-	now = now.UTC()
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("begin composing reserve tx %s: %w", rec.InteractionID, err)
@@ -229,15 +232,23 @@ func (d *DB) ReservePreparedApprovalComposingChecked(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	lockMachine := slices.Min(machines)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('persona:msg_send_origin:' || $1 || ':' || $2, 0))`, lockMachine, rec.LogicalSession); err != nil {
+	var dbNow time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtextextended('persona:msg_send_origin:' || $1 || ':' || $2, 0))`, lockMachine, rec.LogicalSession).Scan(&dbNow); err != nil {
 		return nil, nil, false, fmt.Errorf("lock message_send origin %s/%s: %w", lockMachine, rec.LogicalSession, err)
 	}
-	bySendID, byHash, err = findActiveMessageSendByOriginQuerier(ctx, tx, machines, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash, rec.SendID, now)
+	dbNow = dbNow.UTC()
+	bySendID, byHash, err = findActiveMessageSendByOriginQuerier(ctx, tx, machines, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash, rec.SendID)
 	if err != nil {
 		return nil, nil, false, err
 	}
+	if bySendID != nil {
+		bySendID.DBNow = dbNow
+	}
+	if byHash != nil {
+		byHash.DBNow = dbNow
+	}
 	isActive := func(r *PreparedApprovalLifecycle) bool {
-		return r != nil && (r.State == PreparedApprovalComposing || (r.State == PreparedApprovalPending && r.ExpiresAt.After(now)))
+		return r != nil && (r.State == PreparedApprovalComposing || (r.State == PreparedApprovalPending && r.ExpiresAt.After(dbNow)))
 	}
 	if bySendID != nil {
 		samePayload := bySendID.TargetKey != "" && bySendID.DraftPayloadHash != "" &&
@@ -264,7 +275,7 @@ func (d *DB) ReservePreparedApprovalComposingChecked(
 			machine_id, session_id, idempotency_token, state, envelope,
 			logical_machine, logical_session, target_key, draft_payload_hash,
 			outbound_event_id, send_id, withdraw_reason, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', now())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO NOTHING`,
 		rec.InteractionID, rec.CreatedAt.UTC(), rec.ExpiresAt.UTC(), rec.Family, rec.ToolName,
 		rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
@@ -295,7 +306,7 @@ func (d *DB) PromotePreparedApprovalFromComposing(ctx context.Context, interacti
 		SET state = 'pending',
 		    expires_at = $3,
 		    envelope = $4::jsonb,
-		    updated_at = now()
+		    updated_at = clock_timestamp()
 		WHERE interaction_id = $1
 		  AND created_at = $2
 		  AND state = 'composing'
@@ -325,17 +336,17 @@ func (d *DB) PromotePreparedApprovalFromComposing(ctx context.Context, interacti
 // WithdrawPreparedApproval atomically transitions a 'composing' or unexpired 'pending' row to
 // terminal 'withdrawn' state. On CAS miss it falls back to reading the current lifecycle row so
 // callers can distinguish idempotent withdrawal, already_sent, execution_in_progress, and expiry.
+// Expiry is evaluated against Postgres clock_timestamp(); now is retained for interface compatibility.
 func (d *DB) WithdrawPreparedApproval(ctx context.Context, interactionID, reason string, now time.Time) (withdrawn bool, row PreparedApprovalLifecycle, found bool, err error) {
-	now = now.UTC()
 	rec, err := scanPreparedApprovalLifecycle(d.pool.QueryRow(ctx, `
 		UPDATE prepared_approvals
 		SET state = 'withdrawn',
 		    withdraw_reason = $2,
-		    updated_at = $3
+		    updated_at = clock_timestamp()
 		WHERE interaction_id = $1
-		  AND (state = 'composing' OR (state = 'pending' AND expires_at > $3))
+		  AND (state = 'composing' OR (state = 'pending' AND expires_at > clock_timestamp()))
 		RETURNING `+preparedApprovalLifecycleColumns,
-		interactionID, reason, now,
+		interactionID, reason,
 	))
 	if err == nil {
 		return true, rec, true, nil
@@ -396,13 +407,11 @@ func findActiveMessageSendByOriginQuerier(
 	q preparedApprovalQuerier,
 	logicalMachines []string,
 	logicalSession, targetKey, draftPayloadHash, sendID string,
-	now time.Time,
 ) (bySendID *PreparedApprovalLifecycle, byHash *PreparedApprovalLifecycle, err error) {
 	machines := compactNonEmptyStrings(logicalMachines, "")
 	if len(machines) == 0 || logicalSession == "" {
 		return nil, nil, nil
 	}
-	now = now.UTC()
 	if sendID != "" {
 		rec, qErr := scanPreparedApprovalLifecycle(q.QueryRow(ctx, `
 			SELECT `+preparedApprovalLifecycleColumns+`
@@ -411,10 +420,10 @@ func findActiveMessageSendByOriginQuerier(
 			  AND logical_machine = ANY($1)
 			  AND logical_session = $2
 			  AND send_id = $3
-			ORDER BY CASE WHEN state IN ('composing', 'executing', 'completed', 'failed') OR (state = 'pending' AND expires_at > $4) THEN 0 ELSE 1 END,
+			ORDER BY CASE WHEN state IN ('composing', 'executing', 'completed', 'failed') OR (state = 'pending' AND expires_at > clock_timestamp()) THEN 0 ELSE 1 END,
 			         created_at DESC, interaction_id DESC
 			LIMIT 1`,
-			machines, logicalSession, sendID, now,
+			machines, logicalSession, sendID,
 		))
 		if qErr == nil {
 			bySendID = &rec
@@ -431,10 +440,10 @@ func findActiveMessageSendByOriginQuerier(
 			  AND logical_session = $2
 			  AND target_key = $3
 			  AND draft_payload_hash = $4
-			  AND (state = 'composing' OR (state = 'pending' AND expires_at > $5))
+			  AND (state = 'composing' OR (state = 'pending' AND expires_at > clock_timestamp()))
 			ORDER BY created_at DESC, interaction_id DESC
 			LIMIT 1`,
-			machines, logicalSession, targetKey, draftPayloadHash, now,
+			machines, logicalSession, targetKey, draftPayloadHash,
 		))
 		if qErr == nil {
 			byHash = &rec
@@ -449,17 +458,19 @@ func findActiveMessageSendByOriginQuerier(
 // bySendID returns the most relevant row matching (logicalMachines, logicalSession, sendID),
 // and byHash returns the newest active ('composing' or unexpired 'pending') row matching
 // (logicalMachines, logicalSession, targetKey, draftPayloadHash).
+// Expiry is evaluated against Postgres clock_timestamp(); now is retained for interface compatibility.
 func (d *DB) FindActiveMessageSendByOrigin(
 	ctx context.Context,
 	logicalMachines []string,
 	logicalSession, targetKey, draftPayloadHash, sendID string,
 	now time.Time,
 ) (bySendID *PreparedApprovalLifecycle, byHash *PreparedApprovalLifecycle, err error) {
-	return findActiveMessageSendByOriginQuerier(ctx, d.pool, logicalMachines, logicalSession, targetKey, draftPayloadHash, sendID, now)
+	return findActiveMessageSendByOriginQuerier(ctx, d.pool, logicalMachines, logicalSession, targetKey, draftPayloadHash, sendID)
 }
 
 // ListActiveMessageSendApprovalsForOrigin returns up to limit active ('composing' or unexpired
 // 'pending') message_send approvals belonging strictly to (logicalMachines, logicalSession).
+// Expiry is evaluated against Postgres clock_timestamp(); now is retained for interface compatibility.
 func (d *DB) ListActiveMessageSendApprovalsForOrigin(
 	ctx context.Context,
 	logicalMachines []string,
@@ -477,10 +488,10 @@ func (d *DB) ListActiveMessageSendApprovalsForOrigin(
 		WHERE family = 'assistant.message_send'
 		  AND logical_machine = ANY($1)
 		  AND logical_session = $2
-		  AND (state = 'composing' OR (state = 'pending' AND expires_at > $3))
+		  AND (state = 'composing' OR (state = 'pending' AND expires_at > clock_timestamp()))
 		ORDER BY created_at DESC, interaction_id DESC
-		LIMIT $4`,
-		machines, logicalSession, now.UTC(), limit,
+		LIMIT $3`,
+		machines, logicalSession, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list active message_send approvals: %w", err)
@@ -500,14 +511,14 @@ func (d *DB) UpdatePreparedApprovalExpiry(ctx context.Context, interactionID str
 	if len(envelope) > 0 {
 		tag, err = d.pool.Exec(ctx, `
 			UPDATE prepared_approvals
-			SET expires_at = $3, envelope = $4::jsonb, updated_at = now()
+			SET expires_at = $3, envelope = $4::jsonb, updated_at = clock_timestamp()
 			WHERE interaction_id = $1 AND created_at = $2 AND state = 'pending'`,
 			interactionID, createdAt.UTC(), expiresAt.UTC(), envelope,
 		)
 	} else {
 		tag, err = d.pool.Exec(ctx, `
 			UPDATE prepared_approvals
-			SET expires_at = $3, updated_at = now()
+			SET expires_at = $3, updated_at = clock_timestamp()
 			WHERE interaction_id = $1 AND created_at = $2 AND state = 'pending'`,
 			interactionID, createdAt.UTC(), expiresAt.UTC(),
 		)
@@ -539,17 +550,17 @@ func (d *DB) GetPreparedApproval(ctx context.Context, interactionID string) (sta
 
 // ClaimPreparedApprovalExecution atomically transitions a pending, unexpired prepared
 // approval occurrence to executing. At most one caller ever receives claimed=true.
+// Expiry is evaluated against Postgres clock_timestamp(); now is retained for interface compatibility.
 func (d *DB) ClaimPreparedApprovalExecution(ctx context.Context, interactionID string, createdAt, now time.Time) (claimed bool, state string, err error) {
-	now = now.UTC()
 	err = d.pool.QueryRow(ctx, `
 		UPDATE prepared_approvals
-		SET state = 'executing', updated_at = $3
+		SET state = 'executing', updated_at = clock_timestamp()
 		WHERE interaction_id = $1
 		  AND created_at = $2
 		  AND state = 'pending'
-		  AND expires_at > $3
+		  AND expires_at > clock_timestamp()
 		RETURNING state`,
-		interactionID, createdAt.UTC(), now,
+		interactionID, createdAt.UTC(),
 	).Scan(&state)
 	if err == nil {
 		return true, state, nil
@@ -581,7 +592,7 @@ func (d *DB) FinishPreparedApproval(ctx context.Context, interactionID string, c
 	}
 	_, err := d.pool.Exec(ctx, `
 		UPDATE prepared_approvals
-		SET state = $3, updated_at = now()
+		SET state = $3, updated_at = clock_timestamp()
 		WHERE interaction_id = $1
 		  AND created_at = $2
 		  AND state IN ('composing', 'pending', 'executing')`,

@@ -77,13 +77,13 @@ func TestPreparedApprovalsAtMostOnceClaimAndLifecycle(t *testing.T) {
 		t.Fatalf("state after terminal finish = (%q, found=%v, err=%v), want failed", gotState, found, err)
 	}
 
-	// Expired pending row cannot be claimed.
-	expCreated := created.Add(time.Second)
-	expDeadline := expCreated.Add(time.Minute)
+	// Expired pending row cannot be claimed (expiry evaluated against Postgres clock_timestamp()).
+	expCreated := created.Add(-2 * time.Minute)
+	expDeadline := created.Add(-time.Minute)
 	if err := d.SavePreparedApproval(ctx, "ix_expired", expCreated, expDeadline, "assistant.setting", "persona_settings", "mac", "s1", "tok-2", envelope); err != nil {
 		t.Fatalf("SavePreparedApproval(expired): %v", err)
 	}
-	claimed, state, err = d.ClaimPreparedApprovalExecution(ctx, "ix_expired", expCreated, expDeadline.Add(time.Second))
+	claimed, state, err = d.ClaimPreparedApprovalExecution(ctx, "ix_expired", expCreated, created)
 	if err != nil || claimed || state != PreparedApprovalPending {
 		t.Fatalf("expired claim = (claimed=%v, state=%q, err=%v), want (false, pending, nil)", claimed, state, err)
 	}
@@ -230,11 +230,11 @@ func TestPreparedApprovalsComposingPromoteWithdrawCASAndCoalescing(t *testing.T)
 		}
 	}
 
-	// 4. Expired pending row cannot be withdrawn.
+	// 4. Expired pending row cannot be withdrawn (expiry evaluated against Postgres clock_timestamp()).
 	expRec := rec1
 	expRec.InteractionID = "ix_exp_withdraw"
-	expRec.CreatedAt = now.Add(time.Minute)
-	expRec.ExpiresAt = now.Add(2 * time.Minute)
+	expRec.CreatedAt = now.Add(-2 * time.Minute)
+	expRec.ExpiresAt = now.Add(-time.Minute)
 	expRec.DraftPayloadHash = "hash-exp"
 	expRec.SendID = "outbound:exp"
 	expRec.IdempotencyToken = "outbound:exp:ix_exp_withdraw"
@@ -242,7 +242,7 @@ func TestPreparedApprovalsComposingPromoteWithdrawCASAndCoalescing(t *testing.T)
 	if err := d.SavePreparedApprovalTracked(ctx, expRec); err != nil {
 		t.Fatalf("SavePreparedApprovalTracked(exp): %v", err)
 	}
-	wonExp, expRow, foundExp, err := d.WithdrawPreparedApproval(ctx, expRec.InteractionID, "too late", expRec.ExpiresAt.Add(time.Second))
+	wonExp, expRow, foundExp, err := d.WithdrawPreparedApproval(ctx, expRec.InteractionID, "too late", now)
 	if err != nil || wonExp || !foundExp || expRow.State != PreparedApprovalPending {
 		t.Fatalf("WithdrawPreparedApproval(expired) = (won=%v, found=%v, state=%q, err=%v)", wonExp, foundExp, expRow.State, err)
 	}
@@ -305,18 +305,18 @@ func TestPreparedApprovalsComposingPromoteWithdrawCASAndCoalescing(t *testing.T)
 	expiredShadow := expRec
 	expiredShadow.InteractionID = "ix_exp_shadow_k1"
 	expiredShadow.CreatedAt = rec1.CreatedAt.Add(2 * time.Minute)
-	expiredShadow.ExpiresAt = rec1.CreatedAt.Add(3 * time.Minute)
+	expiredShadow.ExpiresAt = now.Add(-time.Minute)
 	expiredShadow.SendID = "outbound:k1"
 	expiredShadow.IdempotencyToken = "outbound:k1:ix_exp_shadow_k1"
 	if err := d.SavePreparedApprovalTracked(ctx, expiredShadow); err != nil {
 		t.Fatalf("SavePreparedApprovalTracked(expiredShadow): %v", err)
 	}
-	bySendDone, byHashDone, err := d.FindActiveMessageSendByOrigin(ctx, []string{"mac"}, "conv1", rec1.TargetKey, "hash-pre-compose-1", "outbound:k1", expiredShadow.ExpiresAt.Add(time.Second))
+	bySendDone, byHashDone, err := d.FindActiveMessageSendByOrigin(ctx, []string{"mac"}, "conv1", rec1.TargetKey, "hash-pre-compose-1", "outbound:k1", now)
 	if err != nil || bySendDone == nil || bySendDone.InteractionID != rec1.InteractionID || bySendDone.State != PreparedApprovalCompleted || byHashDone != nil {
 		t.Fatalf("FindActiveMessageSendByOrigin(completed vs expired shadow) = (bySend=%+v, byHash=%+v, err=%v)", bySendDone, byHashDone, err)
 	}
 	// ListActiveMessageSendApprovalsForOrigin excludes expired, withdrawn, and completed rows.
-	activeList, err := d.ListActiveMessageSendApprovalsForOrigin(ctx, []string{"mac-alias", "mac"}, "conv1", expRec.ExpiresAt.Add(time.Second), 5)
+	activeList, err := d.ListActiveMessageSendApprovalsForOrigin(ctx, []string{"mac-alias", "mac"}, "conv1", now, 5)
 	if err != nil {
 		t.Fatalf("ListActiveMessageSendApprovalsForOrigin: %v", err)
 	}
@@ -390,5 +390,112 @@ func TestPreparedApprovalsComposingPromoteWithdrawCASAndCoalescing(t *testing.T)
 	}
 	if coalescedCount != concN-1 {
 		t.Fatalf("coalesced count = %d, want %d", coalescedCount, concN-1)
+	}
+}
+
+func TestPreparedApprovalsUsesPostgresClockTimestampUnderSkewedGoClock(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, migratedDatabase(t, ManagerSet), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	fastGoClock := now.Add(10 * time.Minute)  // simulates manager host +10m ahead of Postgres
+	slowGoClock := now.Add(-10 * time.Minute) // simulates manager host -10m behind Postgres
+	env := []byte(`{"version":1,"family":"assistant.message_send","tool_name":"message_send"}`)
+
+	// 1. Live row (expires in +5m) must stay active/claimable/withdrawable even when Go clock is +10m fast.
+	liveA := PreparedApprovalLifecycle{
+		InteractionID:    "ix_skew_live_claim",
+		CreatedAt:        now,
+		ExpiresAt:        now.Add(5 * time.Minute),
+		Family:           "assistant.message_send",
+		ToolName:         "message_send",
+		MachineID:        "mac",
+		SessionID:        "conv-skew-live",
+		LogicalMachine:   "mac",
+		LogicalSession:   "conv-skew-live",
+		TargetKey:        `["larkcli","oc_skew_live","",false,""]`,
+		DraftPayloadHash: "hash-skew-live",
+		SendID:           "outbound:skew-live",
+		IdempotencyToken: "outbound:skew-live:ix_skew_live_claim",
+		Envelope:         env,
+	}
+	if err := d.SavePreparedApprovalTracked(ctx, liveA); err != nil {
+		t.Fatalf("SavePreparedApprovalTracked(liveA): %v", err)
+	}
+	if _, byHash, err := d.FindActiveMessageSendByOrigin(ctx, []string{"mac"}, liveA.LogicalSession, liveA.TargetKey, liveA.DraftPayloadHash, "outbound:other", fastGoClock); err != nil || byHash == nil || byHash.InteractionID != liveA.InteractionID || byHash.DBNow.IsZero() || !byHash.ExpiresAt.After(byHash.DBNow) {
+		t.Fatalf("FindActiveMessageSendByOrigin(+10m skewed Go clock) = (byHash=%+v, err=%v)", byHash, err)
+	}
+	if active, err := d.ListActiveMessageSendApprovalsForOrigin(ctx, []string{"mac"}, liveA.LogicalSession, fastGoClock, 10); err != nil || len(active) != 1 || active[0].InteractionID != liveA.InteractionID || active[0].DBNow.IsZero() {
+		t.Fatalf("ListActiveMessageSendApprovalsForOrigin(+10m skewed Go clock) = (%+v, err=%v)", active, err)
+	}
+	dupLive := liveA
+	dupLive.InteractionID = "ix_skew_live_dup"
+	dupLive.SendID = "outbound:skew-live-2"
+	dupLive.IdempotencyToken = "outbound:skew-live-2:ix_skew_live_dup"
+	if _, byHash, reserved, err := d.ReservePreparedApprovalComposingChecked(ctx, dupLive, []string{"mac"}, "", fastGoClock); err != nil || reserved || byHash == nil || byHash.InteractionID != liveA.InteractionID || byHash.DBNow.IsZero() || !byHash.ExpiresAt.After(byHash.DBNow) {
+		t.Fatalf("ReservePreparedApprovalComposingChecked(+10m skewed Go clock) = (reserved=%v, byHash=%+v, err=%v)", reserved, byHash, err)
+	}
+	if got, found, err := d.GetPreparedApprovalLifecycle(ctx, liveA.InteractionID); err != nil || !found || got.DBNow.IsZero() || !got.ExpiresAt.After(got.DBNow) {
+		t.Fatalf("GetPreparedApprovalLifecycle(liveA) = (found=%v, dbNow=%v, err=%v)", found, got.DBNow, err)
+	}
+	if claimed, state, err := d.ClaimPreparedApprovalExecution(ctx, liveA.InteractionID, liveA.CreatedAt, fastGoClock); err != nil || !claimed || state != PreparedApprovalExecuting {
+		t.Fatalf("ClaimPreparedApprovalExecution(+10m skewed Go clock) = (claimed=%v, state=%q, err=%v)", claimed, state, err)
+	}
+
+	liveWithdraw := liveA
+	liveWithdraw.InteractionID = "ix_skew_live_withdraw"
+	liveWithdraw.SendID = "outbound:skew-live-withdraw"
+	liveWithdraw.IdempotencyToken = "outbound:skew-live-withdraw:ix_skew_live_withdraw"
+	if err := d.SavePreparedApprovalTracked(ctx, liveWithdraw); err != nil {
+		t.Fatalf("SavePreparedApprovalTracked(liveWithdraw): %v", err)
+	}
+	if won, row, found, err := d.WithdrawPreparedApproval(ctx, liveWithdraw.InteractionID, "superseded", fastGoClock); err != nil || !won || !found || row.State != PreparedApprovalWithdrawn {
+		t.Fatalf("WithdrawPreparedApproval(+10m skewed Go clock) = (won=%v, found=%v, state=%q, err=%v)", won, found, row.State, err)
+	}
+
+	// 2. Truly expired row (expired -5m ago) must be rejected even when Go clock is -10m slow.
+	expired := PreparedApprovalLifecycle{
+		InteractionID:    "ix_skew_expired",
+		CreatedAt:        now.Add(-10 * time.Minute),
+		ExpiresAt:        now.Add(-5 * time.Minute),
+		Family:           "assistant.message_send",
+		ToolName:         "message_send",
+		MachineID:        "mac",
+		SessionID:        "conv-skew-exp",
+		LogicalMachine:   "mac",
+		LogicalSession:   "conv-skew-exp",
+		TargetKey:        `["larkcli","oc_skew_exp","",false,""]`,
+		DraftPayloadHash: "hash-skew-exp",
+		SendID:           "outbound:skew-exp",
+		IdempotencyToken: "outbound:skew-exp:ix_skew_expired",
+		Envelope:         env,
+	}
+	if err := d.SavePreparedApprovalTracked(ctx, expired); err != nil {
+		t.Fatalf("SavePreparedApprovalTracked(expired): %v", err)
+	}
+	if claimed, state, err := d.ClaimPreparedApprovalExecution(ctx, expired.InteractionID, expired.CreatedAt, slowGoClock); err != nil || claimed || state != PreparedApprovalPending {
+		t.Fatalf("ClaimPreparedApprovalExecution(-10m skewed Go clock) = (claimed=%v, state=%q, err=%v), want false", claimed, state, err)
+	}
+	if won, row, found, err := d.WithdrawPreparedApproval(ctx, expired.InteractionID, "too late", slowGoClock); err != nil || won || !found || row.State != PreparedApprovalPending || row.DBNow.IsZero() || row.ExpiresAt.After(row.DBNow) {
+		t.Fatalf("WithdrawPreparedApproval(-10m skewed Go clock) = (won=%v, found=%v, state=%q, dbNow=%v, err=%v), want false with expired DBNow", won, found, row.State, row.DBNow, err)
+	}
+	if _, byHash, err := d.FindActiveMessageSendByOrigin(ctx, []string{"mac"}, expired.LogicalSession, expired.TargetKey, expired.DraftPayloadHash, "outbound:other", slowGoClock); err != nil || byHash != nil {
+		t.Fatalf("FindActiveMessageSendByOrigin(-10m skewed Go clock) = (byHash=%+v, err=%v), want nil", byHash, err)
+	}
+	if active, err := d.ListActiveMessageSendApprovalsForOrigin(ctx, []string{"mac"}, expired.LogicalSession, slowGoClock, 10); err != nil || len(active) != 0 {
+		t.Fatalf("ListActiveMessageSendApprovalsForOrigin(-10m skewed Go clock) = (%+v, err=%v), want empty", active, err)
+	}
+	freshAfterExp := expired
+	freshAfterExp.InteractionID = "ix_skew_after_exp"
+	freshAfterExp.CreatedAt = now
+	freshAfterExp.ExpiresAt = now.Add(5 * time.Minute)
+	freshAfterExp.SendID = "outbound:skew-exp-fresh"
+	freshAfterExp.IdempotencyToken = "outbound:skew-exp-fresh:ix_skew_after_exp"
+	if _, _, reserved, err := d.ReservePreparedApprovalComposingChecked(ctx, freshAfterExp, []string{"mac"}, "", slowGoClock); err != nil || !reserved {
+		t.Fatalf("ReservePreparedApprovalComposingChecked(-10m skewed Go clock after expired) = (reserved=%v, err=%v), want true", reserved, err)
 	}
 }

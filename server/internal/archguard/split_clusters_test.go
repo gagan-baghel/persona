@@ -1354,8 +1354,8 @@ const nodeChildPackageCeiling = 49
 // nodeChildPackages returns the scanned admission packages that are direct children of internal/node:
 // exactly one path segment below the root (internal/node/<domain>). The root package internal/node
 // itself is not counted, and neither is a domain-internal second-level package such as
-// internal/node/secgate/inboxpolicy (three segments): that nested package is measured on its own by
-// the subpackage size guard but is not one of the flat children the micro-package ratchet caps. The
+// internal/node/secgate/inboxpolicy (three segments): that nested package is a domain-internal layer
+// and is not one of the flat children the micro-package ratchet caps. The
 // admission scan (scanInternalPackages) already yields only this depth; the explicit segment check
 // keeps the helper correct for any inventory it is handed, including the merge-base path list.
 func nodeChildPackages(packages []string) []string {

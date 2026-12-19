@@ -35,6 +35,8 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/machineops"
+	filelocal "github.com/nwverse/persona/server/internal/machineops/local"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
@@ -160,8 +162,8 @@ type Node struct {
 	// fileReadDeps replaces file.read's filesystem operations in tests.
 	fileReadDeps   *fileReadDependencies
 	workspaceState localws.State
-	// usageMap is the disk usage map's scans, cache and trash record (machine_storage_usage.go), made on first use.
-	usageMap usageMapState
+	// usageSvc is the disk usage map's scans, cache and trash ledger (machine_storage_usage.go), made on first use.
+	usageSvc *machineops.UsageService
 
 	home                string
 	allowTempCodexHomes bool   // tests with short-lived fixture homes only; production leaves this false
@@ -404,10 +406,12 @@ type Node struct {
 
 	// Streaming uploads and test hooks for machine file browser (machine_files_write.go).
 	mfUps                        machineFileUploads
-	machineFileUploadMaxBytes    int64  // test override (0 = proto.MachineFileUploadMaxBytes)
-	machineFileWriteBeforeVerify func() // test hook invoked before pre-rename re-verification
-	machineFilePreviewAfterRead  func() // test hook invoked after preview read before post-read stat verification
-	copyBeforeTreeHook           func() // test hook invoked in copyOne before copyTree
+	machineFileUploadMaxBytes    int64                 // test override (0 = proto.MachineFileUploadMaxBytes)
+	machineFileWriteBeforeVerify func()                // test hook invoked before pre-rename re-verification
+	machineFilePreviewAfterRead  func()                // test hook invoked after preview read before post-read stat verification
+	copyBeforeTreeHook           func()                // test hook invoked in copyOne before copyTree
+	copyEng                      *filelocal.CopyEngine // pinned-root copy engine (filecopy_shell.go), made on first use
+	zipEng                       *filelocal.ZipEngine  // zip archive engine (zip_shell.go), made on first use
 
 	// droppedResume: herdr servers (ServerID) found too old to keep a resume command, each warned about once
 	// (herdrresume.go warnDroppedResume).
@@ -1019,22 +1023,18 @@ func (n *Node) startState(ctx context.Context, adopted []*assistantProc) {
 // stateLoadTimeout bounds one try of state.load.
 const stateLoadTimeout = 20 * time.Second
 
-// loadState pulls this machine's session state from the hub (Postgres) and uploads a legacy sessions.json once. It
-// says whether the state came. Loaded or not, it ends the loading (stateFile.loading): what is not there by then is not
-// Persona's, until a later try on this connection brings it (reloadState).
+// loadState pulls session state from the hub and uploads legacy sessions.json once.
 func (n *Node) loadState(ctx context.Context) bool {
 	defer n.ultracodeStateLoaded()
+	n.resident.StateDirty().NextConnEpoch()
 	n.state.mu.Lock()
-	n.state.persist = n.persistState
+	n.state.persist, n.state.onDelete = n.persistState, func(id string) { n.resident.StateDirty().ClearClean(id, 0) }
 	n.state.mu.Unlock()
 	n.importLegacyState()
 	return n.fetchState(ctx)
 }
 
-// reloadState tries state.load again after a first try failed, after each wait of hooks.ReplayRetryAfter (the last one
-// repeating), until the state comes or the connection ends: a manager whose database failed once must not leave the
-// whole connection on an empty state (report-only events of Persona's own sessions taken for others) and the spool
-// held until the next one. It says whether the state came.
+// reloadState retries state.load on backoff until it succeeds or ctx ends.
 func (n *Node) reloadState(ctx context.Context) bool {
 	for i := 0; ; i++ {
 		if !sleepCtx(ctx, hooks.RetryWait(i)) {
@@ -1047,21 +1047,25 @@ func (n *Node) reloadState(ctx context.Context) bool {
 	}
 }
 
-func (n *Node) notifyState(id string, v sessionState) error {
+func (n *Node) notifyState(id string, v sessionState) error { return n.notifyStateVer(id, v, 0, 0) }
+func (n *Node) notifyStateVer(id string, v sessionState, ver, epoch uint64) error {
 	return n.peer.Notify("state.put", struct {
 		SessionID string       `json:"session_id"`
 		State     sessionState `json:"state"`
-	}{id, v})
+		Version   uint64       `json:"version,omitempty"`
+		ConnEpoch uint64       `json:"conn_epoch,omitempty"`
+	}{id, v, ver, epoch})
 }
 
-// persistState writes session id's record v through the hub (state.put). One a launcher switch writes after this
-// connection ended (it runs on to its end) goes to the next connection's Node, which writes it (switch_share.go).
+// persistState records dirty state and pushes state.put through the hub.
 func (n *Node) persistState(id string, v sessionState) {
+	sd := n.resident.StateDirty()
+	ver := resident.RecordState(sd, id, v)
 	if n.peer == nil {
 		devicewire.ShareCreationLog(n.logf, id, "node_notify", "peer_unavailable")
 		return
 	}
-	if err := n.notifyState(id, v); err != nil {
+	if err := n.notifyStateVer(id, v, ver, sd.ConnEpoch()); err != nil {
 		devicewire.ShareCreationLog(n.logf, id, "node_notify", "send_error")
 		n.switches().keep(n, id, v)
 	} else if v.CreationID != "" || v.Incarnation != "" {
@@ -1069,7 +1073,6 @@ func (n *Node) persistState(id string, v sessionState) {
 	}
 }
 
-// fetchState is one try of state.load: what it brings is merged under what this connection already has.
 func (n *Node) fetchState(ctx context.Context) bool {
 	if n.peer == nil {
 		return false
@@ -1087,16 +1090,22 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	}
 	n.agyQuota.Restore(res.AgyIdleQuotas, n.peer, n.logger)
 	n.restoreBackendOrcaStarts(res.Sessions)
-	n.state.merge(res.Sessions)
+	n.state.persistMu.Lock()
+	resident.ReconcileMerged(n.resident.StateDirty(), res.Sessions, n.state.merge, func(id string) (sessionState, bool, bool) {
+		n.state.mu.Lock()
+		cur, ok := n.state.Sessions[id]
+		_, rev := n.state.revokedGuests[id]
+		n.state.mu.Unlock()
+		return cur, ok, rev
+	}, func(v sessionState) bool { return v.Guest != nil && len(v.Guest) == 0 },
+		func(id string, v sessionState, ver, epoch uint64) { _ = n.notifyStateVer(id, v, ver, epoch) })
+	n.state.persistMu.Unlock()
 	n.state.rememberOlderStarts(res.OlderStarts)
 	forgetOfflineScan()
 	n.flushSegmentInputs()
-	// What a launcher switch that outlived the last connection wrote since, over what the hub had (switch_share.go).
 	n.switches().receive(n)
 	n.clearKeptStopTaskInventories()
-	go n.recoverAssistantTasksAfterConfig(ctx, func(id, text string) error {
-		return n.recoverAssistantSend(ctx, id, text)
-	})
+	go n.recoverAssistantTasksAfterConfig(ctx, func(id, text string) error { return n.recoverAssistantSend(ctx, id, text) })
 	panes := n.state.panes()
 	n.mu.Lock()
 	for pane, id := range panes {
@@ -2143,14 +2152,14 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if c.CursorDefaultPermissionMode != nil {
 			n.setCursorDefaultPermissionMode(*c.CursorDefaultPermissionMode)
 		}
+		if c.ClaudeDirsBlocked != nil {
+			n.setBlockedClaudeDirs(*c.ClaudeDirsBlocked)
+		}
 		if c.ClaudeDirs != nil || ((c.HubFeatures == nil || c.MachineID != "") &&
 			c.Keep == nil && c.AgyIdleCompaction == nil && c.PendingInteractionSessions == nil &&
 			c.BotmuxOwnerUnionID == nil && c.ManagerFeatures == nil && c.CodexDirsBlocked == nil &&
 			c.CursorHistory == nil && c.CursorACP == nil && c.CursorDefaultPermissionMode == nil) { // partial updates leave the directories
 			n.setKnownClaudeDirsWithExplicit(c.ClaudeDirs, c.ClaudeConfigDirs)
-		}
-		if c.ClaudeDirsBlocked != nil {
-			n.setBlockedClaudeDirs(*c.ClaudeDirsBlocked)
 		}
 		if c.CodexDirsBlocked != nil {
 			n.setBlockedCodexDirs(*c.CodexDirsBlocked)

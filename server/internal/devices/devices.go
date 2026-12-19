@@ -261,9 +261,12 @@ type Devices struct {
 	usageBal    usageBalances   // the launchers' prepaid balances that add accounts to it (usagebalance.go, #11825)
 
 	// reqPrefix and reqSeq make the nodes' requests' keys for the hub (devices.request), unique across managers.
-	reqPrefix    string
-	reqSeq       atomic.Uint64
-	backfillGate readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
+	reqPrefix     string
+	reqSeq        atomic.Uint64
+	backfillGate  readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
+	jitterFn      func(max time.Duration) time.Duration
+	resyncGate    resyncGate // bounds concurrent fleet resync handshakes / rehooks (resync_throttle.go)
+	stateLoadGate resyncGate // independent leaf gate for state.load DB reads (resync_throttle.go)
 }
 
 // New makes the manager's devices; Run connects them once the hub handed over its config.

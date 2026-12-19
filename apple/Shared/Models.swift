@@ -4450,6 +4450,9 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
     /// Whether answering Always is kept, as the manager says (#3590): false on its own cards, which keep nothing, so
     /// they offer only Allow and Deny; absent (an older hub, an Agents session's card) the card's own rule (`offersAlways`).
     var alwaysHonored: Bool?
+    /// Asked only because its computer did not confirm every path this read-only command reads is in its workspace
+    /// (docs/protocol/protocol.md "Read-only commands"); the card says so in one plain line. Absent on older hubs.
+    var readPathsUnconfirmed: Bool?
     /// The manager's own tool by its name for people ("iPhone control" for iphone_do); absent on other cards.
     var toolTitle: String?
     /// The tool the card asks about: the manager's name for its own tools, else as it is called.
@@ -4605,6 +4608,7 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
         case machineID = "machine_id", sessionID = "session_id", sessionTitle = "session_title", taskTitle = "task_title",
              createdAt = "created_at", expiresAt = "expires_at", toolName = "tool_name", toolUseID = "tool_use_id",
              toolInput = "tool_input", alwaysLabel = "always_label", alwaysKeys = "always_keys", alwaysHonored = "always_honored",
+             readPathsUnconfirmed = "read_paths_unconfirmed",
              toolTitle = "tool_title", agentLabelHint = "agent_label", hubGroup = "app_hub_group",
              mutedFlag = "muted", elicitation, mcpServerName = "mcp_server_name", mcpConfigSource = "mcp_config_source",
              agentID = "agent_id", agentType = "agent_type", foldedUnderText = "folded_under",
@@ -4661,6 +4665,7 @@ nonisolated extension Interaction {
         alwaysLabel = try c.decodeIfPresent(String.self, forKey: .alwaysLabel)
         alwaysKeys = try c.decodeIfPresent([String].self, forKey: .alwaysKeys)
         alwaysHonored = try c.decodeIfPresent(Bool.self, forKey: .alwaysHonored)
+        readPathsUnconfirmed = try c.decodeIfPresent(Bool.self, forKey: .readPathsUnconfirmed)
         toolTitle = try c.decodeIfPresent(String.self, forKey: .toolTitle)
         agentLabelHint = try c.decodeIfPresent(String.self, forKey: .agentLabelHint)
         hubGroup = try c.decodeIfPresent(String.self, forKey: .hubGroup)
@@ -4743,6 +4748,7 @@ nonisolated extension Interaction {
         try c.encodeIfPresent(alwaysLabel, forKey: .alwaysLabel)
         try c.encodeIfPresent(alwaysKeys, forKey: .alwaysKeys)
         try c.encodeIfPresent(alwaysHonored, forKey: .alwaysHonored)
+        try c.encodeIfPresent(readPathsUnconfirmed, forKey: .readPathsUnconfirmed)
         try c.encodeIfPresent(toolTitle, forKey: .toolTitle)
         try c.encodeIfPresent(agentLabelHint, forKey: .agentLabelHint)
         try c.encodeIfPresent(hubGroup, forKey: .hubGroup)
