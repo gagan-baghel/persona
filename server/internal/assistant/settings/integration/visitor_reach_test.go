@@ -289,3 +289,56 @@ func TestVisitorConversationsHaveNoSideChats(t *testing.T) {
 		t.Errorf("the owner's promoted side chat %s has no mail_list", side.SessionID)
 	}
 }
+
+// A runtime that picks its own session id answers a visitor's start under it, its computer listing the new session
+// (and the hub noting what it can of it) before it answers: an Agent their full session starts, and a conversation it
+// opens. The session is the start's own, not one the hub knew before the start was sent, so it is kept as the
+// visitor's and handed to them, closed to the owner's tools now and after a restart with its to-do done and its custody
+// unwritten. The owner's own sessions keep theirs.
+func TestVisitorStartsListedBeforeTheyAnswerAreTheirs(t *testing.T) {
+	w := newVisitorWorld(t)
+	ctx := t.Context()
+	w.restart(noCustody{w.db})
+	full := w.on("full session", w.full, true)
+	w.picking(true)
+	w.hub.vmu.Lock()
+	w.hub.early = true
+	w.hub.vmu.Unlock()
+	made := map[string]bool{} // the session each start made, by whether it is a conversation
+	for _, c := range []struct{ tool, args string }{
+		{"agent_start", `{"machine":"server","cwd":"/home/u/work/listed-first","prompt":"build it"}`},
+		{"conversation_new", `{"text":"look into it"}`},
+	} {
+		out, refused := full.Call(c.tool, c.args)
+		id := w.hub.last("server")
+		if made[id] = c.tool == "conversation_new"; refused || !strings.HasPrefix(id, "picked-") || !strings.Contains(out, id) {
+			t.Errorf("a visitor's %s its computer answered under %s, listed first: refused %v: %s", c.tool, id, refused, out)
+		}
+	}
+	w.hub.vmu.Lock()
+	w.hub.early = false
+	w.hub.vmu.Unlock()
+	w.picking(false)
+	var book map[string]string
+	_, err := w.db.Setting(ctx, "assistant.larkx_dm_visitor_starts", &book)
+	must(t, err)
+	closed := func(when string) {
+		for id, assistant := range made {
+			if c := w.on("what the start made "+when, id, assistant); book[id] != w.full || !refusedMail(w, c) {
+				t.Errorf("%s %s (kept as %q) ran mail_list, or is not the visitor's", c.Who, id, book[id])
+			}
+		}
+	}
+	closed("now")
+	w.closeTodos(w.full)
+	w.restart(w.db)
+	closed("after a restart")
+	for _, o := range []struct {
+		id        string
+		assistant bool
+	}{{w.ownAgent, false}, {"owner-main", true}, {w.chat, true}} {
+		if !ranMail(w.on("owner", o.id, o.assistant)) {
+			t.Errorf("the owner's %s lost mail_list", o.id)
+		}
+	}
+}

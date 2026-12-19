@@ -53,19 +53,6 @@ func (s *Service) visitor(ctx context.Context, machine, session string) string {
 	}, larkxComponent(s).VisitorKept)
 }
 
-// sessionKnown: id names a conversation or Agent the hub knows on machine (noted, listed, main, the background
-// supervisor, a meeting's room, an Agent's custody or to-do) or cannot tell, so no visitor's start is kept under it.
-func (s *Service) sessionKnown(ctx context.Context, machine, id string) bool {
-	m := s.canonical(machine)
-	o, read := s.originOf(ctx, id)
-	_, listed, err := s.readNodeSession(m, id)
-	if st := s.custodyStore(); st != nil && err == nil {
-		_, err = st.Custody(ctx, m, id) // an Agent's record that cannot be read: cannot tell
-	}
-	_, task := s.taskOf(ctx, machine, id)
-	return !read || o != nil || listed || err != nil || task || s.isMain(ctx, id) || s.isBackground(ctx, id) || s.isRoom(id) || len(s.custodyRows(ctx, m, id)) > 0
-}
-
 // visitorTodo is whose visitor's tree what a call hands an Agent for to-do id is: the call's, or the to-do's origin's.
 func (s *Service) visitorTodo(ctx context.Context, id any) string {
 	name, _ := id.(string)

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -27,6 +29,29 @@ type visitorStarts struct {
 	mu     sync.Mutex
 	loaded bool
 	book   map[string]string // the root of the visitor's tree, by session id
+	given  map[string]time.Time
+}
+
+// givenFor is how long the id the hub gives a start (anyone's) names that start: until its own records hold it.
+const givenFor = 30 * time.Minute
+
+// give notes id as given to a start now; gave says whether it was, within givenFor.
+func (b *visitorStarts) give(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	if b.given == nil {
+		b.given = map[string]time.Time{}
+	}
+	maps.DeleteFunc(b.given, func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
+	b.given[id] = now
+}
+
+func (b *visitorStarts) gave(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	at, ok := b.given[id]
+	return ok && time.Since(at) <= givenFor
 }
 
 // KeepStart readies p, the request of method starting a session on machine (session.start; assistant.send of a new
@@ -42,12 +67,21 @@ type visitorStarts struct {
 // (from: its to-do's origin, or the session that started it, machine/session) is kept as come from there, and
 // VisitorOf walks on to it once the books read; one from nowhere waits, refused with nothing started, as does one that
 // would not run under the id it is given: an owner's too, until the books read again.
+//
+// A visitor's start also takes what the hub knows of machine's sessions before it is sent (before: listed, noted,
+// recorded), for its answer (KeepAnswer); while that cannot be read it is not sent. The id any start is given is noted
+// too, so no visitor's start answered under another start's id is kept as theirs.
 func (s *Service) KeepStart(ctx context.Context, root, from, machine, method string, p map[string]any,
-	runs func(ctx context.Context, machine, launcher string) (agent, engine string, ownID bool)) (string, error) {
+	runs func(ctx context.Context, machine, launcher string) (agent, engine string, ownID bool),
+	before func(ctx context.Context, machine string) (func(id string) bool, error)) (string, func(string) bool, error) {
+	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
+	if id, _ := p[key].(string); id != "" {
+		s.starts.give(id)
+	}
 	if resume, _ := p["resume_session_id"].(string); root == "" || resume != "" || p["guest"] != nil {
-		return "", nil
+		return "", nil, nil
 	} else if p == nil || root == Unsure && from == "" {
-		return "", refused("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
+		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
 	}
 	launcher, _ := p["launcher"].(string)
 	kind, _ := p["agent_type"].(string)
@@ -56,14 +90,18 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		launcher, ownID = cmp.Or(host, engine), true
 	}
 	if kind = cmp.Or(kind, agent, launcher, "claude"); (kind != "claude" || ownID) && root == Unsure {
-		return "", refused("whose conversation this start is for cannot be told yet (what says so cannot be read), and %s "+
+		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read), and %s "+
 			"picks its own session id, so it could not be kept before it starts; nothing was started, try again shortly", cmp.Or(launcher, kind))
 	} else if kind != "claude" || ownID {
-		return "", refused("a visitor's conversations and Agents start only where they run under the session id the hub gives "+
+		return "", nil, refused("a visitor's conversations and Agents start only where they run under the session id the hub gives "+
 			"them (Claude Code in a terminal, or a conversation, on a computer whose Persona takes it); %s picks its own, so "+
 			"nothing was started", cmp.Or(launcher, kind))
 	}
-	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
+	known, err := before(ctx, machine)
+	if err != nil {
+		return "", nil, refused("what the hub knows of the sessions on %s cannot be read (%v), so a session a visitor's start makes "+
+			"there could not be told from one already there; nothing was started, try again shortly", machine, err)
+	}
 	id, _ := p[key].(string)
 	if id == "" {
 		id = s.nextSessionID()
@@ -73,20 +111,22 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		root = startedFrom + from
 	}
 	if err := s.keepStart(ctx, root, id); err != nil {
-		return "", refused("a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
+		return "", nil, refused("a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
 	}
-	return root, nil
+	return root, known, nil
 }
 
 // KeepAnswer is res and err, the answer to a start kept under root (KeepStart; "" none), once a session it names under
-// another id than the one p gave it is kept as root's too, before the start's caller hears of it: a node should not
-// answer so, and the session is the visitor's whatever its id. That holds only for an id nothing knows: one the hub
-// knows (known: a conversation's origin, a session a computer lists, main, the background supervisor, a meeting's room,
-// an Agent's custody or to-do; else these books: a full session, a kept start) or cannot tell of is someone else's, so
-// the start is refused with nothing kept, nothing stopped and no answer (nil) for its caller to read an id from. One
-// that cannot be kept is stopped, and the start fails so too.
+// another id than the one p gave it is kept as root's too, before the start's caller hears of it: a runtime that picks
+// its own id answers so, and the session the start made is the visitor's whatever its id, also when its computer
+// listed it, or the hub noted it, while the start was under way. That holds only for an id the hub did not know before
+// the start was sent (known, KeepStart's before: a conversation's origin, a session the computer listed, main, the
+// background supervisor, a meeting's room, an Agent's to-do or custody record; else these books: a full session, a
+// kept start; or another start's id): one it knew, or cannot tell of, is someone else's, so the start is refused with
+// nothing kept, nothing stopped and no answer (nil) for its caller to read an id from. One that cannot be kept is
+// stopped, and the start fails so too.
 func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, params any, res json.RawMessage, err error,
-	known func(ctx context.Context, machine, id string) bool) (json.RawMessage, error) {
+	known func(id string) bool) (json.RawMessage, error) {
 	p, _ := params.(map[string]any)
 	var a struct {
 		ID      string `json:"session_id"`
@@ -99,7 +139,7 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		return res, err
 	}
 	id := cmp.Or(a.Session.ID, a.ID)
-	if kept, err := s.VisitorKept(ctx, id); err != nil || kept != "" || known(ctx, machine, id) {
+	if kept, err := s.VisitorKept(ctx, id); err != nil || kept != "" || s.starts.gave(id) || known == nil || known(id) {
 		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows or cannot tell of (%v); refused, nothing kept", root, id, machine, err)
 		return nil, refused("a visitor's start was answered under another session id than the one it was given, which names a " +
 			"session already known (or one that cannot be told of); nothing was kept as theirs or stopped")

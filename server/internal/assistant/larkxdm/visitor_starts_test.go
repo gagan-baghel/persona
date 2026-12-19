@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -37,9 +38,18 @@ func TestVisitorStartsAreKept(t *testing.T) {
 		}
 	}
 	from, machine := "", "mac"
+	// What the hub knows of the machine's sessions before a start is sent (KeepStart's before); unread: it cannot be read.
+	known, unread := map[string]bool{"owner-main": true, "owner-agent": true}, false
+	before := func(_ context.Context, m string) (func(string) bool, error) {
+		if unread {
+			return nil, errLost
+		}
+		snapshot := maps.Clone(known)
+		return func(id string) bool { return m != "mac" || snapshot[id] }, nil
+	}
 	start := func(s *Service, root, method string, p map[string]any) error {
 		t.Helper()
-		kept, err := s.KeepStart(ctx, root, from, machine, method, p, runs)
+		kept, _, err := s.KeepStart(ctx, root, from, machine, method, p, runs, before)
 		if want := map[bool]string{true: root, false: ""}[err == nil && root != Unsure]; root != Unsure && kept != want && p["launcher"] != nil {
 			t.Errorf("KeepStart(%s, %v) kept under %q", root, p, kept)
 		}
@@ -106,15 +116,13 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	from = ""
 
 	// A node that answered under another id than the one it was given: that one is the visitor's too, or stopped; one
-	// the hub knows (known), keeps for any visitor, or cannot tell of is refused with nothing kept or stopped, and no
-	// answer to read it from.
-	known := map[string]bool{"owner-main": true, "owner-agent": true}
+	// the hub knew before the start was sent, keeps for any visitor, gave another start, or cannot tell of is refused
+	// with nothing kept or stopped, and no answer to read it from.
 	answer := func(s *Service, root, method, given, answered string) error {
 		key := map[bool]string{true: "new_session_id", false: "session_id"}[method == "assistant.send"]
 		res := json.RawMessage(fmt.Sprintf(map[bool]string{true: `{"session_id":%q}`, false: `{"session":{"session_id":%q}}`}[method == "assistant.send"], answered))
-		got, err := s.KeepAnswer(ctx, root, "mac", method, map[string]any{key: given}, res, nil, func(_ context.Context, machine, id string) bool {
-			return machine != "mac" || known[id]
-		})
+		snapshot, _ := before(ctx, "mac")
+		got, err := s.KeepAnswer(ctx, root, "mac", method, map[string]any{key: given}, res, nil, snapshot)
 		if (err == nil) != (string(got) == string(res)) || err != nil && got != nil {
 			t.Errorf("KeepAnswer(%s, %s) answered %s with %v", root, answered, got, err)
 		}
@@ -133,6 +141,29 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	if len(*h.stopped) != 0 {
 		t.Errorf("a session the hub knows was stopped: %v", *h.stopped)
 	}
+	// Another start's id (the owner's, under way): refused too, whatever the snapshot says.
+	if err := start(s, "", "session.start", map[string]any{"launcher": "claude", "session_id": "owners-start"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := answer(s, "full", "session.start", "given-2", "owners-start"); err == nil {
+		t.Error("an answer under the id the owner's start was given was kept")
+	}
+	check(s, "owners-start", "")
+	// While what the hub knows cannot be read, a visitor's start is not sent: nothing is given or kept.
+	unread = true
+	unsent := map[string]any{"launcher": "claude"}
+	if err := start(s, "full", "session.start", unsent); err == nil || !strings.Contains(err.Error(), "cannot be read") || unsent["session_id"] != nil {
+		t.Errorf("a visitor's start sent without knowing what the hub knew: %v %v", unsent, err)
+	}
+	unread = false
+	// A session the computer listed, or the hub noted, after the start was sent is the start's own: the visitor's.
+	snapshot, _ := before(ctx, "mac")
+	known["listed-meanwhile"] = true
+	if _, err := s.KeepAnswer(ctx, "full", "mac", "session.start", map[string]any{"session_id": "given-2"},
+		json.RawMessage(`{"session":{"session_id":"listed-meanwhile"}}`), nil, snapshot); err != nil {
+		t.Errorf("a session listed while its start went was refused: %v", err)
+	}
+	check(s, "listed-meanwhile", "full")
 	if err := answer(s, "full", "session.start", "given-2", "node-picked"); err != nil {
 		t.Errorf("an answer under another id: %v", err)
 	}

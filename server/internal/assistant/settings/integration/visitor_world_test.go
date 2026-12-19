@@ -48,9 +48,10 @@ type visitorHub struct {
 	// extra are launchers the hub's settings add to server's (Settings › Models).
 	extra []assistantwire.ConfiguredLauncher
 	// nodes answer the nodes' other methods the tests give; unlisted are sessions a start answered under an id of the
-	// node's own (pick), which it lists only once the start has answered (last, listed).
+	// node's own (pick), which it lists only once the start has answered (last, listed), unless early: before.
 	nodes    map[string]func(p map[string]any) (any, error)
 	unlisted []proto.Session
+	early    bool
 }
 
 func newVisitorHub(at time.Time) *visitorHub {
@@ -177,7 +178,7 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 	if picked {
 		id = h.pick(id)
 	}
-	conversation, during, answer := call.Method == assistant.DeviceAssistantSend, h.during, h.answer
+	conversation, during, answer, early := call.Method == assistant.DeviceAssistantSend, h.during, h.answer, h.early
 	if !conversation {
 		h.starts = append(h.starts, p)
 	}
@@ -185,11 +186,12 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 	cwd, _ := p["cwd"].(string)
 	sess := proto.Session{SessionID: id, MachineID: call.Device, Cwd: cmp.Or(cwd, "/home/u/.persona/assistant"), Assistant: conversation,
 		Agent: map[bool]string{false: "claude"}[conversation], Launcher: map[bool]string{false: "claude"}[conversation], Status: proto.StatusIdle, UpdatedAt: h.at}
-	if picked {
-		h.vmu.Lock()
+	h.vmu.Lock()
+	if picked && !early {
 		h.unlisted = append(h.unlisted, sess)
-		h.vmu.Unlock()
-	} else {
+	}
+	h.vmu.Unlock()
+	if !picked || early {
 		h.list(call.Device, sess)
 	}
 	if during != nil {

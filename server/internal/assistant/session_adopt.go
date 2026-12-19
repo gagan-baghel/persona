@@ -55,6 +55,32 @@ func (s *Service) knownTodoSessionIDs(ctx context.Context, machine string) (map[
 	return out, true
 }
 
+// knownBefore is what the hub knows of machine's sessions before a visitor's start is sent there, for its answer
+// (larkxdm KeepAnswer): listed, noted, main, the background supervisor, an Agent's to-do; a meeting's room and a custody
+// record from before then, or one that cannot be read. An error: it cannot be read, and the start is not sent.
+func (s *Service) knownBefore(ctx context.Context, machine string) (func(id string) bool, error) {
+	m, at, cfg := s.canonical(machine), time.Now(), s.settings(ctx)
+	listed, read := s.nodeSessions(m, nil, false)
+	todos, todosRead := s.knownTodoSessionIDs(ctx, m)
+	origins, noted := s.conversationOrigins()
+	if !read || !todosRead || !noted {
+		return nil, fmt.Errorf("its list %v, the to-dos %v, the origins %v", read, todosRead, noted)
+	}
+	known := map[string]bool{cfg.Main: true, cfg.BackgroundSupervisor: true}
+	for _, c := range listed {
+		known[c.SessionID] = true
+	}
+	return func(id string) bool {
+		_, noted := origins[id]
+		since, err := true, error(nil) // no custody record of id from before (custody_ledger.go)
+		if st := s.custodyStore(); st != nil {
+			r, e := st.Custody(ctx, m, id)
+			since, err = r == nil || !r.UpdatedAt.Before(at), e
+		}
+		return id == "" || known[id] || todos[id] || noted || s.isRoom(id) || err != nil || !since
+	}, nil
+}
+
 // sessionMatchesTaskDir reports whether sess runs in cwd on the target machine,
 // folding symlinked home spellings through dirKey.
 func sessionMatchesTaskDir(dirKey func(string) string, sess proto.Session, cwd string) bool {
