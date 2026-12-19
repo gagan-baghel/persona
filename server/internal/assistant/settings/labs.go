@@ -222,6 +222,9 @@ type LabChange[P any] struct {
 	current                         func(P) json.RawMessage
 	assign                          func(*P)
 	menu                            *MenuIntent
+	// label names a value on the card when the plain on / off names do not fit; note adds a line under it.
+	label func(i18n.Lang, any) string
+	note  func(i18n.Lang) string
 }
 
 func newLabChange[P any](key string, current func(P) json.RawMessage, profile P, next any, assign func(*P),
@@ -252,7 +255,17 @@ func (c LabChange[P]) Digest() string {
 
 // CardText localizes the setting name and the before and after values.
 func (c LabChange[P]) CardText(l i18n.Lang) string {
-	return fmt.Sprintf("%s: %s → %s", c.title(l), labValueLabel(l, c.beforeEffective), labValueLabel(l, c.afterEffective))
+	label := labValueLabel
+	if c.label != nil {
+		label = c.label
+	}
+	text := fmt.Sprintf("%s: %s → %s", c.title(l), label(l, c.beforeEffective), label(l, c.afterEffective))
+	if c.note != nil {
+		if note := c.note(l); note != "" {
+			text += "\n" + note
+		}
+	}
+	return text
 }
 
 // Check refuses a stale confirmation under the owner's settings lock.

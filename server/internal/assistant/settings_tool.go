@@ -751,7 +751,7 @@ func (s *Service) watchStallSettings(a []string) []ownSetting {
 
 func (s *Service) labsOwnSettings() []ownSetting {
 	catalog := settings.NewLabCatalog(s.settingsLastGood, s.savedSettings, s.autoApproveReversibleSettings, s.prepareLabsChange, errAssistantSettingsUnread)
-	entries := catalog.UI(func(v *Settings) *assistantwire.UILabs { return &v.UILabs })
+	entries := append(catalog.UI(func(v *Settings) *assistantwire.UILabs { return &v.UILabs }), catalog.Channel(func(v *Settings) *assistantwire.UILabs { return &v.UILabs }, Settings.ChannelView, (*Settings).MoveToChannel, s.healthOn))
 	entries = append(entries,
 		catalog.Bool("timeline_highlights", func(v *Settings) **bool { return &v.TimelineHighlights }, false),
 		catalog.Bool("agents_highlights", func(v *Settings) **bool { return &v.AgentsHighlights }, false),

@@ -389,3 +389,25 @@ func requireLabApproval(t *testing.T, s *assistant.Service, hub *labsTestHub, ke
 	}
 	return card
 }
+
+// A newer feature channel always asks in person, its card naming what it turns on; moving back follows the
+// owner's switch, and the tool never sets In development.
+func TestFeatureChannelAsksBeforeANewerChannel(t *testing.T) {
+	s, hub, _ := newLabsService(t, true)
+	card := requireLabApproval(t, s, hub, settings.FeatureChannelKey, `"beta"`, true)
+	if card.DecisionClass != proto.DecisionInPerson {
+		t.Fatalf("a newer channel's confirmation class = %s", card.DecisionClass)
+	}
+	for _, want := range []string{"New features: Stable → Early access", "Turns on: ", "(uses model quota)"} {
+		if !strings.Contains(card.Summary, want) {
+			t.Errorf("card missing %q:\n%s", want, card.Summary)
+		}
+	}
+	if got := labResultText(callLabSetting(t.Context(), s, "get", settings.FeatureChannelKey, "null")); !strings.Contains(got, `Current: "beta"`) {
+		t.Fatalf("after the card: %s", got)
+	}
+	requireAutomaticLabSet(t, s, hub, settings.FeatureChannelKey, `"stable"`)
+	if got := callLabSetting(t.Context(), s, "set", settings.FeatureChannelKey, `"dev"`); !got.IsError || !strings.Contains(labResultText(got), "chosen in Labs") {
+		t.Fatalf("set dev: %s", labResultText(got))
+	}
+}

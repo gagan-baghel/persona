@@ -12,6 +12,9 @@ Use the catalog's exact key and advertised actions for shared changes. Identify 
 In Settings under Safety approvals, the owner can let the Assistant change reversible settings directly. The switch
 `assistant.auto_approve_reversible_settings` is off by default. Changes to the switch itself, `labs.visual_answers_lane2b`,
 and `labs.workspace_checkpoint_rewind` always need the owner's explicit confirmation.
+`features.channel` sets how early this assistant turns on new features: `stable` or `beta` (`dev` is chosen in Labs).
+Moving back to `stable` follows the switch; moving to `beta` always needs the owner's confirmation, and its card lists
+the features it turns on.
 
 With the switch enabled, Tier 1 Labs changes are recorded in decision history with the original saved value. To undo
 one, use the exact restore arguments in that decision, including an unset value when recorded. Read the current value
