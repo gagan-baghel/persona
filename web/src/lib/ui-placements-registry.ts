@@ -257,6 +257,18 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   "conversation.interactive-cards": [
     protectedSurface("core/conversation.interactive-cards"),
   ],
+  "conversation.settings-approval": [
+    {
+      ...items("core/conversation.settings-approval",
+        "core/conversation.settings-approval-change-list",
+        "core/conversation.settings-approval-select-all",
+        "core/conversation.settings-approval-change-item"),
+      migratedHosts: [
+        "web/src/views/chat/PermissionCard.tsx",
+        "web/src/views/chat/SettingsApprovalDiff.tsx",
+      ],
+    },
+  ],
   "conversation.message-footer": [
     {
       ...items("core/message.footer", "core/message.copy", "core/message.fork", "core/message.quote",

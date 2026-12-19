@@ -1,8 +1,12 @@
+import { useMemo } from "react";
 import { t } from "../../i18n";
 import { settingValueText, type ApprovalSettingChange } from "../../lib/setting-changes";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import type { Interaction } from "../../lib/types";
 import { cx, Pill } from "../../ui/atoms";
 import { DisclosureSection } from "../../ui/DisclosureSection";
+import { NARROW_QUERY, useMedia } from "../../ui/overlay";
+import { SETTINGS_APPROVAL_CHANGE_ITEM, SETTINGS_APPROVAL_SELECT_ALL, projectSettingsApproval } from "./settings-approval-placements";
 
 type CandidateChange = "added" | "removed" | "unchanged" | "moved";
 
@@ -165,8 +169,17 @@ export interface SettingsChangeSelection {
   onToggleAll: (selected: boolean) => void;
 }
 
-export function SettingsChangeApprovalList({ selection }: { selection: SettingsChangeSelection }) {
+export function SettingsChangeApprovalList({ selection, "data-ui-placement": dataUIPlacement }: {
+  selection: SettingsChangeSelection;
+  "data-ui-placement"?: string;
+}) {
   const { changes, selectedIds, disabled, onToggle, onToggleAll } = selection;
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW_QUERY);
+  const approvalPlacement = useMemo(
+    () => projectSettingsApproval(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const selected = changes.filter((change) => selectedIds.has(change.changeId)).length;
   const total = changes.length;
   const allSelected = selected === total;
@@ -179,19 +192,23 @@ export function SettingsChangeApprovalList({ selection }: { selection: SettingsC
       className="my-2 flex min-w-0 flex-col gap-2 rounded-control bg-inset px-2.5 py-2 shadow-hairline"
       aria-label={t("assistant-changes.approval_label")}
       data-settings-change-list=""
+      data-ui-placement={dataUIPlacement}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <label className="flex cursor-pointer items-center gap-1.5 text-label font-medium text-ink-2">
-          <input
-            ref={selectAllRef}
-            type="checkbox"
-            className="shrink-0 accent-[var(--accent)]"
-            checked={allSelected}
-            disabled={disabled}
-            onChange={(event) => onToggleAll(event.target.checked)}
-          />
-          {t(allSelected ? "assistant-changes.deselect_all" : "assistant-changes.select_all")}
-        </label>
+        {approvalPlacement.showSelectAll && (
+          <label className="flex cursor-pointer items-center gap-1.5 text-label font-medium text-ink-2">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              data-ui-placement={SETTINGS_APPROVAL_SELECT_ALL}
+              className="shrink-0 accent-[var(--accent)]"
+              checked={allSelected}
+              disabled={disabled}
+              onChange={(event) => onToggleAll(event.target.checked)}
+            />
+            {t(allSelected ? "assistant-changes.deselect_all" : "assistant-changes.select_all")}
+          </label>
+        )}
         <span className="text-submeta text-ink-3">
           {t("assistant-changes.selected_count", { selected, total })}
         </span>
@@ -214,13 +231,16 @@ export function SettingsChangeApprovalList({ selection }: { selection: SettingsC
               data-change-id={change.changeId}
             >
               <label className="flex cursor-pointer items-start gap-2">
-                <input
-                  type="checkbox"
-                  className="mt-1 shrink-0 accent-[var(--accent)]"
-                  checked={checked}
-                  disabled={disabled}
-                  onChange={(event) => onToggle(change.changeId, event.target.checked)}
-                />
+                {approvalPlacement.showChangeItem && (
+                  <input
+                    type="checkbox"
+                    data-ui-placement={SETTINGS_APPROVAL_CHANGE_ITEM}
+                    className="mt-1 shrink-0 accent-[var(--accent)]"
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={(event) => onToggle(change.changeId, event.target.checked)}
+                  />
+                )}
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-1.5">
                     <span className="min-w-0 break-words text-meta font-medium text-ink">{title}</span>

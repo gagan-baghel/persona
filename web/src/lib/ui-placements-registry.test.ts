@@ -14,6 +14,7 @@ import { conversationHeaderPlacementBinding } from "../views/chat/conversation-h
 import { messageFooterPlacementBinding, messageMorePlacementBinding } from "../views/chat/message-footer-placements";
 import { messageProcessBlocksPlacementBinding } from "../views/chat/message-process-blocks-placements";
 import { selectionToolbarPlacementBinding } from "../views/chat/selection-toolbar-placements";
+import { settingsApprovalPlacementBinding } from "../views/chat/settings-approval-placements";
 import { conversationTaskTrayPlacementBinding } from "../views/assistant/conversation-task-tray-placements";
 import { inboxDetailToolbarPlacementBinding } from "../views/inbox/inbox-detail-toolbar-placements";
 import { inboxListToolbarPlacementBinding } from "../views/inbox/inbox-list-toolbar-placements";
@@ -77,6 +78,8 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/composer.actions:web/src/views/shell/chat/ComposerPinnedTool.tsx": composerActionsPlacementBinding,
   "core/composer.actions:web/src/views/chat/ContextMeter.tsx": composerActionsPlacementBinding,
   "core/conversation.checkpoint-fork:web/src/views/chat/CheckpointForkBar.tsx": checkpointForkPlacementBinding,
+  "core/conversation.settings-approval:web/src/views/chat/PermissionCard.tsx": settingsApprovalPlacementBinding,
+  "core/conversation.settings-approval:web/src/views/chat/SettingsApprovalDiff.tsx": settingsApprovalPlacementBinding,
   "core/conversation.header:web/src/views/shell/chat/ChatHeaderActions.tsx": conversationHeaderPlacementBinding,
   "core/devices.actions:web/src/views/ConnectionPill.tsx": devicesActionsPlacementBinding,
   "core/devices.actions:web/src/views/Machines.tsx": devicesActionsPlacementBinding,

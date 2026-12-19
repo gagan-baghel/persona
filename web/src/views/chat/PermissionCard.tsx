@@ -36,6 +36,9 @@ import { permissionActionKeys } from "./permission-action-keys";
 import { usePermissionText } from "./permission-text";
 import { useApprovalExplanation } from "./approval-explanation";
 import { VoiceLintBanner } from "./VoiceLintBanner";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { NARROW_QUERY, useMedia } from "../../ui/overlay";
+import { SETTINGS_APPROVAL_CHANGE_LIST, projectSettingsApproval } from "./settings-approval-placements";
 
 const ApprovalQuestion = lazyPage(() => import("./ApprovalQuestion").then((m) => m.ApprovalQuestion));
 
@@ -719,6 +722,12 @@ function ToolPermissionDetails({ ix, changeSelection }: { ix: Interaction; chang
   const look = ix.format === "markdown" ? "markdown" : "text";
   const outward = ix.outward_write === true;
   const title = detailsTitle(ix);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW_QUERY);
+  const approvalPlacement = useMemo(
+    () => projectSettingsApproval(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   // The optional presentation never falls through into Original for an unreadable or redacted card.
   const originalInput = ix.tool_name === "persona_settings" && Object.hasOwn(input, "settings_diff")
     ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "settings_diff"))
@@ -727,11 +736,16 @@ function ToolPermissionDetails({ ix, changeSelection }: { ix: Interaction; chang
   // the card's Details hold the whole lead with the raw input: the lead offers none of its own then
   const leadInDetails = Boolean(lead) && (hasInput || look === "markdown");
   const structuredPreview = approvalDiff ? <SettingsApprovalDiff diff={approvalDiff} /> : null;
-  const foldedStructuredPreview = structuredPreview && !changeSelection;
+  const foldedStructuredPreview = changeSelection ? null : structuredPreview;
   return (
     <>
       {reason && <p className="text-meta leading-relaxed whitespace-pre-wrap text-ink-2">{reason}</p>}
-      {changeSelection && <SettingsChangeApprovalList selection={changeSelection} />}
+      {changeSelection && approvalPlacement.showChangeList && (
+        <SettingsChangeApprovalList
+          selection={changeSelection}
+          data-ui-placement={SETTINGS_APPROVAL_CHANGE_LIST}
+        />
+      )}
       {detail?.note && <p className="text-meta leading-relaxed whitespace-pre-wrap text-ink">{detail.note}</p>}
       {detail?.fields.map((f) => (
         <div key={f.label}>
@@ -739,10 +753,10 @@ function ToolPermissionDetails({ ix, changeSelection }: { ix: Interaction; chang
           <CardText id={`${ix.id}:field:${f.label}`} title={title} text={f.value} look="code" lines={4} />
         </div>
       ))}
-      {foldedStructuredPreview && (
+      {structuredPreview && (
         <CardFold id={`${ix.id}:structured-settings`} title={title} always whole={
           <>
-            {foldedStructuredPreview}
+            {structuredPreview}
             <Original text={inputText} testId="permission-input-original" />
           </>
         }>
@@ -793,9 +807,8 @@ function ToolPermissionDetails({ ix, changeSelection }: { ix: Interaction; chang
       {/* nothing else says what it asks: its parameters, a few lines of them */}
       {!hasPreview && hasInput && <CardText id={`${ix.id}:input`} title={title} text={inputText} look="code" lines={4} data-permission-input="" />}
       {/* the raw parameters (and a Markdown text's source) under Details, where there is something to say beside them */}
-      {hasPreview && (!approvalDiff || changeSelection) && !settingsChange && (hasInput || (lead && look === "markdown")) && (
+      {hasPreview && !approvalDiff && !settingsChange && (hasInput || (lead && look === "markdown")) && (
         <CardDetails id={`${ix.id}:details`} title={title} testId="permission-details-toggle">
-          {changeSelection && structuredPreview}
           {lead && <WholeText text={lead} look={look} outward={outward} />}
           {hasInput && <Original text={inputText} testId="permission-input-original" />}
           {lead && look === "markdown" && <Original text={lead} testId="permission-lead-original" />}

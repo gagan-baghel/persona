@@ -144,6 +144,16 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			// Itemized settings approval is new on these cards. Layouts that have not adopted
+			// this region preserve the shipped list; adopted layouts manage its three controls.
+			Scope: "global", RegionID: "core/conversation.settings-approval",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.settings-approval-change-list", hidden),
+				web("core/conversation.settings-approval-select-all", hidden),
+				web("core/conversation.settings-approval-change-item", hidden),
+			},
+		},
+		{
 			// AGY multi-account picker: selecting an account is the essential model
 			// path, while the shortcut to the machine account-management destination
 			// is an optional entry that defaults hidden on Web and iOS.
