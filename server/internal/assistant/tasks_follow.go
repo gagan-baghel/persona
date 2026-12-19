@@ -236,9 +236,9 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 	}
 	if ok && row.FromList && t.Supervision != nil {
 		if heard, _ := s.turnStartHeard(t.ID); !heard {
-			if items, read := s.lastTurnItems(ctx, mid, sid); read {
-				e, known := s.turnOf(ctx, t.ID)
-				if roundbind.IsIdleCompactionListEdge(items, row.Rev, row.At, known && e.Machine == mid && e.Session == sid, e.Key, e.Rev) {
+			e, known := s.turnOf(ctx, t.ID)
+			if (known && e.Key != "" && e.State != turnBefore) || taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone {
+				if items, read := s.lastTurnItems(ctx, mid, sid); read && roundbind.IsIdleCompactionListEdge(items, row.Rev, row.At, known && e.Machine == mid && e.Session == sid, e.Key, e.Rev) {
 					return
 				}
 			}

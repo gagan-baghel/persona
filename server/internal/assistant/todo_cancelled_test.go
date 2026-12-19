@@ -81,8 +81,8 @@ func TestCancelledReopenedAndCompletedIsNotCancelled(t *testing.T) {
 			if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Done: ptr(false)}); err != nil {
 				t.Fatal(err)
 			}
-			if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.DoneBy != "" || cur.Supervision.State != reviewCancelled {
-				t.Fatalf("the reopen fixture did not retain only the old supervision verdict: %+v", cur)
+			if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.DoneBy != "" || cur.Supervision.State != "" || len(cur.Supervision.Reviews) == 0 || cur.Supervision.Reviews[len(cur.Supervision.Reviews)-1].Verdict != reviewCancelled {
+				t.Fatalf("reopen did not clear cancelled state while retaining review history: %+v %+v", cur, cur.Supervision)
 			}
 			tc.finish(t, s, todo.ID)
 			stored := todoNow(s, todo.ID)
