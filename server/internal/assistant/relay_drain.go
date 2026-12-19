@@ -53,10 +53,6 @@ const (
 
 	relayRankAnswer   = supervisequeue.RankAnswer
 	relayRankDecision = supervisequeue.RankDecision
-	relayRankUrgentP0 = supervisequeue.RankUrgentP0
-	relayRankUrgent   = supervisequeue.RankUrgent
-	relayRankReport   = supervisequeue.RankReport
-	relayRankHandover = supervisequeue.RankHandover
 	relayRankOther    = supervisequeue.RankOther
 )
 
