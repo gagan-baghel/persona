@@ -44,6 +44,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/machineresources"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/assistant/mcpwaitreport"
@@ -196,7 +197,6 @@ type Service struct {
 	nodeRecovery nodeRecoveryBook
 	// sendFanout: whom each conversation woke with conversation_send lately (conversation_fanout.go).
 	sendFanout         sendFanout
-	logical            logicalDeviceState
 	machineHandoffWake chan struct{}
 	a2aWake            chan struct{}
 	a2aLogicalWrites   chan struct{}
@@ -346,7 +346,7 @@ type Service struct {
 	// scheduleAskAfter's floor; tests shorten it, schedule_todo_evidence.go).
 	todoAskAfter time.Duration
 	// logicalInputClock is the clock a logical input's delivery deadline is checked against (logical_undelivered.go;
-	// nil: time.Now, tests set it).
+	// nil: time.Now, tests set it). The logicalhistory component reads it through its write port.
 	logicalInputClock func() time.Time
 	// machineNow is the clock collectMachineSnapshots checks sample freshness and silent-node age against (nil: time.Now, tests set it).
 	machineNow func() time.Time
@@ -674,8 +674,8 @@ func New(o Options) *Service {
 	s.setStore(o.Store)
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: func() string { return remoteimagehttp.DoH(s.repositoryConfig) }})
-	if _, ok := s.store().(logicalConversationStore); ok && s.devs != nil {
-		s.devs = &logicalDevices{Devices: s.devs, s: s}
+	if _, ok := s.store().(logicalhistory.LogicalConversationStore); ok && s.devs != nil {
+		s.devs = logicalhistory.NewLogicalDevices(s.devs, s.logicalHistory())
 	}
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
@@ -1297,7 +1297,7 @@ func logicalQueuedOrDup(res json.RawMessage) bool {
 		Delivered string `json:"delivered"`
 		Duplicate bool   `json:"duplicate"`
 	}
-	return json.Unmarshal(res, &r) == nil && (r.Delivered == logicalDeliveredLater || r.Duplicate)
+	return json.Unmarshal(res, &r) == nil && (r.Delivered == logicalhistory.LogicalDeliveredLater || r.Duplicate)
 }
 
 // appCall is an AppCall whose answer is read into out (nil: not read).
@@ -1643,7 +1643,7 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 			v.Undelivered = append(v.Undelivered, k.Shown()) // the owner's messages that could not go in (assistant/undelivered)
 		}
 	}
-	logicalKept, ok := s.logicalUndeliveredViews(ctx)
+	logicalKept, ok := s.logicalHistory().LogicalUndeliveredViews(ctx)
 	snap.Partial = snap.Partial || !ok
 	for key, q := range logicalKept {
 		v := view(key[1], key[0])

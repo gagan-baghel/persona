@@ -72,6 +72,20 @@ func (d *Directory) Begin(ctx context.Context, id string, a Admission, ready fun
 	return func() { release(); finish() }, nil
 }
 
+// TakeIdle takes id's write lock for work that gives way to input: it refuses while an input is pending, waits for
+// the lock (a reader may hold it for a moment), and refuses again if an input arrived meanwhile and now waits behind it.
+func (d *Directory) TakeIdle(id string) (func(), bool) {
+	if !d.input.Idle(id, 0) {
+		return nil, false
+	}
+	release := d.writes.Take(id)
+	if !d.input.Idle(id, 0) {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
 // Waiting identifies the last queued request, including one waiting for startup.
 func (d *Directory) Waiting(id string) <-chan struct{} { return d.order.tailOf(id) }
 

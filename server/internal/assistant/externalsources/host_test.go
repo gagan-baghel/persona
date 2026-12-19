@@ -207,3 +207,52 @@ func TestWatchViewNamesDirectMessagesInPlainWords(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectionLeaderReadOnlyExternalSourcesAccess(t *testing.T) {
+	h := &fakeHost{
+		FakeBase:   platformtest.NewBase(t),
+		main:       [2]string{"server", "main"},
+		directions: map[string]string{"dir_alpha": "Alpha Direction"},
+	}
+	c := New(h).WithLeaderCaller(func(_ context.Context, machine, session string) bool {
+		return machine == "server" && session == "dir_alpha"
+	})
+	ctx := t.Context()
+
+	// Main gets both read and write; Direction Leader gets read only; ordinary session gets neither.
+	if !c.ToolCaller(ctx, "server", "main") || !c.ReadToolCaller(ctx, "server", "main") {
+		t.Fatal("main must have both write and read caller access")
+	}
+	if c.ToolCaller(ctx, "server", "dir_alpha") {
+		t.Fatal("direction leader must NOT satisfy write ToolCaller")
+	}
+	if !c.ReadToolCaller(ctx, "server", "dir_alpha") {
+		t.Fatal("direction leader must satisfy ReadToolCaller")
+	}
+	if c.ToolCaller(ctx, "server", "side") || c.ReadToolCaller(ctx, "server", "side") {
+		t.Fatal("ordinary session must be denied both read and write")
+	}
+
+	mainTools := c.SourceTools(ctx, "server", "main")
+	if len(mainTools) != 2 || mainTools[0].Name != ReadTool || mainTools[1].Name != WriteTool {
+		t.Fatalf("main SourceTools = %+v, want [read, write]", mainTools)
+	}
+	leaderTools := c.SourceTools(ctx, "server", "dir_alpha")
+	if len(leaderTools) != 1 || leaderTools[0].Name != ReadTool {
+		t.Fatalf("leader SourceTools = %+v, want [read] only", leaderTools)
+	}
+	if sideTools := c.SourceTools(ctx, "server", "side"); len(sideTools) != 0 {
+		t.Fatalf("side SourceTools = %+v, want empty", sideTools)
+	}
+
+	// Write tool execution is strictly denied for Direction Leader.
+	writeRes := c.RunSourceTool(ctx, assistantwire.ToolCall{MachineID: "server", SessionID: "dir_alpha", Name: WriteTool}, json.RawMessage(`{"action":"set_policy","external_ref":{"provider":"lark"},"policy":{"mode":"realtime"}}`))
+	if !writeRes.IsError {
+		t.Fatalf("direction leader write call must fail closed: %+v", writeRes)
+	}
+	// Read tool execution is denied for an ordinary non-leader session.
+	sideRead := c.RunSourceTool(ctx, assistantwire.ToolCall{MachineID: "server", SessionID: "side", Name: ReadTool}, json.RawMessage(`{"action":"list"}`))
+	if !sideRead.IsError {
+		t.Fatalf("ordinary session read call must fail closed: %+v", sideRead)
+	}
+}

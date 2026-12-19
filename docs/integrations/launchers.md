@@ -220,15 +220,25 @@ The terminal's shell can also stop before the start types anything, on a questio
 ## Detecting launchers in ~/.zshrc (`launcherScript` in `node/launchers.go`)
 
 node gathers two things in one login-shell invocation (`zsh -ic`, loading `~/.zshrc` first), cached for 10 minutes (#19132): starting a login shell
-costs 0.1–0.5 s of CPU, and it ran every minute. When the list changes:
+costs from 0.1 s to several seconds, depending on what the rc files load. An ordinary `launchers.list` never waits for a list that is only old: it
+answers the last one at once and one background read replaces it (#35339). When that read finds a different list, the node sends `launchers.changed`
+and the hub drops its cached copy, so the next read on any client shows the new list. A `refresh`, a node with no list yet, and a list known to be
+wrong (an edited startup file, a changed extra PATH) wait for the shell. When the list changes:
 
 - **An edit to a startup file the shell reads itself** (`~/.zshrc`, `~/.zprofile`, `~/.zshenv`, `~/.zlogin` in `$ZDOTDIR` or home, `~/.bashrc`,
-  `~/.bash_profile`, `~/.bash_login`, `~/.profile`; size and time, through links): the node looks at them at most once a minute and reads the shell again
-  at the next ask after it sees one changed, so such an edit shows within about a minute, as before.
-- **Any other change** (a file those source, a function file, a program newly on PATH, a wrapper script): within 10 minutes, or at once when an app
-  asks for a fresh list (`GET /api/v1/machines/{mid}/launchers?refresh=1`, the picker's Retry: `launchers.list` with `refresh`), and whenever the
+  `~/.bash_profile`, `~/.bash_login`, `~/.profile`; size and time, through links): the node looks at them at most once a minute, and the next ask after
+  it sees one changed waits for a new read, so such an edit shows within about a minute.
+- **Any other change** (a file those source, a function file, a program newly on PATH, a wrapper script): the first ask after the 10 minutes still gets
+  the old list and starts the background read; the new list shows on the hub's next read after the node's `launchers.changed`. It shows at once when an
+  app asks for a fresh list (`GET /api/v1/machines/{mid}/launchers?refresh=1`, the picker's Retry: `launchers.list` with `refresh`), and whenever the
   node's extra PATH changes. The Retry reads the hub's current device list before choosing where to scan.
 - **A failed read** (the shell hung or exited early) keeps the last list and tries again after a minute.
+
+The scan's shell runs with `PERSONA_LAUNCHER_SCAN=1`, so a slow rc file can skip setup the list does not read (shell completion, a prompt theme),
+for example `[[ -n $PERSONA_LAUNCHER_SCAN ]] || source ~/.slow-setup.zsh`. The scan reads launcher functions and aliases, wrapper scripts on PATH,
+and where `claude`, `codex`, `traex`, `omp`, `pi`, `cursor-agent` and `agy` are on PATH: keep everything that defines them or puts them on PATH
+outside such a guard. A version manager often does (a Node version manager puts npm-installed CLIs on PATH), so skip one only when no listed CLI
+comes from it. Whatever the scan's shell skips is missing from the list. Persona never edits rc files to add the guard.
 
 The script frames what it prints with begin/end markers, and node reads only between them: what rc files print while the shell starts (Ubuntu's `/etc/bash.bashrc` sudo hint) or an exit trap prints afterwards is never a launcher (#6310).
 

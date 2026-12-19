@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -97,7 +98,7 @@ func legacyManagedConfigDiffers(env map[string]string, l proto.ManagedLauncher) 
 			return true
 		}
 	}
-	for _, key := range proxyVars {
+	for _, key := range netdiag.ProxyVars {
 		if value, set := want[key]; set && env[key] != value {
 			return true
 		}

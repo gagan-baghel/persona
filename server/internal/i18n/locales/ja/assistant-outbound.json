@@ -86,5 +86,20 @@
   "compose_original_draft": "元の下書き：{draft}",
   "group_review_missing_decision": "相手に判断してほしい内容が明記されていません",
   "compose_dialect_residual": "社内略語が含まれており、相手に伝わりにくい可能性があります",
-  "doc_stale_local_hint": "参照先のドキュメントは7日以上更新されていません。最新内容か確認してください"
+  "doc_stale_local_hint": "参照先のドキュメントは7日以上更新されていません。最新内容か確認してください",
+  "coord_card_prefix": "連携メモ：{details}",
+  "coord_list_sep": "・",
+  "coord_actor_sep": "・",
+  "coord_origin_main": "メイン会話",
+  "coord_origin_leader": "リーダー",
+  "coord_origin_inbox_agent": "受信トレイ",
+  "coord_origin_desktop": "デスクトップ",
+  "coord_origin_api": "API",
+  "coord_recent_sends": "過去2時間にこのチャットへ {count} 件送信済み（最新 {time}・{actor}）",
+  "coord_recent_sends_notime": "過去2時間にこのチャットへ {count} 件送信済み（{actor}）",
+  "coord_same_payload_sent_suffix": " — 同一内容が送信済み",
+  "coord_pending_cards": "他に承認待ちカード {count} 件",
+  "coord_same_payload_pending_suffix": "（同一内容あり）",
+  "coord_live_send_notice": "連携メモ：{time} にこのチャットへ新しい送信がありました（{actor}）",
+  "coord_live_send_notice_notime": "連携メモ：このチャットへ新しい送信がありました（{actor}）"
 }

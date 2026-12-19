@@ -502,8 +502,9 @@ func (s *Service) replyConnectorItem(ctx context.Context, r inboxReplyReq) (alre
 	if !c.Connector.CanReply {
 		return false, errCannotReply
 	}
-	if strings.EqualFold(strings.TrimSpace(c.Kind), "group") {
-		ctx = approvaldurable.WithInboxReplyScope(ctx, 0, c.Kind, "", false)
+	if kind := strings.TrimSpace(c.Kind); kind != "" {
+		inThread := strings.Contains(c.Connector.Thread, ":thread:") || strings.Contains(c.Connector.Thread, ":handoff:")
+		ctx = approvaldurable.WithInboxReplyScope(ctx, 0, kind, c.Last, inThread)
 	}
 	// A transport duplicate may be this manager's first delivered receipt.
 	// Only the local repeat above can skip sent/waiting bookkeeping.

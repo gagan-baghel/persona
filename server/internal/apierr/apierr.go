@@ -64,6 +64,16 @@ func WriteCode(w http.ResponseWriter, status int, code string, err error) {
 	WriteBody(w, status, CodeBody(w, status, code, err))
 }
 
+// WriteProtocolConflict writes a compatibility boundary rejection (app_too_old/hub_too_old) with
+// the stable code/error contract plus the two protocol floors a client or operator needs to act:
+// the minimum client protocol this hub accepts and the protocol this hub speaks.
+func WriteProtocolConflict(w http.ResponseWriter, code string, err error) {
+	body := CodeBody(w, http.StatusConflict, code, err)
+	body["min_client_protocol"] = proto.MinClientProtocol
+	body["hub_protocol"] = proto.Protocol
+	WriteBody(w, http.StatusConflict, body)
+}
+
 // CodeBody is the body WriteCode writes, for a caller that adds to it (a to-do's write says delivered on every
 // refusal).
 func CodeBody(w http.ResponseWriter, status int, code string, err error) map[string]any {

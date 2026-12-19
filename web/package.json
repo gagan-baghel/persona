@@ -36,6 +36,7 @@
     "@hugeicons/core-free-icons": "^4.5.0",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@novnc/novnc": "1.7.0",
+    "@sentry/react": "11.28.0",
     "@tanstack/react-virtual": "^3.14.26",
     "@webspatial/core-sdk": "2.0.0",
     "@webspatial/react-sdk": "2.0.0",

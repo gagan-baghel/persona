@@ -387,7 +387,7 @@ func (it *InboxItem) listed() InboxItem {
 		g.TargetStale = !g.Handback && it.Mail == nil && g.MailTarget == nil && replySuggestionTargetChanged(it, &g)
 		g.Mentions, g.Changes, g.Links, g.Cwd = slices.Clone(g.Mentions), slices.Clone(g.Changes), slices.Clone(g.Links), ""
 		g.MailTarget = nil // the reply's internal conflict check, not a client's target to choose
-		g.Owner, g.SourceOf, g.ReplyInstruction, g.ToneCard = nil, "", "", proto.ToneCardRef{}
+		g.Owner, g.SourceOf, g.ReplyInstruction, g.ToneCard, g.DraftSeq, g.DraftSeqKnown = nil, "", "", proto.ToneCardRef{}, 0, false
 		g.OnDemand, g.ReplyPublicationPending, g.ReplyPublicationFailed, g.ComposeAnnotated = false, false, false, false
 		g.ReplyPolicy, g.TelemetryLintReport = nil, nil
 		g.InboxSuggestionOffers = suggestionOffers(&g)

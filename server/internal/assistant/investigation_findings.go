@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 )
 
 const (
@@ -405,7 +407,7 @@ func followUpFact(parent, target Todo) closeoutgate.FollowUp {
 	if target.Supervision != nil {
 		doneWhen, criteria = target.Supervision.DoneWhen, target.Supervision.Criteria
 	}
-	return closeoutgate.NewFollowUp(target.ID, parent.ID, target.PartOf, target.Title, target.Notes, target.DoneBy, target.StartError, doneWhen, criteria, target.After, target.DoneAt, target.Cancelled(), target.isConcern(), target.Supervision != nil && target.Supervision.Supervisor != "")
+	return closeoutgate.NewFollowUp(target.ID, parent.ID, target.PartOf, target.Title, target.Notes, target.DoneBy, target.StartError, doneWhen, criteria, target.After, target.DoneAt, target.Cancelled(), target.isConcern(), target.Supervision != nil && target.Supervision.Supervisor != "").WithBindRoot(parent.PartOf)
 }
 func (s *Service) investigationActionCovered(ctx context.Context, parent Todo, f recordedFinding) bool {
 	ids := f.Disposition.followUpIDs()
@@ -723,14 +725,14 @@ func (s *Service) findingsTakeoverSupervisor(ctx context.Context, self string, t
 		return origSup, allowed
 	}
 	invMachine, invID, invRuntime := machine, sup, ""
-	if st, ok := s.store().(logicalConversationStore); ok {
+	if st, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		lc, lcErr := s.physicalLogicalConversation(ctx, st, machine, sup)
 		decided, allowed, checkZeroTurn, m, id, rt := taskapp.ResolveLogicalTakeoverTarget(lc, lcErr, machine, sup)
 		if decided {
 			return origSup, allowed
 		}
 		if checkZeroTurn {
-			if seg, hasActive := lc.Active(); hasActive && s.isZeroTurnPreparedSegment(ctx, lc, seg) {
+			if seg, hasActive := lc.Active(); hasActive && s.logicalHistory().IsZeroTurnPreparedSegment(ctx, lc, seg) {
 				return origSup, false
 			}
 		}
@@ -749,7 +751,7 @@ func (s *Service) findingsTakeoverSupervisor(ctx context.Context, self string, t
 		return origSup, true
 	}
 	var online, readOK, listed, rowLive, ready bool
-	if physical := s.physicalDevices(); physical != nil {
+	if physical := s.logicalHistory().PhysicalDevices(); physical != nil {
 		sum, found := physical.Summary(invMachine)
 		online = found && sum.Online && sum.Reachable
 	} else if dev, ok := s.device(ctx, invMachine); ok {
@@ -771,6 +773,7 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 		return
 	}
 	report := parent.Supervision.Investigation
+	bindRoot := cmp.Or(parent.PartOf, parent.ID)
 	for _, d := range in.Dispositions {
 		idx := slices.IndexFunc(report.Items, func(x recordedFinding) bool { return x.ID == d.ID })
 		if idx < 0 {
@@ -784,9 +787,9 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 			}
 			plan := followUpFact(parent, target).BindPlanFor(next)
 			if plan.SetPartOf() {
-				updated, err := s.editTodo(ctx, id, db.TodoEdit{PartOf: &parent.ID})
+				updated, err := s.editTodo(ctx, id, db.TodoEdit{PartOf: &bindRoot})
 				if err != nil {
-					s.logf("closeout gate: auto-bind follow-up %s to %s: %v", id, parent.ID, err)
+					s.logf("closeout gate: auto-bind follow-up %s to %s: %v", id, bindRoot, err)
 					continue
 				}
 				target = updated
@@ -942,7 +945,11 @@ func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, c
 		if ownerCancel && s.ownerAbandonedFollowUp(ctx, t, f) {
 			continue
 		}
-		fu := followUpFact(Todo{ID: received.ParentID}, t)
+		parentTodo, ok := s.todoNow(received.ParentID)
+		if !ok {
+			parentTodo = Todo{ID: received.ParentID}
+		}
+		fu := followUpFact(parentTodo, t)
 		if findingActionMet(t.Supervision, f.Next) || !ownerCancel && fu.CriteriaSatisfy(f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
 			return sameCriterion(c.Criterion, f.Next) && c.Met && strings.TrimSpace(c.Evidence) != ""
 		}) {

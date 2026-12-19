@@ -236,7 +236,7 @@ func (s *Service) prepareSpaceOnce(ctx context.Context, machine, space string, o
 	node, _ := s.device(ctx, machine)
 	var mounts assistantwire.AssistantMCPMounts
 	var skillPins assistantwire.PinnedSkillSelection
-	nodes, ok := s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	if ok && nodes.NodeAnnounced(machine, nodeproto.AssistantCapabilitySetup) {
 		mounts = s.fleet.telemetry.MCPMounts(ctx, s.models().OpenKey)
 		skillPins = s.fleet.telemetry.PinnedSkills(ctx, tmpl == trackTemplateSpace, s.lang(ctx).Name())

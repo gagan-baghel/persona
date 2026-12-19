@@ -6,13 +6,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // DocSensitive reports whether an entity carries sensitive information (explicit flag or a sensitive category).
-func DocSensitive(sensitive bool, category string) bool {
-	return sensitive || kbwire.IsSensitiveCategory(category)
-}
+var DocSensitive = kb.DocSensitive
 
 // kbDocHiddenForGrant says whether an entity of this sensitivity and category is hidden from an extension with
 // grant: never one that is not sensitive; else as the grant says (DocGrant.Hides), always without one.
@@ -28,12 +25,20 @@ func kbEntityHiddenForGrant(e *kb.Engine, grant DocGrant, kind, id string) bool 
 	return ok && kbDocHiddenForGrant(grant, sens, cat)
 }
 
-func hideForGrant(e *kb.Engine, grant DocGrant) func(kind, id string) bool {
-	return func(kind, id string) bool { return kbEntityHiddenForGrant(e, grant, kind, id) }
+type grantHider struct {
+	e     *kb.Engine
+	grant DocGrant
+	memo  kb.VisibilityMemo
 }
 
-func filterDetailForGrant(e *kb.Engine, grant DocGrant, d *kb.Detail) {
-	kb.FilterDetail(d, hideForGrant(e, grant))
+func (h *grantHider) entryHidden(sensitive bool, category string) bool {
+	return kbDocHiddenForGrant(h.grant, sensitive, category)
+}
+func (h *grantHider) hidden(kind, id string) bool {
+	return h.memo.Hidden(kind, id, func() bool { return kbEntityHiddenForGrant(h.e, h.grant, kind, id) })
+}
+func hideForGrant(e *kb.Engine, grant DocGrant) func(kind, id string) bool {
+	return (&grantHider{e: e, grant: grant}).hidden
 }
 
 func (c *Component) kbRPCReaderGrant(ctx context.Context) DocGrant {
@@ -42,11 +47,4 @@ func (c *Component) kbRPCReaderGrant(ctx context.Context) DocGrant {
 		return nil
 	}
 	return c.host.ExtensionGrant(ctx, ext)
-}
-
-func DocSkipPath(e *kb.Engine, hide func(sensitive bool, category string) bool) func(rel string) bool {
-	return func(rel string) bool {
-		sens, cat, ok := e.EntitySensitivityFromRel(rel)
-		return ok && hide(sens, cat)
-	}
 }

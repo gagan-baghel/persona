@@ -50,7 +50,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		messages, limit := a.Messages == nil || *a.Messages, min(a.Limit, 200)
 		var skipPath func(rel string) bool
 		if c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx) {
-			skipPath = knowledge.DocSkipPath(e, knowledge.DocSensitive)
+			skipPath = kb.DocSkipPath(e, knowledge.DocSensitive)
 		}
 		if meetingtools.IsRoomScope(ctx) {
 			skipPath = meetingtools.SkipKBPath(e, skipPath)

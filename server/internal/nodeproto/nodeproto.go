@@ -28,6 +28,11 @@ const RPCReadLimit = 128 << 20
 // TaskInstructions separates delegated framework rules from the first user message.
 const TaskInstructions = "task_instructions_v1"
 
+// EventErrorReports carries a node's own error reports to its manager, as {"reports": [ErrorReport…]}
+// (internal/errreport/nodeerrors); the manager takes them as source node while an extension takes error reports. An
+// older manager forwards the event on to the hub, which drops it.
+const EventErrorReports = "node.error_reports"
+
 // EventUpdatePreflightFailed reports a refused resident reload for a committed node update.
 const EventUpdatePreflightFailed = "node.update.preflight_failed"
 

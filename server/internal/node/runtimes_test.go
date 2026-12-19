@@ -1000,14 +1000,7 @@ func TestRuntimeStartFromTheLauncher(t *testing.T) {
 		}
 		return map[string]any{"ok": true}, nil
 	}
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude"}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"})
 	raw, err := nodeCall(t, n, "launchers.list", map[string]any{})
 	if err != nil {
 		t.Fatal(err)

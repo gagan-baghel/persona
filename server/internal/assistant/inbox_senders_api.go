@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
@@ -95,42 +96,27 @@ func validSelectedSenderKey(raw proto.SenderKey) bool {
 // documents, moments, non-Lark connectors, read-only items) return ok=false so
 // no external connector prepare calls happen for them.
 func extractInboxOutboundSpec(it *InboxItem) (inboxOutboundSpec, bool) {
-	if it == nil || it.Mail != nil || it.Doc != nil || it.Moment != nil {
+	if it == nil {
 		return inboxOutboundSpec{}, false
 	}
-	switch {
-	case it.Source == "lark" && it.Lark != nil && it.Connector == nil:
-		target := strings.TrimSpace(it.Lark.FeedID)
-		if target == "" {
-			return inboxOutboundSpec{}, false
-		}
-		sourceAccount := ""
-		if it.Lark.AccountID > 0 {
-			sourceAccount = strconv.Itoa(it.Lark.AccountID)
-		}
-		return inboxOutboundSpec{
-			channel:       "lark",
-			target:        target,
-			replyTo:       strings.TrimSpace(it.Lark.ReplyTo),
-			replyInThread: it.Lark.IsTopic || it.Lark.ThreadKind == LarkThreadTopic || it.Lark.ThreadKind == LarkThreadThread,
-			sourceAccount: sourceAccount,
-			thread:        migratedThread(it),
-		}, true
-	case it.Source == "larkcli" && it.Connector != nil && it.Connector.CanReply:
-		target := messageTarget(it.Connector.Thread)
-		if target == "" {
-			return inboxOutboundSpec{}, false
-		}
-		return inboxOutboundSpec{
-			channel:       "larkcli",
-			target:        target,
-			replyTo:       strings.TrimSpace(it.Last),
-			replyInThread: strings.Contains(it.Connector.Thread, ":thread:") || strings.Contains(it.Connector.Thread, ":handoff:"),
-			thread:        it.Connector.Thread,
-		}, true
-	default:
+	var larkFeed, larkReplyTo, larkThreadKind, connThread string
+	var larkAcc int
+	var larkTopic, connCanReply bool
+	if it.Lark != nil {
+		larkFeed, larkAcc, larkReplyTo, larkTopic, larkThreadKind = it.Lark.FeedID, it.Lark.AccountID, it.Lark.ReplyTo, it.Lark.IsTopic, it.Lark.ThreadKind
+	}
+	if it.Connector != nil {
+		connCanReply, connThread = it.Connector.CanReply, it.Connector.Thread
+	}
+	ch, tgt, rto, inThread, acct, thr, ok := inboxreconcile.ExtractInboxOutboundSpec(
+		it.Mail != nil || it.Doc != nil || it.Moment != nil, it.Source,
+		it.Lark != nil, larkFeed, larkAcc, larkReplyTo, larkTopic, larkThreadKind, migratedThread(it),
+		it.Connector != nil, connCanReply, connThread, it.Last, messageTarget,
+	)
+	if !ok {
 		return inboxOutboundSpec{}, false
 	}
+	return inboxOutboundSpec{channel: ch, target: tgt, replyTo: rto, replyInThread: inThread, sourceAccount: acct, thread: thr}, true
 }
 
 func enforceCrossChannelThreadGuard(opts []assistantwire.InboxOutboundOption, sourceChannel string, replyInThread bool, lang i18n.Lang) {
@@ -295,20 +281,8 @@ func (s *Service) resolveSelectedInboxSender(ctx context.Context, spec inboxOutb
 		return assistantwire.InboxOutboundOption{}, errInboxInvalidSender
 	}
 	enforceCrossChannelThreadGuard(opts, spec.channel, spec.replyInThread, "")
-	var chosen *assistantwire.InboxOutboundOption
-	for i := range opts {
-		if opts[i].Key == selected {
-			chosen = &opts[i]
-			break
-		}
-	}
-	if chosen == nil || chosen.Disabled {
-		return assistantwire.InboxOutboundOption{}, errInboxInvalidSender
-	}
-	if expected, _ := ctx.Value(inboxExpectedSenderKey{}).(string); expected != "" && string(chosen.Identity) != expected {
-		return assistantwire.InboxOutboundOption{}, errInboxSenderChanged
-	}
-	return *chosen, nil
+	expected, _ := ctx.Value(inboxExpectedSenderKey{}).(string)
+	return inboxreconcile.SelectInboxOutboundOption(opts, selected, expected, errInboxInvalidSender, errInboxSenderChanged)
 }
 
 func inboxMentionsForPrepareDetail(text string, mentions []InboxMention) ([]connectorwire.OutboundMention, []string) {
@@ -529,33 +503,15 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 			}, &out); callErr != nil {
 				return outboundSendSettlement{}, unknownSuggestionReply()
 			}
-			switch out.Outcome {
-			case connectorwire.OutboundOutcomeSent:
-				return outboundSendSettlement{
-					messageRef:   out.MessageRef,
-					recallAction: out.RecallAction,
-					target:       out.Target,
-				}, nil
-			case connectorwire.OutboundOutcomeAlreadyDelivered:
-				return outboundSendSettlement{
-					already:      true,
-					messageRef:   out.MessageRef,
-					recallAction: out.RecallAction,
-					target:       out.Target,
-				}, nil
-			case connectorwire.OutboundOutcomeRefused:
-				return outboundSendSettlement{
-					auditOutcome:     "refused",
-					releaseSendClaim: true,
-				}, &rpc.Error{Code: assistantwire.CodeInboxSendFailed, Message: "outbound send refused"}
-			case connectorwire.OutboundOutcomeUnavailable:
-				return outboundSendSettlement{
-					auditOutcome:     "unavailable",
-					releaseSendClaim: true,
-				}, &rpc.Error{Code: assistantwire.CodeInboxSendFailed, Message: "outbound sender unavailable"}
-			default:
+			settled, failedMsg, uncertain := approvaldurable.MapInboxOutboundSendResult(out)
+			res := outboundSendSettlement{already: settled.Already(), messageRef: settled.MessageRef(), recallAction: settled.RecallAction(), target: settled.Target(), auditOutcome: settled.AuditOutcome(), releaseSendClaim: settled.ReleaseSendClaim()}
+			if failedMsg != "" {
+				return res, &rpc.Error{Code: assistantwire.CodeInboxSendFailed, Message: failedMsg}
+			}
+			if uncertain {
 				return outboundSendSettlement{}, unknownSuggestionReply()
 			}
+			return res, nil
 		})
 		if errors.Is(sendErr, errOutboundAuditUnrecorded) {
 			return unrecordedSuggestionReply()

@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/launchhook"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -426,8 +427,8 @@ func agentExecutable(bin string) (string, error) {
 	if p := agentExecutableOnDisk(bin); p != "" {
 		return p, nil
 	}
-	launcherCache.Lock() // a list read again (a refresh) or an extra PATH change looks in the login shell again
-	listed := launchhook.ListedAs(launcherCache.generation, launcherCache.invalidated)
+	launcherCache.Lock() // a changed or refreshed list, or an extra PATH change, looks in the login shell again
+	listed := launchhook.ListedAs(launcherCache.lookups, launcherCache.invalidated)
 	launcherCache.Unlock()
 	if path := agentExecutables.Find(bin, listed, time.Now(), shellAgentPathFunc); path != "" {
 		return path, nil
@@ -590,7 +591,7 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 		}
 		env = append(withoutEnv(os.Environ(), resp.Clear), resp.Env...)
 		// A proxy the shell still names that no longer answers would hold every request (deadproxy.go, #5953).
-		env = withoutDeadProxies(env, resp.Env, envValue(resp.Env, "ANTHROPIC_BASE_URL"),
+		env = netdiag.WithoutDeadProxies(env, resp.Env, envValue(resp.Env, "ANTHROPIC_BASE_URL"),
 			func(msg string) { fmt.Fprintf(os.Stderr, "personad launch %s: %s\n", name, msg) })
 		if os.Getenv("PERSONA_ASSISTANT") == "1" {
 			argv, env, err = applyCacheProxyNoProxy(argv, env, resp.Clear, resp.NoProxyMerge, nodeDir, os.Getenv)

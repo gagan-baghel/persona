@@ -1613,7 +1613,10 @@ during cancellation wait for a separate turn (#32861).
 For automatic compaction the node sends `silent_compaction: true`. The companion reports `session.compaction.checkpoint`
 to let waiting input reach the queue, then settles when the prompt finishes or a new message is successfully steered
 into it (#31119). This keeps the previous reply and timestamp in the session list while agy runs tools or acknowledges
-the checkpoint. A runtime without checkpoint notifications releases waiting input on settlement.
+the checkpoint. A runtime without checkpoint notifications releases waiting input on settlement. Input waits only for
+a compaction close to the model's hard limit: one the node starts at an Assistant conversation's turn end below it
+lets input reach the queue at once, before the checkpoint (#35565;
+see `docs/assistant/assistant.md`, "Antigravity idle compaction").
 
 The prompt can stay open after the checkpoint, for example when a restart notice wakes the model and it leaves a
 background command running. Once exported work follows the checkpoint, the queued messages are steered into

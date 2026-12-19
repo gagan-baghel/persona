@@ -549,7 +549,7 @@
       "properties": {"placeholder": {"type": "string", "maxLength": 80}}
     },
     "ErrorSource": {"description": "Which part of Persona an error report comes from.", "type": "string",
-      "enum": ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision"]},
+      "enum": ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node"]},
     "ErrorKind": {"description": "What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of a log.", "type": "string",
       "enum": ["exception", "crash", "anr", "panic", "log"]},
     "ErrorLevel": {"type": "string", "enum": ["fatal", "error", "warning"]},

@@ -43,7 +43,7 @@ var _ secretfill.Host = (*secretFillHost)(nil)
 
 // PhysicalNodes asks the physical devices (logical_devices.go: the logical ones do not pass the capability on).
 func (h *secretFillHost) PhysicalNodes() secretfill.Nodes {
-	nodes, _ := h.s.physicalDevices().(nodeAnnouncer)
+	nodes, _ := h.s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return nodes
 }
 

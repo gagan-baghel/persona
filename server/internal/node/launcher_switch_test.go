@@ -297,15 +297,7 @@ func TestLauncherSwitchOfAnUnrecordedSession(t *testing.T) {
 func inferredAs(t *testing.T, n *Node, name string) {
 	t.Helper()
 	const url = "https://own.example.com"
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: name, BaseURL: url}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: name, BaseURL: url})
 	knownProbes(t, name)
 	n.managed.mu.Lock()
 	n.managed.byID[name] = proto.ManagedLauncher{Name: name, BaseURL: url, Model: "own-model"}

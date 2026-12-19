@@ -572,6 +572,7 @@ internal/rpc legacy
 internal/runtimepkg legacy
 internal/screen legacy
 internal/scriptcli legacy
+internal/scriptnotify refactor-split extracted script notification decoding, body fitting and dead-letter localization from internal/hub notify_api.go (#35735)
 internal/secretkey legacy
 internal/secretref refactor-split Wave 8 P2 W8-2a (#33387) pure secret-provider reference scheme parsing extracted from internal/extension so the computer-use nodebrowser module shares the rule through a leaf library
 internal/selfprofile legacy

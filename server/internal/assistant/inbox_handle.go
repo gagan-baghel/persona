@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -9,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext/history"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/task/links"
@@ -580,6 +583,7 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 			s.saveInbox(ctx, []*InboxItem{it})
 		}
 	}()
+	turnDraftSeq, turnDraftSeqErr := s.approvalDurable().CurrentGlobalSeq(ctx)
 	b.mu.Lock()
 	if cur := b.items[it.ID]; cur != it {
 		// Forgotten (drop) while this was on its way: nothing goes, and the lock this may have put back goes again. One
@@ -639,6 +643,7 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 	if it.open() {
 		turn = rand.Text()
 		a.ProcessingTurn = turn
+		a.turnDraftSeq, a.turnDraftSeqKnown, a.turnDraftSeqFor = turnDraftSeq, turnDraftSeqErr == nil, turn
 	}
 	b.mu.Unlock()
 	// A failed quarantine write can roll an item back to its former pending notes and session ids. Reauthorize the
@@ -995,10 +1000,46 @@ func inboxContextTasks(raw []Todo) ([]inboxcontext.TaskInput, map[string]Todo) {
 	return tasks, byID
 }
 
-func inboxAgentRichContext(ctx context.Context, s *Service, snap inboxcontext.ItemSnapshot, sent inboxcontext.AgentSends, kbc *prompts.KBContext, owner, language string, loc *time.Location, now time.Time) *prompts.InboxAgentRichContext {
+func coordinationInputFromView(v approvaldurable.CoordinationView) history.CoordinationInput {
+	sends := make([]history.CoordinationSend, 0, len(v.RecentSends()))
+	for _, e := range v.RecentSends() {
+		sends = append(sends, history.NewCoordinationSend(e.At(), e.Connector(), e.Identity(), e.OriginKind(), e.SamePayloadHash()))
+	}
+	bindings := make([]history.CoordinationBinding, 0, len(v.Bindings()))
+	for _, b := range v.Bindings() {
+		bindings = append(bindings, history.NewCoordinationBinding(b.TargetKind(), b.Label()))
+	}
+	return history.NewCoordinationInput(sends, v.PendingApprovalCount(), v.SamePayloadPending(), v.SamePayloadRecentlySent(), bindings)
+}
+
+func (s *Service) inboxCoordinationContext(ctx context.Context, itemID, language string, loc *time.Location, now time.Time) string {
+	if itemID == "" {
+		return ""
+	}
+	var tk approvaldurable.TargetKey
+	var extPath []assistantwire.ExternalRef
+	s.inbox.mu.Lock()
+	if it := s.inbox.items[itemID]; it != nil {
+		tk, extPath = inboxItemTargetKey(it), slices.Clone(it.ExternalPath)
+	}
+	s.inbox.mu.Unlock()
+	if !tk.Valid() {
+		return ""
+	}
+	cards := s.snapshotPendingMessageSendCards()
+	bindings := approvaldurable.BindingsFromPairs(s.externalSources().LookupBindingLabels(ctx, extPath))
+	return history.FormatCoordinationContext(coordinationInputFromView(s.approvalDurable().BuildCoordinationView(ctx, tk, "", "", cards, bindings, now)), language, loc)
+}
+
+func inboxAgentRichContext(ctx context.Context, s *Service, itemID string, snap inboxcontext.ItemSnapshot, sent inboxcontext.AgentSends, kbc *prompts.KBContext, owner, language string, loc *time.Location, now time.Time) *prompts.InboxAgentRichContext {
 	e, _ := s.knowledge.Get(ctx)
 	tasks, _ := inboxContextTasks(s.todosOf(ctx, "*"))
-	return inboxcontext.BuildRichContext(e, snap, kbc, tasks, owner, language, loc, now, false, sent)
+	rc := inboxcontext.BuildRichContext(e, snap, kbc, tasks, owner, language, loc, now, false, sent)
+	if coord := s.inboxCoordinationContext(ctx, itemID, language, loc, now); coord != "" {
+		rc = cmp.Or(rc, &prompts.InboxAgentRichContext{})
+		rc.Coordination = coord
+	}
+	return rc
 }
 
 // inboxDraftContext assembles bounded local KB, project, task, same-chat history, and optional owner style context
@@ -1023,7 +1064,12 @@ func inboxDraftContext(ctx context.Context, s *Service, snap inboxcontext.ItemSn
 		st := taskState(t, agents)
 		return st, snapshotTask(t, st, agents, now).Last
 	}
-	return inboxcontext.BuildDraftContext(e, snap, tasks, enrich, owner, language, instruction, loc, now, visibilityExcluded, includeOwnerStyle, sent)
+	dc := inboxcontext.BuildDraftContext(e, snap, tasks, enrich, owner, language, instruction, loc, now, visibilityExcluded, includeOwnerStyle, sent)
+	if coord := s.inboxCoordinationContext(ctx, styleTarget.ItemID, language, loc, now); coord != "" {
+		dc = cmp.Or(dc, &prompts.InboxDraftContext{})
+		dc.Coordination = coord
+	}
+	return dc
 }
 
 // linkTaskFor asks the judge (model 2) which of the user's tasks going on the event is about

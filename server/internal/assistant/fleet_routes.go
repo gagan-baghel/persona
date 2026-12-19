@@ -353,7 +353,7 @@ func (s *Service) fleetSessionRow(ctx context.Context, m fleetMachine, id string
 	}
 	if sess.Assistant && sess.Space == "" {
 		if sess.LogicalPlaceholder {
-			if sp, known := s.logicalRowSpace(ctx, sess); known {
+			if sp, known := s.logicalHistory().LogicalRowSpace(ctx, sess); known {
 				sess.Space = sp
 			}
 		} else {

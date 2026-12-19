@@ -2470,8 +2470,8 @@ export interface NotifyActionInput {
 /**
  * Which part of Persona an error report comes from.
  */
-export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | (string & {});
-export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision"] as const;
+export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | "node" | (string & {});
+export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node"] as const;
 
 /**
  * What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of

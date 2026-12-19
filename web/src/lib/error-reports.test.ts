@@ -8,7 +8,11 @@ import {
   navigationCrumb,
   osOf,
   requestCrumb,
+  opCrumb,
+  reportBoundary,
+  reportError,
   setReporterForTest,
+  setSdkReporter,
   parseStack,
   pathPattern,
   QUEUE_KEY,
@@ -377,5 +381,33 @@ describe("the page's breadcrumbs", () => {
       ["http", "GET /machines/:id/files 502", "error"],
       ["http", "POST /todos network", "error"],
     ]);
+  });
+});
+
+describe("while the Sentry SDK runs", () => {
+  it("hands it the page's errors, boundaries and operations once, and keeps a frozen page in the error reports", () => {
+    const { r } = setup();
+    setReporterForTest(r);
+    r.setFeatures(["error_reports"]);
+    const captured: { message: string; how: unknown }[] = [];
+    const crumbs: string[] = [];
+    setSdkReporter({
+      capture: (e, how) => captured.push({ message: (e as Error).message, how }),
+      crumb: (category, message, level) => crumbs.push(`${category} ${message} ${level}`),
+    });
+    reportError(err("boom"), "onerror");
+    reportBoundary(err("render"), "app", false, "at Composer");
+    opCrumb("chat.send", "failed");
+    expect(reportFreeze({ durationMs: 5234, mechanism: "long-animation-frame", frames: [] })).toBe(true);
+    setSdkReporter(null);
+    reportError(err("after"), "onerror");
+    setReporterForTest(null);
+
+    expect(captured).toEqual([
+      { message: "boom", how: { mechanism: "onerror" } },
+      { message: "render", how: { level: "fatal", mechanism: "app", componentStack: "at Composer" } },
+    ]);
+    expect(crumbs).toEqual(["ui.op chat.send failed warning"]);
+    expect(r.pending().map((p) => (p.kind === "anr" ? "anr" : p.message))).toEqual(["anr", "Error: after"]);
   });
 });

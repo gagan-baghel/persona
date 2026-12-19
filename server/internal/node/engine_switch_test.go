@@ -676,16 +676,7 @@ func TestSwitchShareKeepsTheRecordOfTheSessionAnEngineSwitchStarts(t *testing.T)
 // launcher that names none is not a model, so the block names none then.
 func TestLauncherDefaultModelSkipsThePlaceholder(t *testing.T) {
 	n, _ := testNode(t)
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at = time.Now()
-	launcherCache.list = []proto.Launcher{{Name: "codex", Model: "默认", Agent: "codex"}, {Name: "cx", Model: "gpt-6", Agent: "codex"}} // i18n-ignore: the node's own placeholder
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "codex", Model: "默认", Agent: "codex"}, proto.Launcher{Name: "cx", Model: "gpt-6", Agent: "codex"}) // i18n-ignore: the node's own placeholder
 	if got := n.launcherDefaultModel("codex"); got != "" {
 		t.Errorf("the placeholder came back as a model: %q", got)
 	}

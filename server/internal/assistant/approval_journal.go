@@ -405,7 +405,7 @@ func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
 	working, placeholder := false, false
 	if c, ok := s.session(ctx, a.MachineID, a.SessionID); ok {
 		working = c.Status == proto.StatusWorking || c.Starting || (a.Continuation && c.Status == proto.StatusBlocked)
-		placeholder = c.LogicalPlaceholder || (c.Assistant && c.Cwd == "" && c.Space == "" && s.isLogicalOfflineRow(c))
+		placeholder = c.LogicalPlaceholder || (c.Assistant && c.Cwd == "" && c.Space == "" && s.logicalHistory().IsLogicalOfflineRow(c))
 	}
 	if !working {
 		if err := s.tryDirectRelay(ctx, a.MachineID, a.SessionID, &msg); err == nil {

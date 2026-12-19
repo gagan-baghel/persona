@@ -195,6 +195,7 @@ type InboxDraftContext struct {
 	Projects     []InboxDraftProject // Relevant KB projects with summary and recent timeline lines
 	Tasks        []InboxDraftTask    // Relevant active or recently completed tasks (internal IDs stripped)
 	ExtraHistory string              // Earlier same-chat messages from KB beyond the connector window
+	Coordination string              // Read-only recent send/approval/binding metadata for this chat (no other-session bodies)
 	OwnerStyle   []string            // Owner's own recent messages in this chat as tone/style samples
 }
 
@@ -398,6 +399,7 @@ type InboxAgentRichContext struct {
 	Projects     []InboxAgentRichProject // relevant project updates / recent logs
 	Tasks        []InboxAgentRichTask    // active & recently completed relevant tasks (internal IDs stripped)
 	ExtraHistory string                  // bounded earlier messages from the same conversation only
+	Coordination string                  // read-only recent send/approval/binding metadata for this chat (no other-session bodies)
 }
 
 // InboxAgentRichProject is one relevant project update for the automatic Inbox AI twin.

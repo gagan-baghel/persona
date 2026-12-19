@@ -310,11 +310,11 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			if label == "" {
 				label = launcher
 			}
-			return "", errRuntimeAway(label)
+			return "", n.runtimeAway(ctx, label)
 		}
 	}
 	if h == nil {
-		return "", errRuntimeAway(launcher)
+		return "", n.runtimeAway(ctx, launcher)
 	}
 	ctxGuestTools := guestFrom(ctx)
 	guestTools := canonicalGuestTools(ctxGuestTools)
@@ -1152,7 +1152,7 @@ func (n *Node) assistantModeOf(id string) string {
 func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 	h, label, _ := n.runtimes.belongs(id)
 	if h == nil {
-		return errRuntimeAway(label)
+		return n.runtimeAway(ctx, label)
 	}
 	_, err := n.interruptRuntimeTurn(ctx, h, id, false)
 	if err == nil {

@@ -732,6 +732,7 @@ go server/internal/domainkit/outcome core
 go server/internal/domainkit/slot core
 go server/internal/entityref core
 go server/internal/errreport core
+go server/internal/errreport/nodeerrors core
 go server/internal/exportfile core
 go server/internal/execpolicy core
 go server/internal/execpoolhost core
@@ -1134,6 +1135,7 @@ apple apple/Packages/PersonaScreenKit screen-share
 apple apple/Packages/PersonaSSH core
 apple apple/Packages/PersonaTerminalVT core
 apple apple/Packages/PersonaWire core
+apple apple/Packages/SentrySDK core
 apple apple/Packages/TasksKernel core
 apple apple/Packages/TasksKernel/Sources/PersonalTodos personal-todos
 # --- Android (android/settings.gradle.kts) ----------------------------------------------------------------------
@@ -1208,6 +1210,7 @@ web web/src/lib/configuration core
 web web/src/lib/configuration/fixtures core
 web web/src/lib/html-runtime core
 web web/src/lib/rum core
+web web/src/lib/sentry core
 web web/src/lib/settings core
 web web/src/lib/visual-templates core
 web web/src/lib/testdata core

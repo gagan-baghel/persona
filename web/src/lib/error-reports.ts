@@ -495,6 +495,20 @@ function safeString(v: unknown): string {
 
 let reporter: ErrorReporter | null = null;
 
+/** Where the page's errors go instead while the Sentry SDK runs (lib/sentry/sentry-start.ts): reported there once, and
+ *  not to the server's error reports. A frozen page is still reported here: the SDK has no such report. */
+export interface SdkReporter {
+  capture(error: unknown, how: { mechanism?: string; level?: "fatal" | "error" | "warning"; componentStack?: string | null }): void;
+  crumb(category: string, message: string, level: "info" | "warning"): void;
+}
+
+let sdk: SdkReporter | null = null;
+
+/** The Sentry SDK takes the page's errors from now on (null: the error reports take them again). */
+export function setSdkReporter(r: SdkReporter | null) {
+  sdk = r;
+}
+
 // The page's calls (lib/error-hook.ts, which the first screen carries instead of this module, #23420): they reach the
 // reporter once it has started and can take the errors buffered during startup.
 const pageSink: ErrorSink = {
@@ -509,10 +523,12 @@ const pageSink: ErrorSink = {
     reporter.breadcrumb("http", `${method.toUpperCase()} ${pattern} ${status || "network"}`, status >= 500 || status === 0 ? "error" : "warning");
   },
   boundary(error, boundary, chunk, componentStack) {
-    reporter?.capture(error, { level: chunk ? "warning" : "fatal", mechanism: boundary, componentStack });
+    if (sdk) sdk.capture(error, { level: chunk ? "warning" : "fatal", mechanism: boundary, componentStack });
+    else reporter?.capture(error, { level: chunk ? "warning" : "fatal", mechanism: boundary, componentStack });
   },
   error(error, mechanism) {
-    reporter?.capture(error, { mechanism });
+    if (sdk) sdk.capture(error, { mechanism });
+    else reporter?.capture(error, { mechanism });
   },
   pathPattern,
 };
@@ -521,6 +537,7 @@ export { navigationCrumb, reportBoundary, reportError, requestCrumb } from "./er
 /** Breadcrumb: one of the page's operations ended (lib/rum/rum.ts), by its name and how. */
 export function opCrumb(name: string, status: string) {
   reporter?.breadcrumb("ui.op", `${name} ${status}`, status === "failed" ? "warning" : "info");
+  sdk?.crumb("ui.op", `${name} ${status}`, status === "failed" ? "warning" : "info");
 }
 
 let operationContext: (() => Record<string, string> | null) | null = null;

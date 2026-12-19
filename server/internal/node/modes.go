@@ -698,7 +698,7 @@ func (n *Node) updateModesWithInput(ctx context.Context, id, mode, effort string
 				if label == "" {
 					label = st.Launcher
 				}
-				return errRuntimeAway(label)
+				return n.runtimeAway(ctx, label)
 			}
 			if h != nil {
 				if isGuest && !n.runtimeSupportsGuest(h) {

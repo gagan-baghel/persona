@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
@@ -205,8 +206,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	for _, sess := range standalone {
 		go s.reconnectedTurnEnd(machine, sess, now)
 	}
-	for _, group := range byTask {
-		go s.reconnectedTaskEnd(machine, connected, group, now)
+	for todo, group := range byTask {
+		go s.reconnectedTaskEnd(machine, todo, connected, group, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_drain.go, #6394)
@@ -273,17 +274,17 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
-// reconnectedTaskEnd aggregates all unsure reconnect stops for one open task on one machine connection batch so a
-// closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open, unreadable,
-// or interrupted.
-func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, group []proto.Session, observedAt time.Time) {
+// reconnectedTaskEnd aggregates all unsure reconnect stops for one open task, todo, on one machine connection batch so
+// a closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open,
+// unreadable, or interrupted.
+func (s *Service) reconnectedTaskEnd(machine, todo string, conn time.Time, group []proto.Session, observedAt time.Time) {
 	ctx, now := context.Background(), time.Now()
 	for _, sess := range group {
 		if taskapp.SessionSettleVeto(sess, now) || taskapp.SessionPendingWorkVeto(sess) {
 			return
 		}
 	}
-	rep, _, ok := s.verifyReconnectRows(ctx, machine, conn, group, true)
+	rep, _, ok := s.verifyReconnectRows(ctx, machine, todo, conn, group, true)
 	if !ok {
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(group[0].SessionID))
 		return
@@ -730,7 +731,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	bgMatch := s.backgroundMatcher(context.Background(), machine)
 	startedMatch := s.startedAssistantMatcher(context.Background(), m)
 	if !slices.Contains(opts, resolvedAssistantSpaces) {
-		s.fillPlaceholderSpaces(machine, list, nil)
+		s.logicalHistory().FillPlaceholderSpaces(machine, list, nil)
 	}
 	for i := range list {
 		list[i].MachineID = machine
@@ -817,7 +818,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if waiting[list[i].SessionID] && list[i].PendingInteractions == 0 && list[i].State == proto.StateNeedsYou {
 			list[i].State = proto.StateWorking
 		}
-		list[i].State = logicalDeliveryState(list[i]) // never idle while its input has not gone in (logical_undelivered.go)
+		list[i].State = logicalhistory.LogicalDeliveryState(list[i]) // never idle while its input has not gone in (logical_undelivered.go)
 		list[i].BackgroundWaiting = backgroundWaiting(list[i])
 		if !list[i].BackgroundWorking && !stalledAfterTurn(list[i]) || backgroundIsWork(list[i]) {
 			list[i].BackgroundStalledSince = 0 // only background commands that are all there is to the work can have stalled

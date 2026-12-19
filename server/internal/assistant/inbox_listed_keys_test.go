@@ -64,6 +64,8 @@ var listedDrops = map[string]string{
 	"suggestion.telemetry_lint_report":     "#28372: the voice gate's raw report for sent_as_user.lint_hits telemetry; clients get lint_report",
 	"suggestion.compose_annotated":         "UI-only compose hints on lint_report; keeps telemetry pure, never listed",
 	"suggestion.tone_card":                 "#28985: the tone card the reply was written with, for the sent-as-user ledger",
+	"suggestion.draft_seq":                 "send-fact watermark sequence when the reply draft was created",
+	"suggestion.draft_seq_known":           "distinguishes captured watermark (including zero on empty DB) from legacy unknown draft",
 	// A send attempt's identity and frozen payload (inbox_suggestion_attempt.go: listedSuggestionAttempts).
 	"suggestion_attempts[].client_id":       "the attempt's send identity",
 	"suggestion_attempts[].target":          "the attempt's frozen target",
@@ -142,8 +144,7 @@ func TestListedKeys(t *testing.T) {
 	}
 	// Every entry still names something: an item without the path no longer has it to leave out.
 	inboxviewtest.CheckKnownDrops(t, filledInboxItem(t), listedDrops)
-	inboxviewtest.RequireJSONPaths(t, open.listed(), "status", "now", "version", "mutes", "conversation",
-		"connector.avatar_url", "can_reply", "can_draft", "suggestion.actions")
+	inboxviewtest.RequireJSONPaths(t, open.listed(), "status", "now", "version", "mutes", "conversation", "connector.avatar_url", "can_reply", "can_draft", "suggestion.actions")
 }
 
 func TestInboxVisibilityReview12ListedRedactsVisibilityContentRefs(t *testing.T) {

@@ -4,11 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
+
+// The clarification/trusted-submission context keys are part of the root
+// delegation protocol: several root files (held_starts.go, fleet_link.go,
+// project_review.go, bus_forward.go, assistant_channels.go) read or write them,
+// and the package-hub white-box tests exercise the helpers directly. SHARE-1
+// moved the full-device admission logic into hub/publicshare; these protocol
+// keys and the node-call envelope assembler stay here.
 
 type trustedSubmissionKey struct{}
 type clarificationRequestProofKey struct{}
@@ -29,47 +34,15 @@ func withVerifiedClarification(ctx context.Context, text string) context.Context
 	})
 }
 
-// captureHumanSubmission runs before to-do, project or model-context augmentation.
-// A cached principal or a caller-supplied provenance descriptor is not evidence.
-// The brief DB admission is released here, never held across session startup.
+// captureHumanSubmission runs the moved admission through the sharing service.
 func (h *Hub) captureHumanSubmission(r *http.Request, text string) *http.Request {
-	p, ok := r.Context().Value(principalKey{}).(principal)
-	if !ok || p.ID == "" || p.Role != roleFull || h.store == nil || h.isMember() {
-		return r
-	}
-	auth := r.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "Bearer ") {
-		return r
-	}
-	hash := hashToken(strings.TrimPrefix(auth, "Bearer "))
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	token, err := h.store.DeviceTokenByHash(ctx, hash)
-	if err != nil || token == nil || token.ID != p.ID || token.Role != roleFull || token.Kind == "link" {
-		return r
-	}
-	caller := devicewire.Caller{Kind: devicewire.CallerKindDevice, Issuer: h.hubID(), CredentialID: devicewire.CredentialID(token.ID), AdmissionID: devicewire.AdmissionID(rand.Text())}
-	if s := h.ownerAuthStore(); s != nil {
-		if binding, release, err := s.AdmitOwner(ctx, h.hubID(), hash); err == nil {
-			caller.OwnerSubject = *binding.Subject
-			caller.BindingRevision = binding.Revision
-			release()
-		}
-	}
-	out := devicewire.WithCaller(r.Context(), caller)
-	out = context.WithValue(out, trustedSubmissionKey{}, devicewire.Submission{ID: devicewire.SubmissionID(rand.Text()), Kind: devicewire.SubmissionKindHumanInput, OriginalText: text})
-	return r.WithContext(out)
+	return h.sharing().CaptureHumanSubmission(r, text)
 }
 
 // captureOwnerAnswer reuses full-device admission, without carrying a human
 // message submission. Owner-only operations also check the enrolled device binding.
 func (h *Hub) captureOwnerAnswer(r *http.Request) *http.Request {
-	admitted := h.captureHumanSubmission(r, "")
-	if _, ok := admitted.Context().Value(trustedSubmissionKey{}).(devicewire.Submission); ok {
-		ctx := devicewire.WithCaller(r.Context(), devicewire.CallerOf(admitted.Context()))
-		return r.WithContext(devicewire.WithOwnerAnswer(ctx))
-	}
-	return r
+	return h.sharing().CaptureOwnerAnswer(r)
 }
 
 // attachNodeCaller excludes manager-originated device.call, regardless of any

@@ -790,6 +790,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	h.mu.Unlock()
 	rh.scheduleSessionGateRelease(h, procID, released)
 	if id := h.id(); id != "" {
+		relaunched := id == agyRuntimeID || h.isAgyDesktopRuntime() || h.isOpencodeRuntime() || h.isKiroRuntime()
 		if id == agyRuntimeID {
 			rh.wakeAgyBridge()
 		}
@@ -801,6 +802,9 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 		}
 		if h.isKiroRuntime() {
 			rh.wakeKiroBridge()
+		}
+		if relaunched && rh.autoCompanions { // its bridge brings it back: it is restarting, not away (runtime_away)
+			rh.reg.rejoins.Left(time.Now(), id, h.label())
 		}
 		rh.logger.Printf("runtime %s #%d left: %v", id, h.serial, err)
 	}

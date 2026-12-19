@@ -31,16 +31,13 @@ func TestGoldenExternalWatchTool(t *testing.T) {
 func TestExternalSourceToolsRequireMainConversationAndOwnerApproval(t *testing.T) {
 	s, store := externalSourceHTTPFixture(t)
 	ctx := t.Context()
-	setSettings(t, s, func(cfg *Settings) {
-		cfg.Main = "main"
-		cfg.Leaders = []string{"dir_source"}
-	})
+	setSettings(t, s, func(cfg *Settings) { cfg.Main, cfg.Leaders = "main", []string{"dir_source"} })
 	const read, write = "external_sources_read", "external_sources_write"
 	for _, name := range []string{read, write} {
-		if !toolListed(s.sessionMCPTools(ctx, "server", "main", true, false), name) ||
-			!toolListed(s.ToolsFor(ctx, "server", "main"), name) ||
-			toolListed(s.sessionMCPTools(ctx, "server", "dir_source", true, false), name) ||
-			toolListed(s.ToolsFor(ctx, "server", "dir_source"), name) || toolListed(s.AgentTools(), name) {
+		leaderWant := name == read
+		if !toolListed(s.sessionMCPTools(ctx, "server", "main", true, false), name) || !toolListed(s.ToolsFor(ctx, "server", "main"), name) ||
+			toolListed(s.sessionMCPTools(ctx, "server", "dir_source", true, false), name) != leaderWant || toolListed(s.ToolsFor(ctx, "server", "dir_source"), name) != leaderWant ||
+			toolListed(s.sessionMCPTools(ctx, "server", "side", true, false), name) || toolListed(s.AgentTools(), name) {
 			t.Fatalf("incorrect discovery scope for %s", name)
 		}
 	}
@@ -57,8 +54,10 @@ func TestExternalSourceToolsRequireMainConversationAndOwnerApproval(t *testing.T
 			t.Fatalf("unauthorized caller %+v: %s", target, toolText(got))
 		}
 	}
-	if got := call("server", "main", read, inspect, true); got.IsError || !strings.Contains(toolText(got), `"new_item_policy":"ask_owner"`) {
-		t.Fatalf("frictionless read of defaults: %s", toolText(got))
+	for _, reader := range []string{"main", "dir_source"} {
+		if got := call("server", reader, read, inspect, true); got.IsError || !strings.Contains(toolText(got), `"new_item_policy":"ask_owner"`) {
+			t.Fatalf("frictionless read (%s): %s", reader, toolText(got))
+		}
 	}
 	if len(s.pendingQuestions()) != 0 {
 		t.Fatal("denied calls and reads must leave no approval pending")

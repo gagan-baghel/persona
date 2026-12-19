@@ -2,7 +2,7 @@ import { ConfigurationConstant } from '@kit.AbilityKit';
 import type { Configuration } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { accessibility } from '@kit.AccessibilityKit';
-import { classifyFoldPosture, widthClassFromBreakpoint } from '../core/FoldPosture';
+import { classifyFoldPosture, selectHorizontalFoldCrease, widthClassFromBreakpoint } from '../core/FoldPosture';
 import type { FoldPostureKind } from '../core/FoldPosture';
 
 class ViewerSystemBars {
@@ -116,6 +116,10 @@ export class NativeEnvironment {
 
   @Computed get isCompactSlab(): boolean {
     return this.windowWidthVp > 0 && this.windowWidthVp <= 380;
+  }
+
+  @Computed get isCoverPosture(): boolean {
+    return this.foldPosture === 'cover';
   }
 
   get reduceMotion(): boolean {
@@ -266,17 +270,10 @@ export class NativeEnvironment {
         this.foldDisplayMode = 0;
       }
       const region = foldable ? display.getCurrentFoldCreaseRegion() : undefined;
-      const valid = !!region && region.creaseRects.length > 0 && region.creaseRects.every((rect: display.Rect): boolean =>
-        Number.isFinite(rect.left) && Number.isFinite(rect.top) && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0);
-      this.nativeHoverAvailable = valid;
-      if (valid && region) {
-        const horizontal = region.creaseRects.find((rect: display.Rect): boolean => rect.width >= rect.height) || region.creaseRects[0];
-        this.creaseTopPx = horizontal.top;
-        this.creaseHeightPx = horizontal.height;
-      } else {
-        this.creaseTopPx = 0;
-        this.creaseHeightPx = 0;
-      }
+      const crease = selectHorizontalFoldCrease(region?.creaseRects);
+      this.nativeHoverAvailable = crease.valid && crease.isHorizontal;
+      this.creaseTopPx = crease.isHorizontal ? crease.topPx : 0;
+      this.creaseHeightPx = crease.isHorizontal ? crease.heightPx : 0;
     } catch (_) {
       this.isFoldable = false;
       this.foldStatus = 0;

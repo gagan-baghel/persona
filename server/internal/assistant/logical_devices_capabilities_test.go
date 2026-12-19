@@ -19,7 +19,7 @@ import (
 
 func TestMachineRedeployThroughLogicalDevices(t *testing.T) {
 	s, d := newMachineRedeployService(t, Device{ID: "box-1", Name: "Studio Mac", Online: true, Reachable: true})
-	s.devs = &logicalDevices{Devices: d, s: s}
+	s.devs = logicalTestDevices(d, s)
 	out, err := callMachineRedeploy(t, s, "box-1")
 	if err != nil {
 		t.Fatalf("redeploy through the logical devices: %v", err)
@@ -34,7 +34,7 @@ func TestMachineRedeployThroughLogicalDevices(t *testing.T) {
 
 func TestNodeCapabilitiesThroughLogicalDevices(t *testing.T) {
 	s, _ := newTaskService(t)
-	s.devs = &logicalDevices{Devices: closeoutDevices(newFleetDevs()), s: s}
+	s.devs = logicalTestDevices(closeoutDevices(newFleetDevs()), s)
 	if got := s.closeoutForm("box", "en"); got != closeout.MarkdownExample("en") {
 		t.Fatalf("a node announcing markdown closeouts got the XML form through the logical devices: %q", got)
 	}

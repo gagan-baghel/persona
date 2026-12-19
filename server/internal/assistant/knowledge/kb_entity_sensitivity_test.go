@@ -17,11 +17,12 @@ import (
 )
 
 func TestKBAllEntityKindsSensitivityGatingRPCAndHTTP(t *testing.T) {
+	plainGrant := &countingGrant{}
 	f := newFakeHub()
 	f.grants = map[string]DocGrant{
 		"owner-ext":   docGrant{owner: true},
 		"finance-ext": docGrant{categories: []string{"finance"}},
-		"plain-ext":   docGrant{},
+		"plain-ext":   plainGrant,
 	}
 	s := kbServiceOn(t, f, newKBStore(), t.TempDir(), nil)
 	ctx := context.Background()
@@ -169,6 +170,36 @@ func TestKBAllEntityKindsSensitivityGatingRPCAndHTTP(t *testing.T) {
 		if len(out.(assistantwire.KBListResult).Items) != 0 {
 			t.Fatalf("plain-ext kb.list %s leaked: %+v", target.kind, out)
 		}
+		listed := e.List(target.kind, "")
+		var row *kb.Entry
+		for i := range listed {
+			if listed[i].ID == target.id {
+				row = &listed[i]
+			}
+		}
+		if row == nil && target.kind == kb.KindTopic {
+			continue // a topic without points is intentionally absent from List
+		}
+		if row == nil || !row.Sensitive {
+			t.Fatalf("real List %s/%s did not carry sensitivity: %+v", target.kind, target.id, row)
+		}
+		for _, tc := range []struct {
+			name string
+			h    *grantHider
+			want int
+		}{
+			{name: "no grant", h: &grantHider{}, want: 0},
+			{name: "matching category", h: &grantHider{grant: docGrant{categories: []string{row.Category}}}, want: map[bool]int{true: 1, false: 0}[row.Category != ""]},
+			{name: "owner", h: &grantHider{grant: docGrant{owner: true}}, want: 1},
+		} {
+			visible := kb.FilterVisibleSensitive([]kb.Entry{*row}, tc.h.entryHidden)
+			if len(visible) != tc.want {
+				t.Fatalf("%s %s/%s visible=%d want %d (category %q)", tc.name, target.kind, target.id, len(visible), tc.want, row.Category)
+			}
+			if tc.h.memo.Len() != 0 {
+				t.Fatalf("%s reread linked entities for %s/%s", tc.name, target.kind, target.id)
+			}
+		}
 		srch, err := callRPC("plain-ext", assistantwire.MethodKBSearch, `{"query":"`+target.token+`"}`)
 		if err != nil {
 			t.Fatalf("plain-ext kb.search %s: %v", target.token, err)
@@ -182,6 +213,13 @@ func TestKBAllEntityKindsSensitivityGatingRPCAndHTTP(t *testing.T) {
 		if rec := httpGet("plain-ext", "/api/v1/kb-search?results=1&q="+target.token); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), target.id) {
 			t.Fatalf("plain-ext HTTP kb-search leaked %s: %d %s", target.id, rec.Code, rec.Body.String())
 		}
+	}
+	plainGrant.hides = 0
+	if rec := httpGet("plain-ext", "/api/v1/kb/docs"); rec.Code != http.StatusOK {
+		t.Fatalf("plain-ext HTTP docs list = %d, want 200", rec.Code)
+	}
+	if plainGrant.hides != 1 {
+		t.Fatalf("HTTP docs list grant decisions = %d, want 1 (one pass over the sensitive row)", plainGrant.hides)
 	}
 	recentOut, err := callRPC("plain-ext", assistantwire.MethodKBRecent, `{"since":"`+now.Add(-time.Hour).Format(time.RFC3339)+`"}`)
 	if err != nil || len(recentOut.(assistantwire.KBRecentResult).Items) != 0 {

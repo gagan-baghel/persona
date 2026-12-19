@@ -137,3 +137,32 @@ func hasAttr(kvs []attribute.KeyValue, want attribute.KeyValue) bool {
 	}
 	return false
 }
+
+func TestItemsReadTagsOnlyATracedRequestsSpan(t *testing.T) {
+	const itemsRoute = "GET /api/v1/sessions/{mid}/{sid}/items"
+	exp := traced(t, sdktrace.ParentBased(sdktrace.TraceIDRatioBased(0)))
+	r, done := Request(pageRequest("00-"+pageTrace+"-"+pageSpan+"-01"), "device-1", itemsRoute)
+	ItemsRead(r.Context(), "latest", "rev")
+	done(http.StatusOK)
+	r, done = Request(pageRequest("00-"+pageTrace+"-"+pageSpan+"-01"), "device-1", itemsRoute)
+	ItemsRead(r.Context(), "navigation", "")
+	done(http.StatusOK)
+	ItemsRead(pageRequest().Context(), "latest", "hit") // not traced: nothing to tag, nothing breaks
+
+	spans := exp.GetSpans()
+	if len(spans) != 2 {
+		t.Fatalf("spans = %d, want 2", len(spans))
+	}
+	first, second := spans[0].Attributes, spans[1].Attributes
+	if !hasAttr(first, attribute.String("persona.items.read", "latest")) || !hasAttr(first, attribute.String("persona.items.cache", "rev")) {
+		t.Fatalf("the first read's span: %v", first)
+	}
+	if !hasAttr(second, attribute.String("persona.items.read", "navigation")) {
+		t.Fatalf("the navigation read's span: %v", second)
+	}
+	for _, kv := range second {
+		if kv.Key == "persona.items.cache" {
+			t.Fatalf("a read the cache never sees carries no cache answer: %v", second)
+		}
+	}
+}

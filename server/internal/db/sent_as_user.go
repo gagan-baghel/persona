@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -798,6 +799,7 @@ type SendFactTargetFilter struct {
 	Connector           string
 	Target              string
 	Thread              string
+	AccountScope        string
 	AllowDefaultAccount bool
 }
 
@@ -809,9 +811,11 @@ type SendFactQuery struct {
 	Since           time.Time
 	Until           time.Time
 	AfterSettledSeq int64
+	AfterRowID      int64
 	DeliveredOnly   bool
 	IncludePending  bool
 	ExcludeRecalled bool
+	NewestFirst     bool
 	Limit           int
 }
 
@@ -838,10 +842,16 @@ func buildSendFactWhere(filter SendFactQuery) (string, []any, error) {
 	if !filter.Until.IsZero() {
 		clauses = append(clauses, `at < `+addArg(filter.Until))
 	}
-	if filter.AfterSettledSeq > 0 {
-		seqArg := addArg(filter.AfterSettledSeq)
+	if filter.AfterSettledSeq > 0 || filter.AfterRowID > 0 {
+		afterSeq := max(filter.AfterSettledSeq, 0)
+		seqArg := addArg(afterSeq)
 		clauses = append(clauses, `COALESCE(let_through->>'outcome', '') <> 'pending'`)
-		clauses = append(clauses, `((settled_seq IS NOT NULL AND settled_seq > `+seqArg+`) OR (settled_seq IS NULL AND id > `+seqArg+`))`)
+		if filter.AfterRowID > 0 {
+			idArg := addArg(filter.AfterRowID)
+			clauses = append(clauses, `((settled_seq IS NOT NULL AND settled_seq >= `+seqArg+` AND (settled_seq > `+seqArg+` OR id > `+idArg+`)) OR (settled_seq IS NULL AND id >= `+seqArg+` AND (id > `+seqArg+` OR id > `+idArg+`)))`)
+		} else {
+			clauses = append(clauses, `((settled_seq IS NOT NULL AND settled_seq > `+seqArg+`) OR (settled_seq IS NULL AND id > `+seqArg+`))`)
+		}
 	}
 	if filter.TargetKind.Valid() {
 		switch filter.TargetKind {
@@ -875,11 +885,19 @@ func buildSendFactWhere(filter SendFactQuery) (string, []any, error) {
 				parts = append(parts, `(target->>'thread_id' = `+tp+
 					` OR (target->>'reply_in_thread' IN ('true', '1') AND target->>'reply_to' = `+tp+`))`)
 			}
-			if acct != "" {
-				if t.AllowDefaultAccount && acct != "default" {
-					parts = append(parts, `(`+sendFactRowAccountExpr+` = `+addArg(acct)+` OR `+sendFactRowAccountExpr+` IN ('', 'default'))`)
+			targetAcct := strings.TrimSpace(t.AccountScope)
+			if targetAcct == "" {
+				targetAcct = acct
+			}
+			if targetAcct != "" {
+				if t.AllowDefaultAccount {
+					if targetAcct == "default" {
+						parts = append(parts, sendFactRowAccountExpr+` IN ('', 'default')`)
+					} else {
+						parts = append(parts, `(`+sendFactRowAccountExpr+` = `+addArg(targetAcct)+` OR `+sendFactRowAccountExpr+` IN ('', 'default'))`)
+					}
 				} else {
-					parts = append(parts, sendFactRowAccountExpr+` = `+addArg(acct))
+					parts = append(parts, sendFactRowAccountExpr+` = `+addArg(targetAcct))
 				}
 			}
 			targetOrs = append(targetOrs, `(`+strings.Join(parts, ` AND `)+`)`)
@@ -895,7 +913,8 @@ func buildSendFactWhere(filter SendFactQuery) (string, []any, error) {
 }
 
 // QuerySendFacts executes an authoritative Postgres query over sent_as_user ordered by
-// monotonic COALESCE(settled_seq, id) ascending.
+// monotonic COALESCE(settled_seq, id) ascending. When NewestFirst is true, Postgres selects
+// the newest Limit rows (ORDER BY DESC) and this method reverses them back to ascending order.
 func (d *DB) QuerySendFacts(ctx context.Context, filter SendFactQuery) ([]SentAsUser, error) {
 	where, args, err := buildSendFactWhere(filter)
 	if err != nil {
@@ -909,13 +928,24 @@ func (d *DB) QuerySendFacts(ctx context.Context, filter SendFactQuery) ([]SentAs
 		limit = 1000
 	}
 	args = append(args, limit)
-	sqlQuery := fmt.Sprintf(`SELECT %s FROM sent_as_user WHERE %s ORDER BY COALESCE(settled_seq, id) ASC, id ASC LIMIT $%d`,
-		sentAsUserColumns, where, len(args))
+	order := `ORDER BY COALESCE(settled_seq, id) ASC, id ASC`
+	if filter.NewestFirst {
+		order = `ORDER BY COALESCE(settled_seq, id) DESC, id DESC`
+	}
+	sqlQuery := fmt.Sprintf(`SELECT %s FROM sent_as_user WHERE %s %s LIMIT $%d`,
+		sentAsUserColumns, where, order, len(args))
 	rows, err := d.pool.Query(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (SentAsUser, error) { return scanSentAsUser(r) })
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (SentAsUser, error) { return scanSentAsUser(r) })
+	if err != nil {
+		return nil, err
+	}
+	if filter.NewestFirst && len(out) > 1 {
+		slices.Reverse(out)
+	}
+	return out, nil
 }
 
 // SentAsUserWatermark returns the authoritative max(COALESCE(settled_seq, id)) across

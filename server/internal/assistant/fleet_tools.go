@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -388,7 +389,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		if !assistant || name == exttools.DiscoverTool && origin != "" && origin != OriginUser {
 			return proto.TextResult("unknown tool "+name, true)
 		}
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if assistantwire.IsResourceLaneTool(name) {
 		if ctx.Value(verifiedLaneCallerKey{}) != session || ctx.Value(asideCallerKey{}) != nil {
@@ -409,10 +410,10 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.fileTransferToolCall(ctx, machine, session, args, assistant)
 	}
 	if name == expandEventTool {
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if knowledge.IsFolderTool(name) && !assistant {
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if slices.Contains(agentKnowledgeToolNames, name) {
 		if assistant || !s.agentKnowledgeAllowed(ctx, machine, session) {
@@ -460,8 +461,8 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			callerMachine = s.canonical(machine)
 		} else if name == "browser_fetch_download" {
 			// The file belongs on the machine running this turn. Approval still belongs to the logical conversation.
-			if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok &&
-				caller.Machine == machine && caller.Session == session && caller.current() {
+			if caller, ok := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated); ok &&
+				caller.Machine == machine && caller.Session == session && caller.Current() {
 				callerMachine = caller.PhysicalMachine
 			}
 		}
@@ -511,7 +512,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return larkxComponent(s).ReplyCallBySession(ctx, session, name, args)
 	}
 	if assistant && (name == channelroute.ReplyTool || name == spaceStateTool || name == spacereview.ToolName || name == inboxreconcile.ToolName || name == hometerm.ToolName || slices.Contains(healthToolNames, name) || s.isOwnTool(ctx, toolfold.SOTAAuthority(name))) {
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	switch {
 	case name == runtimeCLITool:

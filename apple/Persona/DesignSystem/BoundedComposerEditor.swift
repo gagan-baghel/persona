@@ -416,6 +416,7 @@ final class ComposerTextView: UITextView {
     private(set) var committedWidth: CGFloat = 0
     private(set) var committedHeight: CGFloat
     private(set) var singleLineHeight: CGFloat
+    private(set) var exceedsMaxLines: Bool = false
     private(set) var currentTypography: BoundedComposerTypography
     private(set) var currentFont: UIFont
 
@@ -584,6 +585,8 @@ final class ComposerTextView: UITextView {
     /// AttributeGraph update pass. Calling `becomeFirstResponder()` or `resignFirstResponder()`
     /// synchronously inside `AG::Graph::UpdateStack::update()` re-enters SwiftUI's responder bridge
     /// (`AGGraphGetWeakValue`) and can deadlock in an AttributeGraph cycle (`AG::Graph::print_cycle`).
+    /// Uses `RunLoop.main.perform` so transitions remain strictly asynchronous off the update pass while
+    /// also draining during nested main-thread run-loop spins.
     func scheduleFocusTransition(focused: Bool, retriesRemaining: Int = 12) {
         if focused {
             if pendingFocusRequest && focusTransitionScheduled && !pendingResignRequest {
@@ -594,7 +597,7 @@ final class ComposerTextView: UITextView {
             pendingFocusRequest = true
             pendingResignRequest = false
             focusTransitionScheduled = true
-            DispatchQueue.main.async { [weak self] in
+            RunLoop.main.perform { [weak self] in
                 guard let self, self.focusTransitionGeneration == generation else { return }
                 self.focusTransitionScheduled = false
                 self.fulfillPendingFocusIfNeeded(retriesRemaining: retriesRemaining, generation: generation)
@@ -613,7 +616,7 @@ final class ComposerTextView: UITextView {
             }
             pendingResignRequest = true
             focusTransitionScheduled = true
-            DispatchQueue.main.async { [weak self] in
+            RunLoop.main.perform { [weak self] in
                 guard let self, self.focusTransitionGeneration == generation else { return }
                 self.focusTransitionScheduled = false
                 guard self.pendingResignRequest else { return }
@@ -727,6 +730,7 @@ final class ComposerTextView: UITextView {
         if heightChanged {
             committedHeight = metrics.committedHeight
         }
+        exceedsMaxLines = metrics.exceedsMaxLines
         if textView.showsVerticalScrollIndicator != metrics.exceedsMaxLines {
             textView.showsVerticalScrollIndicator = metrics.exceedsMaxLines
         }
@@ -737,6 +741,13 @@ final class ComposerTextView: UITextView {
         ChatBaseline.count("heightPublication")
         #endif
         scheduleMetricsPublish(metrics, invalidateSize: heightChanged)
+    }
+
+    /// Requests post-layout caret settling only when the editor overflows or is displaced from its resting
+    /// origin, avoiding responder-chain walks and synchronous `layoutIfNeeded()` on single-line typing (#32101).
+    func settleEditScrollIfNeeded() {
+        guard isActive, textView.isFirstResponder else { return }
+        TextViewScroll.scheduleSettling(textView, revealCaret: true, exceedsMaxLines: exceedsMaxLines)
     }
 
     private func scheduleMetricsPublish(_ metrics: BoundedComposerMetrics, invalidateSize: Bool) {
@@ -880,6 +891,7 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
         // Never overwrite `textView.text` or `selectedRange` while IME composition has marked text,
         // while SwiftUI is echoing our own in-flight typed text back, or while inactive (full-page sheet up,
         // dictation bar covering, or background).
+        var appliedExternalText = false
         if effectivelyActive, textView.markedTextRange == nil {
             let currentUIText = textView.text ?? ""
             let desiredSelection = selection?.fitting(text)
@@ -891,6 +903,7 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
                     coordinator.lastIncomingSelection = desiredSelection
                 }
             } else if currentUIText != text {
+                appliedExternalText = true
                 coordinator.pendingPublishedTexts.removeAll()
                 coordinator.isApplyingExternalUpdate = true
                 textView.text = text
@@ -969,6 +982,9 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
 
         // Reconcile bounded measurement if inputs changed (no-op when unchanged or inactive).
         container.reconcileMeasurementIfNeeded()
+        if appliedExternalText {
+            container.settleEditScrollIfNeeded()
+        }
     }
 
     private func uiTextAlignment(_ alignment: TextAlignment, direction: UIUserInterfaceLayoutDirection) -> NSTextAlignment {
@@ -1058,6 +1074,7 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
                 parent.setSelection(nextSelection)
             }
             container.reconcileMeasurementIfNeeded()
+            container.settleEditScrollIfNeeded()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

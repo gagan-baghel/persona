@@ -163,35 +163,61 @@ func (c *Component) isInFlight(rowID int64) bool {
 
 // SendFactEvent is the non-blocking async notification payload emitted strictly after a send fact settles.
 type SendFactEvent struct {
-	rowID          int64
-	settledSeq     int64
-	eventID        connectorwire.OutboundEventID
-	connector      string
-	target         string
-	resolvedTarget string
-	thread         string
-	accountScope   string
-	targetKind     connectorwire.TargetKind
-	outcome        connectorwire.SendFactOutcome
-	messageRef     string
-	inboxItemID    string
-	at             time.Time
+	rowID               int64
+	settledSeq          int64
+	eventID             connectorwire.OutboundEventID
+	connector           string
+	target              string
+	resolvedTarget      string
+	thread              string
+	replyTo             string
+	accountScope        string
+	targetKind          connectorwire.TargetKind
+	identity            connectorwire.OutboundIdentity
+	originKind          connectorwire.SentOriginKind
+	outcome             connectorwire.SendFactOutcome
+	messageRef          string
+	inboxItemID         string
+	suggestionVersion   int
+	logicalMachine      string
+	logicalSession      string
+	approvalID          string
+	draftPayloadHash    string
+	approvedPayloadHash string
+	sentPayloadHash     string
+	at                  time.Time
 }
 
-func (e SendFactEvent) RowID() int64                           { return e.rowID }
-func (e SendFactEvent) SettledSeq() int64                      { return e.settledSeq }
-func (e SendFactEvent) EventID() connectorwire.OutboundEventID { return e.eventID }
-func (e SendFactEvent) Connector() string                      { return e.connector }
-func (e SendFactEvent) Target() string                         { return e.target }
-func (e SendFactEvent) ResolvedTarget() string                 { return e.resolvedTarget }
-func (e SendFactEvent) Thread() string                         { return e.thread }
-func (e SendFactEvent) AccountScope() string                   { return e.accountScope }
-func (e SendFactEvent) TargetKind() connectorwire.TargetKind   { return e.targetKind }
-func (e SendFactEvent) Outcome() connectorwire.SendFactOutcome { return e.outcome }
-func (e SendFactEvent) MessageRef() string                     { return e.messageRef }
-func (e SendFactEvent) InboxItemID() string                    { return e.inboxItemID }
-func (e SendFactEvent) At() time.Time                          { return e.at }
-func (e SendFactEvent) Delivered() bool                        { return e.outcome.Delivered() }
+func (e SendFactEvent) RowID() int64                             { return e.rowID }
+func (e SendFactEvent) SettledSeq() int64                        { return e.settledSeq }
+func (e SendFactEvent) EventID() connectorwire.OutboundEventID   { return e.eventID }
+func (e SendFactEvent) Connector() string                        { return e.connector }
+func (e SendFactEvent) Target() string                           { return e.target }
+func (e SendFactEvent) ResolvedTarget() string                   { return e.resolvedTarget }
+func (e SendFactEvent) Thread() string                           { return e.thread }
+func (e SendFactEvent) ReplyTo() string                          { return e.replyTo }
+func (e SendFactEvent) AccountScope() string                     { return e.accountScope }
+func (e SendFactEvent) TargetKind() connectorwire.TargetKind     { return e.targetKind }
+func (e SendFactEvent) Identity() connectorwire.OutboundIdentity { return e.identity }
+func (e SendFactEvent) OriginKind() connectorwire.SentOriginKind { return e.originKind }
+func (e SendFactEvent) Outcome() connectorwire.SendFactOutcome   { return e.outcome }
+func (e SendFactEvent) MessageRef() string                       { return e.messageRef }
+func (e SendFactEvent) InboxItemID() string                      { return e.inboxItemID }
+func (e SendFactEvent) SuggestionVersion() int                   { return e.suggestionVersion }
+func (e SendFactEvent) LogicalConversation() (string, string) {
+	return e.logicalMachine, e.logicalSession
+}
+func (e SendFactEvent) ApprovalID() string          { return e.approvalID }
+func (e SendFactEvent) DraftPayloadHash() string    { return e.draftPayloadHash }
+func (e SendFactEvent) ApprovedPayloadHash() string { return e.approvedPayloadHash }
+func (e SendFactEvent) SentPayloadHash() string     { return e.sentPayloadHash }
+func (e SendFactEvent) At() time.Time               { return e.at }
+func (e SendFactEvent) Delivered() bool             { return e.outcome.Delivered() }
+
+// ChatTargetKey returns the chat-level scoped TargetKey for e (empty thread).
+func (e SendFactEvent) ChatTargetKey() TargetKey {
+	return NewTargetKey(e.accountScope, e.targetKind, e.connector, cmp.Or(e.target, e.resolvedTarget), "")
+}
 
 // SendFactEventFromRow projects a settled SentAsUser row into a SendFactEvent.
 func SendFactEventFromRow(row connectorwire.SentAsUser, settledSeq int64) SendFactEvent {
@@ -205,19 +231,29 @@ func SendFactEventFromRow(row connectorwire.SentAsUser, settledSeq int64) SendFa
 		at = time.Now().UTC()
 	}
 	return SendFactEvent{
-		rowID:          row.ID,
-		settledSeq:     seq,
-		eventID:        fact.eventID,
-		connector:      row.Connector,
-		target:         fact.target,
-		resolvedTarget: fact.resolvedTarget,
-		thread:         fact.thread,
-		accountScope:   fact.accountScope,
-		targetKind:     fact.targetKind,
-		outcome:        fact.outcome,
-		messageRef:     row.MessageRef,
-		inboxItemID:    fact.inboxItemID,
-		at:             at,
+		rowID:               row.ID,
+		settledSeq:          seq,
+		eventID:             fact.eventID,
+		connector:           row.Connector,
+		target:              fact.target,
+		resolvedTarget:      fact.resolvedTarget,
+		thread:              fact.thread,
+		replyTo:             fact.replyTo,
+		accountScope:        fact.accountScope,
+		targetKind:          fact.targetKind,
+		identity:            fact.identity,
+		originKind:          fact.originKind,
+		outcome:             fact.outcome,
+		messageRef:          row.MessageRef,
+		inboxItemID:         fact.inboxItemID,
+		suggestionVersion:   fact.suggestionVersion,
+		logicalMachine:      fact.logicalMachine,
+		logicalSession:      fact.logicalSession,
+		approvalID:          fact.approvalID,
+		draftPayloadHash:    fact.draftPayloadHash,
+		approvedPayloadHash: fact.approvedPayloadHash,
+		sentPayloadHash:     fact.sentPayloadHash,
+		at:                  at,
 	}
 }
 
@@ -332,40 +368,59 @@ func (c *Component) NotifySentRow(row connectorwire.SentAsUser, settledSeq int64
 
 // SendFact is an authoritative read view over one sent_as_user row.
 type SendFact struct {
-	row               connectorwire.SentAsUser
-	settledSeq        int64
-	outcome           connectorwire.SendFactOutcome
-	eventID           connectorwire.OutboundEventID
-	target            string
-	resolvedTarget    string
-	thread            string
-	accountScope      string
-	targetKind        connectorwire.TargetKind
-	inboxItemID       string
-	suggestionVersion int
-	logicalMachine    string
-	logicalSession    string
+	row                 connectorwire.SentAsUser
+	settledSeq          int64
+	outcome             connectorwire.SendFactOutcome
+	eventID             connectorwire.OutboundEventID
+	target              string
+	resolvedTarget      string
+	thread              string
+	replyTo             string
+	accountScope        string
+	targetKind          connectorwire.TargetKind
+	identity            connectorwire.OutboundIdentity
+	originKind          connectorwire.SentOriginKind
+	inboxItemID         string
+	suggestionVersion   int
+	logicalMachine      string
+	logicalSession      string
+	approvalID          string
+	draftPayloadHash    string
+	approvedPayloadHash string
+	sentPayloadHash     string
 }
 
-func (f SendFact) ID() int64                              { return f.row.ID }
-func (f SendFact) Row() connectorwire.SentAsUser          { return f.row }
-func (f SendFact) SettledSeq() int64                      { return f.settledSeq }
-func (f SendFact) Outcome() connectorwire.SendFactOutcome { return f.outcome }
-func (f SendFact) EventID() connectorwire.OutboundEventID { return f.eventID }
-func (f SendFact) Connector() string                      { return f.row.Connector }
-func (f SendFact) MessageRef() string                     { return f.row.MessageRef }
-func (f SendFact) Text() string                           { return f.row.Text }
-func (f SendFact) Target() string                         { return f.target }
-func (f SendFact) ResolvedTarget() string                 { return f.resolvedTarget }
-func (f SendFact) Thread() string                         { return f.thread }
-func (f SendFact) AccountScope() string                   { return f.accountScope }
-func (f SendFact) TargetKind() connectorwire.TargetKind   { return f.targetKind }
-func (f SendFact) InboxItemID() string                    { return f.inboxItemID }
-func (f SendFact) SuggestionVersion() int                 { return f.suggestionVersion }
-func (f SendFact) LogicalConversation() (string, string)  { return f.logicalMachine, f.logicalSession }
-func (f SendFact) Delivered() bool                        { return f.outcome.Delivered() }
-func (f SendFact) RecalledAt() *time.Time                 { return f.row.RecalledAt }
-func (f SendFact) At() time.Time                          { return f.row.At }
+func (f SendFact) ID() int64                                { return f.row.ID }
+func (f SendFact) Row() connectorwire.SentAsUser            { return f.row }
+func (f SendFact) SettledSeq() int64                        { return f.settledSeq }
+func (f SendFact) Outcome() connectorwire.SendFactOutcome   { return f.outcome }
+func (f SendFact) EventID() connectorwire.OutboundEventID   { return f.eventID }
+func (f SendFact) Connector() string                        { return f.row.Connector }
+func (f SendFact) MessageRef() string                       { return f.row.MessageRef }
+func (f SendFact) Text() string                             { return f.row.Text }
+func (f SendFact) Target() string                           { return f.target }
+func (f SendFact) ResolvedTarget() string                   { return f.resolvedTarget }
+func (f SendFact) Thread() string                           { return f.thread }
+func (f SendFact) ReplyTo() string                          { return f.replyTo }
+func (f SendFact) AccountScope() string                     { return f.accountScope }
+func (f SendFact) TargetKind() connectorwire.TargetKind     { return f.targetKind }
+func (f SendFact) Identity() connectorwire.OutboundIdentity { return f.identity }
+func (f SendFact) OriginKind() connectorwire.SentOriginKind { return f.originKind }
+func (f SendFact) InboxItemID() string                      { return f.inboxItemID }
+func (f SendFact) SuggestionVersion() int                   { return f.suggestionVersion }
+func (f SendFact) LogicalConversation() (string, string)    { return f.logicalMachine, f.logicalSession }
+func (f SendFact) ApprovalID() string                       { return f.approvalID }
+func (f SendFact) DraftPayloadHash() string                 { return f.draftPayloadHash }
+func (f SendFact) ApprovedPayloadHash() string              { return f.approvedPayloadHash }
+func (f SendFact) SentPayloadHash() string                  { return f.sentPayloadHash }
+func (f SendFact) Delivered() bool                          { return f.outcome.Delivered() }
+func (f SendFact) RecalledAt() *time.Time                   { return f.row.RecalledAt }
+func (f SendFact) At() time.Time                            { return f.row.At }
+
+// ChatTargetKey returns the chat-level scoped TargetKey for f (empty thread).
+func (f SendFact) ChatTargetKey() TargetKey {
+	return NewTargetKey(f.accountScope, f.targetKind, f.row.Connector, cmp.Or(f.target, f.resolvedTarget), "")
+}
 
 // SendFactFromRow extracts structured send fact metadata from a SentAsUser ledger row.
 func SendFactFromRow(row connectorwire.SentAsUser) SendFact {
@@ -374,10 +429,16 @@ func SendFactFromRow(row connectorwire.SentAsUser) SendFact {
 		seq = row.ID
 	}
 	var lt struct {
-		Outcome           string `json:"outcome"`
-		EventID           string `json:"outbound_event_id"`
-		InboxItemID       string `json:"inbox_item_id"`
-		SuggestionVersion any    `json:"suggestion_version"`
+		Outcome             string `json:"outcome"`
+		EventID             string `json:"outbound_event_id"`
+		InboxItemID         string `json:"inbox_item_id"`
+		SuggestionVersion   any    `json:"suggestion_version"`
+		InteractionID       string `json:"interaction_id"`
+		AuthorizationID     string `json:"authorization_id"`
+		ID                  string `json:"id"`
+		DraftPayloadHash    string `json:"draft_payload_hash"`
+		ApprovedPayloadHash string `json:"approved_payload_hash"`
+		SentPayloadHash     string `json:"sent_payload_hash"`
 	}
 	if len(row.LetThrough) > 0 {
 		_ = json.Unmarshal(row.LetThrough, &lt)
@@ -409,7 +470,7 @@ func SendFactFromRow(row connectorwire.SentAsUser) SendFact {
 		_ = json.Unmarshal(row.Target, &tgt)
 	}
 	target := firstNonEmpty(tgt.Chat, tgt.Conversation, tgt.Ref, tgt.Thread)
-	accountScope := firstNonEmpty(tgt.AccountScope, tgt.AccountID, tgt.Account)
+	accountScope := cmp.Or(firstNonEmpty(tgt.AccountScope, tgt.AccountID, tgt.Account), "default")
 	// Only extract genuine thread scope (explicit thread_id or reply_in_thread=true + reply_to);
 	// never project chat-level wrapper keys (tgt.Thread like "chat:..." or "conn:chat:...") into Thread().
 	thread := strings.TrimSpace(tgt.ThreadID)
@@ -431,21 +492,36 @@ func SendFactFromRow(row connectorwire.SentAsUser) SendFact {
 	if len(row.Origin) > 0 {
 		_ = json.Unmarshal(row.Origin, &orig)
 	}
+	identity := connectorwire.OutboundIdentityUser
+	if outboundvoice.IsBotIdentitySend(row) {
+		identity = connectorwire.OutboundIdentityBot
+	}
+	var originKind connectorwire.SentOriginKind
+	if row.OriginKind.Valid() {
+		originKind = row.OriginKind
+	}
 	suggVer := parseJSONInt(lt.SuggestionVersion)
 	return SendFact{
-		row:               row,
-		settledSeq:        seq,
-		outcome:           outcome,
-		eventID:           eventID,
-		target:            target,
-		resolvedTarget:    strings.TrimSpace(tgt.ResolvedTarget),
-		thread:            thread,
-		accountScope:      accountScope,
-		targetKind:        kind,
-		inboxItemID:       strings.TrimSpace(lt.InboxItemID),
-		suggestionVersion: suggVer,
-		logicalMachine:    strings.TrimSpace(orig.MachineID),
-		logicalSession:    strings.TrimSpace(orig.SessionID),
+		row:                 row,
+		settledSeq:          seq,
+		outcome:             outcome,
+		eventID:             eventID,
+		target:              target,
+		resolvedTarget:      strings.TrimSpace(tgt.ResolvedTarget),
+		thread:              thread,
+		replyTo:             strings.TrimSpace(tgt.ReplyTo),
+		accountScope:        accountScope,
+		targetKind:          kind,
+		identity:            identity,
+		originKind:          originKind,
+		inboxItemID:         strings.TrimSpace(lt.InboxItemID),
+		suggestionVersion:   suggVer,
+		logicalMachine:      strings.TrimSpace(orig.MachineID),
+		logicalSession:      strings.TrimSpace(orig.SessionID),
+		approvalID:          firstNonEmpty(lt.InteractionID, lt.AuthorizationID, lt.ID),
+		draftPayloadHash:    strings.TrimSpace(lt.DraftPayloadHash),
+		approvedPayloadHash: strings.TrimSpace(lt.ApprovedPayloadHash),
+		sentPayloadHash:     strings.TrimSpace(lt.SentPayloadHash),
 	}
 }
 
@@ -515,9 +591,11 @@ type SendFactQuery struct {
 	since              time.Time
 	until              time.Time
 	afterSettledSeq    int64
+	afterRowID         int64
 	deliveredOnly      bool
 	includePending     bool
 	excludeRecalled    bool
+	newestFirst        bool
 	limit              int
 }
 
@@ -546,43 +624,57 @@ func (q SendFactQuery) WithWindow(since, until time.Time) SendFactQuery {
 }
 func (q SendFactQuery) WithAfterSettledSeq(seq int64) SendFactQuery {
 	q.afterSettledSeq = seq
+	q.afterRowID = 0
+	return q
+}
+func (q SendFactQuery) WithAfterCursor(seq, rowID int64) SendFactQuery {
+	q.afterSettledSeq = seq
+	q.afterRowID = rowID
 	return q
 }
 func (q SendFactQuery) WithDeliveredOnly(v bool) SendFactQuery   { q.deliveredOnly = v; return q }
 func (q SendFactQuery) WithIncludePending(v bool) SendFactQuery  { q.includePending = v; return q }
 func (q SendFactQuery) WithExcludeRecalled(v bool) SendFactQuery { q.excludeRecalled = v; return q }
+func (q SendFactQuery) WithNewestFirst(v bool) SendFactQuery     { q.newestFirst = v; return q }
 func (q SendFactQuery) WithLimit(limit int) SendFactQuery        { q.limit = limit; return q }
 
 func (c *Component) buildDBSendFactQuery(ctx context.Context, q SendFactQuery) (db.SendFactQuery, error) {
+	dbq, _, err := c.buildDBSendFactQueryWithPeers(ctx, q)
+	return dbq, err
+}
+
+func (c *Component) buildDBSendFactQueryWithPeers(ctx context.Context, q SendFactQuery) (db.SendFactQuery, []TargetKey, error) {
 	dbq := db.SendFactQuery{
 		Since:           q.since,
 		Until:           q.until,
 		AfterSettledSeq: q.afterSettledSeq,
+		AfterRowID:      q.afterRowID,
 		DeliveredOnly:   q.deliveredOnly,
 		IncludePending:  q.includePending,
 		ExcludeRecalled: q.excludeRecalled,
+		NewestFirst:     q.newestFirst,
 		Limit:           q.limit,
 	}
 	if !q.hasTarget {
-		return dbq, nil
+		return dbq, nil, nil
 	}
 	if !q.target.Valid() {
-		return db.SendFactQuery{}, ErrInvalidTargetAlias
+		return db.SendFactQuery{}, nil, ErrInvalidTargetAlias
 	}
 	dbq.AccountScope = q.target.accountScope
 	dbq.TargetKind = q.target.kind
 
 	var keys []TargetKey
 	if q.expandAliases {
-		expanded, err := c.ExpandTargetAliases(ctx, q.target)
+		expanded, err := c.ExpandTargetAliasesSymmetric(ctx, q.target)
 		if err != nil {
-			return db.SendFactQuery{}, err
+			return db.SendFactQuery{}, nil, err
 		}
 		keys = append(keys, expanded...)
 		if q.target.IsThreadScoped() && q.includeChatAliases {
-			chatExpanded, err := c.ExpandTargetAliases(ctx, q.target.ChatOnly())
+			chatExpanded, err := c.ExpandTargetAliasesSymmetric(ctx, q.target.ChatOnly())
 			if err != nil {
-				return db.SendFactQuery{}, err
+				return db.SendFactQuery{}, nil, err
 			}
 			for _, ck := range chatExpanded {
 				if !slices.Contains(keys, ck) {
@@ -598,14 +690,19 @@ func (c *Component) buildDBSendFactQuery(ctx context.Context, q SendFactQuery) (
 	}
 	dbq.Targets = make([]db.SendFactTargetFilter, 0, len(keys))
 	for _, k := range keys {
+		targetAcct := ""
+		if k.accountScope != q.target.accountScope {
+			targetAcct = k.accountScope
+		}
 		dbq.Targets = append(dbq.Targets, db.SendFactTargetFilter{
 			Connector:           k.connector,
 			Target:              k.target,
 			Thread:              k.thread,
-			AllowDefaultAccount: k.connector != q.target.connector && q.target.accountScope != "default",
+			AccountScope:        targetAcct,
+			AllowDefaultAccount: k.accountScope == "default" || (targetAcct == "" && k.connector != q.target.connector && q.target.accountScope != "default"),
 		})
 	}
-	return dbq, nil
+	return dbq, keys, nil
 }
 
 // QuerySendFacts executes an authoritative Postgres query over sent_as_user,
@@ -791,6 +888,13 @@ func NewAuditedSendSettlement(already bool, messageRef, recallAction string, tar
 	}
 }
 
+func (s AuditedSendSettlement) Already() bool             { return s.already }
+func (s AuditedSendSettlement) MessageRef() string        { return s.messageRef }
+func (s AuditedSendSettlement) RecallAction() string      { return s.recallAction }
+func (s AuditedSendSettlement) Target() map[string]string { return s.target }
+func (s AuditedSendSettlement) AuditOutcome() string      { return s.auditOutcome }
+func (s AuditedSendSettlement) ReleaseSendClaim() bool    { return s.releaseSendClaim }
+
 // AuditedSendRequest holds all write-ahead provenance, scoping, and hook fields for ExecuteAuditedSend.
 type AuditedSendRequest struct {
 	source                string
@@ -931,6 +1035,8 @@ func (c *Component) ExecuteAuditedSend(
 	row.Target = enrichJSONObject(row.Target, func(m map[string]any) {
 		if req.accountScope != "" {
 			m["account_scope"] = req.accountScope
+		} else if existing, _ := m["account_scope"].(string); strings.TrimSpace(existing) == "" {
+			m["account_scope"] = "default"
 		}
 		if req.targetKind.Valid() {
 			m["target_kind"] = string(req.targetKind)
@@ -1122,7 +1228,7 @@ type inboxReplyScope struct {
 // TargetKindFromInboxKind maps an InboxItem.Kind string to a closed TargetKind when known.
 func TargetKindFromInboxKind(itemKind string) connectorwire.TargetKind {
 	switch strings.ToLower(strings.TrimSpace(itemKind)) {
-	case "group":
+	case "group", "mention":
 		return connectorwire.TargetKindGroup
 	case "dm":
 		return connectorwire.TargetKindUserP2P

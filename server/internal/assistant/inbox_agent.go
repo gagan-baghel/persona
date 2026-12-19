@@ -160,6 +160,10 @@ type InboxAgent struct {
 	// deliveryFails / deliveryAfter throttle repeated transient note delivery failures in memory only.
 	deliveryFails int
 	deliveryAfter time.Time
+	// turnDraftSeq* snapshots the pre-LLM send-fact sequence watermark when an agent turn starts (in memory only).
+	turnDraftSeq      int64
+	turnDraftSeqKnown bool
+	turnDraftSeqFor   string
 }
 
 // queueNote adds a note to Pending, keeping 20 places for ordinary notes plus one for a recent retry instruction.
@@ -530,6 +534,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		}
 		// Only the legacy empty profile receives automatic KB context. source_only and every unknown profile fail closed.
 		allowKBContext := jobCfg.Agent.ReadProfile == ""
+		turnDraftSeq, turnDraftSeqErr := s.approvalDurable().CurrentGlobalSeq(ctx)
 		ready, pending, visibilityExcluded := false, false, false
 		var releaseWrite *inboxWrite
 		b.lockAfterClosure(j.it)
@@ -567,6 +572,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 						})
 				}
 				turn := j.turn
+				a.turnDraftSeq, a.turnDraftSeqKnown, a.turnDraftSeqFor = turnDraftSeq, turnDraftSeqErr == nil, turn
 				j.todoID, j.prevSugSeq = a.TodoID, j.it.SuggestSeq
 				j.chainAgents = collectInboxChainAgents(j.it)
 				j.chat = b.kbChatOf(j.it)
@@ -623,7 +629,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 			if !j.styleTarget.Empty() {
 				style = s.ownerstyle().GuidanceWithVisibility(ctx, j.styleTarget, jobCfg.Visibility)
 			}
-			richCtx = inboxAgentRichContext(ctx, s, j.richSnap, inboxcontext.NewAgentSendsWithPolicy(s.ownerstyle().ConversationSends(ctx, j.styleTarget, j.richSnap.HistorySince(now), j.richSnap.DraftHistoryUntil(now))), kbc, owner, language, loc, now)
+			richCtx = inboxAgentRichContext(ctx, s, j.styleTarget.ItemID, j.richSnap, inboxcontext.NewAgentSendsWithPolicy(s.ownerstyle().ConversationSends(ctx, j.styleTarget, j.richSnap.HistorySince(now), j.richSnap.DraftHistoryUntil(now))), kbc, owner, language, loc, now)
 		}
 		targets := s.inboxPromptHandoffTargets(ctx, j.todoID)
 		linkedAgents := inboxreconcile.CollectMapped(j.chainAgents, func(ca inboxreconcile.ChainAgentTarget) (prompts.InboxLinkedAgent, bool) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -177,14 +178,17 @@ func AdmitDirectSwitchAt(ctx context.Context, home, binary string) error {
 func ClientIncompatibility(minAppBuild, minClientProtocol int, client BuildInfo) (string, error) {
 	policy := installupgrade.HubPolicy{}.WithClientFloors(minAppBuild, minClientProtocol)
 	result := policy.CheckClient(proto.Protocol, client.Build, client.ClientProtocol, client.MinHubProtocol, installupgrade.ApplyAppBuildFloor(client.Platform))
+	var code string
 	switch result {
 	case installupgrade.ClientCompatible():
 		return "", nil
 	case installupgrade.HubTooOld():
-		return "hub_too_old", i18n.Err("hub-selfupdate.hub_too_old")
+		code = compat.CodeHubTooOld
 	default:
-		return "app_too_old", i18n.Err("hub-selfupdate.app_too_old")
+		code = compat.CodeAppTooOld
 	}
+	// The CLI is a program, not the Persona app, so it receives command-line-specific wording.
+	return code, i18n.Err(compat.TooOldMessageKey(code, client.Platform))
 }
 
 // BuildInfo is the client version vocabulary the incompatibility rule reads.

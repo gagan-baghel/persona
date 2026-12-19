@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -122,9 +123,9 @@ func (s *Service) dropRemovedFoldMachinesLocked() []string {
 		return nil
 	}
 	keep := s.devs.Has
-	if d, ok := s.devs.(*logicalDevices); ok {
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
 		keep = fleetinventory.FoldMachinePresence(d.Devices.Has, func() ([]db.LogicalConversation, error) {
-			rows, _, err := s.readLogicalIndex(true)
+			rows, _, err := s.logicalHistory().ReadLogicalIndex(true)
 			return rows, err
 		})
 	}

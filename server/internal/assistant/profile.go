@@ -1220,7 +1220,7 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 		if placed, err := s.directionKeep(ctx, v); err != nil {
 			s.logf("assistant: keep: %v", err)
 		} else if convs, ok := s.spaceKeep(ctx, v); ok {
-			rows, _, err := s.logicalIndex()
+			rows, _, err := s.logicalHistory().LogicalIndex()
 			if err != nil {
 				return p
 			}
@@ -1229,7 +1229,7 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 				return p
 			}
 			var canon func(string) string
-			if d := s.physicalDevices(); d != nil {
+			if d := s.logicalHistory().PhysicalDevices(); d != nil {
 				canon = d.Canonical
 			}
 			p.Keep = logicalrow.ResolveKeep(keptSessions(v, tasks, todos.Links, s.leadSessions(ctx, v), convs, placed), rows, s.isArchived, canon)
@@ -1785,13 +1785,13 @@ func (s *Service) appendMachineConversations(ctx context.Context, convs []proto.
 		if c.LogicalPlaceholder && s.fleetOn() {
 			return c.Space, true
 		}
-		return s.conversationRowSpace(ctx, c)
+		return s.logicalHistory().ConversationRowSpace(ctx, c)
 	})
 }
 
 func (s *Service) appendExtraViewConversations(ctx context.Context, v Settings, withArchived bool, convs []proto.Session) []proto.Session {
 	appendConv := func(machine string, c proto.Session) {
-		convs = sidebar.Append(convs, []proto.Session{c}, machine, "", withArchived, func(c proto.Session) (string, bool) { return s.conversationRowSpace(ctx, c) })
+		convs = sidebar.Append(convs, []proto.Session{c}, machine, "", withArchived, func(c proto.Session) (string, bool) { return s.logicalHistory().ConversationRowSpace(ctx, c) })
 	}
 	if v.MainMachineID != "" && !s.sameMachine(v.MainMachineID, v.MachineID) {
 		if c, ok := s.session(ctx, v.MainMachineID, v.Main); ok && c.Assistant {

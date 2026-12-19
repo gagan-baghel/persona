@@ -251,3 +251,70 @@ func TestApplyStalenessNoticeIdempotent(t *testing.T) {
 		t.Fatalf("empty summary got = %q", empty.Summary)
 	}
 }
+
+func TestApplyCoordinationNoticeIdempotentAndPreservesFrozenW0Fields(t *testing.T) {
+	rawInput := json.RawMessage(`{"channel":"lark","target":"oc_1","text":"hello"}`)
+	ix := proto.Interaction{
+		ID:            "ix_coord_1",
+		ToolName:      "message_send",
+		Summary:       "Send to Release Group",
+		EditableText:  "Exact approved body",
+		DraftSHA256:   "sha256:frozen-hash",
+		ToolInput:     rawInput,
+		DefaultSender: "lark:user",
+		SenderOptions: []proto.SenderOption{{Key: "lark:user", Label: "You"}},
+	}
+	notice := "Another message was sent to this chat at 14:20 (user, message_send)."
+
+	// Empty notice is a strict no-op.
+	if same := ApplyCoordinationNotice(ix, i18n.En, "   "); same.Summary != ix.Summary {
+		t.Fatalf("empty notice modified summary: %q", same.Summary)
+	}
+
+	once := ApplyCoordinationNotice(ix, i18n.En, notice)
+	if !strings.HasPrefix(once.Summary, notice+"\n\n") || !strings.HasSuffix(once.Summary, ix.Summary) {
+		t.Fatalf("unexpected summary after coordination notice: %q", once.Summary)
+	}
+	// Idempotent on repeat application, including combined with ApplyStalenessNotice (coordination before staleness).
+	twice := ApplyCoordinationNotice(once, i18n.En, notice)
+	if twice.Summary != once.Summary {
+		t.Fatalf("second application duplicated notice:\n%s\nvs\n%s", twice.Summary, once.Summary)
+	}
+	aged := ix
+	aged.CreatedAt = time.Now().Add(-3 * time.Hour)
+	now := time.Now()
+	pass1 := ApplyStalenessNotice(ApplyCoordinationNotice(aged, i18n.En, notice), i18n.En, now)
+	pass2 := ApplyStalenessNotice(ApplyCoordinationNotice(pass1, i18n.En, notice), i18n.En, now)
+	if pass2.Summary != pass1.Summary {
+		t.Fatalf("combined ApplyCoordinationNotice+ApplyStalenessNotice not idempotent:\n%s\nvs\n%s", pass2.Summary, pass1.Summary)
+	}
+	// Empty base summary uses notice verbatim.
+	bare := ApplyCoordinationNotice(proto.Interaction{ID: "ix_bare"}, i18n.En, notice)
+	if bare.Summary != notice {
+		t.Fatalf("bare summary = %q, want %q", bare.Summary, notice)
+	}
+	// Strictly preserves all W0 frozen payload & sender fields.
+	if once.EditableText != ix.EditableText ||
+		once.DraftSHA256 != ix.DraftSHA256 ||
+		string(once.ToolInput) != string(ix.ToolInput) ||
+		once.DefaultSender != ix.DefaultSender ||
+		len(once.SenderOptions) != 1 || once.SenderOptions[0] != ix.SenderOptions[0] {
+		t.Fatalf("ApplyCoordinationNotice mutated W0 payload fields: %+v", once)
+	}
+	// Composes cleanly with ApplyStalenessNotice.
+	staleIx := ix
+	staleIx.CreatedAt = time.Now().Add(-2 * time.Hour)
+	composed := ApplyCoordinationNotice(ApplyStalenessNotice(staleIx, i18n.En, time.Now()), i18n.En, notice)
+	if !strings.Contains(composed.Summary, "Drafted 2 hours ago.") || !strings.Contains(composed.Summary, notice) {
+		t.Fatalf("composed staleness+coordination summary = %q", composed.Summary)
+	}
+}
+
+func TestOriginSendWakeTextMentionsCardAndWithdrawWithoutBody(t *testing.T) {
+	got := OriginSendWakeText("ix_pending_42", "Another message was sent to this chat at 14:20 (user, message_send).")
+	for _, want := range []string{"ix_pending_42", "ask_user_withdraw", "14:20"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("OriginSendWakeText missing %q: %q", want, got)
+		}
+	}
+}

@@ -1657,11 +1657,19 @@ struct SettingsSwitchRow: View {
     var titleLines: Int? = nil
     /// On the switch itself, where UI tests look for it (`app.switches[…]`).
     var accessibilityID: String? = nil
+    /// A Labs feature's stage, shown under the name (`FeatureStageMark`); none elsewhere.
+    var stage: FeatureStageMark? = nil
+    /// Set when the owner chose this one themselves: a person mark under the name, read as this.
+    var ownChoiceLabel: String? = nil
     @Binding var isOn: Bool
 
     var body: some View {
         if AppStyle.current.usesBeautifulUI {
-            BUIListRow(title, detail: detail, detailLines: .max) { IconTile(symbol, tint: tint) } trailing: {
+            BUIListRow(title, detail: detail, detailLines: .max,
+                       marks: stage.map { [BUIPill($0.text, tone: $0.inDevelopment ? .orange : .accent)] } ?? [],
+                       markSymbol: ownChoiceLabel == nil ? nil : Theme.Icon.user, markLabel: ownChoiceLabel) {
+                IconTile(symbol, tint: tint)
+            } trailing: {
                 Toggle(title, isOn: $isOn).labelsHidden().accessibilityIdentifier(accessibilityID ?? "")
             }
             .accessibilityElement(children: .contain)
@@ -1671,6 +1679,7 @@ struct SettingsSwitchRow: View {
                     if let detail {
                         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                             Text(title).lineLimit(titleLines)
+                            if stage != nil || ownChoiceLabel != nil { marks }
                             Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary)
                         }
                     } else {
@@ -1681,6 +1690,20 @@ struct SettingsSwitchRow: View {
                 }
             }
             .accessibilityIdentifier(accessibilityID ?? "")
+        }
+    }
+}
+
+extension SettingsSwitchRow {
+    /// The stage chip and the person mark, in the plain style.
+    private var marks: some View {
+        HStack(spacing: Theme.Space.xs) {
+            if let stage {
+                Chip(text: stage.text, look: stage.inDevelopment ? .tint(Theme.caution.opacity(0.14), text: Theme.cautionText) : .tint(Theme.accent))
+            }
+            if let ownChoiceLabel {
+                ThemedIcon(Theme.Icon.user).font(Theme.Font.caption).foregroundStyle(.secondary).accessibilityLabel(ownChoiceLabel)
+            }
         }
     }
 }

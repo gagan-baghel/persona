@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,20 +26,27 @@ import (
 // and the apps are not told to send.
 const (
 	envSentryDSN = "PERSONA_SENTRY_DSN"
-	// EnvelopeMost is the most bytes one envelope may have, as sent and once decompressed; EnvelopeItemsMost the most
-	// items in it.
-	EnvelopeMost      = 1 << 20
+	// EnvelopeSentMost is the most bytes one envelope may have as an app sends it (gzipped or not), EnvelopeMost once
+	// decompressed, EnvelopeItemsMost the most items in it. They follow the SDKs' own ceilings: the browser SDK sends a
+	// span batch when it reaches 1,000 spans or 5,000,000 estimated bytes (uncompressed where the browser cannot
+	// gzip), and an on-error replay segment holds at most 20,000,000 bytes before it is gzipped. Measured on the
+	// repository's mock data: a page load's span batch 448,630 bytes (20,121 gzipped), a first replay segment 617,422
+	// (82,951 gzipped).
+	EnvelopeSentMost  = 6 << 20
+	EnvelopeMost      = 20 << 20
 	EnvelopeItemsMost = 100
 	envelopeTimeout   = 10 * time.Second
 	tunnelClient      = "persona-tunnel/1"
+	// an envelope bigger than this goes to the backend gzipped
+	gzipFrom = 64 << 10
 )
 
 // sdkItems are the item types forwarded: errors, transactions and streamed spans, release health, the SDK's own
-// counts of what it dropped, and profiles. Anything else (replays, attachments such as screenshots, feedback, logs,
-// metrics, check-ins) is left out.
+// counts of what it dropped, profiles, and an on-error replay (its event and its recording, masked and scrubbed by the
+// app). Anything else (attachments such as screenshots, feedback, logs, metrics, check-ins) is left out.
 var sdkItems = map[string]bool{
 	"event": true, "transaction": true, "span": true, "session": true, "sessions": true, "client_report": true,
-	"profile": true, "profile_chunk": true,
+	"profile": true, "profile_chunk": true, "replay_event": true, "replay_recording": true,
 }
 
 var (
@@ -107,9 +115,24 @@ func ForwardEnvelope(ctx context.Context, body []byte) (int, http.Header, error)
 	if items == 0 {
 		return http.StatusOK, http.Header{}, nil
 	}
+	gzipped := len(out) > gzipFrom
+	if gzipped {
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		if _, err := z.Write(out); err != nil {
+			return 0, nil, err
+		}
+		if err := z.Close(); err != nil {
+			return 0, nil, err
+		}
+		out = b.Bytes()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(out))
 	if err != nil {
 		return 0, nil, err
+	}
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
 	}
 	req.Header.Set("Content-Type", "application/x-sentry-envelope")
 	req.Header.Set("X-Sentry-Auth", t.auth)

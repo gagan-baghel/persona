@@ -158,6 +158,13 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 	}
 	owner := s.hello(ctx).Owner
 	composeMode := outboundComposeMode(s, ctx)
+	var draftSeq int64
+	var draftSeqKnown bool
+	if in.Kind == SuggestReply {
+		var seqErr error
+		draftSeq, seqErr = s.approvalDurable().CurrentGlobalSeq(ctx)
+		draftSeqKnown = seqErr == nil
+	}
 	b.mu.Lock()
 	var it *InboxItem
 	var from *SessionRef
@@ -662,9 +669,14 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 				in.Handback, in.Text, in.Note, in.Mentions, resolvedLinks = true, hText, hNote, nil, hLinks
 			}
 		}
+		gDraftSeq, gDraftSeqKnown := draftSeq, draftSeqKnown
+		if in.Kind == SuggestReply && from == nil && it.Agent != nil && it.Agent.turnDraftSeqKnown &&
+			(it.Agent.turnDraftSeqFor == "" || it.Agent.turnDraftSeqFor == it.Agent.ProcessingTurn) {
+			gDraftSeq, gDraftSeqKnown = it.Agent.turnDraftSeq, true
+		}
 		g := &InboxSuggestion{Version: it.SuggestSeq + 1, Kind: in.Kind, Text: in.Text, Note: clip(strings.TrimSpace(in.Note), 600),
 			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, Links: resolvedLinks, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
-			ReplyPolicy: cloneReplyPolicySnapshot(policySnap), ReplyInstruction: instructionID}
+			ReplyPolicy: cloneReplyPolicySnapshot(policySnap), ReplyInstruction: instructionID, DraftSeq: gDraftSeq, DraftSeqKnown: gDraftSeqKnown}
 		if policySnap != nil {
 			it.ReplyPolicy = cloneReplyPolicySnapshot(policySnap)
 		}

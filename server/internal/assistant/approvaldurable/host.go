@@ -88,6 +88,7 @@ type Component struct {
 	host          Host
 	preparedExec  preparedExecutorBook
 	sendFacts     sendFactCoordinator
+	coord         coordinationState
 	composingMu   sync.Mutex
 	composing     map[string]time.Time
 	originLocksMu sync.Mutex

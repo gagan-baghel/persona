@@ -483,9 +483,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		if list[i].LogicalPlaceholder {
 			placeholders[i] = true
 		} else if list[i].Assistant && list[i].Cwd == "" && list[i].Space == "" {
-			placeholders[i] = s.isLogicalOfflineRow(list[i])
+			placeholders[i] = s.logicalHistory().IsLogicalOfflineRow(list[i])
 		}
-		undeliveredWaiting[i] = s.keptMessages().HasWaiting(list[i].SessionID) || s.directionClearInProgress(ctx, machine, list[i].SessionID) || s.isShadowedAssistant(cfg, machine, list[i].SessionID)
+		undeliveredWaiting[i] = s.keptMessages().HasWaiting(list[i].SessionID) || s.logicalHistory().DirectionClearInProgress(ctx, machine, list[i].SessionID) || s.isShadowedAssistant(cfg, machine, list[i].SessionID)
 	}
 	b.mu.Lock()
 	if !s.relayLocked(context.Background()) || len(b.st.Queue) == 0 {

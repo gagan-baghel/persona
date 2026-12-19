@@ -231,6 +231,47 @@ func (q Query) cacheable() bool {
 	return !q.strict && !q.userInputs && !q.includeBeforeClear && !q.foldRange
 }
 
+// Kind names which read q is, the way telemetry sends it as persona.items.read (navigation reads, which never reach the
+// cache, are named by their caller).
+func (q Query) Kind() string {
+	switch {
+	case q.strict:
+		return "strict"
+	case q.userInputs:
+		return "user_inputs"
+	case q.includeBeforeClear:
+		return "before_clear"
+	case q.foldRange:
+		return "fold_range"
+	case q.after:
+		return "after"
+	case q.beforeSeq > 0:
+		return "before"
+	}
+	return "latest"
+}
+
+// Answer is how the cache answered a read (Cache.Answer): from the cache (AnswerHit, AnswerStale), or why not. Its
+// String is what telemetry sends as persona.items.cache. The zero Answer is none of these and never returned.
+type Answer struct{ name string }
+
+var (
+	AnswerHit          = Answer{"hit"}           // a fresh page from the cache
+	AnswerStale        = Answer{"stale"}         // the computer is offline: the cached tail, marked stale
+	AnswerAbsent       = Answer{"absent"}        // nothing cached for the conversation (or it was deleted)
+	AnswerRev          = Answer{"rev"}           // cached at another transcript size (rev) than the list's now
+	AnswerImages       = Answer{"images"}        // cached without its images, and this read wants them
+	AnswerRange        = Answer{"range"}         // the cached span does not cover what this read asks
+	AnswerAssistant    = Answer{"assistant"}     // an assistant conversation, which the cache never holds
+	AnswerNotCacheable = Answer{"not_cacheable"} // a strict, user-input, before-clear or fold-range read
+)
+
+// String is the answer's name.
+func (a Answer) String() string { return a.name }
+
+// Served says whether the cache answered the read.
+func (a Answer) Served() bool { return a == AnswerHit || a == AnswerStale }
+
 // atoi matches the hub's query parsing: leading decimal digits, zero when there are none.
 func atoi(s string) int {
 	n := 0
@@ -325,6 +366,7 @@ type Cache struct {
 	generation uint64
 	total      int
 	clock      int64
+	reads      readFlights
 }
 
 // BeginRead mints the ticket a remote read must carry back to StoreRead / StaleRead.
@@ -712,26 +754,49 @@ func (c *Cache) recountLocked(e *entry) {
 	c.total += e.bytes - old
 }
 
+// Answer serves q from the cache the way the hub's items read asks it first: while the computer cannot be reached
+// (offline) the cached tail, marked stale; otherwise a fresh page (Lookup). It also says how it answered.
+func (c *Cache) Answer(key Key, session Session, q Query, offline bool) (Page, Answer) {
+	if offline {
+		if p, ok := c.Stale(key, session, q); ok {
+			return p, AnswerStale
+		}
+	}
+	return c.lookup(key, session, q)
+}
+
 // Lookup returns the fresh cached page for q, if the entry matches the session's current rev and fence.
 func (c *Cache) Lookup(key Key, session Session, q Query) (Page, bool) {
-	if c == nil || session.assistant || session.deleted || !q.cacheable() {
-		return Page{}, false
+	p, a := c.lookup(key, session, q)
+	return p, a == AnswerHit
+}
+
+func (c *Cache) lookup(key Key, session Session, q Query) (Page, Answer) {
+	switch {
+	case c == nil || !q.cacheable():
+		return Page{}, AnswerNotCacheable
+	case session.assistant:
+		return Page{}, AnswerAssistant
+	case session.deleted:
+		return Page{}, AnswerAbsent
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.entries[key]
-	if e == nil || e.history == "" || e.rev != session.rev {
-		return Page{}, false
-	}
-	if !q.lazyImages && e.imagesLazy {
-		return Page{}, false
+	switch {
+	case e == nil || e.history == "":
+		return Page{}, AnswerAbsent
+	case e.rev != session.rev:
+		return Page{}, AnswerRev
+	case !q.lazyImages && e.imagesLazy:
+		return Page{}, AnswerImages
 	}
 	p, ok := serveLocked(e, q)
 	if !ok {
-		return Page{}, false
+		return Page{}, AnswerRange
 	}
 	c.touchLocked(e)
-	return p, true
+	return p, AnswerHit
 }
 
 // Stale serves the cached tail when the computer is offline or asleep. The answer is marked stale, fallback and

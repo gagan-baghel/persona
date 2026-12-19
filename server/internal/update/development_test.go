@@ -479,3 +479,74 @@ else:
 		t.Fatalf("signal recipients %v, residual work %v", signals, work)
 	}
 }
+
+func TestDevelopmentManifestCarriesResolveFloors(t *testing.T) {
+	c := &DevelopmentCandidate{Branch: "main", Commit: strings.Repeat("a", 40),
+		Protocol: 3, MinClientProtocol: 2, MinAppBuild: 9}
+	m := DevelopmentManifest(c, 202612190001, "full")
+	if m.Protocol != 3 || m.MinClientProtocol != 2 || m.MinAppBuild != 9 || m.Build != 202612190001 ||
+		m.Commit != c.Commit || m.Edition != "full" || !strings.HasPrefix(m.Version, "web-dev-"+c.Commit[:12]+"-") {
+		t.Fatalf("development manifest lost resolve floors: %+v", m)
+	}
+	if DevelopmentPreflightEligible(&Published{Manifest: m}) != true {
+		t.Fatal("floored candidate must be preflight eligible")
+	}
+}
+
+func TestDevelopmentPreflightEligible(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		r    *Published
+		want bool
+	}{
+		{"nil", nil, false},
+		{"no floors and no source", &Published{Manifest: &Manifest{}}, false},
+		{"compiled source", &Published{Manifest: &Manifest{}, Source: "file:///x"}, true},
+		{"protocol floor", &Published{Manifest: &Manifest{Protocol: 1}}, true},
+		{"client protocol floor", &Published{Manifest: &Manifest{MinClientProtocol: 1}}, true},
+		{"app build floor", &Published{Manifest: &Manifest{MinAppBuild: 1}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DevelopmentPreflightEligible(tc.r); got != tc.want {
+				t.Fatalf("DevelopmentPreflightEligible() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDevelopmentCandidateOmitsZeroResolveFloors(t *testing.T) {
+	data, err := json.Marshal(DevelopmentCandidate{Branch: "main", Commit: strings.Repeat("a", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"protocol", "min_client_protocol", "min_app_build"} {
+		if _, ok := got[key]; ok {
+			t.Fatalf("zero floor %s must be omitted: %s", key, data)
+		}
+	}
+}
+
+func TestDevelopmentResolveFloorPreview(t *testing.T) {
+	floor := &Manifest{Protocol: 2, MinClientProtocol: 2}
+	for _, tc := range []struct {
+		name string
+		r    *Published
+		want bool
+	}{
+		{"nil", nil, false},
+		{"release candidate", &Published{Manifest: floor}, false},
+		{"development floors only", &Published{Manifest: floor, Development: &DevelopmentCandidate{Commit: strings.Repeat("a", 40)}}, true},
+		{"built feed", &Published{Manifest: floor, Development: &DevelopmentCandidate{}, Source: "file:///x"}, false},
+		{"declared preflight", &Published{Manifest: &Manifest{Protocol: 2, HubPreflight: json.RawMessage(`{"format":1}`)}, Development: &DevelopmentCandidate{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DevelopmentResolveFloorPreview(tc.r); got != tc.want {
+				t.Fatalf("DevelopmentResolveFloorPreview() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

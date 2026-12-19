@@ -372,6 +372,79 @@ func (d *DB) ExpandOutboundTargetAliases(
 	return slices.Compact(peers), nil
 }
 
+// ExpandOutboundTargetAliasesForDefaultAccount looks up active 1-hop alias edges touching
+// (kind, connector, target, thread) when the caller starts from a single-account ("default")
+// connector. It fails closed (returns nil, nil) whenever more than one distinct non-"default"
+// account_scope claims the same endpoint so distinct accounts can never cross-leak.
+func (d *DB) ExpandOutboundTargetAliasesForDefaultAccount(
+	ctx context.Context,
+	kind connectorwire.TargetKind,
+	connector, target, thread string,
+) ([]OutboundTargetAlias, error) {
+	if !kind.Valid() {
+		return nil, ErrInvalidTargetAlias
+	}
+	conn, ok := cleanAliasToken(connector)
+	if !ok {
+		return nil, ErrInvalidTargetAlias
+	}
+	tgt, ok := cleanAliasToken(target)
+	if !ok {
+		return nil, ErrInvalidTargetAlias
+	}
+	th, ok := cleanOptionalAliasToken(thread)
+	if !ok {
+		return nil, ErrInvalidTargetAlias
+	}
+	rows, err := d.pool.Query(ctx, `
+		SELECT account_scope, target_kind,
+		       left_connector, left_target_id, left_thread_id,
+		       right_connector, right_target_id, right_thread_id,
+		       status, evidence_source, first_seen_at, last_verified_at, conflict_reason
+		FROM outbound_target_aliases
+		WHERE target_kind = $1 AND status = 'active'
+		  AND (
+		      (left_connector = $2 AND left_target_id = $3 AND left_thread_id = $4)
+		      OR (right_connector = $2 AND right_target_id = $3 AND right_thread_id = $4)
+		  )
+		ORDER BY account_scope, left_connector, left_target_id, left_thread_id, right_connector, right_target_id, right_thread_id`,
+		string(kind), conn, tgt, th,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OutboundTargetAlias
+	nonDefaultAcct := ""
+	for rows.Next() {
+		var row OutboundTargetAlias
+		var k, st, ev string
+		if err := rows.Scan(
+			&row.AccountScope, &k,
+			&row.Left.Connector, &row.Left.Target, &row.Left.Thread,
+			&row.Right.Connector, &row.Right.Target, &row.Right.Thread,
+			&st, &ev, &row.FirstSeenAt, &row.LastVerifiedAt, &row.ConflictReason,
+		); err != nil {
+			return nil, err
+		}
+		row.Kind = connectorwire.TargetKind(k)
+		row.Status = connectorwire.AliasStatus(st)
+		row.EvidenceSource = connectorwire.AliasEvidenceSource(ev)
+		if row.AccountScope != "" && row.AccountScope != "default" {
+			if nonDefaultAcct != "" && nonDefaultAcct != row.AccountScope {
+				// Fail closed: multiple distinct non-default accounts claim this endpoint.
+				return nil, nil
+			}
+			nonDefaultAcct = row.AccountScope
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ListOutboundTargetAliases returns all alias rows (active and conflicted) touching
 // the given scoped endpoint for diagnostics and verification.
 func (d *DB) ListOutboundTargetAliases(

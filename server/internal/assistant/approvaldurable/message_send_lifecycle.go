@@ -12,7 +12,9 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -94,6 +96,19 @@ type logicalConversationReader interface {
 
 type sentAsUserInteractionReader interface {
 	SentAsUsersForInteractions(ctx context.Context, ids []string, since time.Time) ([]db.SentAsUser, error)
+}
+
+type logicalInteractionFinisher interface {
+	FinishConversationInteraction(ctx context.Context, id string) error
+}
+
+type occurrenceInteractionFinisher interface {
+	FinishInteractionOccurrence(ctx context.Context, ix proto.Interaction, status string, res *proto.Resolution) (matched, currentTerminal bool, err error)
+}
+
+func sameInteractionOrigin(a, b proto.Interaction) bool {
+	return (a.MachineID == "" || b.MachineID == "" || a.MachineID == b.MachineID) &&
+		(a.SessionID == "" || b.SessionID == "" || a.SessionID == b.SessionID)
 }
 
 // ParkWatchOwnCard reports whether ix is a watch command approval card its asker may withdraw.
@@ -179,6 +194,34 @@ func ClassifyOneShotClaim(present, withdrawn bool, withdrawnReason string, answe
 		return "answered", ""
 	default:
 		return "claimed", ""
+	}
+}
+
+// ClassifyPreparedApplyError maps a prepared operation's Apply failure into its terminal
+// history/journal status, resolution, user-facing outcome text, answeredJustNow metadata,
+// durable finish state (empty when the row is already terminal 'withdrawn'), and remaining error.
+func ClassifyPreparedApplyError(
+	applyErr error,
+	orig proto.Resolution,
+	endedError func(error, string) error,
+) (status, reportStatus string, res proto.Resolution, text, code, reason string, msg error, finishState string, outErr error) {
+	switch {
+	case errors.Is(applyErr, approvalops.ErrStale):
+		return "cancelled", "stale", proto.Resolution{Dismiss: true, Reason: "stale"},
+			fmt.Sprintf("The setting or resource changed after this card was prepared. Nothing was applied; a fresh approval card is required. (%v)", applyErr),
+			"approval_stale", "stale", endedError(applyErr, "assistant-answered.ended_stale"), db.PreparedApprovalCancelled, nil
+	case errors.Is(applyErr, ErrWithdrawn):
+		return "cancelled", "cancelled", proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn},
+			"The approval card was withdrawn before the owner answered; nothing was applied.",
+			"approval_cancelled", proto.DismissedWithdrawn, i18n.Err("assistant-feishu_cards.card_withdrawn"), "", nil
+	case errors.Is(applyErr, approvalops.ErrNotApplied):
+		return "cancelled", "cancelled", proto.Resolution{Dismiss: true, Reason: "not_applied"},
+			fmt.Sprintf("The approved change was not started: %v. Nothing was applied; correct the request or ask for a fresh approval before retrying.", applyErr),
+			"approval_not_applied", "not_applied", endedError(applyErr, "assistant-answered.ended_not_applied"), db.PreparedApprovalCancelled, nil
+	default:
+		return "failed", "failed", orig,
+			fmt.Sprintf("The owner allowed the change, but its execution outcome is uncertain: %v. Check the current state before retrying; do not assume it applied or that nothing changed.", applyErr),
+			"", "", nil, db.PreparedApprovalFailed, applyErr
 	}
 }
 
@@ -789,14 +832,101 @@ func (c *Component) AuthorizeMessageSendWithdraw(
 	return row, hasRow, rec, nil
 }
 
+func (c *Component) finishLogicalInteractionRoute(ctx context.Context, id string) {
+	if id == "" {
+		return
+	}
+	if routes, ok := c.host.Store().(logicalInteractionFinisher); ok {
+		routeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.host.HistoryTimeout())
+		_ = routes.FinishConversationInteraction(routeCtx, id)
+		cancel()
+	}
+}
+
+func (c *Component) abortJournalEntry(ctx context.Context, ix proto.Interaction, abortJournal func(context.Context, proto.Interaction)) {
+	if abortJournal != nil {
+		abortJournal(context.WithoutCancel(ctx), ix)
+		return
+	}
+	if setStore, ok := c.host.Store().(settingStore); ok {
+		var jb JournalBook
+		jCtx, jCancel := context.WithTimeout(context.WithoutCancel(ctx), c.host.HistoryTimeout())
+		if jb.Load(jCtx, setStore) == nil {
+			_ = jb.Aborted(jCtx, setStore, ix)
+		}
+		jCancel()
+	}
+}
+
+func (c *Component) finishWithdrawnOccurrence(ctx context.Context, ix proto.Interaction, r *proto.Resolution) (matched bool, err error) {
+	if st, ok := c.host.Store().(occurrenceInteractionFinisher); ok {
+		writeCtx, cancel := context.WithTimeout(db.WithEndedBy(context.WithoutCancel(ctx), db.EndedByWithdrawn), c.host.HistoryTimeout())
+		matched, currentTerminal, ferr := st.FinishInteractionOccurrence(writeCtx, ix, "cancelled", r)
+		cancel()
+		if ferr != nil {
+			if currentTerminal {
+				// Exact occurrence is already terminal in interactions with another status;
+				// retrying a pending->cancelled write cannot succeed, and we must neither
+				// clear a newer route nor emit a conflicting withdrawn notification.
+				return false, nil
+			}
+			return false, ferr
+		}
+		return matched, nil
+	}
+	if rerr := c.host.RecordEndBy(ix, "cancelled", db.EndedByWithdrawn, r); rerr != nil {
+		return false, rerr
+	}
+	return true, nil
+}
+
+// finalizeWithdrawnInteraction verifies and writes the exact withdrawn interaction occurrence
+// BEFORE cleaning up the ID-scoped logical route, aborting any surviving recovery journal,
+// or emitting TellResolved / channel end notifications.
+//
+//   - Transient DB error -> returns err immediately with journal, route, and notifications untouched.
+//   - Superseded occurrence (matched == false, err == nil) -> preserves any replacement occurrence
+//     and its route, clears only this occurrence's card notice, and aborts only its journal entry.
+//   - Exact occurrence finalized (matched == true, err == nil) -> clears card notice, aborts any
+//     surviving journal entry, finishes the logical route, emits TellResolved, and calls onFinalized.
+func (c *Component) finalizeWithdrawnInteraction(
+	ctx context.Context,
+	ix proto.Interaction,
+	journalIx *proto.Interaction,
+	abortJournal func(context.Context, proto.Interaction),
+	onFinalized func(proto.Interaction, proto.Resolution),
+) error {
+	r := proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
+	matched, err := c.finishWithdrawnOccurrence(ctx, ix, &r)
+	if err != nil {
+		return err
+	}
+	c.ClearCardNotice(ix.ID, ix.CreatedAt)
+	if journalIx != nil {
+		c.abortJournalEntry(ctx, *journalIx, abortJournal)
+	}
+	if !matched {
+		return nil
+	}
+	c.finishLogicalInteractionRoute(ctx, ix.ID)
+	c.host.TellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
+	if onFinalized != nil {
+		onFinalized(ix, r)
+	}
+	return nil
+}
+
 // WithdrawNonLiveMessageSend runs the composing/terminal DB CAS path for an already-authorized
-// message_send card that is not currently live in the fleet pending map.
+// message_send card that is not currently live in the fleet pending map. When the CAS wins on
+// a materialized pending card (for example owned by another manager process), it also finalizes
+// the exact interaction occurrence, finishes its logical route, and emits TellResolved.
 func (c *Component) WithdrawNonLiveMessageSend(
 	ctx context.Context,
 	id, reason string,
 	rec *db.InteractionRecord,
 	now time.Time,
 	abortJournal func(context.Context, proto.Interaction),
+	onFinalized func(proto.Interaction, proto.Resolution),
 ) (string, error) {
 	if c.HasLifecycleStore() {
 		won, casRow, casFound, err := c.WithdrawCAS(ctx, id, reason, now)
@@ -804,18 +934,44 @@ func (c *Component) WithdrawNonLiveMessageSend(
 			return "", err
 		}
 		if won {
-			if abortJournal != nil {
-				createdAt := casRow.CreatedAt
-				if len(casRow.Envelope) > 0 {
-					var d approvalops.Durable
-					if json.Unmarshal(casRow.Envelope, &d) == nil && !d.CreatedAt().IsZero() {
-						createdAt = d.CreatedAt()
-					}
+			createdAt := casRow.CreatedAt
+			var d approvalops.Durable
+			hasDurable := len(casRow.Envelope) > 0 && json.Unmarshal(casRow.Envelope, &d) == nil && d.Family() != ""
+			if hasDurable && !d.CreatedAt().IsZero() {
+				createdAt = d.CreatedAt()
+			}
+			var recErr error
+			if rec == nil {
+				rec, recErr = c.readInteractionRecord(ctx, id)
+			}
+			ix := proto.Interaction{
+				ID: casRow.InteractionID, MachineID: casRow.MachineID, SessionID: casRow.SessionID,
+				Kind: proto.IxPermission, ToolName: cmp.Or(casRow.ToolName, "message_send"), CreatedAt: createdAt,
+			}
+			if hasDurable {
+				ix.MachineID = cmp.Or(d.MachineID(), ix.MachineID)
+				ix.SessionID = cmp.Or(d.SessionID(), ix.SessionID)
+				ix.ToolName = cmp.Or(d.ToolName(), ix.ToolName)
+				ix.DecisionClass = d.DecisionClass()
+				ix.Private = d.Private()
+			}
+			recMatched := rec != nil && sameInteractionOrigin(ix, rec.Interaction) &&
+				(sameTimestampMicro(rec.Interaction.CreatedAt, createdAt) || sameTimestampMicro(rec.Interaction.CreatedAt, casRow.CreatedAt))
+			if recMatched {
+				ix = rec.Interaction
+			}
+			journalIx := ix
+			if hasDurable || recMatched {
+				if ferr := c.finalizeWithdrawnInteraction(ctx, ix, &journalIx, abortJournal, onFinalized); ferr != nil {
+					c.host.Logf("finalize withdrawn message_send %s: %v", id, ferr)
 				}
-				abortJournal(context.WithoutCancel(ctx), proto.Interaction{
-					ID: casRow.InteractionID, MachineID: casRow.MachineID, SessionID: casRow.SessionID,
-					Kind: proto.IxPermission, ToolName: "message_send", CreatedAt: createdAt,
-				})
+			} else {
+				c.ClearCardNotice(ix.ID, ix.CreatedAt)
+				if recErr == nil {
+					c.abortJournalEntry(ctx, journalIx, abortJournal)
+				} else {
+					c.host.Logf("read withdrawn message_send %s before journal abort: %v", id, recErr)
+				}
 			}
 			return FormatWithdrawOutcome(id, WithdrawStatusWithdrawn, reason, "", false), nil
 		}
@@ -860,6 +1016,7 @@ func (c *Component) WithdrawMessageSend(
 	releaseAdmission func(),
 	acquireLive func() (action string, ix proto.Interaction, hasDurable bool, wait <-chan struct{}, commit func(), rollback func()),
 	abortJournal func(context.Context, proto.Interaction),
+	onNonLiveFinalized func(proto.Interaction, proto.Resolution),
 ) (string, error) {
 	_, _, rec, err := c.AuthorizeMessageSendWithdraw(ctx, id, physM, physS, reason, liveIx, aliases)
 	if err != nil {
@@ -869,7 +1026,7 @@ func (c *Component) WithdrawMessageSend(
 		action, ix, hasDurable, wait, commit, rollback := acquireLive()
 		switch action {
 		case "none":
-			return c.WithdrawNonLiveMessageSend(ctx, id, reason, rec, time.Now().UTC(), abortJournal)
+			return c.WithdrawNonLiveMessageSend(ctx, id, reason, rec, time.Now().UTC(), abortJournal, onNonLiveFinalized)
 		case "settled":
 			if releaseAdmission != nil {
 				releaseAdmission()
@@ -922,6 +1079,7 @@ func (c *Component) WithdrawMessageSend(
 				}
 				return c.ClassifyEndedMessageSend(ctx, id, rowPtr, rec, time.Now().UTC())
 			}
+			c.ClearCardNotice(id, ix.CreatedAt)
 			if commit != nil {
 				commit()
 			}
@@ -1642,15 +1800,6 @@ func (c *Component) reconcileComposingRows(ctx context.Context, st preparedAppro
 			ix.SessionID = lc.SessionID
 			ix.ToolName = cmp.Or(lc.ToolName, "message_send")
 		}
-		if abortJournal != nil {
-			abortJournal(ctx, ix)
-		} else if setStore, ok := c.host.Store().(settingStore); ok {
-			var jb JournalBook
-			jCtx, jCancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-			if jb.Load(jCtx, setStore) == nil {
-				_ = jb.Aborted(jCtx, setStore, ix)
-			}
-			jCancel()
-		}
+		c.abortJournalEntry(ctx, ix, abortJournal)
 	}
 }

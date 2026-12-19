@@ -398,6 +398,8 @@ type onDemandDraftAuthorization struct {
 	compose        *outboundcomposeadapt.FrozenPublishResult
 	composeApplied bool
 	composeMode    outboundcompose.Mode
+	draftSeq       int64
+	draftSeqKnown  bool
 }
 
 // draftReply writes a reply to an inbox item in the user's voice (optionally following their instruction).
@@ -436,6 +438,7 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 	if !allowed {
 		return "", errCannotReply
 	}
+	preDraftSeq, preDraftSeqErr := s.approvalDurable().CurrentGlobalSeq(ctx)
 	b.mu.Lock()
 	it, ok = b.items[id]
 	var item prompts.InboxItem
@@ -462,6 +465,7 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 			}
 		}
 		authorization.before = itemState(it)
+		authorization.draftSeq, authorization.draftSeqKnown = preDraftSeq, preDraftSeqErr == nil
 		authorization.composeMode = composeMode
 		authorization.policy = cloneReplyPolicyForSend(policyCfg)
 		authorization.policyState, _ = json.Marshal(policyCfg)
@@ -750,7 +754,8 @@ func (s *Service) finishOnDemandDraft(ctx context.Context, id, text string, auth
 	g := &InboxSuggestion{Version: nextSeq + 1, Kind: SuggestReply, Text: text, Note: composeNote, At: now,
 		SourceOf: suggestionReplyTarget(it), MailTarget: mailTarget(*it), OnDemand: publishedBy == "",
 		PublishedByExtension: publishedBy, PublishedByExtensionName: publishedByName,
-		ReplyPublicationPending: true, LintReport: wireLint, TelemetryLintReport: rawLint, ComposeAnnotated: composeAnnotated, ToneCard: authorization.card}
+		ReplyPublicationPending: true, LintReport: wireLint, TelemetryLintReport: rawLint, ComposeAnnotated: composeAnnotated, ToneCard: authorization.card,
+		DraftSeq: authorization.draftSeq, DraftSeqKnown: authorization.draftSeqKnown}
 	if it.Agent != nil {
 		g.Owner = &SessionRef{MachineID: it.Agent.MachineID, SessionID: it.Agent.SessionID}
 	}

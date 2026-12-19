@@ -142,7 +142,7 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	} else if aside {
 		ctx = asideSourceContext(ctx, call.SessionID, parent, call.Name, call.Arguments)
 		call.SessionID = parent
-		return s.Tool(ctx, call)
+		return s.logicalHistory().Tool(ctx, call)
 	}
 	call.Name = compat.MCPToolIdentity(call.Name)
 	scene, err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, call.Name, true)
@@ -2422,8 +2422,8 @@ func (s *Service) callerSpaceKnown(ctx context.Context, machine, self string, no
 	}
 	if self != "" && machine != "" {
 		if c, ok := s.callerSpaceSession(ctx, machine, self); ok {
-			if notice && runSpace(c) == "" && s.isLogicalOfflineRow(c) {
-				return s.logicalRowSpace(ctx, c) // unknown without one
+			if notice && runSpace(c) == "" && s.logicalHistory().IsLogicalOfflineRow(c) {
+				return s.logicalHistory().LogicalRowSpace(ctx, c) // unknown without one
 			}
 			return runSpace(c), true // a space's subdirectories count for the tools' access boundary
 		}

@@ -114,7 +114,7 @@ func (s *Service) postQuietMessage(ctx context.Context, rawTargetID string, in a
 		return assistantwire.QuietMessageReceipt{}, keptwatch.NewQuietMessageError(http.StatusNotFound, "conversation_not_found", "conversation not found", 0)
 	}
 	if caller.Scoped() {
-		space, spaceKnown := s.conversationRowSpace(ctx, c)
+		space, spaceKnown := s.logicalHistory().ConversationRowSpace(ctx, c)
 		if !spaceKnown || space != "" {
 			return assistantwire.QuietMessageReceipt{}, keptwatch.NewQuietMessageError(http.StatusNotFound, "conversation_not_found", "conversation not found", 0)
 		}
@@ -128,7 +128,7 @@ func (s *Service) postQuietMessage(ctx context.Context, rawTargetID string, in a
 	if s.isRoom(targetID) || s.isBackgroundSession(ctx, targetID) {
 		return assistantwire.QuietMessageReceipt{}, keptwatch.NewQuietMessageError(http.StatusConflict, "conversation_unavailable", "conversation cannot receive quiet messages", 0)
 	}
-	if c.LogicalPlaceholder && !s.isZeroTurnPlaceholderConversation(ctx, machine, targetID) {
+	if c.LogicalPlaceholder && !s.logicalHistory().IsZeroTurnPlaceholderConversation(ctx, machine, targetID) {
 		return assistantwire.QuietMessageReceipt{}, keptwatch.NewQuietMessageError(http.StatusConflict, "conversation_unavailable", "conversation has no active segment to receive quiet messages", 0)
 	}
 
@@ -141,7 +141,7 @@ func (s *Service) postQuietMessage(ctx context.Context, rawTargetID string, in a
 			if row, found := s.session(ctx, fromMachine, fromSession); found && !row.IsDeleted() {
 				canReadTitle := true
 				if caller.Scoped() {
-					sp, known := s.conversationRowSpace(ctx, row)
+					sp, known := s.logicalHistory().ConversationRowSpace(ctx, row)
 					canReadTitle = known && sp == ""
 				}
 				if canReadTitle && caller.IsExtension() {

@@ -125,9 +125,10 @@ func (h *Manager) buildInboxSendRow(d *assistantwire.InboxDraftSent, source, ide
 	if acct == "" {
 		acct = parseThreadAccountScope(thread)
 	}
-	if acct != "" {
-		where["account_scope"] = acct
+	if acct == "" {
+		acct = "default"
 	}
+	where["account_scope"] = acct
 	if targetKind.Valid() {
 		where["target_kind"] = string(targetKind)
 	}

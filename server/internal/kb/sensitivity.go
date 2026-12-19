@@ -219,6 +219,19 @@ func (e *Engine) EntitySensitivityFromRel(rel string) (sensitive bool, category 
 	return e.EntitySensitivity(kind, id)
 }
 
+// DocSensitive reports whether an entity carries sensitive information (explicit flag or a sensitive category).
+func DocSensitive(sensitive bool, category string) bool {
+	return sensitive || kbwire.IsSensitiveCategory(category)
+}
+
+// DocSkipPath maps a store-relative entity path to its sensitivity for search path filtering.
+func DocSkipPath(e *Engine, hide func(sensitive bool, category string) bool) func(rel string) bool {
+	return func(rel string) bool {
+		sens, cat, ok := e.EntitySensitivityFromRel(rel)
+		return ok && hide(sens, cat)
+	}
+}
+
 // FilterProjectTree removes hidden projects from Ancestors, Children, and Parent, then recomputes Parent and Depth
 // from the remaining visible ancestors so hidden parent or child projects never leak through tree views.
 func FilterProjectTree(t ProjectTree, hidden func(kind, id string) bool) ProjectTree {
@@ -272,6 +285,61 @@ func FilterEntries(entries []Entry, hidden func(kind, id string) bool) []Entry {
 		en.Sources = filterDetailSources(en.Sources, hidden)
 		en.Freshness = filterFreshness(en.Freshness, hidden)
 		out = append(out, en)
+	}
+	return out
+}
+
+// VisibilityMemo caches hidden decisions for kind/id references within one request. Its zero value is ready for use;
+// a request must not share it between goroutines.
+type VisibilityMemo struct {
+	decisions map[string]bool
+}
+
+// Hidden returns the cached decision for kind/id, resolving and caching it once on first use.
+func (m *VisibilityMemo) Hidden(kind, id string, resolve func() bool) bool {
+	key := kind + "\x00" + id
+	if hidden, ok := m.decisions[key]; ok {
+		return hidden
+	}
+	hidden := resolve()
+	if m.decisions == nil {
+		m.decisions = make(map[string]bool)
+	}
+	m.decisions[key] = hidden
+	return hidden
+}
+
+// Len returns the number of cached kind/id decisions.
+func (m *VisibilityMemo) Len() int { return len(m.decisions) }
+
+// FilterVisibleSensitive removes entries whose own carried sensitivity is hidden by hide. List paths populate
+// Sensitive and Category for every entity kind, so this needs no store reads. It deliberately leaves Sources and
+// Freshness untouched: list RPCs page first and scrub only the returned page with ScrubEntryEvidence.
+func FilterVisibleSensitive(entries []Entry, hide func(sensitive bool, category string) bool) []Entry {
+	if hide == nil || len(entries) == 0 {
+		return entries
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, en := range entries {
+		if hide(en.Sensitive, en.Category) {
+			continue
+		}
+		out = append(out, en)
+	}
+	return out
+}
+
+// ScrubEntryEvidence returns entries with hidden sources and freshness evidence removed. It copies each entry before
+// changing its evidence, so the caller's filtered list and tag calculations are not mutated.
+func ScrubEntryEvidence(entries []Entry, hidden func(kind, id string) bool) []Entry {
+	if hidden == nil || len(entries) == 0 {
+		return entries
+	}
+	out := make([]Entry, len(entries))
+	for i, en := range entries {
+		en.Sources = filterDetailSources(en.Sources, hidden)
+		en.Freshness = filterFreshness(en.Freshness, hidden)
+		out[i] = en
 	}
 	return out
 }

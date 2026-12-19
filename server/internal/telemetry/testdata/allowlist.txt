@@ -17,15 +17,20 @@ persona.client.platform enum android|harmony|ios|macos|unknown|visionos|watchos|
 persona.extension.id token
 persona.extension.method route
 persona.extension.outcome enum error|ok
+persona.items.cache enum absent|assistant|hit|images|not_cacheable|range|rev|stale
+persona.items.read enum after|before|before_clear|fold_range|latest|navigation|strict|user_inputs
 persona.node.machine id
 persona.node.route enum assistant|codex_app|desktop_app|outside|runtime|terminal
 persona.node.t.agent_resolved int
 persona.node.t.auth_checked int
+persona.node.t.catalog_checked int
 persona.node.t.checkpoint_waited int
+persona.node.t.context_received int
 persona.node.t.files_selected int
 persona.node.t.input_written int
 persona.node.t.lifecycle_locked int
 persona.node.t.model_checked int
+persona.node.t.policy_checked int
 persona.node.t.preflight_done int
 persona.node.t.preparation_joined int
 persona.node.t.profile_selected int

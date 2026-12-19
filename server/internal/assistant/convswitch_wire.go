@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -37,7 +38,7 @@ func (h convswitchHost) AccessibleConversationOnMachine(ctx context.Context, mac
 }
 
 func (h convswitchHost) ConversationSwitch() convswitch.ConversationSwitch {
-	st, ok := h.s.store().(logicalSwitchStore)
+	st, ok := h.s.store().(logicalhistory.LogicalSwitchStore)
 	if !ok {
 		return nil
 	}
@@ -85,7 +86,7 @@ func (h convswitchHost) LinkDown(err error) bool {
 	return errors.Is(linkErr, apierr.ErrOffline) || errors.Is(linkErr, rpc.ErrClosed)
 }
 
-func (h convswitchHost) LogicalChanged() { h.s.logicalChanged() }
+func (h convswitchHost) LogicalChanged() { h.s.logicalHistory().LogicalChanged() }
 
 func (h convswitchHost) MachineID(ctx context.Context) string { return h.s.settings(ctx).MachineID }
 

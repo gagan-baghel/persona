@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -116,18 +117,11 @@ func settleConversation(it *InboxItem) (connectorID, thread string, ok bool) {
 	if it == nil || it.Lark == nil {
 		return "", "", false
 	}
+	var gc, gt string
 	if it.Group != nil {
-		if it.Group.Connector == "" || it.Group.Thread == "" {
-			return "", "", false
-		}
-		return it.Group.Connector, it.Group.Thread, true
+		gc, gt = it.Group.Connector, it.Group.Thread
 	}
-	if it.Source != migratedConnectorID || it.Connector != nil || it.Lark.IsGroup ||
-		it.Kind == KindGroup || it.Kind == KindMention || it.Kind == KindBot || it.Lark.FeedID == "" {
-		return "", "", false
-	}
-	thread = migratedThread(it)
-	return migratedConnectorID, thread, thread != ""
+	return inboxreconcile.ExtractSettleConversation(true, it.Group != nil, gc, gt, it.Source, migratedConnectorID, it.Connector != nil, it.Lark.IsGroup, it.Kind, it.Lark.FeedID, migratedThread(it))
 }
 
 // settleCandidate: an open "Needs you" Lark event (grouped, or an ungrouped migrated direct chat) without connector

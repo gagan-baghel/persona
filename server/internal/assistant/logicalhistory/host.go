@@ -89,12 +89,15 @@ type Host interface {
 	UnwrittenSegmentReadable(ctx context.Context, c *db.LogicalConversation, seg logwire.Segment) bool
 }
 
-// Component is logical history, with the branches' book: the edit groups a send names for a while, and the branches
-// kept in memory when the assistant runs without a database.
+// Component is logical history and the logical write core, with the branches' book: the edit groups a send names for a
+// while, the branches kept in memory when the assistant runs without a database, and the logical device state (the
+// cached index, running switches, watches and follow handoffs) this component alone writes.
 type Component struct {
 	host     Host
+	w        WritePort
 	branches branchBook
+	logical  LogicalDeviceState
 }
 
-// New is logical history on h, with an empty book.
-func New(h Host) *Component { return &Component{host: h} }
+// New is logical history on h and the write port w, with empty books. A history-only test may pass a nil w.
+func New(h Host, w WritePort) *Component { return &Component{host: h, w: w} }

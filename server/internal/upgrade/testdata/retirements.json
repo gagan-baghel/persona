@@ -193,6 +193,9 @@
       "consumers": [
         {"match": "route", "value": "GET /api/v1/todos"}
       ],
+      "fallback_consumers": [
+        {"match": "route", "value": "GET /api/v1/todos", "min_supported_hub_protocol": 1}
+      ],
       "evidence": [],
       "state": "deprecated",
       "removed_in": ""
@@ -207,6 +210,9 @@
       ],
       "consumers": [
         {"match": "route", "value": "POST /api/v1/todos"}
+      ],
+      "fallback_consumers": [
+        {"match": "route", "value": "POST /api/v1/todos", "min_supported_hub_protocol": 1}
       ],
       "evidence": [],
       "state": "deprecated",

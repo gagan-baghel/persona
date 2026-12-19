@@ -72,7 +72,7 @@ func TestSDKEnvelope(t *testing.T) {
 		t.Fatalf("not an envelope: %d", code)
 	}
 	if code, _ := call(t, mux, "POST", "/api/v1/telemetry/envelope", h.cfg.Token, "{}\n{\"type\":\"event\"}\n"+
-		strings.Repeat("x", telemetry.EnvelopeMost)); code != http.StatusRequestEntityTooLarge {
+		strings.Repeat("x", telemetry.EnvelopeSentMost)); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("too big: %d", code)
 	}
 	// sentry-cocoa sends gzip

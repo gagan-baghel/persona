@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/inboxvisibility"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
-	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -324,56 +324,23 @@ func outboundChannelFamily(channel string) string {
 // enforcing visCfg fail-closed and breaking ties deterministically by
 // UpdatedAt descending, then ID ascending.
 func (s *Service) lookupInboxReplyPreview(channel, target, replyTo string, visCfg *assistantwire.InboxVisibilityConfig) string {
-	if target == "" || replyTo == "" {
-		return ""
-	}
-	wantFamily := outboundChannelFamily(channel)
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var (
-		bestPreview string
-		bestAt      time.Time
-		bestID      string
-		found       bool
-	)
-	for _, it := range b.items {
-		if it == nil || !it.open() {
-			continue
-		}
-		if outboundChannelFamily(it.Source) != wantFamily {
-			continue
-		}
-		if inboxVisibilityWithMembersExcludedLocked(b, it, visCfg) {
-			continue
-		}
-		sameTarget := false
-		if it.Lark != nil && strings.TrimSpace(it.Lark.FeedID) == target {
-			sameTarget = true
-		} else if it.Connector != nil && messageTarget(it.Connector.Thread) == target {
-			sameTarget = true
-		}
-		if !sameTarget {
-			continue
-		}
-		sameMsg := strings.TrimSpace(it.Last) == replyTo || (it.Lark != nil && strings.TrimSpace(it.Lark.ReplyTo) == replyTo)
-		if !sameMsg {
-			continue
-		}
-		preview := outboundtext.SanitizeDisplay(it.Summary, outboundtext.MaxReplyPreviewRunes)
-		if preview == "" {
-			if ctxLines := strings.Split(strings.TrimSpace(it.Context), "\n"); len(ctxLines) > 0 {
-				preview = outboundtext.SanitizeDisplay(ctxLines[len(ctxLines)-1], outboundtext.MaxReplyPreviewRunes)
+	return inboxreconcile.SelectInboxReplyPreview(b.items, outboundChannelFamily(channel), target, replyTo,
+		func(it *InboxItem) (string, bool, string, bool, string, string, string, string, string, string, time.Time) {
+			if it == nil {
+				return "", false, "", true, "", "", "", "", "", "", time.Time{}
 			}
-		}
-		if preview == "" {
-			continue
-		}
-		if !found || it.UpdatedAt.After(bestAt) || (it.UpdatedAt.Equal(bestAt) && it.ID < bestID) {
-			bestPreview, bestAt, bestID, found = preview, it.UpdatedAt, it.ID, true
-		}
-	}
-	return bestPreview
+			var larkFeed, larkReplyTo, connThread string
+			if it.Lark != nil {
+				larkFeed, larkReplyTo = it.Lark.FeedID, it.Lark.ReplyTo
+			}
+			if it.Connector != nil {
+				connThread = it.Connector.Thread
+			}
+			return it.ID, it.open(), outboundChannelFamily(it.Source), inboxVisibilityWithMembersExcludedLocked(b, it, visCfg), larkFeed, connThread, it.Last, larkReplyTo, it.Summary, it.Context, it.UpdatedAt
+		}, messageTarget)
 }
 
 func unambiguousConnectorSender(tags []connector.Tag) string {
@@ -386,64 +353,37 @@ func (b *inboxBook) ownerStyleTargetLocked(it *InboxItem) ownerstyle.Target {
 	if it == nil {
 		return ownerstyle.Target{}
 	}
-	kbChat := b.kbChatOf(it)
-	itemID := strings.TrimSpace(it.ID)
-	todoID := ""
+	var todoID, larkFeed, larkSender, mailAcct, mailFrom, connThread string
+	var larkGroup, larkTopic bool
+	var connTags []connector.Tag
 	if it.Agent != nil {
 		todoID = strings.TrimSpace(it.Agent.TodoID)
 	}
-	switch {
-	case it.Lark != nil && strings.TrimSpace(it.Lark.FeedID) != "":
-		src := strings.TrimSpace(it.Source)
-		if src == "" {
-			src = "lark"
-		}
-		target := ownerstyle.Target{Source: src, Conversation: strings.TrimSpace(it.Lark.FeedID), KbChat: kbChat, ItemID: itemID, TodoID: todoID, Chat: ownerstyle.ChatShape(!it.Lark.IsGroup, it.Lark.IsGroup, it.Lark.IsTopic)}
-		if it.Kind == KindBot {
-			target.IsDirect = true
-			target.IsBot = true
-		} else if !it.Lark.IsGroup {
-			target.IsDirect = true
-			target.ContactID = strings.TrimSpace(it.Lark.SenderID)
-		}
-		return target
-	case it.Mail != nil && strings.TrimSpace(it.Mail.AccountID) != "" && strings.TrimSpace(it.Mail.From.Email) != "":
-		email := strings.ToLower(strings.TrimSpace(it.Mail.From.Email))
-		conv := strings.TrimSpace(it.Mail.AccountID) + "-" + email
-		return ownerstyle.Target{Source: "mail", Conversation: conv, KbChat: kbChat, ItemID: itemID, TodoID: todoID, ContactID: email, IsDirect: true, Chat: assistantwire.ToneChatMail, Account: it.AccountName}
-	case it.Connector != nil:
-		src := strings.TrimSpace(it.Source)
-		conv := ""
-		if src == "larkcli" {
-			conv = messageTarget(it.Connector.Thread)
-		} else if src == migratedConnectorID {
-			if feed, ok := larkChatFeed(it.Connector.Thread); ok {
-				conv = feed
-			}
-		}
-		if conv == "" {
-			for _, tag := range it.Connector.Tags {
-				if tag.Key == connector.TagChat && strings.TrimSpace(tag.Value) != "" {
-					conv = strings.TrimSpace(tag.Value)
-					break
-				}
-			}
-		}
-		if conv == "" {
-			conv = strings.TrimSpace(it.Connector.Thread)
-		}
-		target := ownerstyle.Target{Source: src, Conversation: conv, KbChat: kbChat, ItemID: itemID, TodoID: todoID, Chat: ownerstyle.ChatShape(it.Kind == KindDM, it.Kind == KindGroup || it.Kind == KindMention, false)}
-		if it.Kind == KindBot {
-			target.IsDirect = true
-			target.IsBot = true
-		} else if it.Kind == KindDM {
-			target.IsDirect = true
-			target.ContactID = unambiguousConnectorSender(it.Connector.Tags)
-		}
-		return target
-	default:
-		return ownerstyle.Target{KbChat: kbChat, ItemID: itemID, TodoID: todoID}
+	if it.Lark != nil {
+		larkFeed, larkSender, larkGroup, larkTopic = it.Lark.FeedID, it.Lark.SenderID, it.Lark.IsGroup, it.Lark.IsTopic
 	}
+	if it.Mail != nil {
+		mailAcct, mailFrom = it.Mail.AccountID, it.Mail.From.Email
+	}
+	if it.Connector != nil {
+		connThread, connTags = it.Connector.Thread, it.Connector.Tags
+	}
+	src, conv, contactID, account, isDirect, isBot, isGroup, _, isMail := inboxreconcile.ResolveOwnerStyleTargetFields(
+		it.Source, it.Kind, it.AccountName,
+		it.Lark != nil, larkFeed, larkSender, larkGroup, larkTopic,
+		it.Mail != nil, mailAcct, mailFrom,
+		it.Connector != nil, connThread, connTags,
+		migratedConnectorID, messageTarget, larkChatFeed, unambiguousConnectorSender,
+	)
+	out := ownerstyle.Target{Source: src, Conversation: conv, KbChat: b.kbChatOf(it), ItemID: strings.TrimSpace(it.ID), TodoID: todoID, ContactID: contactID, Account: account, IsDirect: isDirect, IsBot: isBot}
+	if isMail {
+		out.Chat = assistantwire.ToneChatMail
+	} else if it.Lark != nil && strings.TrimSpace(it.Lark.FeedID) != "" {
+		out.Chat = ownerstyle.ChatShape(!it.Lark.IsGroup, it.Lark.IsGroup, it.Lark.IsTopic)
+	} else if it.Connector != nil {
+		out.Chat = ownerstyle.ChatShape(it.Kind == KindDM, isGroup, false)
+	}
+	return out
 }
 
 type ownerStyleSessionRef struct {
@@ -505,7 +445,10 @@ func (s *Service) inboxConversationVisibilityExcluded(ctx context.Context, targe
 	if excluded {
 		return true
 	}
+	return s.ownerStyleComponentBlocked(ctx, todoIDs, sessions)
+}
 
+func (s *Service) ownerStyleComponentBlocked(ctx context.Context, todoIDs map[string]bool, sessions map[ownerStyleSessionRef]bool) bool {
 	for ref := range sessions {
 		if s.ownerStyleSessionBlocked(ctx, ref.machine, ref.session) {
 			return true
@@ -513,11 +456,7 @@ func (s *Service) inboxConversationVisibilityExcluded(ctx context.Context, targe
 	}
 	for todoID := range todoIDs {
 		t, ok, err := s.todo(ctx, todoID)
-		if err != nil {
-			// Unknown todo space policy fails closed.
-			return true
-		}
-		if ok && s.ownerStyleTodoBlocked(ctx, t) {
+		if err != nil || (ok && s.ownerStyleTodoBlocked(ctx, t)) {
 			return true
 		}
 	}
@@ -527,63 +466,45 @@ func (s *Service) inboxConversationVisibilityExcluded(ctx context.Context, targe
 // collectOwnerStyleComponentLocked walks the full bidirectional merge component
 // starting at seed under b.mu, returning true immediately if any node is excluded.
 func collectOwnerStyleComponentLocked(
-	b *inboxBook,
-	seed *InboxItem,
-	chats []*kb.Chat,
-	visCfg *assistantwire.InboxVisibilityConfig,
-	visited map[string]bool,
-	todoIDs map[string]bool,
-	sessions map[ownerStyleSessionRef]bool,
+	b *inboxBook, seed *InboxItem, chats []*kb.Chat, visCfg *assistantwire.InboxVisibilityConfig,
+	visited map[string]bool, todoIDs map[string]bool, sessions map[ownerStyleSessionRef]bool,
 ) bool {
-	if seed == nil {
-		return false
-	}
-	queue := []*InboxItem{seed}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || visited[cur.ID] {
-			continue
-		}
-		visited[cur.ID] = true
-		if inboxVisibilityWithMembersExcludedLocked(b, cur, visCfg) {
-			return true
-		}
-		if ownerstyle.VisibilityApplies(visCfg, cur.Source, chats) && visCfg.DirectChats {
-			if (cur.Lark != nil && !cur.Lark.IsGroup) || cur.Kind == KindDM || cur.Kind == KindBot {
-				return true
+	return inboxreconcile.WalkInboxMergeComponent(seed, nil, visited,
+		func(it *InboxItem) string { return it.ID },
+		func(cur *InboxItem) (bool, []string) {
+			if inboxVisibilityWithMembersExcludedLocked(b, cur, visCfg) {
+				return true, nil
 			}
-		}
-		if cur.Agent != nil {
-			if tid := strings.TrimSpace(cur.Agent.TodoID); tid != "" {
-				todoIDs[tid] = true
+			if ownerstyle.VisibilityApplies(visCfg, cur.Source, chats) && visCfg.DirectChats && ((cur.Lark != nil && !cur.Lark.IsGroup) || cur.Kind == KindDM || cur.Kind == KindBot) {
+				return true, nil
 			}
-			if sid := strings.TrimSpace(cur.Agent.SessionID); sid != "" {
-				sessions[ownerStyleSessionRef{machine: strings.TrimSpace(cur.Agent.MachineID), session: sid}] = true
+			if cur.Agent != nil {
+				if tid := strings.TrimSpace(cur.Agent.TodoID); tid != "" {
+					todoIDs[tid] = true
+				}
+				if sid := strings.TrimSpace(cur.Agent.SessionID); sid != "" {
+					sessions[ownerStyleSessionRef{machine: strings.TrimSpace(cur.Agent.MachineID), session: sid}] = true
+				}
 			}
-		}
-		if cur.Handling != nil {
-			if sid := strings.TrimSpace(cur.Handling.SessionID); sid != "" {
-				sessions[ownerStyleSessionRef{machine: strings.TrimSpace(cur.Handling.MachineID), session: sid}] = true
+			if cur.Handling != nil {
+				if sid := strings.TrimSpace(cur.Handling.SessionID); sid != "" {
+					sessions[ownerStyleSessionRef{machine: strings.TrimSpace(cur.Handling.MachineID), session: sid}] = true
+				}
 			}
-		}
-		if cur.MergedInto != "" {
-			if parent := b.items[cur.MergedInto]; parent != nil && !visited[parent.ID] {
-				queue = append(queue, parent)
+			neighbors := make([]string, 0, 1+len(cur.MergedFrom)+len(cur.VisibilityContentRefs))
+			if cur.MergedInto != "" {
+				neighbors = append(neighbors, cur.MergedInto)
 			}
-		}
-		for _, ref := range cur.MergedFrom {
-			if member := b.items[ref.ID]; member != nil && !visited[member.ID] {
-				queue = append(queue, member)
+			for _, ref := range cur.MergedFrom {
+				neighbors = append(neighbors, ref.ID)
 			}
-		}
-		for _, ref := range cur.VisibilityContentRefs {
-			if member := b.items[ref.ID]; member != nil && !visited[member.ID] {
-				queue = append(queue, member)
+			for _, ref := range cur.VisibilityContentRefs {
+				neighbors = append(neighbors, ref.ID)
 			}
-		}
-	}
-	return false
+			return false, neighbors
+		},
+		func(id string) *InboxItem { return b.items[id] },
+	)
 }
 
 // ownerStyleSessionBlocked reports whether session sid is in an active "Just me"
@@ -664,76 +585,29 @@ func ownerStyleItemMatchesConversation(it *InboxItem, wantFamily string, chats [
 	if ownerstyle.IsLarkFamilySource(it.Source) {
 		itemFamily = "lark"
 	}
-	if wantFamily != "" && itemFamily != "" && itemFamily != wantFamily {
-		return false
-	}
-	contactID = strings.TrimSpace(contactID)
-	matchesDirectID := func(id string, foldCase bool) bool {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return false
-		}
-		if foldCase {
-			low := strings.ToLower(id)
-			if targetIDs[low] || targetIDs[id] {
-				return true
-			}
-			return contactID != "" && strings.EqualFold(contactID, id)
-		}
-		return targetIDs[id] || (contactID != "" && contactID == id)
-	}
+	var larkFeed, larkSender, mailAcct, mailFrom, connThread string
+	var larkGroup bool
+	var connTags []connector.Tag
 	if it.Lark != nil {
-		if targetIDs[strings.TrimSpace(it.Lark.FeedID)] {
-			return true
-		}
-		// Match unarchived direct Lark items by SenderID so bare ou_* cold-start and
-		// snapshot_entity_memory checks cannot bypass DM quarantine, Just me, or health Todos.
-		if !it.Lark.IsGroup && it.Kind != KindBot && matchesDirectID(it.Lark.SenderID, false) {
-			return true
-		}
+		larkFeed, larkSender, larkGroup = it.Lark.FeedID, it.Lark.SenderID, it.Lark.IsGroup
 	}
 	if it.Mail != nil {
-		email := strings.ToLower(strings.TrimSpace(it.Mail.From.Email))
-		if email != "" {
-			if it.Mail.AccountID != "" {
-				mailID := strings.TrimSpace(it.Mail.AccountID) + "-" + email
-				if targetIDs[mailID] {
-					return true
-				}
-			}
-			// Match bare normalized sender email for unarchived mail cold-start and person lookups.
-			if matchesDirectID(email, true) {
-				return true
-			}
-		}
+		mailAcct, mailFrom = it.Mail.AccountID, it.Mail.From.Email
 	}
 	if it.Connector != nil {
-		if t := messageTarget(it.Connector.Thread); t != "" && targetIDs[t] {
-			return true
-		}
-		if feed, ok := larkChatFeed(it.Connector.Thread); ok && targetIDs[feed] {
-			return true
-		}
-		if targetIDs[strings.TrimSpace(it.Connector.Thread)] {
-			return true
-		}
-		for _, tag := range it.Connector.Tags {
-			if tag.Key == connector.TagChat && targetIDs[strings.TrimSpace(tag.Value)] {
-				return true
-			}
-		}
-		if it.Kind == KindDM {
-			if sender := unambiguousConnectorSender(it.Connector.Tags); sender != "" && matchesDirectID(sender, itemFamily == "mail") {
-				return true
-			}
-		}
+		connThread, connTags = it.Connector.Thread, it.Connector.Tags
 	}
-	for _, c := range chats {
-		if it.Connector != nil && it.Connector.Thread != "" && it.Connector.Thread == c.SourceID && it.Source == knowledge.ChatConnector(c) {
-			return true
-		}
+	chatSources := make([][2]string, len(chats))
+	for i, c := range chats {
+		chatSources[i] = [2]string{c.SourceID, knowledge.ChatConnector(c)}
 	}
-	return false
+	return inboxreconcile.OwnerStyleItemMatchesConversation(
+		it.Source, it.Kind, itemFamily, wantFamily, contactID, targetIDs,
+		it.Lark != nil, larkFeed, larkSender, larkGroup,
+		it.Mail != nil, mailAcct, mailFrom,
+		it.Connector != nil, connThread, connTags, chatSources,
+		messageTarget, larkChatFeed, unambiguousConnectorSender,
+	)
 }
 
 // ownerStyleHasBotInboxItem reports whether any InboxItem matching the target conversation
@@ -749,31 +623,24 @@ func (s *Service) ownerStyleHasBotInboxItem(ctx context.Context, target ownersty
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, it := range b.items {
+	return inboxreconcile.HasMatchingBotItem(b.items, wantFamily, target.ContactID, targetIDs, func(it *InboxItem) (bool, bool, bool, string, bool, string, string) {
 		if it == nil || it.Kind != KindBot {
-			continue
+			return false, false, false, "", false, "", ""
 		}
-		if ownerStyleItemMatchesConversation(it, wantFamily, chats, targetIDs, target.ContactID) {
-			return true
-		}
-		if wantFamily == "lark" && it.Lark != nil && !it.Lark.IsGroup {
-			if sender := strings.TrimSpace(it.Lark.SenderID); sender != "" && (targetIDs[sender] || (target.ContactID != "" && sender == target.ContactID)) {
-				return true
-			}
+		var larkDirect bool
+		var larkSender, connFamily, connSender string
+		if it.Lark != nil && !it.Lark.IsGroup {
+			larkDirect, larkSender = true, it.Lark.SenderID
 		}
 		if it.Connector != nil {
-			itemFamily := outboundChannelFamily(it.Source)
+			connFamily = outboundChannelFamily(it.Source)
 			if ownerstyle.IsLarkFamilySource(it.Source) {
-				itemFamily = "lark"
+				connFamily = "lark"
 			}
-			if wantFamily == "" || itemFamily == wantFamily {
-				if sender := unambiguousConnectorSender(it.Connector.Tags); sender != "" && (targetIDs[sender] || (target.ContactID != "" && sender == target.ContactID)) {
-					return true
-				}
-			}
+			connSender = unambiguousConnectorSender(it.Connector.Tags)
 		}
-	}
-	return false
+		return true, ownerStyleItemMatchesConversation(it, wantFamily, chats, targetIDs, target.ContactID), larkDirect, larkSender, it.Connector != nil, connFamily, connSender
+	})
 }
 
 // ownerStyleInboxItemIDExcluded reports whether a specific inbox item (e.g. an OriginInbox
@@ -787,30 +654,11 @@ func (s *Service) ownerStyleInboxItemIDExcluded(ctx context.Context, itemID stri
 	if err := s.inboxReady(ctx); err != nil {
 		return true
 	}
-	todoIDs := map[string]bool{}
-	sessions := map[ownerStyleSessionRef]bool{}
-	visited := map[string]bool{}
+	todoIDs, sessions, visited := map[string]bool{}, map[ownerStyleSessionRef]bool{}, map[string]bool{}
 	b := &s.inbox
 	b.mu.Lock()
 	seed := b.items[itemID]
 	excluded := seed != nil && collectOwnerStyleComponentLocked(b, seed, nil, visCfg, visited, todoIDs, sessions)
 	b.mu.Unlock()
-	if excluded {
-		return true
-	}
-	for ref := range sessions {
-		if s.ownerStyleSessionBlocked(ctx, ref.machine, ref.session) {
-			return true
-		}
-	}
-	for todoID := range todoIDs {
-		t, ok, err := s.todo(ctx, todoID)
-		if err != nil {
-			return true
-		}
-		if ok && s.ownerStyleTodoBlocked(ctx, t) {
-			return true
-		}
-	}
-	return false
+	return excluded || s.ownerStyleComponentBlocked(ctx, todoIDs, sessions)
 }

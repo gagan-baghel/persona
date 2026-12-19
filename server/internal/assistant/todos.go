@@ -2863,7 +2863,7 @@ func (s *Service) autoDoneTodoWithGuard(ctx context.Context, id, reason string, 
 		}
 	}
 	defer unlock()
-	s.refreshLogicalIndex()
+	s.logicalHistory().RefreshLogicalIndex()
 	if t, ok := s.todoNow(id); ok && t.DoneAt == nil {
 		if err := s.investigationCloseErrorWithProbe(ctx, t, staleChecked, staleGone); err != nil {
 			return false, err

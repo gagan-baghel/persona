@@ -9,23 +9,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The dead-proxy detection core (proxy reachability, address parsing and the
-// withoutDeadProxies pruning) lives in node/netdiag. The lowercase wrappers
-// below keep the node root's launcher wiring and tests on the old entry points;
-// the *Node-coupled settings.json reads stay here.
-
-// proxyVars: the variables Claude Code (Node's fetch) takes a proxy from.
-var proxyVars = netdiag.ProxyVars
-
-func proxyAnswers(raw string) bool            { return netdiag.ProxyAnswers(raw) }
-func dialAnswers(addr string, tries int) bool { return netdiag.DialAnswers(addr, tries) }
-func gatewayAnswers(base string) bool         { return netdiag.GatewayAnswers(base) }
-func proxyAddr(raw string) string             { return netdiag.ProxyAddr(raw) }
-func proxyShown(raw string) string            { return netdiag.ProxyShown(raw) }
-
-func withoutDeadProxies(env, own []string, base string, warn func(string)) []string {
-	return netdiag.WithoutDeadProxies(env, own, base, warn)
-}
+// The dead-proxy detection core (proxy reachability, address parsing, pruning) is node/netdiag's; the *Node-coupled
+// settings.json reads stay here.
 
 // userSettingsEnv is the env of the user's settings.json, in the Claude config directory the launcher's claude uses
 // (env's CLAUDE_CONFIG_DIR, else the legacy default): what Claude Code applies over the environment it starts with. nil when
@@ -75,15 +60,15 @@ func (n *Node) userNoProxy(l proto.ManagedLauncher, configDir ...string) map[str
 func (n *Node) deadSettingsProxies(env map[string]any, base string, configDir ...string) []string {
 	user := n.userSettingsEnv(env, configDir...)
 	var dead []string
-	for _, k := range proxyVars {
+	for _, k := range netdiag.ProxyVars {
 		if _, ours := env[k]; ours {
 			continue
 		}
-		if v, ok := user[k].(string); ok && v != "" && !proxyAnswers(v) {
+		if v, ok := user[k].(string); ok && v != "" && !netdiag.ProxyAnswers(v) {
 			dead = append(dead, k)
 		}
 	}
-	if len(dead) == 0 || !gatewayAnswers(base) {
+	if len(dead) == 0 || !netdiag.GatewayAnswers(base) {
 		return nil
 	}
 	return dead

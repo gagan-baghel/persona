@@ -39,12 +39,27 @@ func (c *Component) ToolCaller(ctx context.Context, machine, session string) boo
 	return c.host.MainOn(ctx, machine, session)
 }
 
-// SourceTools are the external source tools, for the main conversation alone (ToolCaller).
-func (c *Component) SourceTools(ctx context.Context, machine, session string) []proto.Tool {
-	if !c.ToolCaller(ctx, machine, session) {
-		return nil
+// ReadToolCaller says whether external_sources_read serves session on machine:
+// the main conversation or a direction leader on its configured machine.
+func (c *Component) ReadToolCaller(ctx context.Context, machine, session string) bool {
+	if machine == "" || session == "" {
+		return false
 	}
-	return c.host.ToolsNamed(ctx, ReadTool, WriteTool)
+	if c.ToolCaller(ctx, machine, session) {
+		return true
+	}
+	return c.isLeaderCaller != nil && c.isLeaderCaller(ctx, machine, session)
+}
+
+// SourceTools are the external source tools: main gets read and write; direction leaders get read-only access.
+func (c *Component) SourceTools(ctx context.Context, machine, session string) []proto.Tool {
+	if c.ToolCaller(ctx, machine, session) {
+		return c.host.ToolsNamed(ctx, ReadTool, WriteTool)
+	}
+	if c.ReadToolCaller(ctx, machine, session) {
+		return c.host.ToolsNamed(ctx, ReadTool)
+	}
+	return nil
 }
 
 type externalSourceChangeStore interface {
@@ -55,14 +70,14 @@ type externalSourceChangeStore interface {
 
 // RunSourceTool runs external_sources_read or external_sources_write for call.
 func (c *Component) RunSourceTool(ctx context.Context, call w.ToolCall, raw json.RawMessage) proto.ToolResult {
-	if !c.ToolCaller(ctx, call.MachineID, call.SessionID) {
-		return proto.TextResult("Manage external source routing from the main Persona conversation.", true)
-	}
-	store, ok := c.host.Store().(SourceStore)
-	if !ok {
-		return proto.TextResult("External source routing is unavailable.", true)
-	}
 	if call.Name == ReadTool {
+		if !c.ReadToolCaller(ctx, call.MachineID, call.SessionID) {
+			return proto.TextResult("Manage external source routing from the main Persona conversation.", true)
+		}
+		store, ok := c.host.Store().(SourceStore)
+		if !ok {
+			return proto.TextResult("External source routing is unavailable.", true)
+		}
 		result, err := readExternalSources(ctx, store, raw)
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
@@ -72,6 +87,13 @@ func (c *Component) RunSourceTool(ctx context.Context, call w.ToolCall, raw json
 			return proto.TextResult(err.Error(), true)
 		}
 		return proto.TextResult(string(text), false)
+	}
+	if !c.ToolCaller(ctx, call.MachineID, call.SessionID) {
+		return proto.TextResult("Manage external source routing from the main Persona conversation.", true)
+	}
+	store, ok := c.host.Store().(SourceStore)
+	if !ok {
+		return proto.TextResult("External source routing is unavailable.", true)
 	}
 	writer, ok := store.(externalSourceChangeStore)
 	if !ok {
@@ -369,6 +391,39 @@ func (c *Component) externalBindingLabel(ctx context.Context, binding w.External
 		label = name
 	}
 	return externalSourceLabel(binding.ExternalRef) + " → " + textfmt.Clip(textfmt.OneLine(label), 120)
+}
+
+// LookupBindingLabels returns privacy-safe (targetKind, title) pairs for explicit external
+// bindings matching path, resolving direction names and to-do titles through the Host.
+func (c *Component) LookupBindingLabels(ctx context.Context, path []w.ExternalRef) [][2]string {
+	if c == nil || len(path) == 0 {
+		return nil
+	}
+	st, ok := c.host.Store().(SourceStore)
+	if !ok {
+		return nil
+	}
+	res, err := st.LookupExternalBindings(ctx, path)
+	if err != nil || len(res.Matches) == 0 {
+		return nil
+	}
+	out := make([][2]string, 0, len(res.Matches))
+	for _, m := range res.Matches {
+		label := strings.TrimSpace(m.TargetTitle)
+		if label == "" && m.TargetKind == w.ExternalTargetDirection {
+			if name, exists, loaded := c.host.Direction(ctx, string(m.TargetID)); loaded && exists {
+				label = strings.TrimSpace(name)
+			}
+		} else if label == "" && m.TargetKind == w.ExternalTargetTodo {
+			if title, found := c.host.TodoTitle(string(m.TargetID)); found {
+				label = strings.TrimSpace(title)
+			}
+		}
+		if label != "" {
+			out = append(out, [2]string{string(m.TargetKind), label})
+		}
+	}
+	return out
 }
 
 func externalPolicyApprovalText(l i18n.Lang, p w.ExternalPolicy) string {

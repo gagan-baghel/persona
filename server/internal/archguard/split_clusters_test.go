@@ -366,11 +366,15 @@ var movedClusters = []struct {
 		"conversation_topics_evidence", "conversation_topics_list", "conversation_topics_routes",
 		"conversation_topics_worker"}, nil},
 	// Logical history (#7891): a logical conversation's history read across its segments, its navigation reads (the
-	// user-input previews and the window of items), and the branches a rewind or an edit leaves.
-	// logicalhistory_wire.go is the root's side (the Host and the forwarders the files of #19908's lane and the
-	// conversation topics still read it by) and matches none of these prefixes.
+	// user-input previews and the window of items), and the branches a rewind or an edit leaves. Stage 2 (LOGICAL-1,
+	// #34788) converged the devices/index state, the clear receipt, the authority/node dispatch, the node events, the
+	// undelivered projection, the physical delivery and the held lease into the same component. logicalhistory_wire.go
+	// and logicalhistory_write_wire.go are the root's side (the Host/WritePort adapter and the forwarders the files of
+	// #19908's lane and the conversation topics still read it by) and match none of these prefixes; logical_switch.go and
+	// logical_calls.go stay in the root for the later LOGICAL-2 cut and match none of the exact moved basenames.
 	{"assistant", "assistant/logicalhistory", []string{"logical_history", "logical_navigation",
-		"conversation_branches"}, nil},
+		"conversation_branches", "logical_devices.go", "logical_clear.go", "logical_authority.go",
+		"logical_events.go", "logical_undelivered.go", "logical_delivery.go", "logical_lease.go"}, nil},
 	// The managed rulebooks (#7891): the rulebooks' and factbooks' settings, the extensions' managed calls, the
 	// rulebook_read tool, the rendering and the copies on computers. leader_rulebooks.go (the root's forwarders of a
 	// leader's rulebooks in its context) and rulebooks_wire.go stay in the root and match none of these prefixes.
@@ -1171,6 +1175,15 @@ var movedClusters = []struct {
 	// points. The shared public-IP classifier moved with the origin rule as PublicIP; private_network.go calls it.
 	// The wire prefix stays as the root publicSharePrefix alias of publicshare.AgentSharePrefix, so it is not in
 	// the locked name list. The row lists the top-level names that left under their old names.
+	//
+	// SHARE-1 (#34788, Stage 2 stateful single-writer takeover) then moved the stateful sharing/site/admin/caller
+	// cores of sharing_http.go, sharing_site.go, sharing_admin_assistant.go, sharing_caller.go and
+	// sharing_authority.go into this same package as the publicshare.Sharing service behind a leaf-only Host port.
+	// The root keeps thin same-name forwarders (sharing_shell.go), the shared ingress/slots runtime
+	// (sharing_runtime.go, also used by review_shares.go), the root store interfaces/fakes and the literal route
+	// registrations the route guards read; those root-held names (sharingSiteView alias, managerOwnerStore,
+	// shareRoutingStore, hashToken, publicSharePrefix, ...) are therefore intentionally not listed here. The names
+	// below are the free DTOs/state/helpers that no longer exist at the root and must not flow back.
 	{"hub", "hub/publicshare", nil, []string{
 		"canonicalShareOrigin", "isPublicShareOrigin", "originFromPublicURL", "shareOriginRank",
 		"normalizeSharingSite", "matchesShareOriginHost", "isSharePath", "exactPublicShare",
@@ -1178,6 +1191,10 @@ var movedClusters = []struct {
 		"shareNotFound", "shareNotFoundResponse", "shareErrorKey", "shareCSP", "sanitizeShareMetaTitle",
 		"injectSharePageMeta", "indexASCIICaseInsensitiveBytes", "shareOGDefaultTitle", "shareOGDescription",
 		"shareTitleTagRe", "shareSocialTagRe", "firstShareEligible", "publicIP", "sharedCarrier",
+		// SHARE-1 stateful takeover names that left the root package.
+		"adminManagerOwnerStatus", "adminSessionMachine", "adminSessionRow", "adminSessionsResponse",
+		"adminShareRevokeResponse", "isDerivedMachine", "shareMetaCapture", "sharingSiteRecord",
+		"sharingSiteSetting", "sharingSiteState", "sharingSiteValue", "viaHubKind",
 	}},
 	// The published-artifact pure rules (#34788, Lane H4/H5): platform-path/method/write-route predicates, owner
 	// cookie naming/filtering/extraction/writing, response security headers and JSON framing, the state list /

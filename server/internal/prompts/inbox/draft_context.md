@@ -46,6 +46,10 @@
 ## この会話の以前のやり取り（ナレッジベースより）
 {{ctx .}}
 {{- end}}
+{{- with .Coordination}}
+## このチャットの直近の送信・承認状況（読み取り専用・他セッションの本文は非公開）
+{{ctx .}}
+{{- end}}
 {{- with .OwnerStyle}}
 ## この会話でのユーザー自身の過去の発言例（口調・長さ・呼び方の参考のみ。内容をそのまま再利用しない）
 {{- range .}}
@@ -100,6 +104,10 @@ Recent timeline:
 ## Earlier messages in this same conversation (from knowledge base)
 {{ctx .}}
 {{- end}}
+{{- with .Coordination}}
+## Recent outbound activity & coordination on this chat (read-only metadata)
+{{ctx .}}
+{{- end}}
 {{- with .OwnerStyle}}
 ## User's own recent replies in this chat (for tone, brevity and form of address only; do not reuse old answers)
 {{- range .}}
@@ -152,6 +160,10 @@ Recent timeline:
 {{- end}}
 {{- with .ExtraHistory}}
 ## 本会话更早的相关记录（知识库）
+{{ctx .}}
+{{- end}}
+{{- with .Coordination}}
+## 本会话近期外发与协作状态（只读元数据，不含其他会话正文）
 {{ctx .}}
 {{- end}}
 {{- with .OwnerStyle}}

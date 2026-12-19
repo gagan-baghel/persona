@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/conversationlog/logread"
@@ -63,7 +64,7 @@ func machineFallbackThreshold(v Settings) time.Duration {
 // A logical root may look online through its active segment. Only the physical
 // link is evidence of an outage. Reachable can lead Online on reconnect.
 func (s *Service) machineLink(ctx context.Context, machine string) (online, reachable, known bool) {
-	if pd := s.physicalDevices(); pd != nil {
+	if pd := s.logicalHistory().PhysicalDevices(); pd != nil {
 		m, ok := pd.Summary(machine)
 		return m.Online, m.Reachable, ok
 	}
@@ -75,7 +76,7 @@ func (s *Service) machinePhysicallyOnline(ctx context.Context, machine string) b
 	if machine == "" {
 		return false
 	}
-	if pd := s.physicalDevices(); pd != nil {
+	if pd := s.logicalHistory().PhysicalDevices(); pd != nil {
 		if m, ok := pd.Summary(machine); ok {
 			return m.Online
 		}
@@ -90,7 +91,7 @@ func (s *Service) machinePhysicallyOffline(ctx context.Context, machine string) 
 	if machine == "" {
 		return false
 	}
-	if pd := s.physicalDevices(); pd != nil {
+	if pd := s.logicalHistory().PhysicalDevices(); pd != nil {
 		if m, ok := pd.Summary(machine); ok {
 			return !m.Online
 		}
@@ -142,7 +143,7 @@ func (s *Service) machineFallbackEvidence(ctx context.Context, machine, id strin
 		return mf, false
 	}
 	if h == nil {
-		return mf, s.isZeroTurnPreparedSegment(ctx, c, source)
+		return mf, s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, source)
 	}
 	if h.History == "" || source.SourceHistory != "" && source.SourceHistory != h.History || h.Revision < source.SourceRevision {
 		return mf, false
@@ -179,7 +180,7 @@ func (s *Service) machineFallbackReady(ctx context.Context, c *db.LogicalConvers
 	return !bad && s.machineFallbackValid(ctx, c.MachineID, c.SessionID, c, p)
 }
 
-func (s *Service) cancelMachineFallback(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation) error {
+func (s *Service) cancelMachineFallback(ctx context.Context, st logicalhistory.LogicalSwitchStore, c *db.LogicalConversation) error {
 	op := c.Switch
 	cancelled, err := st.CancelConversationSwitch(ctx, c.MachineID, c.SessionID, op.OperationID, op.ExpectedEpoch, "machine failover conditions changed")
 	if cancelled {
@@ -243,7 +244,7 @@ func (s *Service) compatibleFallbackLauncher(ctx context.Context, machine string
 func (s *Service) machineFallbackSweep(ctx context.Context, now time.Time) {
 	cfg := s.settings(ctx)
 	backups := machineFallbacksOf(cfg)
-	st, ok := s.store().(logicalSwitchStore)
+	st, ok := s.store().(logicalhistory.LogicalSwitchStore)
 	if !ok || len(backups) == 0 || !s.segmentsEnabled(ctx) {
 		return
 	}

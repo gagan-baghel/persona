@@ -231,6 +231,24 @@ func (h *Manager) postErrorReports(w http.ResponseWriter, r *http.Request) {
 var appErrorSources = []string{wire.ErrorSourceWeb, wire.ErrorSourceAndroid, wire.ErrorSourceIos, wire.ErrorSourceMac,
 	wire.ErrorSourceWatch, wire.ErrorSourceVision}
 
+// nodeErrorReports takes a node's own reports (nodeproto.EventErrorReports): only source node, from that computer,
+// hiding its name besides every computer's.
+func (h *Manager) nodeErrorReports(machine string, params json.RawMessage) {
+	if !h.ErrorReportsOn() {
+		return
+	}
+	var e struct {
+		Reports []wire.ErrorReport `json:"reports"`
+	}
+	if json.Unmarshal(params, &e) != nil || len(e.Reports) > errorReportsMost {
+		return
+	}
+	for _, r := range e.Reports {
+		r.Fingerprint, r.Count, r.ReceivedAt = "", 0, "" // the manager's to set
+		h.takeErrorReport(r, "node:"+machine, []string{wire.ErrorSourceNode}, []string{machine})
+	}
+}
+
 // hubErrorReports takes the hub's own reports (extwire.EventErrorReports).
 func (h *Manager) hubErrorReports(params json.RawMessage) {
 	if !h.ErrorReportsOn() {

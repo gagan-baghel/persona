@@ -1,8 +1,10 @@
 package telemetry
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -43,18 +45,23 @@ func TestTunnelOf(t *testing.T) {
 const envelopeIn = `{"event_id":"9ec79c33ec9942ab8353589fcb2e04dc","dsn":"https://web@persona.invalid/1","sent_at":"2026-12-19T00:00:00Z"}
 {"type":"event","length":20}
 {"message":"broken"}
-{"type":"replay_event"}
-{"replay_id":"x"}
+{"type":"feedback"}
+{"message":"x"}
 {"type":"attachment","length":5,"filename":"a.txt"}
 hello
 {"type":"span"}
 {"items":[]}
+{"type":"replay_event"}
+{"replay_id":"r1"}
+{"type":"replay_recording","length":19}
+{"segment_id":0}
+[]
 `
 
 // Only the item types the page sends are kept, whether or not an item says its length; the header loses its dsn.
 func TestFilterEnvelope(t *testing.T) {
 	out, kept, err := filterEnvelope([]byte(envelopeIn))
-	if err != nil || kept != 2 {
+	if err != nil || kept != 4 {
 		t.Fatalf("%d kept, %v", kept, err)
 	}
 	want := `{"event_id":"9ec79c33ec9942ab8353589fcb2e04dc","sent_at":"2026-12-19T00:00:00Z"}
@@ -62,6 +69,11 @@ func TestFilterEnvelope(t *testing.T) {
 {"message":"broken"}
 {"type":"span"}
 {"items":[]}
+{"type":"replay_event"}
+{"replay_id":"r1"}
+{"type":"replay_recording","length":19}
+{"segment_id":0}
+[]
 `
 	if string(out) != want {
 		t.Fatalf("got\n%s\nwant\n%s", out, want)
@@ -98,9 +110,20 @@ func TestForwardEnvelope(t *testing.T) {
 	}
 
 	var got []string
+	zipped := 0
 	answer := http.StatusOK
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
+		var body io.Reader = r.Body
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			z, err := gzip.NewReader(r.Body)
+			if err != nil {
+				t.Errorf("gzip: %v", err)
+				return
+			}
+			body = z
+			zipped++
+		}
+		b, _ := io.ReadAll(body)
 		got = append(got, r.URL.Path+" "+r.Header.Get("X-Sentry-Auth")+" "+r.Header.Get("Content-Type")+"\n"+string(b))
 		if answer == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", "30")
@@ -121,7 +144,8 @@ func TestForwardEnvelope(t *testing.T) {
 		t.Fatalf("%d %v %d", status, err, len(got))
 	}
 	if !strings.HasPrefix(got[0], "/api/7/envelope/ Sentry sentry_version=7, sentry_client=persona-tunnel/1, sentry_key=key1 application/x-sentry-envelope\n") ||
-		strings.Contains(got[0], "persona.invalid") || strings.Contains(got[0], "replay") || strings.Contains(got[0], "hello") {
+		strings.Contains(got[0], "persona.invalid") || strings.Contains(got[0], "feedback") || strings.Contains(got[0], "hello") ||
+		!strings.Contains(got[0], `{"type":"replay_recording","length":19}`) {
 		t.Fatalf("forwarded: %s", got[0])
 	}
 
@@ -131,11 +155,19 @@ func TestForwardEnvelope(t *testing.T) {
 		t.Fatalf("429: %d %v %v", status, back, err)
 	}
 
-	if status, _, err := ForwardEnvelope(ctx, []byte("{}\n{\"type\":\"replay_event\"}\n{}\n")); err != nil || status != 200 || len(got) != 2 {
+	if status, _, err := ForwardEnvelope(ctx, []byte("{}\n{\"type\":\"feedback\"}\n{}\n")); err != nil || status != 200 || len(got) != 2 {
 		t.Fatalf("nothing left: %d %v, %d sent", status, err, len(got))
 	}
 	if _, _, err := ForwardEnvelope(ctx, []byte("not an envelope")); !errors.Is(err, ErrBadEnvelope) {
 		t.Fatalf("bad: %v", err)
+	}
+
+	// a big envelope (a first replay segment) goes gzipped, and arrives whole
+	answer = http.StatusOK
+	recording := `{"segment_id":0}` + "\n[" + strings.Repeat(`{"type":3,"data":{}},`, 8000) + `{"type":3,"data":{}}]`
+	big := fmt.Sprintf("{}\n{\"type\":\"replay_recording\",\"length\":%d}\n%s\n", len(recording), recording)
+	if status, _, err := ForwardEnvelope(ctx, []byte(big)); err != nil || status != 200 || zipped != 1 || !strings.HasSuffix(got[len(got)-1], recording+"\n") {
+		t.Fatalf("big: %d %v, %d zipped", status, err, zipped)
 	}
 
 	configureTunnel(newSettings(nil, func(string) string { return "" }))

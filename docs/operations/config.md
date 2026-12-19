@@ -283,6 +283,9 @@ The sections that are a manager's (whose assistant it is, `ai`, `agents`, `inbox
   `path_switch_seconds` (default 60: when a computer has a better path, it must stay better this long before the primary switches; broken paths switch immediately),
   `plaintext` (off by default: `allow` lists `*`, networks / addresses, `192.0.2.*`, and host names / `*.example.com` used only for dialing that may pair and link without TLS; `advertise` lists `http://` addresses other hubs use to connect to this one in plaintext; no encryption or pinning, see [mesh.md](../server/mesh.md) ("Plaintext links")). Peers, the group's primary, and its term live in
   Postgres, not here. The first version's `takeover_seconds` is no longer used.
+- `telemetry` (optional, [telemetry.md](telemetry.md)): an object of OpenTelemetry settings by their standard names
+  (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER`, …), read after the environment's.
+  Without an endpoint nothing is sent. The hub reads it, and so do the manager and a node on the same machine.
 - `link` (optional, computer-link heartbeat, [link.md](link.md) ("Heartbeat")): `ping_seconds` (ping interval, default 10), `ping_timeout_seconds` (time without pong before disconnecting, default 5).
   Omitted or 0 uses the default; setting only one leaves the other at its default. Range 1–600 seconds, capped at 600. Controls the hub's pings on Persona Link connections and streams, and the manager's pings on connector (kind service) streams.
   When set, the manager also tells Persona Link (in `endpoints` for active mode, in stream-opening request headers for passive mode), and the computer pings accordingly; hub-to-hub links are unaffected and remain 10 seconds / 5 seconds.

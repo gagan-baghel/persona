@@ -539,7 +539,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.reconcileLogicalInput(context.Background(), st, snap, active, in); err != nil {
+		if err := s.logicalHistory().ReconcileLogicalInput(context.Background(), st, snap, active, in); err != nil {
 			t.Fatalf("reconcileLogicalInput: %v", err)
 		}
 		for _, conv := range []string{"main-chat", "fresh-chat"} {

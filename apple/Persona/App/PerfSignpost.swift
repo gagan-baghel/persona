@@ -76,7 +76,7 @@ nonisolated enum PerfTrace {
 /// main thread's time from a push until the run loop goes idle again (SwiftUI's update and layout included; pushes
 /// applied in the same pass of the run loop count once there). Read through the hidden `perf.counts` text.
 @MainActor enum PerfCount {
-    static let enabled = UserDefaults.standard.bool(forKey: "perfCounts")
+    static var enabled = UserDefaults.standard.bool(forKey: "perfCounts")
     private(set) static var bodies: [String: Int] = [:]
     private(set) static var events = 0
     private(set) static var passes = 0

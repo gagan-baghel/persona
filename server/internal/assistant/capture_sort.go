@@ -72,7 +72,7 @@ func (h *capturesHost) UserOnly(w http.ResponseWriter, r *http.Request) bool {
 
 // TrackInboxNode asks the physical devices, as every optional capability is asked here (nodeAnnouncer).
 func (h *capturesHost) TrackInboxNode(machine string) bool {
-	nodes, ok := h.s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := h.s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(machine, nodeproto.TrackInbox)
 }
 

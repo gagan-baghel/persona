@@ -22,15 +22,15 @@ import (
 // size and a rate.
 const (
 	telemetrySDKFeature  = "telemetry_sdk"
-	sdkEnvelopesPerMin   = 120     // envelopes one device sends in a minute
-	sdkEnvelopeBytesMin  = 8 << 20 // and their bytes as sent; the rest are answered 429 until the minute is over
+	sdkEnvelopesPerMin   = 120      // envelopes one device sends in a minute
+	sdkEnvelopeBytesMin  = 24 << 20 // and their bytes as sent (4 of the biggest); the rest are answered 429 until the minute is over
 	sdkEnvelopeForwardBy = 15 * time.Second
 )
 
-var errEnvelopeTooBig = errors.New("body: one Sentry envelope, at most 1 MiB as sent and once decompressed")
+var errEnvelopeTooBig = errors.New("body: one Sentry envelope, at most 6 MiB as sent and 20 MiB decompressed")
 
 // postSDKEnvelope is POST /api/v1/telemetry/envelope: one Sentry envelope as its body, plain or with
-// Content-Encoding gzip, at most telemetry.EnvelopeMost bytes either way. 200 {"enabled": true} when it was
+// Content-Encoding gzip, at most telemetry.EnvelopeSentMost bytes as sent and telemetry.EnvelopeMost decompressed. 200 {"enabled": true} when it was
 // forwarded or had nothing to forward; 200 {"enabled": false} while no backend is configured; 400 for a body that is
 // not an envelope; 413 for one too big; 415 for another encoding; 422 when the backend refused it for good (any 4xx
 // but 429: sending it again would not help); 429, with Retry-After and X-Sentry-Rate-Limits, when the device sent too
@@ -55,7 +55,7 @@ func (h *Manager) postSDKEnvelope(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnsupportedMediaType, errors.New("body: plain or gzip"))
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, telemetry.EnvelopeMost))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, telemetry.EnvelopeSentMost))
 	if err != nil {
 		writeErr(w, http.StatusRequestEntityTooLarge, errEnvelopeTooBig)
 		return

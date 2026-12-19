@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
@@ -659,7 +660,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		ix.NoExpiry = false
 	}
 	ix = s.bindInteractionTodo(ctx, ix)
-	freshLogical, err := s.logicalPublishInteraction(ctx, ix)
+	freshLogical, err := s.logicalHistory().LogicalPublishInteraction(ctx, ix)
 	if err != nil {
 		return proto.Resolution{}, err
 	}
@@ -1370,7 +1371,7 @@ func (s *Service) resolveAnswerAt(ctx context.Context, id string, r proto.Resolu
 	if ownerSettingsCardID(id) {
 		return errOutboundOwnerAnswer
 	}
-	return s.logicalInteractionAnswer(ctx, id, r, func() error {
+	return s.logicalHistory().LogicalInteractionAnswer(ctx, id, r, func() error {
 		return s.resolveActiveAnswer(ctx, id, r, remember, authorization, approver, expected)
 	})
 }
@@ -1729,7 +1730,7 @@ func (s *Service) finishLogicalInteractionRoute(id string) {
 	if id == "" {
 		return
 	}
-	if routes, ok := s.store().(logicalInteractionStore); ok {
+	if routes, ok := s.store().(logicalhistory.LogicalInteractionStore); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = routes.FinishConversationInteraction(ctx, id)
 		cancel()
@@ -1748,7 +1749,7 @@ func (s *Service) finishPending(expected *pending) {
 // finishInteraction is for lifecycle callers that genuinely have only an ID.
 // Occurrence-holding waiters and finalizers use finishPending instead.
 func (s *Service) finishInteraction(id string) {
-	if routes, ok := s.store().(logicalInteractionStore); ok {
+	if routes, ok := s.store().(logicalhistory.LogicalInteractionStore); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = routes.FinishConversationInteraction(ctx, id)
 		cancel()
@@ -2563,7 +2564,7 @@ func (s *Service) restoreStoredInteractions(ctx context.Context, st staleInterac
 	}
 	for _, ix := range cancelled {
 		s.approvalDurable().FinishExpired(ctx, ix)
-		if !s.logicalInteractionStillPending(ix.ID, nil) {
+		if !s.logicalHistory().LogicalInteractionStillPending(ix.ID, nil) {
 			s.finishLogicalInteractionRoute(ix.ID)
 		}
 		s.tellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
@@ -2739,7 +2740,10 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 				cleanupIx := rec.Interaction
 				s.fleet.mu.Unlock()
 				releaseAdmission()
-				s.approvalDurable().FinalizeUnrestored(ctx, cleanupIx, durableSnap, cleanupState)
+				if err := s.approvalDurable().FinalizeUnrestoredWithAbort(ctx, cleanupIx, durableSnap, cleanupState, s.approvalJournalAborted); err != nil {
+					retry = append(retry, ix)
+					s.logf("finalize unrestored approval %s: %v", ix.ID, err)
+				}
 				continue
 			}
 			promoteDeadline = promote

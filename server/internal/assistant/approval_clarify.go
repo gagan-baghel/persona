@@ -620,6 +620,11 @@ func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction 
 	if s != nil && s.hub != nil {
 		lang = s.lang(context.Background())
 	}
+	if s != nil && ix.ToolName == "message_send" {
+		if notice := s.approvalDurable().CardNotice(ix.ID, ix.CreatedAt); notice != "" {
+			ix = cardpolicy.ApplyCoordinationNotice(ix, lang, notice)
+		}
+	}
 	return applyPreparedStalenessNotice(ix, lang, time.Now())
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/codexgoal"
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
@@ -107,7 +108,7 @@ func (s *Service) sessionsReached(ctx context.Context, machine string) ([]proto.
 }
 
 func (s *Service) machineFresh(machine string) bool {
-	return currentConnectionFresh(s.devs, machine)
+	return logicalhistory.CurrentConnectionFresh(s.devs, machine)
 }
 
 func (s *Service) sessionsReachedState(ctx context.Context, machine string) (list []proto.Session, reached, gone bool) {

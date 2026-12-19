@@ -69,7 +69,7 @@ func TestStarredInputsStopAtFrozenEnd(t *testing.T) {
 		{ID: "one", Ordinal: 1, State: "retired", FrozenEnd: new(0)},
 		{ID: "two", Ordinal: 2, State: "retired", SessionID: "old", FrozenEnd: new(2)},
 	}}
-	c := New(frozenInputHost{fakeHost{platformtest.NewBase(t)}, t})
+	c := New(frozenInputHost{fakeHost{platformtest.NewBase(t)}, t}, nil)
 	p := durablehistory.Params{Highlights: true, StarredItemIDs: []string{"legacy", "segment:two:reply"}}
 	raw, err := c.logicalUserInputs(histguard.WithLiveRead(t.Context()), inputStore{conv: conv}, conv, p)
 	if err != nil {
@@ -193,7 +193,7 @@ func checkAgyHandoffUserText(t *testing.T, engine string) {
 			{ID: "u2", Seq: 3, Role: "user", Kind: proto.KindText, Text: "Continue" + refs},
 		}),
 	}}
-	component, st := New(host), &narrowLogicalStore{conv: conv}
+	component, st := New(host, nil), &narrowLogicalStore{conv: conv}
 	got, err := component.Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestLogicalPageEquivalentSourceUpdateKeepsFrozenPrefixAndExposesRewindBound
 	stored := *conv
 	stored.Segments = append([]logwire.Segment(nil), conv.Segments...)
 	st := &narrowLogicalStore{conv: &stored}
-	component := New(host)
+	component := New(host, nil)
 
 	page, err := component.Page(t.Context(), st, conv, durablehistory.Params{SessionID: "main-chat", Turns: 2})
 	if err != nil {
@@ -323,7 +323,7 @@ func TestObserveReadSourceRotatesOnOldRevisionRewriteAndWake(t *testing.T) {
 				}},
 			}
 			st := &narrowLogicalStore{conv: stored}
-			component := New(narrowPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}})
+			component := New(narrowPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}}, nil)
 			if err := component.ObserveReadSource(t.Context(), st, stored.Segments[0], tc.reported); err != nil {
 				t.Fatalf("ObserveReadSource: %v", err)
 			}

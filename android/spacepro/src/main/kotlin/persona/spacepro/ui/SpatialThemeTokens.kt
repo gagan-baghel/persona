@@ -287,6 +287,9 @@ data class SpatialPalette(
     val assistantCardSurface: Color,
     val controlFill: Color,
     val accent: Color,
+    val accentFill: Color,
+    val onAccent: Color,
+    val strongAccentInk: Color,
     val needsYouDot: Color,
     val needsYouText: Color,
     val workingDot: Color,
@@ -297,6 +300,7 @@ data class SpatialPalette(
     val cautionContainer: Color,
     val cautionText: Color,
     val dangerAccent: Color,
+    val onDangerAccent: Color,
     val dangerContainer: Color,
     val primaryInk: Color,
     val secondaryInk: Color,
@@ -332,6 +336,9 @@ object SpatialPalettes {
         assistantCardSurface = Color(0x00FFFFFF),
         controlFill = Color(0xDCE6E9EE),
         accent = Color(0xFF007AFF),
+        accentFill = Color(0xFF0056B8),
+        onAccent = Color.White,
+        strongAccentInk = Color(0xFF0051A8),
         needsYouDot = Color(0xFF007AFF),
         needsYouText = Color(0xFF0064C8),
         workingDot = Color(0xFFE8890C),
@@ -342,6 +349,7 @@ object SpatialPalettes {
         cautionContainer = Color(0xF5FFF5E3),
         cautionText = Color(0xFF964F00),
         dangerAccent = Color(0xFFB81D18),
+        onDangerAccent = Color.White,
         dangerContainer = Color(0xF5FFEEEE),
         primaryInk = Color(0xFF0D0D0D),
         secondaryInk = Color(0xFF454A52),
@@ -376,6 +384,9 @@ object SpatialPalettes {
         assistantCardSurface = Color(0x00000000),
         controlFill = Color(0xD9333336),
         accent = Color(0xFF0A84FF),
+        accentFill = Color(0xFF0A54B8),
+        onAccent = Color.White,
+        strongAccentInk = Color(0xFF6BB5FF),
         needsYouDot = Color(0xFF0A84FF),
         needsYouText = Color(0xFF409CFF),
         workingDot = Color(0xFFFFB224),
@@ -386,6 +397,7 @@ object SpatialPalettes {
         cautionContainer = Color(0xEB36250B),
         cautionText = Color(0xFFFFC24D),
         dangerAccent = Color(0xFFFF8A82),
+        onDangerAccent = Color(0xFF1A0708),
         dangerContainer = Color(0xEB3B1818),
         primaryInk = Color(0xFFF2F2F2),
         secondaryInk = Color(0xFFC8CCD2),
@@ -421,6 +433,13 @@ object SpatialPalettes {
         SpatialAppearance.Light -> Light
         SpatialAppearance.Dark -> Dark
     }
+
+    /**
+     * Unselected foreground ink for PICO OS system-rendered floating chrome (such as `TabBar`),
+     * whose translucent glass pill always follows OS dark mode rather than in-app [SpatialAppearance].
+     */
+    fun systemChromeInk(systemDark: Boolean): Color =
+        if (systemDark) Dark.primaryInk else Color(0xFF1A1C20)
 }
 
 /** Calibrated ANSI-16 terminal palette tokens centralized alongside [SpatialPalettes]. */
@@ -536,6 +555,17 @@ internal fun Modifier.spatialControlFocus(radius: Dp = SpatialTokens.ControlRadi
     var focused by remember { mutableStateOf(false) }
     return onFocusChanged { focused = it.isFocused }
         .then(if (focused) Modifier.border(2.dp, palette.accent, RoundedCornerShape(radius)) else Modifier)
+}
+
+/**
+ * Hardware-keyboard focus ring paired with Light-mode gaze hover.
+ * PICO OS 6's `spatialHoverEffect()` renders a light gray scrim over dark glass, so Dark Cloud Crystal
+ * keeps crisp focus framing without gray wash-out.
+ */
+@Composable
+internal fun Modifier.spatialAdaptiveHover(radius: Dp = SpatialTokens.ControlRadius): Modifier {
+    val palette = LocalSpatialPalette.current
+    return spatialControlFocus(radius).then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
 }
 
 @Composable

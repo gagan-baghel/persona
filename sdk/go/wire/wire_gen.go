@@ -2617,10 +2617,11 @@ const (
 	ErrorSourceMac     = "mac"
 	ErrorSourceWatch   = "watch"
 	ErrorSourceVision  = "vision"
+	ErrorSourceNode    = "node"
 )
 
 // ErrorSources are the values of ErrorSource, in order.
-var ErrorSources = []string{"hub", "manager", "web", "android", "ios", "mac", "watch", "vision"}
+var ErrorSources = []string{"hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node"}
 
 // ErrorKind: what an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an
 // error line of a log.

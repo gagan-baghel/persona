@@ -41,14 +41,15 @@ func (s *Component) routes() {
 		}
 		return e
 	}
-	extHide := func(r *http.Request, e *kb.Engine) func(string, string) bool {
+	extHide := func(r *http.Request, e *kb.Engine) (func(bool, string) bool, func(string, string) bool) {
 		if r.Header.Get(assistantwire.RoleHeader) != roleExtension {
-			return nil
+			return nil, nil
 		}
-		return hideForGrant(e, s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader)))
+		h := &grantHider{e: e, grant: s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader))}
+		return h.entryHidden, h.hidden
 	}
 	denyHidden := func(w http.ResponseWriter, r *http.Request, e *kb.Engine, kind, id string) (func(string, string) bool, bool) {
-		hidden := extHide(r, e)
+		_, hidden := extHide(r, e)
 		if hidden != nil && hidden(kind, id) {
 			apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
 			return nil, true
@@ -79,9 +80,9 @@ func (s *Component) routes() {
 		// The tags offered are this kind's (all of them, not only the filtered list's): a tag from another kind
 		// filtered to nothing.
 		all := e.List(kind, "")
-		list := kb.Tagged(all, r.URL.Query().Get("tag"))
-		hidden := extHide(r, e)
-		all, list = kb.FilterEntries(all, hidden), kb.FilterEntries(list, hidden)
+		hideEntry, hidden := extHide(r, e)
+		all = kb.FilterVisibleSensitive(all, hideEntry)
+		list := kb.ScrubEntryEvidence(kb.Tagged(all, r.URL.Query().Get("tag")), hidden)
 		if list == nil {
 			list = []kb.Entry{}
 		}
@@ -474,7 +475,7 @@ func (s *Component) routes() {
 		var skipPath func(rel string) bool
 		if isExt {
 			searchGrant = s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader))
-			skipPath = DocSkipPath(e, func(sensitive bool, category string) bool {
+			skipPath = kb.DocSkipPath(e, func(sensitive bool, category string) bool {
 				return kbDocHiddenForGrant(searchGrant, sensitive, category)
 			})
 		}

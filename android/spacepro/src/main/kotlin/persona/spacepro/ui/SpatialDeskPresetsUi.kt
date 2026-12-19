@@ -23,11 +23,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import persona.spacepro.R
 import persona.spacepro.state.SpatialDeskPresetKind
 import persona.spacepro.state.SpatialUiState
@@ -41,13 +39,6 @@ data class DeskPresetsActions(
     val onRestoreSavedLayout: (expectedHubGen: Long) -> Unit = {},
     val onClearSavedLayout: (expectedHubGen: Long) -> Unit = {},
 )
-
-private fun SpatialPalette.presetStrongAccentFill(): Color =
-    if (isDark) Color(0xFF0A54B8) else Color(0xFF0056B8)
-
-@Composable
-private fun Modifier.presetHover(palette: SpatialPalette, radius: Dp = SpatialTokens.ControlRadius): Modifier =
-    this.spatialControlFocus(radius).then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
 
 /**
  * Collapsible secondary Settings form card (mirroring `SshTunnelSection`) for Spatial Desk Workspace Presets:
@@ -85,7 +76,7 @@ fun SpatialDeskPresetsSection(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
                 .spatialCompactHitTarget()
-                .presetHover(palette)
+                .spatialAdaptiveHover()
                 .clickable { expanded = !expanded }
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -122,7 +113,7 @@ fun SpatialDeskPresetsSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SpatialDeskPresetKind.entries.forEach { preset ->
                     val selected = state.activeDeskPreset == preset
-                    val container = if (selected) palette.presetStrongAccentFill() else palette.cardSurface
+                    val container = if (selected) palette.accentFill else palette.cardSurface
                     val titleInk = if (selected) Color.White else PicoTheme.colorScheme.labelPrimary
                     val subtitleInk = if (selected) Color.White.copy(alpha = 0.86f) else PicoTheme.colorScheme.labelSecondary
                     Row(
@@ -136,7 +127,7 @@ fun SpatialDeskPresetsSection(
                                 shape = RoundedCornerShape(SpatialTokens.ControlRadius),
                             )
                             .spatialCompactHitTarget()
-                            .presetHover(palette)
+                            .spatialAdaptiveHover()
                             .clickable {
                                 justSaved = false
                                 actions.onApplyPreset(preset, hubGen)
@@ -222,7 +213,7 @@ private fun PresetActionPill(
 ) {
     val palette = LocalSpatialPalette.current
     val fill = when {
-        primary -> palette.presetStrongAccentFill()
+        primary -> palette.accentFill
         danger -> palette.dangerContainer
         else -> palette.controlFill
     }
@@ -236,7 +227,7 @@ private fun PresetActionPill(
             .clip(RoundedCornerShape(SpatialTokens.PillRadius))
             .background(fill)
             .spatialCompactHitTarget()
-            .presetHover(palette, SpatialTokens.PillRadius)
+            .spatialAdaptiveHover(SpatialTokens.PillRadius)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,

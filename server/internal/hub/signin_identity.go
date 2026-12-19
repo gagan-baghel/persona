@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/webasset"
 )
 
 const (
@@ -318,7 +319,7 @@ func (h *Hub) meshSignInIdentity(ctx context.Context) *meshSignInIdentity {
 // the center record is not yet known so index.html stays un-injected and the client fetches live.
 func (h *Hub) indexSignInIdentity(r *http.Request) *indexSignInMeta {
 	lang := h.requestLang(r)
-	prefix := forwardedPrefix(r)
+	prefix := webasset.ForwardedPrefix(r)
 	if h.isMember() {
 		centerID := h.centerID()
 		rec := h.recordOf(centerID)
@@ -401,7 +402,7 @@ func (h *Hub) serveSignInIdentity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Add("Vary", "Accept-Language")
 	w.Header().Add("Vary", "X-Forwarded-Prefix")
-	res := h.resolveSignInIdentity(r.Context(), h.requestLang(r), forwardedPrefix(r))
+	res := h.resolveSignInIdentity(r.Context(), h.requestLang(r), webasset.ForwardedPrefix(r))
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusOK)

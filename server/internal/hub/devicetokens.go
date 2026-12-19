@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
@@ -517,6 +518,12 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 		writeJSON(w, resp)
 	})
 	api.HandleFunc("GET /api/v1/auth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		// A protocol-rejected device may only learn its own credential id so it can sign out.
+		// Returning the full list here would expose every device on the account during recovery.
+		if compat.RecoverySelfList(r.Context()) {
+			writeJSON(w, map[string]string{"current": principalOf(r.Context()).ID})
+			return
+		}
 		list := []db.DeviceToken{}
 		if h.store != nil {
 			var err error

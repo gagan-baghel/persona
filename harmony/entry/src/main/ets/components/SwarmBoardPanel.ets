@@ -12,6 +12,7 @@ import {
   type SwarmMessageView,
   type SwarmPlanThreadView
 } from '../core/SwarmBoard';
+import { swarmMemberBreakdownText } from '../core/SwarmFoldInspector';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { tr } from '../design/Strings';
@@ -23,6 +24,7 @@ import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironm
 export struct SwarmBoardPanel {
   @Require @Param swarmModel: SwarmBoardModel;
   @Param compact: boolean = false;
+  @Param triFoldExpanded: boolean = false;
   @Local private environment: NativeEnvironment = nativeEnvironment;
 
   private memberStateColor(state: string): ResourceColor {
@@ -47,6 +49,16 @@ export struct SwarmBoardPanel {
 
   private visibleSwarmMessages(board: SwarmBoardView): SwarmMessageView[] {
     return selectVisibleSwarmMessages(board.messages);
+  }
+
+  @Computed private get breakdownText(): string {
+    const board = this.swarmModel.board;
+    if (!board || !board.present) return '';
+    return swarmMemberBreakdownText(board, {
+      working: tr('swarm_state_working'),
+      waiting: tr('swarm_state_waiting'),
+      stopped: tr('swarm_state_stopped')
+    });
   }
 
   build() {
@@ -93,19 +105,36 @@ export struct SwarmBoardPanel {
               .backgroundColor(Colors.accentWell)
           }.width('100%')
 
+          if (this.breakdownText !== '') {
+            Text(this.breakdownText)
+              .fontSize(Tokens.typeSize('label', this.compact))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
+              .fontFeature(Tokens.tabularNumerals)
+              .fontColor(Colors.secondary)
+              .width('100%')
+          }
+
           if (this.swarmModel.board.goalTitle || this.swarmModel.board.goalLine) {
             Text(this.swarmModel.board.goalTitle || this.swarmModel.board.goalLine)
               .fontSize(Tokens.typeSize('secondary', this.compact))
               .minFontScale(Tokens.typeMinScale('secondary'))
               .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontColor(Colors.secondary)
-              .maxLines(3)
+              .maxLines(this.triFoldExpanded ? 5 : 3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
           }
 
           if (this.swarmModel.board.threads.length > 0) {
-            ForEach(this.swarmModel.board.threads, (thread: SwarmPlanThreadView) => {
+            Text(tr('swarm_threads_heading'))
+              .fontSize(Tokens.typeSize('caption', this.compact))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Colors.secondary)
+              .width('100%')
+            ForEach(this.swarmModel.board.threads.slice(), (thread: SwarmPlanThreadView) => {
               Column({ space: 2 }) {
                 Text(thread.title || thread.goal || thread.id)
                   .fontSize(Tokens.typeSize('caption', this.compact))
@@ -137,7 +166,7 @@ export struct SwarmBoardPanel {
               .fontWeight(FontWeight.Medium)
               .fontColor(Colors.secondary)
               .width('100%')
-            ForEach(this.swarmModel.board.members, (member: SwarmMemberView, index: number) => {
+            ForEach(this.swarmModel.board.members.slice(), (member: SwarmMemberView, index: number) => {
               Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
                 Row({ space: 8 }) {
                   Circle({ width: 7, height: 7 }).fill(this.memberStateColor(member.state))
@@ -150,6 +179,14 @@ export struct SwarmBoardPanel {
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }.flexBasis(120).flexGrow(1).alignItems(VerticalAlign.Center)
+                if (member.role === 'coordinator') {
+                  Text(tr('swarm_role_coordinator'))
+                    .fontSize(Tokens.typeSize('label', this.compact))
+                    .minFontScale(Tokens.typeMinScale('label'))
+                    .maxFontScale(Tokens.typeMaxScale('label'))
+                    .fontColor(Colors.link)
+                    .maxLines(1)
+                }
                 if (member.appliedModel || member.model) {
                   Text(member.appliedModel || member.model)
                     .fontSize(Tokens.typeSize('label', this.compact))
@@ -189,7 +226,7 @@ export struct SwarmBoardPanel {
                   .minFontScale(Tokens.typeMinScale('secondary'))
                   .maxFontScale(Tokens.typeMaxScale('secondary'))
                   .fontColor(Colors.ink)
-                  .maxLines(4)
+                  .maxLines(this.triFoldExpanded ? 6 : 4)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               .width('100%')
@@ -198,6 +235,18 @@ export struct SwarmBoardPanel {
               .borderRadius(Tokens.radiusControl)
               .backgroundColor(Colors.v35Wash)
             }, (msg: SwarmMessageView, index: number) => (msg.seq > 0 ? String(msg.seq) : 'msg-' + String(index)) + ':' + String(this.swarmModel.revision))
+          }
+
+          if (this.swarmModel.board.truncated) {
+            Text(tr('swarm_truncated_notice'))
+              .fontSize(Tokens.typeSize('label', this.compact))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
+              .fontColor(Colors.secondary)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(Tokens.radiusCapsule)
+              .backgroundColor(Colors.control)
+              .id('swarm.board.truncated')
           }
         }
       }

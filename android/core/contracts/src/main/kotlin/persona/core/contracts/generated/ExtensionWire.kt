@@ -3412,7 +3412,8 @@ object ExtensionErrorSource {
     const val MAC = "mac"
     const val WATCH = "watch"
     const val VISION = "vision"
-    val ALL = listOf("hub", "manager", "web", "android", "ios", "mac", "watch", "vision")
+    const val NODE = "node"
+    val ALL = listOf("hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node")
 }
 
 /**

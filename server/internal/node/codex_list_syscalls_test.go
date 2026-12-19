@@ -390,13 +390,13 @@ func TestCodexTailStatFastPathPromptTitleAndDirStamps(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	tail := &codexTail{path: path, off: -1}
-	if !tail.read() || tail.off <= 0 {
-		t.Fatalf("initial codexTail.read failed: off=%d", tail.off)
+	tail := (&codexCards{}).tail("stat-fast-path", path)
+	if !tail.read() || tail.cursor.Off() <= 0 {
+		t.Fatalf("initial codexTail.read failed: off=%d", tail.cursor.Off())
 	}
-	prevOff := tail.off
-	if !tail.read() || tail.off != prevOff {
-		t.Fatalf("unchanged codexTail.read changed off %d -> %d", prevOff, tail.off)
+	prevOff := tail.cursor.Off()
+	if !tail.read() || tail.cursor.Off() != prevOff {
+		t.Fatalf("unchanged codexTail.read changed off %d -> %d", prevOff, tail.cursor.Off())
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -407,8 +407,8 @@ func TestCodexTailStatFastPathPromptTitleAndDirStamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if !tail.read() || tail.off <= prevOff {
-		t.Fatalf("appended line not read by codexTail.read: off=%d prev=%d", tail.off, prevOff)
+	if !tail.read() || tail.cursor.Off() <= prevOff {
+		t.Fatalf("appended line not read by codexTail.read: off=%d prev=%d", tail.cursor.Off(), prevOff)
 	}
 
 	// 2. untitled reuses cached promptTitle and still falls back when promptTitleSet is false.

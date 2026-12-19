@@ -110,6 +110,8 @@ interface Foreground {
   exportBranch: string;
   inputCount: number;
   foregroundAt: number;
+  /** Stable hard-cap anchor; steers restart foregroundAt but never this. */
+  hardLimitAt?: number;
   foregroundWorkAt?: number;
   wakeCheckedMax: number;
   bgSettledIndex?: number;
@@ -158,9 +160,13 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
   const resolveConvDir = (id: string) => convDirOf(id) || dir;
 
   function phase(turn: ForegroundTurn, now: number) {
-    const elapsed = now - turn.foregroundAt;
-    if (elapsed >= timing.limit) return "expired";
-    if (timing.probe > 0 && elapsed >= timing.probe && !turn.workProbed) return "probe";
+    // The hard cap is anchored to the episode's genuine activity timeline. A steer
+    // restarts the quiet anchor (foregroundAt) for the new reply but must not extend
+    // this deadline, so prefer the steer-stable hardLimitAt when present.
+    const limitElapsed = now - (turn.hardLimitAt ?? turn.foregroundAt);
+    if (limitElapsed >= timing.limit) return "expired";
+    const activityElapsed = now - turn.foregroundAt;
+    if (timing.probe > 0 && activityElapsed >= timing.probe && !turn.workProbed) return "probe";
     return "";
   }
 
@@ -280,7 +286,7 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
         session: id,
         outcome,
         reason: rejectReason ?? "unconfirmed",
-        elapsed_ms: now - turn.foregroundAt,
+        elapsed_ms: now - (turn.hardLimitAt ?? turn.foregroundAt),
         ...(rejectDetail ?? {}),
         ...(shell ?? {}),
         swarm: background,

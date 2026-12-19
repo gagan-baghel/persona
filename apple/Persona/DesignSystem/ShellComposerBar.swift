@@ -249,11 +249,13 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
                 }
                 #if os(iOS)
                 .clipped() // the quotes slide in from under the box's top edge (Telegram's reply bar)
+                .animation(reduceMotion ? nil : Theme.Motion.composerAccessory, value: quotes?.wrappedValue.isEmpty == false)
                 #endif
                 field
                     #if os(iOS)
                     // Prefer the native, line-limited text region over surrounding content without forcing UIKit's size.
                     .layoutPriority(1)
+                    .animation(Theme.Motion.state, value: offersEnlarge)
                     #endif
             }
             HStack(spacing: Theme.Space.xs) {
@@ -264,6 +266,9 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
                 }
                 #endif
             }
+            #if os(iOS)
+            .animation(reduceMotion ? nil : Theme.Motion.state, value: focused.wrappedValue)
+            #endif
             HStack(spacing: Theme.Space.xs) {
                 if expanded, showsModel, let modesTitle {
                     ComposerModesSlot(title: modesTitle, disclosure: modesDisclosure, modes: modes)
@@ -345,6 +350,7 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
                 )
             input
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ComposerSurface(glass: true, flat: flat))
         #if os(iOS)
         .overlay { ComposerHoldOverlay(hold: hold, meter: dictation.meter) }
@@ -353,16 +359,9 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
         .composerGlow(glows)
         .shellScaled()
         .animation(reduceMotion ? nil : openMotion, value: expanded)
-        .animation(Theme.Motion.state, value: canSend)
-        .animation(reduceMotion ? nil : focusMotion, value: focused.wrappedValue)
         #if os(iOS)
-        .animation(reduceMotion ? nil : Theme.Motion.composerAccessory, value: quotes?.wrappedValue.isEmpty == false)
         // A line more or less in the draft: the box follows at once, briefly eased (Telegram's 0.1 s).
         .animation(reduceMotion ? nil : Theme.Motion.composerGrow, value: editorHeight)
-        .onChange(of: text) {
-            // Only a changed draft requests post-layout caret following; UIKit handles a moved cursor itself.
-            if focused.wrappedValue, !enlarged { TextViewScroll.settleFocused(revealCaret: true) }
-        }
         #if DEBUG
         .background {
             if ScreenProbe.enabled {
@@ -377,7 +376,6 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
             }
         }
         #endif
-        .animation(Theme.Motion.state, value: offersEnlarge)
         .onChange(of: focused.wrappedValue) { _, wants in
             // The box asked for while the page is up: the page takes it, the hidden box under the sheet does not.
             guard enlarged, wants else { return }
@@ -762,14 +760,6 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
         Theme.Motion.keyboard
         #else
         Theme.Motion.layout
-        #endif
-    }
-
-    private var focusMotion: Animation {
-        #if os(iOS)
-        Theme.Motion.keyboard
-        #else
-        Theme.Motion.standard
         #endif
     }
 

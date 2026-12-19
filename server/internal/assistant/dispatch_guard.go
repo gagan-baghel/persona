@@ -204,6 +204,8 @@ func (s *Service) guardDiscoveryCursorChecked(ctx context.Context, machine, sess
 	}
 	if s.externalSourceToolCaller(ctx, machine, session) {
 		base += ":external-sources"
+	} else if s.externalSources().ReadToolCaller(ctx, machine, session) {
+		base += ":external-sources-read"
 	}
 	if s.homeTerminalListed(ctx, machine, session) {
 		base += ":home-terminal" // a conversation's start noted it is not the owner's (an aside's): it lists again

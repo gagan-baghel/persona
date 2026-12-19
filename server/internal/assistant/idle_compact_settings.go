@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
@@ -139,7 +140,7 @@ func (s *Service) agyMainCompactSessions(ctx context.Context, cfg Settings) map[
 	if cfg.Main != "" {
 		refs = append(refs, SessionRef{MachineID: cfg.mainRouteMachine(), SessionID: cfg.Main})
 	}
-	store, hasLogical := s.store().(logicalConversationStore)
+	store, hasLogical := s.store().(logicalhistory.LogicalConversationStore)
 	byMachine := make(map[string][]string)
 	for _, ref := range refs {
 		if hasLogical {

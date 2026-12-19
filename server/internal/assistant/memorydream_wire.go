@@ -90,7 +90,7 @@ func (h memoryDreamHost) ConversationIDAvailable(ctx context.Context, id string)
 }
 
 func (h memoryDreamHost) ConversationRowSpace(ctx context.Context, row proto.Session) (string, bool) {
-	return h.s.conversationRowSpace(ctx, row)
+	return h.s.logicalHistory().ConversationRowSpace(ctx, row)
 }
 
 func (h memoryDreamHost) HasBotInboxItem(ctx context.Context, target ownerstyle.Target, chats []*kb.Chat, targetIDs map[string]bool) bool {
@@ -123,7 +123,7 @@ func (h memoryDreamHost) KBWriteAllowed(ctx context.Context, text, session strin
 func (h memoryDreamHost) Knowledge() *knowledge.Component { return h.s.knowledge }
 
 func (h memoryDreamHost) LogicalIndex() (map[[2]string]*db.LogicalConversation, error) {
-	_, rows, err := h.s.readLogicalIndex(false)
+	_, rows, err := h.s.logicalHistory().ReadLogicalIndex(false)
 	return rows, err
 }
 
@@ -232,7 +232,7 @@ func (s *Service) checkDreamStyleOriginBlocked(
 			if spaceOf(c) != "" || runSpace(c) != "" {
 				return true
 			}
-			if !(s.isLogicalOfflineRow(c) && c.Space == "" && c.Cwd == "") &&
+			if !(s.logicalHistory().IsLogicalOfflineRow(c) && c.Space == "" && c.Cwd == "") &&
 				!(c.Status == proto.StatusOffline && c.Space == "" && c.Cwd == "") {
 				verifiedPersonal = true
 			}

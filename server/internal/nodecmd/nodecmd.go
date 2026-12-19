@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/errreport/nodeerrors"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/machineops"
@@ -260,6 +261,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	// Serving itself, it starts children: whatever a parent that exec'd into it left is reaped first, as the resident
 	// node does above. A relay starts none, so it skips the scan.
 	osproc.ReapInherited()
+	nodeerrors.Report(b.Version) // its error lines become error reports for the manager (internal/errreport/nodeerrors)
 	n, err := node.New(b.Version, bindMachineProbes, bindTelemetryRelay)
 	if err != nil {
 		return err

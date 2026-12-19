@@ -50,8 +50,8 @@ func launcherProxyVars(l proto.ManagedLauncher) [][2]string {
 }
 
 // envClearFor is what to drop before l runs: a launcher from before #2455 keeps the shell's proxy and timeout, as it
-// always has; a provider keeps the shell's proxy unless it has one (a dead one is dropped at launch,
-// withoutDeadProxies). Its bypass list replaces the shell's in both spellings (`personad launch` adds the inherited
+// always has; a provider keeps the shell's proxy unless it has one (netdiag.WithoutDeadProxies drops a dead one
+// at launch). Its bypass list replaces the shell's in both spellings (`personad launch` adds the inherited
 // ones to it first when it follows the shell's proxy, mergesNoProxy). What the launcher's own environment sets (Env)
 // goes too, a proxy variable in both spellings: its value is the one that counts. So does the reply limit when the
 // provider's models set one.

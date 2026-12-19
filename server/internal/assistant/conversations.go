@@ -1810,7 +1810,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if s.isAside(ctx, c.SessionID) {
 		return "", errors.New("that conversation is a read-only side chat: it takes messages only from the owner")
 	}
-	if c.LogicalPlaceholder && !s.isZeroTurnPlaceholderConversation(ctx, c.MachineID, c.SessionID) {
+	if c.LogicalPlaceholder && !s.logicalHistory().IsZeroTurnPlaceholderConversation(ctx, c.MachineID, c.SessionID) {
 		// The registration and durable history may be fully readable, but no listed physical segment can take a write.
 		return "", logicalRefusal(ctx, "unlisted")
 	}
@@ -1924,10 +1924,10 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	}
 	interject := effectiveInterject && c.Status == proto.StatusWorking && !c.Starting &&
 		!s.relayReplacing(c.SessionID) && !s.relayHasUnresolvedSupervision(c.SessionID) &&
-		!s.directionClearInProgress(ctx, c.MachineID, c.SessionID) &&
+		!s.logicalHistory().DirectionClearInProgress(ctx, c.MachineID, c.SessionID) &&
 		relaypriority.OwnerTurnPreemptAllowed(relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(c.SessionID, time.Now()), quote != nil)
 	running := c.Status == proto.StatusWorking || c.Starting
-	if !interject && (running || s.relayWaitsWith(c.SessionID, msg, cfg.UrgentRelay) || s.directionClearInProgress(ctx, c.MachineID, c.SessionID)) {
+	if !interject && (running || s.relayWaitsWith(c.SessionID, msg, cfg.UrgentRelay) || s.logicalHistory().DirectionClearInProgress(ctx, c.MachineID, c.SessionID)) {
 		n := s.queueRelay(c.SessionID, msg)
 		if n == 0 {
 			return "", errors.New("not queued: the relay queue could not be read or saved; try again shortly")

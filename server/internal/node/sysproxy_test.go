@@ -116,7 +116,7 @@ func TestWithSystemProxyEnvRespectsExplicitEnv(t *testing.T) {
 		return shellProxy{}
 	}
 
-	for _, key := range proxyVars {
+	for _, key := range netdiag.ProxyVars {
 		t.Run(key+" non-empty", func(t *testing.T) {
 			called := false
 			detectSystemProxy = func(context.Context) systemProxy {
@@ -438,7 +438,7 @@ func TestAgyBridgeCommandInjectsSystemProxyEnv(t *testing.T) {
 		return shellProxy{}
 	}
 
-	allProxyAndBypass := append(slices.Clone(proxyVars), "NO_PROXY", "no_proxy")
+	allProxyAndBypass := append(slices.Clone(netdiag.ProxyVars), "NO_PROXY", "no_proxy")
 
 	t.Run("inherits system proxy when proxy env vars are unset", func(t *testing.T) {
 		detectSystemProxy = func(context.Context) systemProxy {
@@ -762,7 +762,7 @@ func TestWithShellProxyEnvRespectsExplicitEnv(t *testing.T) {
 	oldShell := detectShellProxy
 	t.Cleanup(func() { detectShellProxy = oldShell })
 
-	for _, key := range proxyVars {
+	for _, key := range netdiag.ProxyVars {
 		t.Run(key+" non-empty", func(t *testing.T) {
 			called := false
 			detectShellProxy = func(context.Context) shellProxy {
@@ -926,7 +926,7 @@ func TestAgyBridgeEnvProxyPrecedence(t *testing.T) {
 		rh := testRuntimeHost(t, "test", "/tmp/persona-runtime.sock")
 		got := agyBridgeEnv(context.Background(), rh, []string{"PATH=/usr/bin"})
 		m := envMap(got)
-		for _, k := range append(slices.Clone(proxyVars), "NO_PROXY", "no_proxy") {
+		for _, k := range append(slices.Clone(netdiag.ProxyVars), "NO_PROXY", "no_proxy") {
 			if _, ok := m[k]; ok {
 				t.Fatalf("unexpected %s=%q when no proxy is configured anywhere", k, m[k])
 			}
@@ -965,7 +965,7 @@ func TestAgyBridgeCommandFallsBackToShellProxyEnv(t *testing.T) {
 		}
 	}
 
-	unsetEnv(t, append(slices.Clone(proxyVars), "NO_PROXY", "no_proxy")...)
+	unsetEnv(t, append(slices.Clone(netdiag.ProxyVars), "NO_PROXY", "no_proxy")...)
 	rh := testRuntimeHost(t, "test", filepath.Join(dir, "runtime.sock"))
 	cmd, err := agyBridgeCommand(context.Background(), rh, "/opt/bin/agy", "builtin-test")
 	if err != nil {

@@ -168,30 +168,16 @@ func (s *Service) resolvePreparedAnswerAt(ctx context.Context, p *pending, r pro
 			// UserAllowed is checked by the coordinator; the operation rechecks state immediately before apply.
 			text, applyErr = a.op.Apply(applyCtx, r)
 		}
-		if errors.Is(applyErr, approvalops.ErrStale) {
-			status, a.reportStatus = "cancelled", "stale"
-			r = proto.Resolution{Dismiss: true, Reason: "stale"}
-			text = fmt.Sprintf("The setting or resource changed after this card was prepared. Nothing was applied; a fresh approval card is required. (%v)", applyErr)
-			terminalErr = &answeredJustNow{id: p.ix.ID, status: status, code: "approval_stale", reason: "stale", msg: fleetview.EndedError(applyErr, "assistant-answered.ended_stale"), kept: redacted(p.ix, r)}
-			applyErr = nil
-			s.approvalDurable().Finish(ctx, p.ix, a.durable, db.PreparedApprovalCancelled)
-		} else if errors.Is(applyErr, approvaldurable.ErrWithdrawn) {
-			status, a.reportStatus = "cancelled", "cancelled"
-			r = proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
-			text = "The approval card was withdrawn before the owner answered; nothing was applied."
-			terminalErr = &answeredJustNow{id: p.ix.ID, status: status, code: "approval_cancelled", reason: proto.DismissedWithdrawn, msg: i18n.Err("assistant-feishu_cards.card_withdrawn"), kept: redacted(p.ix, r)}
-			applyErr = nil
-		} else if errors.Is(applyErr, approvalops.ErrNotApplied) {
-			status, a.reportStatus = "cancelled", "cancelled"
-			r = proto.Resolution{Dismiss: true, Reason: "not_applied"}
-			text = fmt.Sprintf("The approved change was not started: %v. Nothing was applied; correct the request or ask for a fresh approval before retrying.", applyErr)
-			terminalErr = &answeredJustNow{id: p.ix.ID, status: status, code: "approval_not_applied", reason: "not_applied", msg: fleetview.EndedError(applyErr, "assistant-answered.ended_not_applied"), kept: redacted(p.ix, r)}
-			applyErr = nil
-			s.approvalDurable().Finish(ctx, p.ix, a.durable, db.PreparedApprovalCancelled)
-		} else if applyErr != nil {
-			status, a.reportStatus = "failed", "failed"
-			text = fmt.Sprintf("The owner allowed the change, but its execution outcome is uncertain: %v. Check the current state before retrying; do not assume it applied or that nothing changed.", applyErr)
-			s.approvalDurable().Finish(ctx, p.ix, a.durable, db.PreparedApprovalFailed)
+		if applyErr != nil {
+			var code, reason, finishState string
+			var msg error
+			status, a.reportStatus, r, text, code, reason, msg, finishState, applyErr = approvaldurable.ClassifyPreparedApplyError(applyErr, r, fleetview.EndedError)
+			if code != "" {
+				terminalErr = &answeredJustNow{id: p.ix.ID, status: status, code: code, reason: reason, msg: msg, kept: redacted(p.ix, r)}
+			}
+			if finishState != "" {
+				s.approvalDurable().Finish(ctx, p.ix, a.durable, finishState)
+			}
 		} else {
 			s.approvalDurable().Finish(ctx, p.ix, a.durable, db.PreparedApprovalCompleted)
 		}
@@ -358,6 +344,7 @@ func (s *Service) finishPrepared(p *pending, status string) error {
 	if a.op.Discard != nil {
 		go a.op.Discard(context.Background(), journalStatus)
 	}
+	s.approvalDurable().ClearCardNotice(p.ix.ID, p.ix.CreatedAt)
 	if a.durable != nil {
 		s.approvalDurable().Finish(context.Background(), p.ix, a.durable, approvaldurable.TerminalState(journalStatus))
 	}
@@ -380,7 +367,9 @@ func (s *Service) finishPrepared(p *pending, status string) error {
 	}
 	if clarified {
 		if status == "cancelled" && r.Dismiss && r.Reason == proto.DismissedWithdrawn {
-			s.approvalJournalAborted(context.Background(), p.ix)
+			if historyErr == nil {
+				s.approvalJournalAborted(context.Background(), p.ix)
+			}
 		} else {
 			// The delivery drain retries an unfinalized occurrence before it can hand
 			// off or remove this result. A failed history write therefore cannot leave
@@ -389,9 +378,7 @@ func (s *Service) finishPrepared(p *pending, status string) error {
 		}
 	}
 	if kept != nil {
-		s.channelsEnded(p.ix, kept)
-		s.cardBurstTracker().OnResolved(s.cardBurstScope(context.Background(), p.ix), p.ix, *kept, status)
-		s.interactionResolvedSoon(context.Background(), InteractionResolved{Interaction: p.ix, Resolution: *kept, Status: status})
+		s.notifyInteractionEnded(p.ix, *kept, status)
 	}
 	if p.resolved != nil {
 		close(p.resolved)
@@ -402,4 +389,10 @@ func (s *Service) finishPrepared(p *pending, status string) error {
 	}
 	s.finishPending(p)
 	return historyErr
+}
+
+func (s *Service) notifyInteractionEnded(ix proto.Interaction, r proto.Resolution, status string) {
+	s.channelsEnded(ix, &r)
+	s.cardBurstTracker().OnResolved(s.cardBurstScope(context.Background(), ix), ix, r, status)
+	s.interactionResolvedSoon(context.Background(), InteractionResolved{Interaction: ix, Resolution: r, Status: status})
 }

@@ -75,7 +75,7 @@ func (s *Service) pendingInTurn(id string, except relaypriority.ConvInTurnReserv
 }
 
 func (s *Service) signalInTurn(ctx context.Context, machine, id string) {
-	if _, ok := s.physicalDevices().(mcpWaitNotifier); !ok {
+	if _, ok := s.logicalHistory().PhysicalDevices().(mcpWaitNotifier); !ok {
 		return
 	}
 	target := id
@@ -85,7 +85,7 @@ func (s *Service) signalInTurn(ctx context.Context, machine, id string) {
 		a, _ := c.Active()
 		machine, target = a.MachineID, a.SessionID
 	}
-	s.a2aInTurn.Signal(s.physicalDevices(), machine, target, func() bool { return s.pendingInTurn(id, nil) })
+	s.a2aInTurn.Signal(s.logicalHistory().PhysicalDevices(), machine, target, func() bool { return s.pendingInTurn(id, nil) })
 }
 
 func (s *Service) pullInTurn(ctx context.Context, machine string, q assistantwire.InTurnQuery) (assistantwire.InTurnReply, error) {

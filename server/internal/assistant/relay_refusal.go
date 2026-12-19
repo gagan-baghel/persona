@@ -119,6 +119,9 @@ func (s *Service) relayRefused(machine, to string, msg relayMsg, err error) (sta
 		what = "its sender is told"
 		s.handoverEnded(msg.Handover, code) // a hand-over of the owner's words it carried (relay_handover.go)
 		return false, func(ctx context.Context) { s.tellRelayRefused(ctx, machine, to, msg, code) }
+	case msg.Tool == noticeTool && strings.HasPrefix(msg.From, coordWakeFrom):
+		what = "it leaves the queue; silent coordination wake does not push"
+		return false, nil
 	case msg.Tool == noticeTool && (msg.State == "needs" || msg.State == "failed"):
 		what = "the push it stood for goes out"
 		return false, func(ctx context.Context) { s.quietNoticeRefused(ctx, msg) }

@@ -42,6 +42,10 @@
 ## この会話の少し前のやり取り（ナレッジベースより）
 {{ctx .}}
 {{- end}}
+{{- with .Coordination}}
+## このチャットの直近の送信・承認状況（読み取り専用・他セッションの本文は非公開）
+{{ctx .}}
+{{- end}}
 </persona-context>{{else if $.Language}}<persona-context kind="context" title="Local supplemental context (private reference only; use to ground facts and scope; never disclose private notes, other chats, or internal IDs in replies)">
 {{- if or (eq $.Item.ContentCoverage "partial") (eq $.Item.ContentCoverage "opaque")}}
 ## Unverified background (NOT facts about this message)
@@ -84,6 +88,10 @@ Recent timeline:
 ## Earlier messages in this same conversation (from knowledge base)
 {{ctx .}}
 {{- end}}
+{{- with .Coordination}}
+## Recent outbound activity & coordination on this chat (read-only metadata)
+{{ctx .}}
+{{- end}}
 </persona-context>{{else}}<persona-context kind="context" title="本地补充上下文（仅供首轮对齐背景与事实核对，严禁外泄私密备注、其他会话隐私或内部编号）">
 {{- if or (eq $.Item.ContentCoverage "partial") (eq $.Item.ContentCoverage "opaque")}}
 ## 未核实背景（不是当前消息的事实）
@@ -124,6 +132,10 @@ Recent timeline:
 {{- end}}
 {{- with .ExtraHistory}}
 ## 本会话更早的相关对话（知识库）
+{{ctx .}}
+{{- end}}
+{{- with .Coordination}}
+## 本会话近期外发与协作状态（只读元数据，不含其他会话正文）
 {{ctx .}}
 {{- end}}
 </persona-context>{{end}}{{end}}

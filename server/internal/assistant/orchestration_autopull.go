@@ -922,7 +922,7 @@ func (s *Service) autopullLeaderStatus(ctx context.Context, machine, dirID strin
 	if waiting, ok := s.relayWaitingFor(dirID); !ok || waiting {
 		return assistantwire.SelfCheckAutopullLeaderBusy
 	}
-	if s.relayReplacing(dirID) || s.relayHasUnresolvedSupervision(dirID) || s.directionClearInProgress(ctx, machine, dirID) {
+	if s.relayReplacing(dirID) || s.relayHasUnresolvedSupervision(dirID) || s.logicalHistory().DirectionClearInProgress(ctx, machine, dirID) {
 		return assistantwire.SelfCheckAutopullLeaderBusy
 	}
 	if st := s.store(); st != nil {

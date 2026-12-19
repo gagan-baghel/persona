@@ -360,7 +360,7 @@ func (s *Service) isTimelineImportanceEligible(ctx context.Context, machine, sid
 	if sess, ok := s.session(ctx, machine, sid); ok {
 		return sess.Assistant && !sess.Starting
 	}
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted {
 			return true
 		}
@@ -380,7 +380,7 @@ type timelineLiveItemsReply struct {
 }
 
 func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid, wantHistory string, wantTurns int, allowLiveFallback bool) (string, []proto.Item, bool) {
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted && len(logicalhistory.VisibleSegments(c)) > 0 {
 			if wantHistory != "" && c.History != wantHistory {
 				return "", nil, false
@@ -421,7 +421,7 @@ func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid,
 	return res.History, res.Items, len(res.Items) > 0
 }
 
-func (s *Service) readLogicalTailItems(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
+func (s *Service) readLogicalTailItems(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
 	var chunks [][]proto.Item
 	var before *int
 	turnsSeen := 0
@@ -663,7 +663,7 @@ func (s *Service) loadHighlightItemMeta(ctx context.Context, machine, session, h
 		return nil
 	}
 	// Resolve logical conversations across their visible segments if present.
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, session); err == nil && c != nil && len(logicalhistory.VisibleSegments(c)) > 0 {
 			return s.loadLogicalHighlightItemMeta(ctx, st, c, inputs, stars)
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/cachewarm"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -320,7 +321,7 @@ func (n *Node) claudeEffectiveProxyEnv(launcher, cwd, settings, configPath strin
 			own = withInheritedNoProxy(own, func(k string) string { return cmp.Or(userNP[k], shell[k]) })
 		}
 		procList := append(withoutEnv(envList(resolveProxyEnvFromLayers(nil, shell)), clear), own...)
-		procList = withoutDeadProxies(procList, own, c.endpoint, nil)
+		procList = netdiag.WithoutDeadProxies(procList, own, c.endpoint, nil)
 		base := envListToMap(procList)
 
 		var layers []map[string]string

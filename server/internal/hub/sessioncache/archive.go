@@ -44,20 +44,29 @@ type archiveSource struct {
 // ArchiveSource is the exported alias the hub root builds.
 type ArchiveSource = archiveSource
 
-// CollectArchiveRows gathers the visible archived Agent rows across machines in visit order, de-duplicated by
-// session id within the collection. It covers the manager-told archived list first and then the kept list (older
-// managers without ArchivedApart keep archived rows inside their sessions). manager/allowedMachines scope the
-// machines exactly as the hub's archived search does; a nil allowedMachines means every machine.
+// archiveKey is the hub identity of one session: the composite (machine_id, session_id). Session ids are only unique
+// within a machine, so de-duplication must not collapse the same id on different machines.
+type archiveKey struct {
+	machine string
+	session string
+}
+
+// CollectArchiveRows gathers the visible archived Agent rows across machines in visit order, de-duplicated by the
+// composite (machine id, session id) key: an archived-then-kept duplicate on one machine collapses, while the same
+// session id on different machines is retained. It covers the manager-told archived list first and then the kept
+// list (older managers without ArchivedApart keep archived rows inside their sessions). manager/allowedMachines
+// scope the machines exactly as the hub's archived search does; a nil allowedMachines means every machine.
 func CollectArchiveRows(sources []ArchiveSource, manager string, allowedMachines []string) []proto.Session {
 	var out []proto.Session
-	seen := map[string]bool{}
+	seen := map[archiveKey]bool{}
 	appendRows := func(mid, owner string, rows []proto.Session, hidden func(proto.Session) bool) {
 		for i := range rows {
 			row := rows[i]
-			if !ArchivedRowVisible(row, hidden) || seen[row.SessionID] {
+			key := archiveKey{machine: mid, session: row.SessionID}
+			if !ArchivedRowVisible(row, hidden) || seen[key] {
 				continue
 			}
-			seen[row.SessionID] = true
+			seen[key] = true
 			row.MachineID = mid
 			row.Manager = owner
 			out = append(out, row)

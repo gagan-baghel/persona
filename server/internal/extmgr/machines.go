@@ -296,6 +296,9 @@ func (h *Manager) NodeEvent(machine, event string, params json.RawMessage) bool 
 			h.extensionNodeEvent(m, event, params)
 		}
 		return true
+	case nodeproto.EventErrorReports: // the node's own errors (error_reports.go)
+		h.nodeErrorReports(machine, params)
+		return true
 	default:
 		return false
 	}

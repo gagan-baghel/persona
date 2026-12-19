@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"context"
 	"encoding/hex"
 	"net/http"
 	"strings"
@@ -66,6 +67,20 @@ func Request(r *http.Request, device, route string) (*http.Request, func(status 
 }
 
 func untraced(int) {}
+
+// ItemsRead tags the span of a request for a session's items (GET /api/v1/sessions/{mid}/{sid}/items, Request) with
+// which read it is and how the hub's cache answered it (sessioncache.Answer), so the slow ones can be told apart by
+// kind; cache "" is left out. A request that is not traced is left as it is.
+func ItemsRead(ctx context.Context, read, cache string) {
+	span := trace.SpanFromContext(ctx)
+	if !span.IsRecording() {
+		return
+	}
+	span.SetAttributes(attribute.String(keyItemsRead.name, read))
+	if cache != "" {
+		span.SetAttributes(attribute.String(keyItemsCache.name, cache))
+	}
+}
 
 // remoteParent is the span a request's traceparent names: exactly one header of version 00, lowercase hex ids that are
 // not all zero, and of its flags only whether it was sampled. Anything else (tracestate and baggage included) names

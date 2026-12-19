@@ -92,17 +92,10 @@ type adminOwnerShare struct {
 	ExpiresAt         time.Time `json:"expires_at"`
 }
 
-type adminOwnerManager struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Online          bool       `json:"online"`
-	SharingCapable  bool       `json:"sharing_capable"`
-	OwnerSubject    *string    `json:"owner_subject"`
-	OwnerLabel      string     `json:"owner_label,omitempty"`
-	BindingRevision int64      `json:"binding_revision"`
-	BoundAt         *time.Time `json:"bound_at,omitempty"`
-	AutoBound       bool       `json:"auto_bound,omitempty"`
-}
+// adminOwnerManager is the canonical owner-overview manager row declared in
+// hub/publicshare (SHARE-1); the root keeps the historical name as an alias so
+// the JSON wire shape and the global wire-type counts are unchanged.
+type adminOwnerManager = publicshare.AdminOwnerManager
 
 type adminOwnerSubjectDetail struct {
 	OwnerSubject string              `json:"owner_subject"`
@@ -152,23 +145,9 @@ type adminOwnerOverviewResponse struct {
 	InventoryPartial  bool                           `json:"inventory_partial,omitempty"`
 }
 
-type managerInventorySession struct {
-	MachineID               string     `json:"machine_id"`
-	SessionID               string     `json:"session_id"`
-	Title                   string     `json:"title"`
-	Agent                   string     `json:"agent,omitempty"`
-	AgentLabel              string     `json:"agent_label,omitempty"`
-	Status                  string     `json:"status,omitempty"`
-	Cwd                     string     `json:"cwd,omitempty"`
-	UpdatedAt               *time.Time `json:"updated_at,omitempty"`
-	OwnerSubject            *string    `json:"owner_subject"`
-	OwnerRevision           int64      `json:"owner_revision"`
-	AttributedAt            *time.Time `json:"attributed_at,omitempty"`
-	AttributionActorKind    string     `json:"attribution_actor_kind,omitempty"`
-	AttributionCredentialID string     `json:"attribution_credential_id,omitempty"`
-	ClaimCandidateSubject   string     `json:"claim_candidate_subject,omitempty"`
-	ClaimRecordedAt         string     `json:"claim_recorded_at,omitempty"`
-}
+// managerInventorySession is the canonical inventory row declared in
+// hub/publicshare (SHARE-1); the root aliases the historical name.
+type managerInventorySession = publicshare.ManagerInventorySession
 
 type managerInventoryAttributionAudit struct {
 	AuditID         string    `json:"audit_id"`
