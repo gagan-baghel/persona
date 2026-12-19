@@ -1,6 +1,7 @@
 package larkxdm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -53,20 +54,20 @@ func VisitorTools(tools []proto.Tool, assistant, visitor bool) []proto.Tool {
 // visitorDepth bounds how many sessions VisitorOf looks at; past it, a session is taken for a visitor's.
 const visitorDepth = 64
 
-// Unsure is VisitorOf's answer for a session nothing says is a visitor's when what would tell cannot be read, a chain
-// is too long to walk, or a visitor's start may have made it (Service.VisitorKept). It reads as a visitor's does and
-// notes no visitor's mark until it can be told (VisitorCall); it is no visitor's tree.
+// Unsure is VisitorOf's answer for a session nothing says is a visitor's when what would tell cannot be read (the
+// origins, larkx's books), or a chain is too long to walk. It reads as a visitor's does and notes no visitor's mark
+// (VisitorCall) nor starts anything (KeepStart) until it can be told, which it is again once they read; it is no
+// visitor's tree.
 const Unsure = "?"
 
 // VisitorOf is whose tree session on canonical machine is: the root (the visitor's full session or guest) that its own
 // record, or that of a session it came from however far back, names; Unsure; "" when it is none of theirs. step tells
 // of each session the root its record names (a guest: itself; one noted a visitor's: its root), whether what tells
-// could not be read, the sessions it came from (canonical machine and id) and whether nothing tells where it came
-// from; kept tells what larkx's books keep of it (Service.VisitorKept), whose suspicion counts only for a session
-// nothing tells where it came from. A cycle is walked once.
-func VisitorOf(ctx context.Context, machine, session string,
-	step func(machine, session string) (root string, unknown bool, from [][2]string, untold bool),
-	kept func(ctx context.Context, machine, session string) (root string, suspect bool, err error)) string {
+// could not be read, and the sessions it came from (canonical machine and id); kept is what larkx's books keep of it
+// (Service.VisitorKept). A session nothing tells the origin of is the owner's (one they started by hand). A cycle is
+// walked once.
+func VisitorOf(ctx context.Context, machine, session string, step func(machine, session string) (root string, unknown bool, from [][2]string),
+	kept func(ctx context.Context, session string) (string, error)) string {
 	next, seen, unsure := [][2]string{{machine, session}}, map[string]bool{}, false
 	for ; len(next) > 0 && len(seen) < visitorDepth; next = next[1:] {
 		m, id := next[0][0], next[0][1]
@@ -74,15 +75,12 @@ func VisitorOf(ctx context.Context, machine, session string,
 			continue
 		}
 		seen[id] = true
-		root, unknown, from, untold := step(m, id)
-		books, suspect, err := kept(ctx, m, id)
-		if unknown = unknown || err != nil || suspect && untold && len(from) == 0; root == "" {
-			root = books
-		}
-		if root != "" {
+		root, unknown, from := step(m, id)
+		books, err := kept(ctx, id)
+		if root = cmp.Or(root, books); root != "" {
 			return root
 		}
-		unsure, next = unsure || unknown, append(next, from...)
+		unsure, next = unsure || unknown || err != nil, append(next, from...)
 	}
 	if unsure || len(next) > 0 {
 		return Unsure
@@ -103,18 +101,28 @@ func VisitorCall(ctx context.Context, name string, args json.RawMessage, assista
 	return requestrole.WithVisitor(ctx, root), root, res, refused
 }
 
+// followupReach is what of a follow-up's arguments wakes on, fills or posts to the owner's chats and Inbox, decoded as
+// schedule_followup decodes them (encoding/json: a name matches whatever its case, and the last of a name holds).
+type followupReach struct {
+	WakeOn      json.RawMessage `json:"wake_on"`
+	Inbox       json.RawMessage `json:"inbox"`
+	InboxSource json.RawMessage `json:"inbox_source"`
+	InboxFolder json.RawMessage `json:"inbox_folder"`
+	Delivery    json.RawMessage `json:"delivery"`
+}
+
 func visitorRefuses(name string, args json.RawMessage, assistant bool, root string) (proto.ToolResult, bool) {
-	var a map[string]json.RawMessage
+	var a followupReach
 	switch {
 	case root == "":
 		return proto.ToolResult{}, false
 	case !VisitorAllows(name, assistant):
 		return VisitorRefusal(name), true
 	case root == Unsure && slices.Contains(visitorMarks, name):
-		return proto.TextResult(name+" cannot run now: whose conversation this is cannot be told yet (what says so cannot be read, "+
-			"or a start on its computer is under way); nothing was changed, try again shortly", true), true
-	case name == "schedule_followup" && (json.Unmarshal(args, &a) != nil || slices.ContainsFunc([]string{"wake_on", "inbox", "inbox_source",
-		"inbox_folder", "delivery"}, func(k string) bool { return len(a[k]) > 0 && string(a[k]) != "null" })):
+		return proto.TextResult(name+" cannot run now: whose conversation this is cannot be told yet (what says so cannot be read); "+
+			"nothing was changed, try again shortly", true), true
+	case name == "schedule_followup" && (json.Unmarshal(args, &a) != nil || slices.ContainsFunc([]json.RawMessage{a.WakeOn, a.Inbox, a.InboxSource,
+		a.InboxFolder, a.Delivery}, func(v json.RawMessage) bool { return len(v) > 0 && string(v) != "null" })):
 		return proto.TextResult("a visitor's follow-up cannot wake on, fill or post to the owner's chats or Inbox (wake_on, inbox, delivery)", true), true
 	}
 	return proto.ToolResult{}, false

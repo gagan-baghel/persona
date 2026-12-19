@@ -3,20 +3,13 @@ package larkxdm
 import (
 	"context"
 	"errors"
-	"maps"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var errLost = errors.New("the answer was lost")
-
-// unreadableStore is a store whose every read and write fails.
-type unreadableStore struct{}
-
-func (unreadableStore) Setting(context.Context, string, any) (bool, error) { return false, errLost }
-func (unreadableStore) PutSetting(context.Context, string, any) error      { return errLost }
 
 // storeHost is testHost over another store.
 type storeHost struct {
@@ -26,82 +19,109 @@ type storeHost struct {
 
 func (h storeHost) Store() Store { return h.st }
 
-// A visitor's start keeps the session it asks for before it is made. While it is under way a session first seen on its
-// computer is suspected, one that was there (the owner's) is not, nor is one on another computer. Its end keeps the
-// session it made, and an uncertain end keeps what came up meanwhile as suspected, never over one known the visitor's.
-// What is kept holds across a restart; a start whose computer's sessions cannot be listed, or whose book cannot be
-// kept, is not made, and a session nothing tells is suspected while the book cannot be read.
+// A start a visitor's tree makes is kept as theirs under the id the hub gives it before it is made; what is kept holds
+// across a restart. A start that cannot be told whose
+// it is, whose runtime picks its own id, or whose book cannot be saved is not made; the owner's starts, a resume and a
+// guest's are not looked at. An unreadable book is no answer, and it is read again once it reads.
 func TestVisitorStartsAreKept(t *testing.T) {
 	ctx := context.Background()
 	h := &testHost{store: &testStore{}}
+	ids := 0
+	h.nextSessionID = func() string { ids++; return fmt.Sprint("given-", ids) }
 	s := &Service{}
 	s.Bind(h)
-	listed := map[string]bool{"owner-agent": true}
-	list := func(context.Context, string) (map[string]bool, []proto.Session) { return maps.Clone(listed), nil }
-	down := &Service{}
-	check := func(s *Service, machine, id, root string, suspect bool) {
+	agents := func(_ context.Context, machine, launcher string) string {
+		return map[string]string{"claude": "claude", "cc-relay": "claude", "codex": "codex"}[launcher]
+	}
+	check := func(s *Service, id, root string) {
 		t.Helper()
-		if r, sus, err := s.VisitorKept(ctx, machine, id); r != root || sus != suspect || err != nil && s != down {
-			t.Errorf("VisitorKept(%s, %s) = %q, %v, %v; want %q, %v", machine, id, r, sus, err, root, suspect)
+		if r, err := s.VisitorKept(ctx, id); r != root || err != nil {
+			t.Errorf("VisitorKept(%s) = %q, %v; want %q", id, r, err, root)
 		}
 	}
-	changed := 0
-	end, err := s.BeginStart(ctx, "mac", "full", "expected", list, func() { changed++ }, func(err error) bool { return err == errLost })
-	if err != nil {
+	start := func(s *Service, root, method string, p map[string]any) error {
+		t.Helper()
+		return s.KeepStart(ctx, root, "mac", method, p, agents)
+	}
+	if err := start(s, "full", "session.start", map[string]any{"launcher": "claude", "session_id": "asked"}); err != nil {
 		t.Fatal(err)
 	}
-	check(s, "mac", "expected", "full", false)
-	check(s, "mac", "owner-agent", "", false)
-	check(s, "mac", "new", "", true)
-	check(s, "pc", "new", "", false)
-	listed["made"], listed["met"], listed["expected"] = true, true, true
-	lost, none := errLost, error(nil)
-	end(&proto.Session{SessionID: "made"}, &lost)
-	end(&proto.Session{SessionID: "other"}, &none) // once
-	if changed != 1 {
-		t.Errorf("the lists were made again %d times", changed)
+	conversation := map[string]any{"text": "hi"}
+	if err := start(s, "full", "assistant.send", conversation); err != nil || conversation["new_session_id"] != "given-1" {
+		t.Fatalf("a visitor's conversation was not given its id: %v %v", conversation, err)
 	}
-	check(s, "mac", "made", "full", false)
-	check(s, "mac", "met", "", true)
-	check(s, "mac", "expected", "full", false)
-	check(s, "mac", "new", "", false)
-	check(s, "mac", "other", "", false)
+	relay := map[string]any{"launcher": "cc-relay"}
+	if err := start(s, "full", "session.start", relay); err != nil || relay["session_id"] != "given-2" {
+		t.Fatalf("a visitor's Agent was not given its id: %v %v", relay, err)
+	}
+	check(s, "asked", "full")
+	check(s, "given-1", "full")
+	check(s, "given-2", "full")
+	check(s, "owner-agent", "")
+
+	for _, p := range []map[string]any{{"launcher": "claude"}, {"resume_session_id": "asked"}, {"guest": map[string]any{}}} {
+		root := map[bool]string{true: "", false: "full"}[p["launcher"] != nil]
+		if err := start(s, root, "session.start", p); err != nil || p["session_id"] != nil {
+			t.Errorf("a start not looked at (%v) was changed or refused: %v", p, err)
+		}
+	}
+	for name, p := range map[string]map[string]any{"codex": {"launcher": "codex"}, "an agent_type": {"agent_type": "codex"}, "unknown launcher": {"launcher": "mystery"}} {
+		if err := start(s, "full", "session.start", p); err == nil || !strings.Contains(err.Error(), "picks its own") || p["session_id"] != nil {
+			t.Errorf("a visitor's start on %s was not refused: %v", name, err)
+		}
+	}
+	if err := start(s, Unsure, "session.start", map[string]any{"launcher": "claude"}); err == nil || !strings.Contains(err.Error(), "try again") {
+		t.Errorf("a start whose tree cannot be told was made: %v", err)
+	}
 
 	restarted := &Service{}
 	restarted.Bind(h)
-	check(restarted, "mac", "expected", "full", false)
-	check(restarted, "mac", "made", "full", false)
-	check(restarted, "mac", "met", "", true)
-	check(restarted, "mac", "owner-agent", "", false)
+	check(restarted, "asked", "full")
+	check(restarted, "owner-agent", "")
 
-	unknown := func(error) bool { return true }
-	if _, err := s.BeginStart(ctx, "mac", "full", "x", func(context.Context, string) (map[string]bool, []proto.Session) { return nil, nil }, func() {}, unknown); err == nil {
-		t.Error("a start whose computer's sessions could not be listed was made")
-	}
-	down.Bind(storeHost{h, unreadableStore{}})
-	if _, err := down.BeginStart(ctx, "mac", "full", "x", list, func() {}, unknown); err == nil {
+	flaky := &flakyStore{testStore: h.store}
+	down := &Service{}
+	down.Bind(storeHost{h, flaky})
+	flaky.down = true
+	if err := start(down, "full", "session.start", map[string]any{"launcher": "claude"}); err == nil {
 		t.Error("a start whose session could not be kept was made")
 	}
-	for _, root := range []string{"", Unsure} { // not a visitor's: no window, nothing kept
-		end, err := down.BeginStart(ctx, "mac", root, "y", list, func() { t.Error("told of a window never opened") }, unknown)
-		if end(nil, &lost); err != nil {
-			t.Errorf("BeginStart(%q) = %v", root, err)
-		}
-	}
-	if _, _, err := down.VisitorKept(ctx, "mac", "owner-agent"); err == nil {
+	if _, err := down.VisitorKept(ctx, "owner-agent"); err == nil {
 		t.Error("an unreadable book is read as saying nothing")
+	}
+	flaky.down = false
+	if r, err := down.VisitorKept(ctx, "asked"); r != "full" || err != nil {
+		t.Errorf("the book once it reads again: %q, %v", r, err)
+	}
+	if err := start(down, "full", "session.start", map[string]any{"launcher": "claude", "session_id": "later"}); err != nil {
+		t.Errorf("a start once the book saves again: %v", err)
+	}
+	check(&Service{host: h}, "later", "full")
+	if r, err := (&Service{}).VisitorKept(ctx, "x"); r != "" || err != nil {
+		t.Errorf("no store: %q, %v", r, err)
 	}
 	s.Bind(h)
 	full := &record{Key: "ou_v/oc_v", SessionID: "full", FullSession: true, At: time.Now()}
 	s.larkxDMBook().records, s.larkxDMBook().loaded = map[string]*record{full.Key: full}, true
-	check(s, "mac", "full", "full", false)
+	check(s, "full", "full")
+}
 
-	if got := StartedSession(&struct {
-		Session proto.Session `json:"session"`
-	}{proto.Session{SessionID: "s9"}}); got != "s9" {
-		t.Fatalf("StartedSession = %q", got)
+// flakyStore is a store whose reads and writes fail while down.
+type flakyStore struct {
+	*testStore
+	down bool
+}
+
+func (f *flakyStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if f.down {
+		return false, errLost
 	}
-	if StartedSession(nil) != "" || StartedSession(func() {}) != "" {
-		t.Fatal("StartedSession names a session for no answer")
+	return f.testStore.Setting(ctx, key, out)
+}
+
+func (f *flakyStore) PutSetting(ctx context.Context, key string, v any) error {
+	if f.down {
+		return errLost
 	}
+	return f.testStore.PutSetting(ctx, key, v)
 }

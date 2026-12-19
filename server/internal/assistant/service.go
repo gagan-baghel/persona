@@ -954,17 +954,15 @@ func (s *Service) lang(ctx context.Context) i18n.Lang {
 }
 
 // call is a DeviceCall whose answer is read into out (nil: not read).
-func (s *Service) call(ctx context.Context, device, method string, params, out any) (err error) {
+func (s *Service) call(ctx context.Context, device, method string, params, out any) error {
 	if !dispatchguard.WakeBypassed(ctx) {
 		if err := s.goalWakeBeforeSend(ctx, device, method, params); err != nil {
 			return beforeNodeWrite(method, rpc.NotSent(err))
 		}
 	}
-	if p, _ := params.(map[string]any); agentnaming.StartsSession(method) { // a visitor's Agent: the session a Claude start asks for kept first
-		end, verr := larkxComponent(s).BeginStart(ctx, s.canonical(device), s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])), p["session_id"], s.knownSessionIDs, s.mcpChanges.Notify, startResultUnknown)
-		defer end(out, &err) // (outward_reader.go, larkxdm/visitor_starts.go)
-		if verr != nil {
-			return beforeNodeWrite(method, rpc.NotSent(verr))
+	if p, _ := params.(map[string]any); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil { // a visitor's start: kept as theirs under the id it is given first
+		if err := larkxComponent(s).KeepStart(ctx, s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])), device, method, p, s.models().LauncherAgent); err != nil {
+			return beforeNodeWrite(method, rpc.NotSent(err)) // (outward_reader.go, larkxdm/visitor_starts.go)
 		}
 	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)

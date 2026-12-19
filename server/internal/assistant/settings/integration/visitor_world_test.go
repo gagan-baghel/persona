@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -93,7 +94,8 @@ func (h *visitorHub) on(during func(method, session string), answer func(method,
 func (h *visitorHub) Hello(ctx context.Context) (assistant.Hello, error) {
 	hello, err := h.fleetTestHub.Hello(ctx)
 	dispatch := true // Agents may hand work to another computer
-	hello.KB, hello.OwnerNotes, hello.Agents.Dispatch.Enabled = &assistant.KBSettings{}, "OWNER-NOTES-PRIVATE", &dispatch
+	hello.KB, hello.OwnerNotes, hello.Agents.Dispatch.Enabled = &assistant.KBSettings{RemoteFolders: []assistantwire.KBRemoteFolder{{Name: "notes",
+		Machine: "server", KnowledgeFolder: devicewire.KnowledgeFolder{Path: "/home/u/notes"}}}}, "OWNER-NOTES-PRIVATE", &dispatch // a folder of the owner's
 	return hello, err
 }
 
@@ -126,6 +128,8 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 		return json.Marshal(map[string]any{"items": append(platformtest.VisitorTranscript(h.at), ask)})
 	case call.Method == assistantwire.DeviceAssistantGuestPrepare:
 		return json.RawMessage(`{"cwd":"/home/u/.persona/guest"}`), nil
+	case call.Method == devicewire.KnowledgeRead: // what the owner's folder has
+		return json.Marshal(devicewire.KnowledgeReadResult{Text: "FOLDER-PRIVATE plans"})
 	default:
 		return h.fleetTestHub.DeviceCall(ctx, call)
 	}

@@ -50,48 +50,34 @@ func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
 	}
 }
 
-// VisitorOf walks back from a session through what it came from, once per session, to whose tree it is; what cannot be
-// told, a chain too long to walk and a session only a start may have made are Unsure. What a visitor's start kept is a
-// session's own record; a suspicion counts for a session alone that nothing tells the origin of, never over its lineage.
+// VisitorOf walks back to the root a session's own record, or one it came from, names; larkx's books name one too. A
+// session nothing tells the origin of is the owner's; what cannot be read, or a chain too long to walk, fails closed.
 func TestVisitorOfWalksBack(t *testing.T) {
 	from := map[string][]string{"agent": {"child"}, "child": {"full"}, "loop": {"loop2"}, "loop2": {"loop"}, "owners": {"main"},
-		"blind": {"unreadable"}, "kept": {"main"}}
-	step := func(_, id string) (root string, unknown bool, came [][2]string, untold bool) {
+		"blind": {"unreadable"}, "started": {"main"}}
+	step := func(_, id string) (root string, unknown bool, came [][2]string) {
 		for _, f := range from[id] {
 			came = append(came, [2]string{"m", f})
 		}
 		if id == "full" {
 			root = "full"
 		}
-		return root, id == "unreadable", came, id == "untold" || id == "kept"
+		return root, id == "unreadable", came
 	}
-	none := func(context.Context, string, string) (string, bool, error) { return "", false, nil }
-	for session, want := range map[string]string{"agent": "full", "owners": "", "loop": "", "blind": Unsure, "untold": "", "": ""} {
-		if got := VisitorOf(context.Background(), "m", session, step, none); got != want {
+	books := func(_ context.Context, id string) (string, error) {
+		return map[string]string{"started": "full", "kept": "full"}[id], nil
+	}
+	for session, want := range map[string]string{"agent": "full", "owners": "", "loop": "", "blind": Unsure, "by hand": "", "": "",
+		"started": "full", "kept": "full"} {
+		if got := VisitorOf(context.Background(), "m", session, step, books); got != want {
 			t.Errorf("VisitorOf(%q) = %q, want %q", session, got, want)
 		}
 	}
-	starting := func(_ context.Context, _, id string) (string, bool, error) {
-		return map[string]string{"untold": "full", "started": "full"}[id], id == "suspect" || id == "kept", nil
-	}
-	from["started"] = []string{"main"}
-	from["suspect"] = nil
-	step2 := func(m, id string) (string, bool, [][2]string, bool) {
-		root, unknown, came, untold := step(m, id)
-		return root, unknown, came, untold || id == "suspect"
-	}
-	for session, want := range map[string]string{"untold": "full", "suspect": Unsure, "kept": "", "owners": "", "started": "full"} {
-		if got := VisitorOf(context.Background(), "m", session, step2, starting); got != want {
-			t.Errorf("with a start: VisitorOf(%q) = %q, want %q", session, got, want)
-		}
-	}
-	deep := func(_, id string) (string, bool, [][2]string, bool) {
-		return "", false, [][2]string{{"m", id + "+"}}, false
-	}
-	if VisitorOf(context.Background(), "m", "x", deep, none) != Unsure {
+	deep := func(_, id string) (string, bool, [][2]string) { return "", false, [][2]string{{"m", id + "+"}} }
+	if VisitorOf(context.Background(), "m", "x", deep, books) != Unsure {
 		t.Error("a chain too long to walk does not fail closed")
 	}
-	unreadable := func(context.Context, string, string) (string, bool, error) { return "", false, errors.New("down") }
+	unreadable := func(context.Context, string) (string, error) { return "", errors.New("down") }
 	if VisitorOf(context.Background(), "m", "owners", step, unreadable) != Unsure {
 		t.Error("larkx's books unreadable do not fail closed")
 	}
@@ -125,6 +111,12 @@ func TestVisitorRefuses(t *testing.T) {
 		{"schedule_followup", `{"inbox_folder":"f"}`, "full", false, true},
 		{"schedule_followup", `{"delivery":{"thread":"t"}}`, "full", false, true},
 		{"schedule_followup", `not json`, "full", false, true},
+		{"schedule_followup", `{"Wake_On":{"source":"lark","chat":"oc_x"}}`, "full", false, true}, // json reads keys case-blind
+		{"schedule_followup", `{"INBOX":"every","Inbox_Source":"ceo"}`, "full", false, true},
+		{"schedule_followup", `{"Delivery":{"chat_id":"oc_x"}}`, "full", false, true},
+		{"schedule_followup", `{"wake_on":null,"Wake_On":{"chat":"oc_x"}}`, "full", false, true}, // the last of a name holds
+		{"schedule_followup", `{"Wake_On":{"chat":"oc_x"},"wake_on":null}`, "full", false, false},
+		{"schedule_followup", `{"at":"x","wa\u212ae_on":{"chat":"oc_x"}}`, "full", false, true}, // json folds the Kelvin sign to k
 	} {
 		if got := refused(c.name, c.args, c.root, !c.agent); got != c.want {
 			t.Errorf("%s %s from %q: refused %v, want %v", c.name, c.args, c.root, got, c.want)

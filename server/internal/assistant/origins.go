@@ -143,6 +143,7 @@ func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) error
 	n.By, n.At = originByStart, time.Now().UTC()
 	b.m[id] = &n
 	err := s.saveOriginsLocked(ctx)
+	b.loaded = err == nil // read again after a failed save: what is saved is what holds
 	b.mu.Unlock()
 	if err != nil {
 		s.logf("conversation origins operation=save outcome=unavailable reason=store_write machine_id=%s session_id=%s", n.MachineID, id)

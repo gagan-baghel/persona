@@ -114,8 +114,7 @@ type Task struct {
 	WakeOn *TaskWakeOn `json:"wake_on,omitempty"`
 	// WakeText is the run's wake_on block (taskWakeText); set on the copy a run is made from, never stored.
 	WakeText string `json:"-"`
-	// Visitor: a conversation not the owner's scheduled or changed it (requestrole.NotOwner); DMVisitor: whose private-DM
-	// visitor's tree did (requestrole.Visitor). A run's conversation is noted so too. Set by tools; an app's edit keeps them.
+	// Visitor: one not the owner's scheduled or changed it (requestrole.NotOwner); DMVisitor: a DM visitor's tree did. Tools set, apps keep them.
 	Visitor   bool   `json:"visitor,omitempty"`
 	DMVisitor string `json:"dm_visitor,omitempty"`
 	// Push is what of a run reaches the phone (schedule_push.go): "" every run's answer, "asked" only what the run
@@ -1115,6 +1114,8 @@ func (c *Component) ToolScheduleFollowup(ctx context.Context, machine, sessionID
 	}
 	if wakeOn != nil && (a.Every != "" || strings.TrimSpace(a.Cron) != "") {
 		return "", ErrWakeOnRepeats
+	} else if requestrole.Visitor(ctx) != "" && (wakeOn != nil || a.Inbox != nil || a.taskInboxDestination.present() || hasDelivery) {
+		return "", errors.New("a visitor's follow-up cannot wake on, fill or post to the owner's chats or Inbox (wake_on, inbox, delivery)")
 	}
 	if err := c.host.ValidateScheduleTodo(ctx, sessionID, a.TodoID); err != nil {
 		return "", err
@@ -4223,8 +4224,7 @@ func (sc *Schedule) End(id string) {
 	sc.Mu.Unlock()
 }
 
-// markNotOwner notes t changed by a conversation not the owner's (Visitor) or a private-DM visitor's (DMVisitor) when not
-// noted so yet: it lets go of the conversations its runs went on in, so its next run starts its own, noted in turn.
+// markNotOwner notes t changed by one not the owner's (Visitor; a DM visitor's tree: DMVisitor), so its next run starts its own.
 func (t *Task) markNotOwner(ctx context.Context) {
 	if t.Visitor && (t.DMVisitor != "" || requestrole.Visitor(ctx) == "") || !requestrole.NotOwner(ctx) {
 		return

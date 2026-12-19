@@ -633,13 +633,11 @@ func (s *Service) mailAttachment(ctx context.Context, machine string, req proto.
 	if _, err := s.toolVisibilityRefusal(ctx, machine, req.SessionID, saveAttachmentTool, req.Assistant); err != nil {
 		return proto.MailAttachment{}, err
 	}
-	if req.Assistant && !s.assistantCaller(ctx, machine, req.SessionID) {
+	if req.Assistant && !s.assistantCaller(ctx, machine, req.SessionID) || s.visitor(ctx, machine, req.SessionID) != "" { // a visitor's: never the owner's mail
 		return proto.MailAttachment{}, errors.New(i18n.T(s.lang(ctx), "assistant-privacy.assistant_denied"))
 	}
 	res, refused := s.guestRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Guest)
-	if _, _, vres, vrefused := larkxdm.VisitorCall(ctx, saveAttachmentTool, nil, req.Assistant, s.visitor(ctx, machine, req.SessionID)); vrefused {
-		res, refused = vres, true // a visitor's is never the owner's mail
-	} else if !refused {
+	if !refused {
 		res, refused = s.meetingRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Assistant)
 	}
 	if refused {

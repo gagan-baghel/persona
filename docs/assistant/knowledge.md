@@ -1675,7 +1675,7 @@ A person's summary.md (`WritePersonSummary`) is written from what is known: the 
 | The inbox's AI twin (drafts and sends replies) | `inbox` | Facts and commitments only |
 | Lark `/agent` (answers in chats other people read) | `lark_agent` | Facts and commitments only |
 | Any conversation an extension opens (its answers go to the extension, which may send them on) | `extension`, or any origin with `opened_by` | Facts and commitments only |
-| A private-DM visitor's: the larkx guest, its opt-in full session, and every conversation, scheduled run or Agent that session's tree opens, schedules or starts (told by where it came from: noted `dm` before its start, the conversation that opened it, the start's own record, an Agent's custody and to-do, so a restart keeps it) | `channel` + `dm`, a `larkx_dm` guest | Facts and commitments only |
+| A private-DM visitor's: the larkx guest, its opt-in full session, and every conversation, scheduled run or Agent that session's tree opens, schedules or starts (told by where it came from: noted `dm` before its start, the conversation that opened it, the start's own record kept before it is made, an Agent's custody and to-do, so a restart keeps it) | `channel` + `dm`, a `larkx_dm` guest | Facts and commitments only |
 | The main conversation, the user's other conversations, a channel's (the owner's private chat) | `user`, `channel`, … | Everything |
 | An extension with `kb.read` (`kb.get`, `kb.search`) | — | Everything, as before |
 

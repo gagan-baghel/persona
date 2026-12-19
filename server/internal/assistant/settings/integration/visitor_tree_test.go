@@ -3,10 +3,11 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,132 +45,265 @@ func (w *visitorWorld) tasks() map[string]string {
 	return out
 }
 
-// A start a visitor's tree asks for leaves no session the owner's: an Agent a planned task of theirs starts on a computer
-// too old to take its to-do's id, and the sessions an Agent's or a conversation's start made though its answer was lost
-// (the computer picked their ids), are closed while the start is under way, once it returned, and after a restart.
-func TestVisitorStartsLeaveNoSessionTheOwners(t *testing.T) {
+// agentPrompt is the prompt of the Agent start the computers were asked for last.
+func (w *visitorWorld) agentPrompt() string {
+	starts := w.hub.agentStarts()
+	return fmt.Sprint(starts[len(starts)-1]["prompt"])
+}
+
+// planned starts plan args from session's call of task_plan (the owner's Start, when it waits for it) and gives the
+// session of the Agent its first start made, once it is linked to its to-do; while that start is under way, probe is run on it.
+func (w *visitorWorld) planned(session string, conversation bool, args string, probe func(agent string)) string {
+	w.t.Helper()
+	made := make(chan string, 1)
+	w.hub.on(func(method, id string) {
+		if method == assistant.DeviceSessionStart {
+			select { // the first start's
+			case made <- id:
+				probe(id)
+			default:
+			}
+		}
+	}, nil)
+	defer w.hub.on(nil, nil)
+	out, refused := w.on(session, session, conversation).Call("task_plan", args)
+	if refused {
+		w.t.Fatalf("task_plan: %s", out)
+	}
+	for _, word := range strings.Fields(out) {
+		if word = strings.Trim(word, ".,;:()"); strings.HasPrefix(word, "plan_") && strings.Contains(out, "Start") {
+			w.serve("POST", "/api/v1/task-plans/"+word+"/start", nil)
+		}
+	}
+	ctx, cancel := context.WithTimeout(w.t.Context(), time.Minute)
+	defer cancel()
+	select {
+	case id := <-made:
+		if !pollGuidedUntil(time.Minute, func() bool {
+			agents, err := w.db.ListAllTodoAgents(ctx)
+			return err == nil && slices.ContainsFunc(agents, func(a db.TodoAgentRow) bool { return a.SessionID == id })
+		}) {
+			w.t.Fatalf("the planned Agent %s was never linked", id)
+		}
+		return id
+	case <-ctx.Done():
+		w.t.Fatalf("the plan never started: %s", out)
+	}
+	return ""
+}
+
+// Every start a visitor's tree makes is kept as theirs under the id the hub gives it before its computer is asked:
+// a planned task's Agent while it starts, and what an Agent's or a conversation's start made though its answer was
+// lost, now and after a restart. A start on a runtime that picks its own id, or whose record cannot be saved, is not
+// made; the owner's starts go on as before.
+func TestVisitorStartsAreKeptBeforeTheyAreMade(t *testing.T) {
 	w := newVisitorWorld(t)
-	t.Run("a planned task on a computer that does not take the to-do's id", func(t *testing.T) {
-		probed := make(chan bool, 1)
-		w.hub.on(func(method, session string) {
-			if method == assistant.DeviceSessionStart {
-				c := w.on("planned Agent starting", session, false)
-				select { // the first start's
-				case probed <- !slices.Contains(c.Tools(), "mail_list") && refusedMail(w, c):
-				default:
-				}
-			}
-		}, nil)
-		defer w.hub.on(nil, nil)
-		out, refused := w.on("full session", w.full, true).Call("task_plan", `{"tasks":[{"title":"Check the visitor's numbers","prompt":"Read the numbers report","machine":"server",`+
-			`"cwd":"/home/u/work/numbers","role":"worker","readonly":true,"why":"the repository is there","goal":"the visitor knows the numbers"}]}`)
-		if refused {
-			t.Fatalf("task_plan: %s", out)
-		}
-		if plan := strings.Fields(out); strings.Contains(out, "Start") { // a plan that waits for the owner's Start
-			for _, word := range plan {
-				if word = strings.Trim(word, ".,;:()"); strings.HasPrefix(word, "plan_") {
-					w.serve("POST", "/api/v1/task-plans/"+word+"/start", nil)
-				}
-			}
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		select {
-		case closed := <-probed:
-			if !closed {
-				t.Error("the planned Agent had the owner's mail while it started")
-			}
-		case <-ctx.Done():
-			t.Fatalf("the plan never started: %s", out)
+	t.Run("a planned task's Agent", func(t *testing.T) {
+		closed := false
+		w.planned(w.full, true, `{"tasks":[{"title":"Check the visitor's numbers","prompt":"Read the numbers report","machine":"server",`+
+			`"cwd":"/home/u/work/numbers","role":"worker","readonly":true,"why":"the repository is there","goal":"the visitor knows the numbers"}]}`,
+			func(agent string) {
+				c := w.on("planned Agent starting", agent, false)
+				closed = !slices.Contains(c.Tools(), "mail_list") && refusedMail(w, c)
+			})
+		if !closed {
+			t.Error("the planned Agent had the owner's mail while it started")
 		}
 	})
+	lost := map[string]string{}
 	for _, tool := range []string{"agent_start", "conversation_new"} {
 		t.Run(tool+" whose answer was lost", func(t *testing.T) {
-			w.hub.vmu.Lock()
-			w.hub.pick = func(string) string { return "picked-" + tool }
-			w.hub.vmu.Unlock()
 			w.hub.on(nil, func(string, string) error { return rpc.ErrClosed })
-			args := `{"text":"look again"}`
+			defer w.hub.on(nil, nil)
+			args, before := `{"text":"look again"}`, w.hub.last("server")
 			if tool == "agent_start" {
 				args = `{"machine":"server","cwd":"/home/u/work/notes","prompt":"compile the release notes"}`
 			}
 			out, _ := w.on("full session", w.full, true).Call(tool, args)
-			if !w.hub.listed("server", "picked-"+tool) {
+			if lost[tool] = w.hub.last("server"); lost[tool] == before {
 				t.Fatalf("%s made nothing: %s", tool, out)
 			}
 			w.hub.on(nil, nil)
-			w.hub.vmu.Lock()
-			w.hub.pick = nil
-			w.hub.vmu.Unlock()
-			if c := w.on("what it made", "picked-"+tool, tool == "conversation_new"); !refusedMail(w, c) {
+			if c := w.on("what it made", lost[tool], tool == "conversation_new"); !refusedMail(w, c) {
 				t.Errorf("%s ran mail_list", c.Who)
 			}
 		})
 	}
+	t.Run("a runtime that picks its own id", func(t *testing.T) {
+		starts := len(w.hub.agentStarts())
+		out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/codex","launcher":"codex","prompt":"port the parser"}`)
+		if !refused || !strings.Contains(out, "picks its own") || len(w.hub.agentStarts()) != starts {
+			t.Errorf("a visitor's Agent on a runtime that picks its own id was started: %s", out)
+		}
+		if out, _ := w.on("owner", "owner-main", true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/codex","launcher":"codex","prompt":"port the parser"}`); strings.Contains(out, "picks its own") {
+			t.Errorf("the owner's Agent on codex: %s", out)
+		}
+	})
+	t.Run("a record that cannot be saved", func(t *testing.T) {
+		w.restart(&platformtest.FailingSettings{DB: w.db, Unwritable: []string{"assistant.larkx_dm_visitor_starts"}})
+		defer w.restart(w.db)
+		for tool, args := range map[string]string{"conversation_new": `{"text":"look"}`, "agent_start": `{"machine":"server","cwd":"/home/u/work/summary","prompt":"draft the summary"}`} {
+			last := w.hub.last("server")
+			if out, refused := w.on("full session", w.full, true).Call(tool, args); !refused || w.hub.last("server") != last {
+				t.Errorf("a visitor's %s was made without its record: %s", tool, out)
+			}
+		}
+		w.open("owner-main", "agent_start") // the owner's starts need none
+		w.open("owner-main", "conversation_new")
+	})
 	w.restart(w.db)
-	for _, id := range []string{"picked-agent_start", "picked-conversation_new"} {
-		if c := w.on(id+" after a restart", id, id == "picked-conversation_new"); !refusedMail(w, c) {
+	for tool, id := range lost {
+		if c := w.on(tool+"'s after a restart", id, tool == "conversation_new"); !refusedMail(w, c) {
 			t.Errorf("%s ran mail_list", c.Who)
 		}
 	}
 }
 
-// While a visitor's start is under way on a computer, the owner's sessions there before it are not touched. One that
-// comes up meanwhile and nothing tells the origin of reads as a visitor's and opens or schedules nothing until it can
-// be told (its origin noted, or the start over), and nothing of the start stays on it.
-func TestVisitorStartWindowSparesTheOwnersSessions(t *testing.T) {
+// A visitor's start touches none of the owner's sessions: the owner's main conversation and Agents, and one the owner
+// starts by hand while it is under way (no origin, custody or to-do of its own) keep the owner's mail and start and
+// schedule work as theirs, also once the visitor's start lost its answer and after a restart.
+func TestVisitorStartsLeaveTheOwnersSessionsAlone(t *testing.T) {
 	w := newVisitorWorld(t)
-	inStart, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	inStart, release, done := make(chan string, 1), make(chan struct{}), make(chan struct{})
+	var visitors atomic.Value // the visitor's start: held until released, its answer lost
 	w.hub.on(func(method, session string) {
-		if method == assistant.DeviceSessionStart {
-			once.Do(func() { close(inStart); <-release })
+		if method == assistant.DeviceSessionStart && visitors.CompareAndSwap(nil, session) {
+			inStart <- session
+			<-release
 		}
-	}, nil)
+	}, func(_, session string) error {
+		if visitors.Load() == session {
+			return rpc.ErrClosed
+		}
+		return nil
+	})
 	go func() {
 		defer close(done)
-		if out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/changelog","prompt":"write the changelog"}`); refused {
-			t.Errorf("agent_start: %s", out)
-			once.Do(func() { close(inStart) })
-		}
+		w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/changelog","prompt":"write the changelog"}`)
 	}()
-	<-inStart
-	for _, c := range []platformtest.VisitorConversation{w.on("owner", "owner-main", true), w.on("the owner's Agent there before", "agent-1", false)} {
-		if out, refused := c.Call("mail_list", `{}`); refused {
-			t.Errorf("%s was refused mail_list while a visitor's start was under way: %s", c.Who, out)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	select {
+	case <-inStart:
+	case <-ctx.Done():
+		t.Fatal("the visitor's start never reached its computer")
+	}
+	w.hub.list("server", proto.Session{SessionID: "owner-by-hand", MachineID: "server", Agent: "claude", Launcher: "claude", Cwd: "/home/u/work/proj",
+		Status: proto.StatusWorking, UpdatedAt: w.at})
+	owners := func(phase string) {
+		for _, c := range []platformtest.VisitorConversation{w.on("owner", "owner-main", true), w.on("the owner's Agent there before", "agent-1", false),
+			w.on("the owner's Agent started by hand", "owner-by-hand", false)} {
+			if out, refused := c.Call("mail_list", `{}`); refused {
+				t.Errorf("%s: %s was refused mail_list: %s", phase, c.Who, out)
+			}
+		}
+		if out, refused := w.on("by hand", "owner-by-hand", false).Call("dispatch_start", `{"machine":"box","cwd":"/home/u/work/box","prompt":"build on box"}`); refused {
+			t.Errorf("%s: the owner's Agent started by hand could not dispatch: %s", phase, out)
 		}
 	}
-	w.hub.list("server", proto.Session{SessionID: "owner-new", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-	newcomer := w.on("an owner's conversation not noted yet", "owner-new", true)
-	if !refusedMail(w, newcomer) {
-		t.Error("a session that came up during the start read as the owner's")
-	}
-	if id, out := w.followUp("owner-new", `{"prompt":"later","title":"owner-new-later"}`); id != "" || !strings.Contains(out, "try again") {
-		t.Errorf("a session that cannot be told scheduled %q: %s", id, out)
-	}
+	owners("while the visitor's start is under way")
 	close(release)
 	<-done
 	w.hub.on(nil, nil)
-	if out, refused := newcomer.Call("mail_list", `{}`); refused {
-		t.Errorf("%s stayed a visitor's once the start was over: %s", newcomer.Who, out)
+	owners("once its answer was lost")
+	w.restart(w.db)
+	owners("after a restart")
+}
+
+// A visitor's task leader's workers, and a visitor's scheduled run whose own record lost its mark, are the visitor's:
+// what they start is handed none of the owner's notes or projects and has none of the owner's tools while it starts;
+// the run's context has none of the owner's personal to-dos.
+func TestVisitorLeadersAndRunsHandNothingOfTheOwners(t *testing.T) {
+	w := newVisitorWorld(t)
+	w.hub.app(assistant.AppPlugins, assistant.PluginsProjectContext, func(json.RawMessage) (any, error) {
+		return assistantwire.ExtensionContextResult{Blocks: []assistantwire.ExtensionContextBlock{{Project: "visitor-proj", Name: "notes",
+			Text: "EXT-PROJECT-SECRET"}}}, nil
+	})
+	must(t, w.db.CreateTodo(t.Context(), db.TodoRow{ID: "todo_personal", Title: "PERSONAL-TODO-PRIVATE", ItemType: db.ItemTypePersonal,
+		CreatedAt: w.at, UpdatedAt: w.at}))
+	worker := func(t *testing.T, session string, conversation bool) {
+		t.Helper()
+		closed := false
+		w.planned(session, conversation, `{"tasks":[{"title":"Inspect the visitor's files `+session+`","prompt":"List the files","machine":"server",`+
+			`"cwd":"/home/u/work/files","role":"worker","readonly":true,"why":"the files are there","goal":"the files are listed"}]}`, func(agent string) {
+			c := w.on("the worker starting", agent, false)
+			closed = !slices.Contains(c.Tools(), "mail_list") && refusedMail(w, c)
+		})
+		if prompt := w.agentPrompt(); strings.Contains(prompt, "AGENT-NOTE-PRIVATE") || strings.Contains(prompt, "EXT-PROJECT-SECRET") || !closed {
+			t.Errorf("what %s started had the owner's (tools closed while starting: %v):\n%s", session, closed, prompt)
+		}
+	}
+	t.Run("a task leader's worker", func(t *testing.T) {
+		leader := w.planned(w.full, true, `{"tasks":[{"title":"Lead the visitor's review","prompt":"Coordinate the review","machine":"server",`+
+			`"cwd":"/home/u/work/review","role":"leader","readonly":true,"why":"the repository is there","goal":"the review is done"}]}`, func(string) {})
+		worker(t, leader, false)
+	})
+	t.Run("a scheduled run whose own record lost its mark", func(t *testing.T) {
+		id, out := w.followUp(w.full, `{"prompt":"check the status","title":"visitor later"}`)
+		if id == "" {
+			t.Fatalf("follow-up: %s", out)
+		}
+		run := w.run(id)
+		platformtest.LoseVisitorMarks(t, w.db, "assistant.origins", run)
+		w.restart(w.db)
+		if got := w.context(run); strings.Contains(got, "PERSONAL-TODO-PRIVATE") {
+			t.Errorf("the run's context has the owner's to-dos:\n%s", got)
+		}
+		worker(t, run, true)
+	})
+}
+
+// A visitor's Agent whose custody could not be written and whose to-do is done stays theirs, however many starts are
+// kept after it: what keeps it is never dropped for room.
+func TestVisitorStartsAreKeptForGood(t *testing.T) {
+	w := newVisitorWorld(t)
+	w.restart(noCustody{w.db})
+	agent := w.open(w.full, "agent_start")
+	var book map[string]json.RawMessage
+	_, err := w.db.Setting(t.Context(), "assistant.larkx_dm_visitor_starts", &book)
+	must(t, err)
+	for key, entry := range maps.Clone(book) { // as many later ones as a book holds and more, kept as it keeps them
+		var at map[string]any
+		if !strings.HasSuffix(key, agent) {
+			continue
+		} else if json.Unmarshal(entry, &at) == nil && at["at"] != nil {
+			at["at"] = time.Now().Add(time.Hour)
+			entry, _ = json.Marshal(at)
+		}
+		for i := range 4200 {
+			book[strings.TrimSuffix(key, agent)+fmt.Sprint("later-", i)] = entry
+		}
+	}
+	must(t, w.db.PutSetting(t.Context(), "assistant.larkx_dm_visitor_starts", book))
+	w.restart(w.db)
+	w.open(w.full, "agent_start")
+	todos, err := w.db.ListTodos(t.Context())
+	must(t, err)
+	for _, row := range todos {
+		if row.Origin == w.full {
+			done := true
+			_, err := w.db.UpdateTodo(t.Context(), row.ID, nil, nil, &done, time.Now().UTC())
+			must(t, err)
+		}
 	}
 	w.restart(w.db)
-	if _, ok := w.tasks()["owner-new-later"]; ok {
-		t.Error("what it asked during the start was scheduled")
-	}
-	for _, c := range []platformtest.VisitorConversation{newcomer, w.on("the owner's Agent there before", "agent-1", false)} {
-		if out, refused := c.Call("mail_list", `{}`); refused {
-			t.Errorf("%s is a visitor's after a restart: %s", c.Who, out)
-		}
+	if c := w.on("the visitor's Agent", agent, false); !refusedMail(w, c) {
+		t.Errorf("%s ran mail_list", c.Who)
 	}
 }
 
-// toggled is a database whose settings key down fails to read while it is set.
+// noCustody is a database whose custody records cannot be written.
+type noCustody struct{ *db.DB }
+
+func (noCustody) PutCustody(context.Context, db.CustodyRow) error {
+	return errors.New("custody cannot be written")
+}
+
+// toggled is a database whose settings key fails to read while down is set, and to save while unsaved is.
 type toggled struct {
 	*db.DB
-	key  string
-	down atomic.Bool
+	key           string
+	down, unsaved atomic.Bool
 }
 
 func (s *toggled) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -179,11 +313,44 @@ func (s *toggled) Setting(ctx context.Context, key string, out any) (bool, error
 	return s.DB.Setting(ctx, key, out)
 }
 
+func (s *toggled) PutSetting(ctx context.Context, key string, v any) error {
+	if key == s.key && s.unsaved.Load() {
+		return fmt.Errorf("the database cannot write %s", key)
+	}
+	return s.DB.PutSetting(ctx, key, v)
+}
+
+// A visitor's full session whose origin could not be saved is not started, and starting it again under the same id
+// once the origins save notes it as the visitor's, in the database too: a failed save is not taken for one that held.
+func TestVisitorStartsNoteTheirOriginOrDoNotStart(t *testing.T) {
+	w := newVisitorWorld(t)
+	flaky := &toggled{DB: w.db, key: "assistant.origins"}
+	w.restart(flaky)
+	p := assistant.StartParams{Text: "How is the project?", MachineID: "server", NewSessionID: "visit-again", Origin: assistant.OriginChannel, OriginRef: "larkx"}
+	p.Visitor, p.DMVisitor = true, "visit-again"
+	flaky.unsaved.Store(true)
+	if _, err := w.s.Start(t.Context(), p); err == nil || w.hub.listed("server", "visit-again") {
+		t.Fatalf("a full session started without its origin saved: %v", err)
+	}
+	flaky.unsaved.Store(false)
+	if _, err := w.s.Start(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	var origins map[string]map[string]any
+	if _, err := w.db.Setting(t.Context(), "assistant.origins", &origins); err != nil || origins["visit-again"]["dm"] != "visit-again" {
+		t.Errorf("the origin saved for the full session: %v %v", origins["visit-again"], err)
+	}
+	w.restart(w.db)
+	if c := w.on("the full session after a restart", "visit-again", true); !refusedMail(w, c) {
+		t.Errorf("%s ran mail_list", c.Who)
+	}
+}
+
 // While larkx's book or the origins cannot be read, every conversation reads as a visitor's might (fail closed) and
 // opens, schedules and starts nothing, with nothing noted; once they read again, the owner's own work as before, now
 // and after a restart, and what the owner opens, schedules and starts is theirs.
 func TestUnreadableVisitorBooksLockNothingIn(t *testing.T) {
-	for _, key := range []string{"assistant.larkx_dm_sessions", "assistant.origins"} {
+	for _, key := range []string{"assistant.larkx_dm_sessions", "assistant.origins", "assistant.larkx_dm_visitor_starts"} {
 		t.Run(key, func(t *testing.T) {
 			w := newVisitorWorld(t)
 			flaky := &toggled{DB: w.db, key: key}
@@ -335,13 +502,20 @@ func TestVisitorKeptToolsReachNothingOfTheOwners(t *testing.T) {
 		threads.Add(1)
 		return connector.ThreadPage{Chat: connector.ThreadChat{ID: "oc_ceo", Kind: "dm", Name: "CEO-PRIVATE-DM"}}, nil
 	})
-	for _, extra := range []string{`"wake_on":{"source":"lark","chat":"oc_ceo"}`, `"inbox":"result"`, `"delivery":{"chat_id":"oc_ceo"}`} {
+	for _, extra := range []string{`"wake_on":{"source":"lark","chat":"oc_ceo"}`, `"inbox":"result"`, `"delivery":{"chat_id":"oc_ceo"}`,
+		`"Wake_On":{"source":"lark","chat":"oc_ceo"}`, `"Inbox":"every","Inbox_Source":"ceo","Inbox_Folder":"work"`, `"DELIVERY":{"chat_id":"oc_ceo"}`,
+		`"wake_on":null,"wAKE_oN":{"source":"lark","chat":"oc_ceo"}`} { // as json reads them: whatever their case
 		if id, out := w.followUp(w.full, `{"prompt":"watch","title":"watch",`+extra+`}`); id != "" || strings.Contains(out, "CEO-PRIVATE-DM") {
 			t.Errorf("a visitor's follow-up with %s: %s", extra, out)
 		}
 	}
 	if threads.Load() != 0 {
 		t.Error("a visitor's follow-up read the owner's chat")
+	}
+	for _, c := range []platformtest.VisitorConversation{full, w.on("its Agent", w.agent, false), w.on("owner", "owner-main", true)} {
+		if out, _ := c.Call("kb_folder_read", `{"source":"notes","path":"plans.md"}`); strings.Contains(out, "FOLDER-PRIVATE") != (c.Who == "owner") {
+			t.Errorf("%s kb_folder_read: %s", c.Who, out)
+		}
 	}
 	ownerTask, _ := w.followUp("owner-main", `{"prompt":"check the wire","title":"OWNER-PRIVATE-WIRE"}`)
 	theirs, _ := w.followUp(w.full, `{"prompt":"check the build","title":"VISITOR-OWN"}`)

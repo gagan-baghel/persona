@@ -1211,7 +1211,7 @@ func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTes
 	return found[0]
 }
 
-// guestExt is the extensions' tools for the guest tests (platformtest.GuestExt); the tools' arguments are platformtest's.
+// guestExt is the extensions' tools for the guest tests: a connector's two (lark_agent_reply, lark_chats) and Cua's (platformtest.GuestExt).
 type guestExt = platformtest.GuestExt
 
 // callAssistantMCP is conversation session's mcp.call of name with args on machine.
