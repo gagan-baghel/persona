@@ -25,6 +25,7 @@ import { DeleteSessionDialog, RenameDialog } from "../chat/SessionDialogs";
 import { lazyDialog } from "../LazyOverlay";
 import { NoComputers, useAddComputer } from "../machines/AddComputerEntry";
 import { HISTORY_ICON } from "../SidebarParts";
+import { WindowedRows } from "../WindowedRows";
 import { unreadShown } from "../../lib/session-unread";
 import {
   AGENTS_DIR_FILTERS,
@@ -311,7 +312,7 @@ export function AgentsDirectory({
         </div>
       ) : (
         <ul className="flex flex-col gap-2" data-testid="agents-directory-list">
-          {filtered.map((s) => {
+          <WindowedRows items={filtered} holds={(s) => activeSessionKey === sessionKey(s)} render={(s) => {
             const key = sessionKey(s);
             const st = stateOf(s);
             const awaiting = awaitsReply(s);
@@ -422,7 +423,7 @@ export function AgentsDirectory({
                 </div>
               </li>
             );
-          })}
+          }} />
         </ul>
       )}
 
